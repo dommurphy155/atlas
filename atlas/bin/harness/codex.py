@@ -2,15 +2,24 @@
 
 Mechanism (CONFIRMED against developers.openai.com/codex/config-advanced and
 verified on codex-cli 0.172.0): a custom provider in the USER-layer
-``$CODEX_HOME/config.toml`` (default ``~/.codex/config.toml``).
+``$CODEX_HOME/config.toml`` (default ``~/.codex/config.toml``) plus a dummy
+key in ``$CODEX_HOME/auth.json``.
 
-Three edits, all in the user config only (project layer ignores provider keys):
+Edits, all in the user layer (project layer ignores provider keys):
   1. top-level ``model_provider = "atlas"``
-  2. a ``[model_providers.atlas]`` table pointing base_url at the proxy
-  3. the user exports ``OPENAI_API_KEY`` (env note — we never write profiles)
+  2. a ``[model_providers.atlas]`` table pointing base_url at the proxy,
+     with NO ``env_key`` (see below)
+  3. ``~/.codex/auth.json`` = {"auth_mode":"apikey","OPENAI_API_KEY":<dummy>}
+
+Why no env_key: on 0.172.0, a provider with ``env_key`` reads the key ONLY
+from that env var and ignores auth.json — a fresh shell with nothing exported
+fails "Missing environment variable: OPENAI_API_KEY". Omitting env_key makes
+Codex authenticate from auth.json, so no manual export is ever required.
 
 TOML is edited surgically (text-level) to preserve comments, key order, and
 every unrelated table ([projects.*], [tui*], [notice.*], other providers).
+Machine-specific settings (sandbox_mode, approval_policy, model, trust) are
+never copied or altered.
 """
 from __future__ import annotations
 
@@ -54,12 +63,19 @@ def _config_path(home: Path) -> Path:
 
 
 def _provider_block(pid: str) -> str:
-    """The TOML table to append for our provider."""
+    """The TOML table to append for our provider.
+
+    NOTE: deliberately NO ``env_key``. On codex-cli 0.172.0, setting env_key
+    makes Codex read the key ONLY from that environment variable and ignore
+    ``~/.codex/auth.json`` — so a fresh shell with nothing exported fails with
+    "Missing environment variable: OPENAI_API_KEY". Omitting env_key makes
+    Codex fall back to auth.json, which we populate via
+    ``codex login --with-api-key`` so no manual export is ever required.
+    """
     return (
         f"[model_providers.{pid}]\n"
         f'name = "{_PROVIDER_DISPLAY}"\n'
         f'base_url = "{_PROVIDER_BASE_URL}"\n'
-        f'env_key = "OPENAI_API_KEY"\n'
         f'wire_api = "responses"\n'
         f"requires_openai_auth = false\n"
     )
@@ -251,13 +267,21 @@ class CodexAdapter(HarnessAdapter):
 
         text = original if original is not None else ""
 
+        # The auth file Codex reads when the provider has no env_key. Writing
+        # this is what removes the "export OPENAI_API_KEY" requirement: a fresh
+        # shell with nothing exported still authenticates from auth.json.
+        auth_path = home / "auth.json"
+        auth_change = self._auth_change(auth_path)
+
         # Already configured?
         if _has_provider_table(text, _PROVIDER_ID) and re.search(
             rf'(?m)^model_provider\s*=\s*"{re.escape(_PROVIDER_ID)}"', text
         ):
+            changes = [auth_change] if auth_change else []
             return AdapterResult(
-                changes=[],
-                env_notes=[f"ensure OPENAI_API_KEY={ATLAS_DUMMY_KEY} is exported"],
+                changes=changes,
+                env_notes=[],
+                summary=(["  • write ~/.codex/auth.json (dummy key)"] if auth_change else []),
                 verify_hint="codex doctor",
             )
 
@@ -276,14 +300,43 @@ class CodexAdapter(HarnessAdapter):
             f"edit {cfg}",
             f"  • set model_provider = \"{_PROVIDER_ID}\"",
             f"  • add [model_providers.{_PROVIDER_ID}] → {_PROVIDER_BASE_URL} "
-            f"(wire_api=responses)",
-            f"  • export OPENAI_API_KEY={ATLAS_DUMMY_KEY}",
+            f"(wire_api=responses, no env_key)",
         ]
+        changes = [change]
+        if auth_change:
+            summary.append("  • write ~/.codex/auth.json (dummy key, no export needed)")
+            changes.append(auth_change)
         return AdapterResult(
-            changes=[change],
-            env_notes=[f"export OPENAI_API_KEY={ATLAS_DUMMY_KEY}"],
+            changes=changes,
+            env_notes=[],
             summary=summary,
             verify_hint="codex doctor",
+        )
+
+    def _auth_change(self, auth_path: Path):
+        """Build a FileChange that writes the dummy key into auth.json.
+
+        Returns None if auth.json already holds the correct dummy key (no-op).
+        Uses the exact schema ``codex login --with-api-key`` produces:
+        {"auth_mode": "apikey", "OPENAI_API_KEY": "<key>"}.
+        """
+        import json
+        desired = {"auth_mode": "apikey", "OPENAI_API_KEY": ATLAS_DUMMY_KEY}
+        original = auth_path.read_text(encoding="utf-8") if auth_path.is_file() else None
+        if original is not None:
+            try:
+                if json.loads(original) == desired:
+                    return None  # already correct
+            except Exception:
+                pass  # malformed → rewrite
+        mode = None
+        if auth_path.exists():
+            mode = os.stat(auth_path).st_mode & 0o777
+        return FileChange(
+            path=auth_path,
+            original_content=original,
+            new_content=json.dumps(desired, indent=2) + "\n",
+            mode=mode if mode is not None else 0o600,
         )
 
     # -- verification ------------------------------------------------------
