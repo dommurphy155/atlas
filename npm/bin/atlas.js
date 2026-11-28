@@ -27,7 +27,7 @@ async function ensureInstalled() {
   const active = paths.readActive();
   if (active) {
     const root = paths.activeInstallRoot();
-    if (root && fs.existsSync(paths.pythonCli(root))) return root;
+    if (root && fs.existsSync(paths.pythonCli(root))) return { root, fresh: false };
   }
   // First run (or a version bump): extract bundled archive + bootstrap venv.
   // runSetup is async — it MUST be awaited or we check for a root that does
@@ -35,7 +35,7 @@ async function ensureInstalled() {
   await require("../lib/install").runSetup([]);
   const root = paths.activeInstallRoot();
   if (!root) fail("installation failed");
-  return root;
+  return { root, fresh: true };
 }
 
 function forwardToPython(installRoot, args) {
@@ -70,35 +70,16 @@ function forwardToPython(installRoot, args) {
   });
 }
 
-function usage() {
-  console.log(
-    [
-      `atlas ${VERSION}`,
-      "",
-      "Usage: atlas <command>",
-      "",
-      "  install              Extract bundled Atlas + create venv",
-      "  update               Install the bundled version, keep the old one",
-      "  start|stop|restart|status",
-      "  dashboard <cmd>      start|stop|restart|status|setup-token|change-password|change-port",
-      "  import-key           Append a single API key",
-      "  import-key-file      Append keys from a file",
-      "  uninstall            Remove Atlas data (~/.atlas)",
-      "",
-    ].join("\n"),
-  );
-}
-
 async function main() {
   const args = process.argv.slice(2);
 
-  // Answer from the shim itself — never triggers an install.
+  // Only --version is answered by the shim. Help must come from the Python
+  // CLI so the full menu (Proxy Lifecycle / Insight / Keys / Dashboard /
+  // Misc, fuzzy + cross-platform notes) is what the user sees — but on a
+  // fresh install we still bootstrap first, so fall through when not yet
+  // installed.
   if (args[0] === "--version" || args[0] === "-v") {
     console.log(VERSION);
-    return;
-  }
-  if (args[0] === "-h" || args[0] === "--help" || args[0] === "help") {
-    usage();
     return;
   }
 
@@ -114,11 +95,12 @@ async function main() {
 
   // Everything else (install, start, stop, status, dashboard, ...) forwards
   // to the original Python CLI. First run auto-extracts.
-  const root = await ensureInstalled();
+  const { root, fresh } = await ensureInstalled();
 
-  // Bare `atlas` on a fresh npm install must land in the setup wizard, not
-  // the help menu — npm already did the extraction, so continue into install.
-  const forwarded = args.length === 0 ? ["install"] : args;
+  // Fresh npm install with no arguments: continue into the setup wizard.
+  // Already installed: no arguments means the full CLI help menu, which the
+  // Python CLI prints itself.
+  const forwarded = fresh && args.length === 0 ? ["install"] : args;
   forwardToPython(root, forwarded);
 }
 
