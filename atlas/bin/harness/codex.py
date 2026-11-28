@@ -156,6 +156,88 @@ class CodexAdapter(HarnessAdapter):
             "or the GitHub releases binary."
         )
 
+    # -- installation ------------------------------------------------------
+    def install(self) -> tuple[bool, str]:
+        """Install Codex CLI using the best method for this platform.
+
+        Runs only after the user approved. Never prompts again. Prefers the
+        platform-appropriate official method, verifies the binary afterwards.
+        """
+        import subprocess
+
+        # Guard: never clobber an existing install that detect() might have
+        # missed (e.g. present but not on PATH).
+        if shutil.which("codex"):
+            return True, "codex already present on PATH"
+
+        method = self._pick_install_method()
+        if method is None:
+            return False, (
+                "no supported package manager found. Install manually via "
+                "`npm i -g @openai/codex`, `brew install codex`, the GitHub "
+                "releases binary, or `winget install OpenAI.Codex`."
+            )
+
+        label, cmd = method
+        from .core import CONSOLE  # noqa: WPS433
+        CONSOLE.print(f"  [dim]installing via {label}: {' '.join(cmd)}[/dim]")
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+        except FileNotFoundError:
+            return False, f"{label} not found after selection"
+        except subprocess.TimeoutExpired:
+            return False, f"{label} timed out"
+        except Exception as e:
+            return False, f"{label} failed to run: {e}"
+
+        if r.returncode != 0:
+            err = (r.stderr or r.stdout or "").strip().splitlines()
+            tail = err[-1] if err else f"exit {r.returncode}"
+            return False, f"{label} exited {r.returncode}: {tail}"
+
+        # Verify the binary is now available (don't assume success).
+        if not shutil.which("codex"):
+            return False, (
+                f"{label} reported success but 'codex' is not on PATH. "
+                "You may need to open a new shell or add the install dir to PATH."
+            )
+        return True, "installed"
+
+    def _pick_install_method(self):
+        """Return (label, argv) for the best install method, or None.
+
+        Platform-aware, prefers official supported channels. Cross-platform:
+          - Windows: winget, then npm
+          - macOS:   brew, then npm
+          - Linux:   npm (official), then brew
+        npm is the universal official fallback (package @openai/codex).
+        """
+        import platform
+
+        system = platform.system().lower()
+        has = shutil.which
+
+        candidates = []
+        if system == "windows":
+            if has("winget"):
+                candidates.append(("winget", ["winget", "install", "--id",
+                                              "OpenAI.Codex", "-e", "--accept-source-agreements",
+                                              "--accept-package-agreements"]))
+            if has("npm"):
+                candidates.append(("npm", ["npm", "install", "-g", "@openai/codex"]))
+        elif system == "darwin":
+            if has("brew"):
+                candidates.append(("homebrew", ["brew", "install", "codex"]))
+            if has("npm"):
+                candidates.append(("npm", ["npm", "install", "-g", "@openai/codex"]))
+        else:  # linux and other unix
+            if has("npm"):
+                candidates.append(("npm", ["npm", "install", "-g", "@openai/codex"]))
+            if has("brew"):
+                candidates.append(("homebrew", ["brew", "install", "codex"]))
+
+        return candidates[0] if candidates else None
+
     # -- planning ----------------------------------------------------------
     def inspect_and_plan(self) -> AdapterResult:
         home = self.codex_home()

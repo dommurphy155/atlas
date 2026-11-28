@@ -552,7 +552,7 @@ def cmd_dashboard(args) -> int:
 # ---------------------------------------------------------------------------
 def cmd_setup(args) -> int:
     sys.path.insert(0, str(REPO_ROOT / "atlas" / "bin"))
-    from setup import dispatch  # noqa: WPS433
+    from harness import dispatch  # noqa: WPS433
     return dispatch(args)
 
 

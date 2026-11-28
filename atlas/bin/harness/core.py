@@ -75,6 +75,15 @@ class HarnessAdapter:
     def codex_home(self) -> Path:  # overridden per adapter
         raise NotImplementedError
 
+    def install(self) -> tuple[bool, str]:
+        """Install the harness using the best method for this platform.
+
+        Called only after the user has approved installation. Must NOT prompt
+        for further confirmation. Returns (success, human_message). Never raises.
+        Adapters that can't auto-install should return (False, reason).
+        """
+        return False, "automatic install not supported for this harness"
+
     def inspect_and_plan(self) -> AdapterResult:
         """Read current config, decide the minimal change set. Never writes."""
         raise NotImplementedError
@@ -255,10 +264,24 @@ def dispatch(args) -> int:
     if not installed:
         CONSOLE.print(f"[yellow]⚠ {_esc(adapter.display)} not detected.[/yellow]")
         CONSOLE.print(f"  {_esc(msg)}")
-        if _confirm("Attempt to install it now?"):
-            CONSOLE.print(f"  [dim]Automatic install for {adapter.display} is not yet "
-                          f"implemented; please install it manually, then re-run.[/dim]")
-        return 1
+        # The initial Yes is the user's explicit authorisation to install.
+        if not _confirm("Attempt to install it now?"):
+            CONSOLE.print("[yellow]cancelled — no changes made[/yellow]")
+            return 0
+        # Install without further prompts, then fall through to configuration.
+        ok, imsg = adapter.install()
+        if not ok:
+            CONSOLE.print(f"[red]✘ installation failed: {_esc(imsg)}[/red]")
+            CONSOLE.print("[dim]  Install it manually, then re-run "
+                          f"'atlas setup {adapter.name}'.[/dim]")
+            return 1
+        CONSOLE.print(f"[green]✔ {_esc(adapter.display)} installed.[/green]")
+        # Re-detect to confirm the binary is actually available now.
+        installed, msg = adapter.detect()
+        if not installed:
+            CONSOLE.print(f"[red]✘ install reported success but {_esc(adapter.display)} "
+                          f"is still not detectable: {_esc(msg)}[/red]")
+            return 1
 
     # 2. Inspect + plan (no writes)
     try:
