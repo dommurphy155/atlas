@@ -4,7 +4,7 @@
  * Phase 5 — uninstall.
  *
  * Distinguishes:
- *   - removing the npm package (user runs `npm uninstall -g @atlas-ai/cli`)
+ *   - removing the npm package (user runs `npm uninstall -g atlas-proxy`)
  *   - removing Atlas application data (~/.atlas, keys, DB, logs)
  *
  * Requires explicit confirmation before deleting user data.
@@ -72,7 +72,7 @@ async function runUninstall(args = []) {
 
   console.log("atlas uninstall: removed ~/.atlas");
   console.log(
-    "atlas uninstall: run `npm uninstall -g @atlas-ai/cli` to remove the npm shim.",
+    "atlas uninstall: run `npm uninstall -g atlas-proxy` to remove the npm shim.",
   );
 }
 

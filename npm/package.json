@@ -1,7 +1,7 @@
 {
-  "name": "@atlas-ai/cli",
-  "version": "0.0.1",
-  "description": "Atlas Translation Proxy — npm distribution and CLI management layer",
+  "name": "atlas-proxy",
+  "version": "0.0.2",
+  "description": "Atlas Translation Proxy — self-contained npm distribution",
   "license": "MIT",
   "bin": {
     "atlas": "bin/atlas.js"
@@ -11,7 +11,8 @@
   },
   "files": [
     "bin",
-    "lib"
+    "lib",
+    "app"
   ],
   "keywords": [
     "atlas",
@@ -22,6 +23,8 @@
     "openai"
   ],
   "scripts": {
+    "prepack": "node scripts/prebuild.js",
+    "prepublishOnly": "node scripts/prebuild.js",
     "postinstall": "node lib/postinstall.js"
   }
 }

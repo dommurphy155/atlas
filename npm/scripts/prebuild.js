@@ -1,0 +1,97 @@
+"use strict";
+
+/**
+ * Prebuild: archive the Atlas repo (excluding npm/, data, .venv, secrets)
+ * into npm/app/atlas-repo.tar.gz. The npm package bundles this archive.
+ * At install time, bin/atlas.js extracts it to ~/.atlas/install/<version>/.
+ *
+ * Run automatically via package.json "prepack"/"prepublishOnly".
+ * Node built-ins only.
+ */
+
+const fs = require("fs");
+const path = require("path");
+const { spawnSync } = require("child_process");
+
+const REPO = path.resolve(__dirname, "..", "..");
+const OUT_DIR = path.join(__dirname, "..", "app");
+const OUT = path.join(OUT_DIR, "atlas-repo.tar.gz");
+
+const EXCLUDES = [
+  "npm",
+  ".git",
+  ".venv",
+  "data",
+  ".env",
+  ".env.*",
+  "*.bak",
+  "*.bak2",
+  "__pycache__",
+  "*.pyc",
+  ".pytest_cache",
+  ".cache",
+  "artifacts",
+  "*.log",
+  "*.pid",
+  "node_modules",
+];
+
+function run(cmd, args, opts = {}) {
+  const r = spawnSync(cmd, args, { encoding: "utf8", ...opts });
+  if (r.status !== 0) {
+    throw new Error(`${cmd} failed (${r.status}): ${r.stderr || r.stdout}`);
+  }
+  return r.stdout;
+}
+
+function main() {
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  if (fs.existsSync(OUT)) fs.unlinkSync(OUT);
+
+  // Use git archive for a clean, reproducible tarball of tracked files only.
+  // Falls back to tar with excludes if git is unavailable.
+  let made = false;
+  try {
+    run("git", ["-C", REPO, "rev-parse", "--git-dir"]);
+    // Archive HEAD, then we will note that npm/ is excluded via pathspec.
+    const tar = spawnSync(
+      "git",
+      [
+        "-C",
+        REPO,
+        "archive",
+        "--format=tar.gz",
+        "--prefix=atlas/",
+        "-o",
+        OUT,
+        "HEAD",
+        ":(exclude)npm",
+        ":(exclude)data",
+        ":(exclude).env",
+        ":(exclude).env.*",
+        ":(exclude)*.bak",
+        ":(exclude)*.bak2",
+        ":(exclude)__pycache__",
+        ":(exclude)*.pyc",
+        ":(exclude).pytest_cache",
+        ":(exclude).cache",
+        ":(exclude)artifacts",
+      ],
+      { encoding: "utf8" },
+    );
+    if (tar.status === 0) made = true;
+  } catch (_) {
+    /* fall through */
+  }
+
+  if (!made) {
+    // Fallback: tar with excludes (requires tar, present on Win10+/mac/linux).
+    const excludeArgs = EXCLUDES.flatMap((p) => ["--exclude=" + p]);
+    run("tar", ["-czf", OUT, "-C", REPO, ...excludeArgs, "."]);
+  }
+
+  const size = fs.statSync(OUT).size;
+  console.log(`prebuild: wrote ${OUT} (${(size / 1024 / 1024).toFixed(2)} MB)`);
+}
+
+main();

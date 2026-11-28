@@ -76,3 +76,9 @@ docs/
 dashboard/deploy/nginx-live.conf
 dashboard/deploy/*.disabled
 .bak*
+
+# --- npm distribution layer ---
+# Built by scripts/prebuild.js (prepack) — never commit the generated archive.
+npm/app/
+# Local agent/editor settings
+.claude/

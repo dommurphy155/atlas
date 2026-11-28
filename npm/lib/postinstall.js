@@ -14,9 +14,9 @@
  */
 
 console.log(`
-@atlas-ai/cli installed.
+atlas-proxy installed.
 
-  Run:  atlas setup
+  Run:  atlas install
   Then: atlas start | status | stop | restart
 
   Docs: https://github.com/dommurphy155/Sharing_atlas
