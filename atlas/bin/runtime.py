@@ -39,6 +39,26 @@ from typing import Literal, Protocol
 
 
 # ---------------------------------------------------------------------------
+# Data directory (npm distribution only)
+# ---------------------------------------------------------------------------
+def data_dir_override() -> str | None:
+    """Canonical user-data dir when the npm shim set ATLAS_DATA_DIR.
+
+    The npm distribution keeps user data in ~/.atlas/data, outside the
+    immutable install tree. A GitHub install leaves the variable unset, so
+    every branch below is inert there and the repo-local data/ dir is used.
+    """
+    value = os.environ.get("ATLAS_DATA_DIR")
+    return value or None
+
+
+def data_dir(repo_root: Path) -> Path:
+    """Resolve the user-data directory for this install."""
+    override = data_dir_override()
+    return Path(override) if override else repo_root / "data"
+
+
+# ---------------------------------------------------------------------------
 # Environment detection
 # ---------------------------------------------------------------------------
 
@@ -304,6 +324,12 @@ class SystemdRuntime:
         return _run_quiet(cmd, timeout=10.0)
 
     def install(self) -> tuple[bool, str]:
+        env_lines = ""
+        override = data_dir_override()
+        if override:
+            # npm: the unit does not inherit the shim's environment, so the
+            # canonical data dir must be written into the unit explicitly.
+            env_lines = f"Environment=ATLAS_DATA_DIR={override}\n"
         unit = f"""[Unit]
 Description=Atlas Proxy
 After=network-online.target
@@ -315,13 +341,13 @@ WorkingDirectory={self.repo_root}
 ExecStart={self.venv_py} -m proxy.main
 Restart=on-failure
 RestartSec=5
-EnvironmentFile=-{self.repo_root / ".env"}
+{env_lines}EnvironmentFile=-{self.repo_root / ".env"}
 
 [Install]
 WantedBy=multi-user.target
 """
         unit_path = Path("/etc/systemd/system") / self.service_name if os.name != "nt" else Path(self.repo_root) / self.service_name
-        tmp = self.repo_root / "data" / f".{self.service_name}.tmp"
+        tmp = data_dir(self.repo_root) / f".{self.service_name}.tmp"
         tmp.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(unit)
 
@@ -424,6 +450,11 @@ class SystemdUserRuntime:
         unit_dir = Path.home() / ".config" / "systemd" / "user"
         unit_path = unit_dir / self.service_name
 
+        env_lines = ""
+        override = data_dir_override()
+        if override:
+            # npm: keep the unit pointed at the canonical data dir.
+            env_lines = f"Environment=ATLAS_DATA_DIR={override}\n"
         unit = f"""[Unit]
 Description=Atlas Proxy
 After=network-online.target
@@ -434,7 +465,7 @@ WorkingDirectory={self.repo_root}
 ExecStart={self.venv_py} -m proxy.main
 Restart=on-failure
 RestartSec=5
-EnvironmentFile=-{self.repo_root / ".env"}
+{env_lines}EnvironmentFile=-{self.repo_root / ".env"}
 
 [Install]
 WantedBy=default.target
@@ -777,6 +808,10 @@ class LaunchdRuntime:
         env_vars = {
             "PYTHONDONTWRITEBYTECODE": "1",
         }
+        override = data_dir_override()
+        if override:
+            # npm: launchd does not inherit the shim environment either.
+            env_vars["ATLAS_DATA_DIR"] = override
         env_block = "".join(
             f"    <key>{k}</key>\n    <string>{v}</string>\n"
             for k, v in env_vars.items()
@@ -1163,7 +1198,7 @@ RUNTIME_FILE_NAME = "runtime.json"
 
 
 def _runtime_path(repo_root: Path) -> Path:
-    return repo_root / "data" / RUNTIME_FILE_NAME
+    return data_dir(repo_root) / RUNTIME_FILE_NAME
 
 
 def load_runtime_choice(repo_root: Path) -> dict | None:
@@ -1197,10 +1232,10 @@ def save_runtime_choice(repo_root: Path, env: RuntimeEnv, mode: RuntimeMode,
 
 def _runtime_paths(repo_root: Path, venv_py: Path):
     """Compute per-runtime paths (pidfile, log file) — kept centralised."""
-    data_dir = repo_root / "data"
+    base = data_dir(repo_root)
     return {
-        "pid_file": data_dir / "run.pid",
-        "log_file": data_dir / "run.log",
+        "pid_file": base / "run.pid",
+        "log_file": base / "run.log",
         "venv_py": venv_py,
         "repo_root": repo_root,
     }

@@ -55,8 +55,14 @@ def _systemctl(action: str) -> tuple[int, str]:
     return p.returncode, (p.stdout + p.stderr).strip()
 
 
+def _data_dir() -> Path:
+    """Canonical data dir — npm passes ATLAS_DATA_DIR, GitHub uses repo/data."""
+    override = os.environ.get("ATLAS_DATA_DIR")
+    return Path(override) if override else _repo_root() / "data"
+
+
 def _dashboard_pidfile() -> Path:
-    return _repo_root() / "data" / "dashboard.pid"
+    return _data_dir() / "dashboard.pid"
 
 
 def _running() -> bool:
@@ -109,7 +115,7 @@ def cmd_start(args) -> int:
                       else f"[red]{out}[/red]")
         return rc
     pid = _dashboard_pidfile()
-    log = _repo_root() / "data" / "dashboard.log"
+    log = _data_dir() / "dashboard.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("ab") as fh:
         proc = subprocess.Popen(
@@ -170,7 +176,7 @@ def cmd_logs(args) -> int:
     if _systemd():
         subprocess.run(["journalctl", "-u", SERVICE, "-n", "60", "--no-pager"])
         return 0
-    p = _repo_root() / "data" / "dashboard.log"
+    p = _data_dir() / "dashboard.log"
     if not p.exists():
         CONSOLE.print("[yellow]No dashboard log yet.[/yellow]")
         return 1

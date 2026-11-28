@@ -20,7 +20,7 @@ PUBLIC_TLS = os.environ.get("DASHBOARD_PUBLIC_TLS", "0") in ("1", "true", "yes")
 TLS_CERT = os.environ.get("DASHBOARD_TLS_CERT", "")
 TLS_KEY = os.environ.get("DASHBOARD_TLS_KEY", "")
 
-DATA_DIR = Path(os.environ.get("DASHBOARD_DATA_DIR", str(REPO_ROOT / "data" / "dashboard")))
+DATA_DIR = Path(os.environ.get("DASHBOARD_DATA_DIR", str(Path(os.environ["ATLAS_DATA_DIR"]) / "dashboard" if os.environ.get("ATLAS_DATA_DIR") else REPO_ROOT / "data" / "dashboard")))
 DB_PATH = Path(os.environ.get("DASHBOARD_DB", str(DATA_DIR / "atlas.db")))
 
 # Proxy base — the admin API reads live state from the running proxy over HTTP.
