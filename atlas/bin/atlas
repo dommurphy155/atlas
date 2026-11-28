@@ -705,6 +705,8 @@ HELP_TEXT = f"""
   [cyan]atlas[/cyan] restart              Restart (keeps current provider)
   [cyan]atlas[/cyan] restart --openrouter   Switch back to OpenRouter
   [cyan]atlas[/cyan] restart --nvidia --model MODEL
+  [cyan]atlas[/cyan] switch               Interactive provider + model picker
+  [cyan]atlas[/cyan] switch --nvidia      Pick an NVIDIA model
 
 [bold]Insight[/bold]
   [cyan]atlas[/cyan] status               Service + HTTP + key summary
