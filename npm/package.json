@@ -1,6 +1,6 @@
 {
   "name": "atlas-proxy",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Atlas Translation Proxy \u2014 self-contained npm distribution",
   "license": "MIT",
   "bin": {
