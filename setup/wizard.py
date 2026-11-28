@@ -58,6 +58,7 @@ def _create_dashboard_admin(repo: Path, venv_py: Path) -> bool:
     import sys
     from rich.prompt import Prompt, Confirm
     import getpass
+    from . import dashboard_setup as dash
 
     # Check if admin already exists
     try:
@@ -307,6 +308,11 @@ def _show_exit(repo: Path, started_ok: bool,
             else:
                 CONSOLE.print(f"    kill $(cat {core.pid_file(repo)})")
             CONSOLE.print("\n  To manage it later, run:  atlas status | atlas stop | atlas start")
+        elif os.environ.get("ATLAS_NPM_INSTALL"):
+            # npm already put `atlas` on PATH; the shim step was skipped, not
+            # failed, so advertise the real command.
+            CONSOLE.print("\n  To stop the proxy:  atlas stop")
+            CONSOLE.print("  To manage it later: atlas status | atlas stop | atlas start")
         else:
             # Don't advertise a command that isn't on PATH.
             CONSOLE.print("\n  To stop the proxy:")
