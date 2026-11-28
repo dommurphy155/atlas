@@ -132,8 +132,11 @@ def _create_dashboard_admin(repo: Path, venv_py: Path) -> bool:
 
 
 def _collect_keys(repo: Path) -> list[str]:
-    """Prompt the user for OpenRouter API keys. Returns the full key list."""
-    # Preserve existing keys on every platform; collection handles additions.
+    """Prompt the user for OpenRouter API keys. Returns the full key list.
+
+    At least one key is required. After each saved key the user is asked
+    whether to add another, rather than being re-prompted unconditionally.
+    """
     target = core.key_file(repo)
     existing = core.read_keys(target)
 
@@ -145,25 +148,34 @@ def _collect_keys(repo: Path) -> list[str]:
         if not Confirm.ask("Add more keys?", default=False):
             return existing
 
-    CONSOLE.print("  Enter your OpenRouter API key(s), one per line.")
-    CONSOLE.print("  Press Enter on a blank line to finish.\n")
-
     keys = list(existing)
     while True:
-        key = Prompt.ask("API key", default="").strip()
-        if not key:
-            break
-        if key in keys:
-            CONSOLE.print("  [yellow]already saved[/yellow]")
-            continue
-        if not core.key_prefix_ok(key):
-            CONSOLE.print(
-                "  [yellow]⚠ warning: does not look like an OpenRouter key "
-                "(expected 'sk-or-' prefix) — saving anyway[/yellow]"
-            )
-        keys.append(key)
-        CONSOLE.print("  [green]✓ added[/green]")
+        CONSOLE.print("  Enter your OpenRouter API key(s).")
+        while True:
+            key = Prompt.ask("API key", default="").strip()
+            if not key:
+                break
+            if key in keys:
+                CONSOLE.print("  [yellow]already saved[/yellow]")
+                continue
+            if not core.key_prefix_ok(key):
+                CONSOLE.print(
+                    "  [yellow]⚠ warning: does not look like an OpenRouter key "
+                    "(expected 'sk-or-' prefix) — saving anyway[/yellow]"
+                )
+            keys.append(key)
+            CONSOLE.print("  [green]✓ API key added.[/green]")
+            if not Confirm.ask("Would you like to add another API key?", default=False):
+                break
 
+        # A blank key with nothing collected yet means the user must try again.
+        if keys:
+            break
+        CONSOLE.print("  [red]At least one API key is required.[/red]")
+
+    CONSOLE.print("\n[green]✓ API keys saved.[/green]")
+    CONSOLE.print("  You can add more API keys at any time by editing:")
+    CONSOLE.print(f"  {target}")
     return keys
 
 

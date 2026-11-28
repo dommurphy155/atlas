@@ -12,6 +12,7 @@ const { spawn } = require("child_process");
 const paths = require("./paths");
 
 const BUNDLED_ARCHIVE = path.join(__dirname, "..", "app", "atlas-repo.tar.gz");
+const ASSETS_DIR = path.join(__dirname, "..", "assets");
 
 function runCapture(cmd, args, timeoutMs = 600000, opts = {}) {
   return new Promise((resolve) => {
@@ -168,6 +169,30 @@ async function bootstrapVenv(installRoot) {
   if (pip.code !== 0) throw new Error(`pip install failed: ${pip.stderr}`);
 }
 
+/**
+ * Seed bundled assets into the data directory.
+ *
+ * The GitHub install keeps data/proxy_data/prompt_override.txt in the repo,
+ * but prebuild excludes data/ from the npm archive (it holds keys and runtime
+ * state). The system prompt therefore ships in assets/ and is copied into the
+ * npm data dir on install. Never overwrites — a user-edited prompt survives
+ * upgrades.
+ */
+function seedAssets() {
+  if (!fs.existsSync(ASSETS_DIR)) return [];
+  const seeded = [];
+  for (const name of fs.readdirSync(ASSETS_DIR)) {
+    const src = path.join(ASSETS_DIR, name);
+    if (!fs.statSync(src).isFile()) continue;
+    const dst = path.join(paths.DATA_DIR, "proxy_data", name);
+    if (fs.existsSync(dst)) continue;
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(src, dst);
+    seeded.push(name);
+  }
+  return seeded;
+}
+
 async function runSetup(args = []) {
   const release = require("../package.json").version;
   const releaseLock = acquireLock();
@@ -195,7 +220,10 @@ async function runSetup(args = []) {
       });
     }
     paths.ensureDataDir();
+    const seeded = seedAssets();
     console.log(`atlas: installed at ${installRoot}`);
+    if (seeded.length)
+      console.log(`atlas: seeded ${seeded.join(", ")} into ${paths.DATA_DIR}`);
     return installRoot;
   } catch (err) {
     console.error(`atlas: ${err.message}`);
@@ -214,4 +242,5 @@ module.exports = {
   findPythonAsync,
   extractBundled,
   bootstrapVenv,
+  seedAssets,
 };

@@ -12,7 +12,8 @@
   "files": [
     "bin",
     "lib",
-    "app"
+    "app",
+    "assets"
   ],
   "keywords": [
     "atlas",
