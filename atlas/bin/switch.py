@@ -43,7 +43,14 @@ def _find_repo_root() -> Path:
 
 
 REPO_ROOT = _find_repo_root()
-RUNTIME_PROVIDER_FILE = REPO_ROOT / "data" / "proxy_data" / "runtime_provider.json"
+# Runtime config must be written to the SAME data dir the running proxy reads.
+# The proxy resolves ATLAS_DATA_DIR (npm sets it to ~/.atlas/data; a GitHub
+# install leaves it unset and uses repo/data). switch.py runs under the same
+# env as the CLI, so honour the identical variable — otherwise the switch
+# writes to a file the proxy never reads (the model-change-doesn't-apply bug).
+import os as _os
+DATA_DIR = Path(_os.environ.get("ATLAS_DATA_DIR") or (REPO_ROOT / "data"))
+RUNTIME_PROVIDER_FILE = DATA_DIR / "proxy_data" / "runtime_provider.json"
 PREFS_FILE = REPO_ROOT / ".atlas_preferences.json"
 
 CONSOLE = Console()

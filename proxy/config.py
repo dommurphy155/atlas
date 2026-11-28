@@ -124,7 +124,7 @@ OPENROUTER_CONFIG = ProviderConfig(
     name="openrouter",
     base_url=OPENROUTER_BASE_URL,
     key_prefix="sk-",
-    default_model=_env("ATLAS_OPENROUTER_MODEL", _env("OPENROUTER_MODEL", "1. Qwen/Qwen-Image-2512")),
+    default_model=_env("ATLAS_OPENROUTER_MODEL", _env("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free")),
     key_file=KEY_FILE,
     dead_keys_file=FALLBACK_KEY_FILE,
     key_label="OpenRouter",
@@ -219,7 +219,7 @@ def _load_or_default_model() -> str:
     model = _load_runtime_model()
     if model:
         return model
-    return _env("ATLAS_OPENROUTER_MODEL", _env("OPENROUTER_MODEL", "1. Qwen/Qwen-Image-2512"))
+    return _env("ATLAS_OPENROUTER_MODEL", _env("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free"))
 
 
 OPENROUTER_MODEL: str = _load_or_default_model()
