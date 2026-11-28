@@ -557,6 +557,15 @@ def cmd_setup(args) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Update subcommand — incremental, data-preserving self-update
+# ---------------------------------------------------------------------------
+def cmd_update(args) -> int:
+    sys.path.insert(0, str(REPO_ROOT / "atlas" / "bin"))
+    from updater import run_update  # noqa: WPS433
+    return run_update(REPO_ROOT)
+
+
+# ---------------------------------------------------------------------------
 # Key import — append+dedupe into the configured key file (NEVER overwrite)
 # ---------------------------------------------------------------------------
 def _resolve_key_file() -> Path:
@@ -687,6 +696,7 @@ SUBCOMMANDS = {
     "check":           cmd_check,
     "config":          cmd_config,
     "version":         cmd_version,
+    "update":          cmd_update,
     "import-key":      cmd_import_key,
     "import-key-file": cmd_import_key_file,
     "--version":       cmd_version,
@@ -746,6 +756,7 @@ HELP_TEXT = f"""
 
 [bold]Misc[/bold]
   [cyan]atlas[/cyan] version              Print version + paths
+  [cyan]atlas[/cyan] update               Update Atlas (incremental; keeps your data)
 
 [dim]Fuzzy-matched: 'atlas srt' → restart, 'atlas satus' → status.
 Cross-platform: Linux, macOS, Windows (PowerShell). Systemd when available, pidfile fallback.[/dim]
@@ -797,7 +808,7 @@ examples:
 
     # start / stop / status / logs: examples already covered in main epilog
     for name in ("start", "stop", "status", "st",
-                 "logs", "log", "doctor", "check", "config", "version"):
+                 "logs", "log", "doctor", "check", "config", "version", "update"):
         sub.add_parser(name, help=f"{name} the proxy")
 
     # import-key / import-key-file
