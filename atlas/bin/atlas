@@ -45,7 +45,9 @@ def _find_repo_root() -> Path:
 
 REPO_ROOT = _find_repo_root()
 PROXY_PKG = REPO_ROOT / "proxy"
-DATA_DIR = REPO_ROOT / "data"
+# npm installs keep user data outside the immutable install tree and pass
+# ATLAS_DATA_DIR in; a GitHub install leaves it unset and uses repo/data.
+DATA_DIR = Path(os.environ.get("ATLAS_DATA_DIR") or (REPO_ROOT / "data"))
 VENV_PY = REPO_ROOT / ".venv" / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
 PROXY_LOG_FILE = PROXY_PKG / "logs" / "atlas-proxy.log"
 # Service name matches the systemd unit the installer writes. Override with

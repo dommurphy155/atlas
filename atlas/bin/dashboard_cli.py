@@ -216,9 +216,6 @@ def cmd_change_password(args) -> int:
     if not new1:
         CONSOLE.print("[red]No new password entered.[/red]")
         return 1
-    if len(new1) < 12:
-        CONSOLE.print("[red]Password must be at least 12 characters.[/red]")
-        return 1
 
     new2 = _read_password("  Confirm new password")
     if new1 != new2:

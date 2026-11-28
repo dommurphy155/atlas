@@ -55,26 +55,30 @@ def _env_int(key: str, default: int) -> int:
 # Paths
 # ---------------------------------------------------------------------------
 _root_dir: Path = Path(__file__).resolve().parent.parent
-DATA_DIR: str = str(_root_dir / "data")
+
+# Data directory. The npm distribution keeps user data outside the immutable
+# install tree (~/.atlas/data) and passes it in via ATLAS_DATA_DIR; a GitHub
+# install leaves the variable unset and keeps the in-repo data/ directory.
+DATA_DIR: str = _env("ATLAS_DATA_DIR", str(_root_dir / "data"))
 
 # Runtime files written by the Atlas CLI (``atlas restart --nvidia``)
-RUNTIME_DIR: str = str(_root_dir / "data" / "proxy_data")
-RUNTIME_PROVIDER_FILE: str = str(_root_dir / "data" / "proxy_data" / "runtime_provider.json")
+RUNTIME_DIR: str = str(Path(DATA_DIR) / "proxy_data")
+RUNTIME_PROVIDER_FILE: str = str(Path(DATA_DIR) / "proxy_data" / "runtime_provider.json")
 
 # System prompt override hot-reload target
 SYSTEM_PROMPT_OVERRIDE_FILE: str = _env(
     "SYSTEM_PROMPT_OVERRIDE_FILE",
-    str(_root_dir / "data" / "proxy_data" / "prompt_override.txt"),
+    str(Path(DATA_DIR) / "proxy_data" / "prompt_override.txt"),
 )
 
 # Key file locations (paths verified by tests)
 KEY_FILE: str = _env(
     "ATLAS_OPENROUTER_KEYS_FILE",
-    _env("KEY_FILE", str(_root_dir / "data" / "openrouter_data" / "openroute_keys.txt")),
+    _env("KEY_FILE", str(Path(DATA_DIR) / "openrouter_data" / "openroute_keys.txt")),
 )
 FALLBACK_KEY_FILE: str = _env(
     "FALLBACK_KEY_FILE",
-    str(_root_dir / "data" / "openrouter_data" / "openroute_keys.txt"),
+    str(Path(DATA_DIR) / "openrouter_data" / "openroute_keys.txt"),
 )
 
 # ---------------------------------------------------------------------------

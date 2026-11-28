@@ -70,7 +70,7 @@ def uninstall_runtime(repo: Path) -> tuple[bool, str]:
         venv_py = core.venv_python(repo)
         runtime = rt.get_runtime(repo, venv_py, service_name(repo))
         runtime.cleanup()
-        runtime_file = repo / "data" / "runtime.json"
+        runtime_file = core.data_dir(repo) / "runtime.json"
         runtime_file.unlink(missing_ok=True)
         return True, "Runtime stopped; scheduled task and runtime configuration removed."
     except Exception as exc:

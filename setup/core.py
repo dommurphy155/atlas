@@ -54,6 +54,17 @@ def is_windows() -> bool:
     return detect_os() == "windows"
 
 
+def data_dir(repo: Path) -> Path:
+    """Data directory for user state.
+
+    The npm distribution keeps data outside the immutable install tree and
+    passes ATLAS_DATA_DIR in; a GitHub install leaves it unset and uses the
+    in-repo data/ directory.
+    """
+    override = os.environ.get("ATLAS_DATA_DIR")
+    return Path(override) if override else repo / "data"
+
+
 # ---------------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------------
@@ -79,19 +90,19 @@ def venv_python_exists(repo: Path) -> bool:
 
 
 def key_file(repo: Path) -> Path:
-    return repo / KEY_FILE_NAME
+    return data_dir(repo) / "openrouter_data" / "openroute_keys.txt"
 
 
 def runtime_provider_file(repo: Path) -> Path:
-    return repo / RUNTIME_PROVIDER_FILE
+    return data_dir(repo) / "proxy_data" / "runtime_provider.json"
 
 
 def log_file(repo: Path) -> Path:
-    return repo / "data" / "run.log"
+    return data_dir(repo) / "run.log"
 
 
 def pid_file(repo: Path) -> Path:
-    return repo / "data" / "run.pid"
+    return data_dir(repo) / "run.pid"
 
 
 # ---------------------------------------------------------------------------
@@ -99,8 +110,9 @@ def pid_file(repo: Path) -> Path:
 # ---------------------------------------------------------------------------
 def ensure_data_dirs(repo: Path) -> None:
     """Create data subdirectories used by the proxy and installer."""
-    (repo / "data" / "openrouter_data").mkdir(parents=True, exist_ok=True)
-    (repo / "data" / "proxy_data").mkdir(parents=True, exist_ok=True)
+    base = data_dir(repo)
+    (base / "openrouter_data").mkdir(parents=True, exist_ok=True)
+    (base / "proxy_data").mkdir(parents=True, exist_ok=True)
 
 
 def create_venv(repo: Path, quiet: bool = True) -> bool:

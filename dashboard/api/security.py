@@ -117,17 +117,14 @@ def verify_password(pw: str, hashed: str) -> tuple[bool, str | None]:
 
 
 def password_strength_ok(pw: str) -> tuple[bool, str]:
-    """Minimum strength: >=12 chars, upper, lower, digit, symbol."""
-    if len(pw) < 12:
-        return False, "Password must be at least 12 characters."
-    if not any(c.islower() for c in pw):
-        return False, "Password must include a lowercase letter."
-    if not any(c.isupper() for c in pw):
-        return False, "Password must include an uppercase letter."
-    if not any(c.isdigit() for c in pw):
-        return False, "Password must include a number."
-    if not any(not c.isalnum() for c in pw):
-        return False, "Password must include a symbol."
+    """Password policy.
+
+    The dashboard binds to 127.0.0.1 by default, so mandatory complexity rules
+    only get in the way. Any non-empty password is accepted; the only hard
+    requirement is that the field isn't blank.
+    """
+    if not pw:
+        return False, "Password must not be empty."
     return True, "ok"
 
 

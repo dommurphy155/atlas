@@ -39,7 +39,7 @@ export default function Setup({ onDone }: { onDone: () => void }) {
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="12+ chars, mixed"
+            placeholder="Choose a password"
             autoFocus
           />
         </div>

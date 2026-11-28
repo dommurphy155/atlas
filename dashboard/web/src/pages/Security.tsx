@@ -252,7 +252,7 @@ export default function Security() {
                 className="btn btn-primary"
                 disabled={
                   busy ||
-                  (modal === "password" ? !cur || next.length < 12 : false)
+                  (modal === "password" ? !cur || !next : false)
                 }
                 onClick={submit}
               >
@@ -283,8 +283,8 @@ export default function Security() {
                   autoComplete="new-password"
                 />
                 <div className="hint">
-                  12+ characters with upper, lower, number and symbol. Cannot
-                  reuse last 5 passwords. Other sessions are revoked.
+                  Any non-empty password. Cannot reuse last 5 passwords. Other
+                  sessions are revoked.
                 </div>
               </div>
             </>

@@ -16,6 +16,7 @@ Cross-platform: Linux, macOS, Windows.
 from __future__ import annotations
 
 import importlib
+import os
 import sys
 import time
 from pathlib import Path
@@ -76,7 +77,7 @@ def _create_dashboard_admin(repo: Path, venv_py: Path) -> bool:
             pass
 
     CONSOLE.print("\n[cyan]Set the dashboard admin password.[/cyan]")
-    CONSOLE.print("  [dim]12+ characters, upper, lower, number and symbol.[/dim]")
+    CONSOLE.print("  [dim]Choose any password you like.[/dim]")
 
     def _read_password(prompt: str) -> str:
         """Read password with getpass, fallback to Prompt."""
@@ -90,9 +91,6 @@ def _create_dashboard_admin(repo: Path, venv_py: Path) -> bool:
     pw1 = _read_password("  Password: ")
     if not pw1:
         CONSOLE.print("[red]No password entered — skipping dashboard admin.[/red]")
-        return False
-    if len(pw1) < 12:
-        CONSOLE.print("[red]Password must be at least 12 characters.[/red]")
         return False
 
     pw2 = _read_password("  Confirm:  ")
@@ -371,7 +369,7 @@ def _dashboard_section(repo: Path, venv_py: Path) -> dict:
             CONSOLE.print("[yellow]An admin already exists — keeping it.[/yellow]")
         else:
             CONSOLE.print("\n[cyan]Set the dashboard password.[/cyan]")
-            CONSOLE.print("  [dim]12+ characters, upper, lower, number and symbol.[/dim]")
+            CONSOLE.print("  [dim]Choose any password you like.[/dim]")
             pw1 = _prompt_password("  Password: ")
             if not pw1:
                 result["detail"] = "no password entered"
@@ -470,28 +468,35 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
         return 1
 
     # ---- Step 4: Optional CLI shim ----
-    CONSOLE.print("\n[cyan]Optional: install `atlas` CLI?[/cyan]")
-    CONSOLE.print("  This lets you run `atlas status`, `atlas stop`, `atlas start` later.")
+    # npm installs already register `atlas` globally, so the shim would be a
+    # duplicate. GitHub installs never set ATLAS_NPM_INSTALL and still get the
+    # prompt.
     shim_ok: bool | None = None
     shim_msg = "skipped"
-    if core.is_windows() or Confirm.ask("Install CLI shim?", default=True):
-        shim_ok, shim_msg = _install_cli_shim(repo, osmod)
-        shim_style = "[green]✓[/green]" if shim_ok else "[red]✘[/red]"
-        CONSOLE.print(f"  {shim_style} {shim_msg}")
-        # A failed CLI registration is not a failed proxy install. The proxy is
-        # already up and verified; report the shim state and let the user decide
-        # whether to fix PATH or use the venv python directly.
-        if not shim_ok:
-            CONSOLE.print("[yellow]The Atlas proxy is running; only the 'atlas' "
-                          "convenience command is unavailable.[/yellow]")
-            CONSOLE.print(f"[dim]  Invoke the CLI directly: "
-                          f"{core.venv_python(repo)} {repo / 'atlas' / 'bin' / 'atlas'}[/dim]")
-            if core.is_windows():
-                CONSOLE.print(f"[dim]  Or add {Path.home() / '.local' / 'bin'} to your "
-                              f"user PATH, then open a new shell.[/dim]")
+    if os.environ.get("ATLAS_NPM_INSTALL"):
+        shim_msg = "skipped (npm provides the atlas command)"
+        CONSOLE.print(f"\n[dim]  CLI already provided by npm — skipping shim.[/dim]")
     else:
-        CONSOLE.print("[dim]  Skipped; proxy management still works via the runtime "
-                      "and the venv python.[/dim]")
+        CONSOLE.print("\n[cyan]Optional: install `atlas` CLI?[/cyan]")
+        CONSOLE.print("  This lets you run `atlas status`, `atlas stop`, `atlas start` later.")
+        if core.is_windows() or Confirm.ask("Install CLI shim?", default=True):
+            shim_ok, shim_msg = _install_cli_shim(repo, osmod)
+            shim_style = "[green]✓[/green]" if shim_ok else "[red]✘[/red]"
+            CONSOLE.print(f"  {shim_style} {shim_msg}")
+            # A failed CLI registration is not a failed proxy install. The proxy is
+            # already up and verified; report the shim state and let the user decide
+            # whether to fix PATH or use the venv python directly.
+            if not shim_ok:
+                CONSOLE.print("[yellow]The Atlas proxy is running; only the 'atlas' "
+                              "convenience command is unavailable.[/yellow]")
+                CONSOLE.print(f"[dim]  Invoke the CLI directly: "
+                              f"{core.venv_python(repo)} {repo / 'atlas' / 'bin' / 'atlas'}[/dim]")
+                if core.is_windows():
+                    CONSOLE.print(f"[dim]  Or add {Path.home() / '.local' / 'bin'} to your "
+                                  f"user PATH, then open a new shell.[/dim]")
+        else:
+            CONSOLE.print("[dim]  Skipped; proxy management still works via the runtime "
+                          "and the venv python.[/dim]")
 
     # ---- Step 5: Optional dashboard admin ----
     dash_admin_created = _create_dashboard_admin(repo, venv_py)

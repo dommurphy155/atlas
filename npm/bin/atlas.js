@@ -48,6 +48,10 @@ function forwardToPython(installRoot, args) {
   const env = Object.assign({}, process.env, {
     ATLAS_DATA_DIR: paths.DATA_DIR,
     ATLAS_ENV_FILE: path.join(paths.DATA_DIR, ".env"),
+    // Marks the Python side as npm-installed so it can skip the CLI-shim
+    // step (npm already registered `atlas` globally). GitHub installs never
+    // set this, so their behaviour is unchanged.
+    ATLAS_NPM_INSTALL: "1",
   });
 
   const child = spawn(py, [cli, ...args], {
@@ -111,7 +115,11 @@ async function main() {
   // Everything else (install, start, stop, status, dashboard, ...) forwards
   // to the original Python CLI. First run auto-extracts.
   const root = await ensureInstalled();
-  forwardToPython(root, args);
+
+  // Bare `atlas` on a fresh npm install must land in the setup wizard, not
+  // the help menu — npm already did the extraction, so continue into install.
+  const forwarded = args.length === 0 ? ["install"] : args;
+  forwardToPython(root, forwarded);
 }
 
 main().catch((err) => fail(err && err.message ? err.message : String(err)));
