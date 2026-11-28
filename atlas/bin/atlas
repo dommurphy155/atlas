@@ -548,6 +548,15 @@ def cmd_dashboard(args) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Setup subcommand — configure a coding harness to use the Atlas proxy
+# ---------------------------------------------------------------------------
+def cmd_setup(args) -> int:
+    sys.path.insert(0, str(REPO_ROOT / "atlas" / "bin"))
+    from setup import dispatch  # noqa: WPS433
+    return dispatch(args)
+
+
+# ---------------------------------------------------------------------------
 # Key import — append+dedupe into the configured key file (NEVER overwrite)
 # ---------------------------------------------------------------------------
 def _resolve_key_file() -> Path:
@@ -731,6 +740,10 @@ HELP_TEXT = f"""
   [cyan]atlas[/cyan] dashboard change-password    Change admin password
   [cyan]atlas[/cyan] dashboard change-port        Change listen port (updates .env)
 
+[bold]Harness Setup[/bold]
+  [cyan]atlas[/cyan] setup codex          Point Codex CLI at the Atlas proxy
+  [dim]Backs up and surgically edits only the endpoint + key; the rest is untouched.[/dim]
+
 [bold]Misc[/bold]
   [cyan]atlas[/cyan] version              Print version + paths
 
@@ -804,6 +817,11 @@ examples:
     for dname in ("start", "stop", "restart", "status", "setup-token", "change-password", "change-port"):
         dash_sub.add_parser(dname, help=f"dashboard {dname}")
     sp_dash.set_defaults(_atlas_cmd=cmd_dashboard)
+
+    # setup <harness> — configure a coding harness to route through Atlas
+    sp_setup = sub.add_parser("setup", help="Configure a coding harness to use Atlas")
+    sp_setup.add_argument("harness", help="Harness to configure (e.g. codex)")
+    sp_setup.set_defaults(_atlas_cmd=cmd_setup)
 
     return p
 

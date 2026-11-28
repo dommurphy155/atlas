@@ -1,0 +1,223 @@
+"""Codex CLI adapter.
+
+Mechanism (CONFIRMED against developers.openai.com/codex/config-advanced and
+verified on codex-cli 0.172.0): a custom provider in the USER-layer
+``$CODEX_HOME/config.toml`` (default ``~/.codex/config.toml``).
+
+Three edits, all in the user config only (project layer ignores provider keys):
+  1. top-level ``model_provider = "atlas"``
+  2. a ``[model_providers.atlas]`` table pointing base_url at the proxy
+  3. the user exports ``OPENAI_API_KEY`` (env note — we never write profiles)
+
+TOML is edited surgically (text-level) to preserve comments, key order, and
+every unrelated table ([projects.*], [tui*], [notice.*], other providers).
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+from pathlib import Path
+
+from .core import (
+    AdapterResult,
+    ATLAS_BASE_URL,
+    ATLAS_DUMMY_KEY,
+    FileChange,
+    HarnessAdapter,
+    SetupError,
+)
+
+# Reserved provider ids that cannot be redefined (CONFIRMED).
+_RESERVED_IDS = {
+    "openai", "ollama", "lmstudio",
+    "amazon-bedrock", "amazon-bedrock-runtime", "gcp",
+}
+
+# Our provider id — chosen to avoid the reserved set.
+_PROVIDER_ID = "atlas"
+_PROVIDER_DISPLAY = "Atlas Local Proxy"
+# base_url MUST include the /v1 suffix; Codex appends /responses. (CONFIRMED)
+_PROVIDER_BASE_URL = f"{ATLAS_BASE_URL}/v1"
+
+
+def _codex_home() -> Path:
+    """Resolve CODEX_HOME (CONFIRMED env var), default ~/.codex. Cross-platform."""
+    env = os.environ.get("CODEX_HOME")
+    if env:
+        return Path(env).expanduser()
+    return Path.home() / ".codex"
+
+
+def _config_path(home: Path) -> Path:
+    return home / "config.toml"
+
+
+def _provider_block(pid: str) -> str:
+    """The TOML table to append for our provider."""
+    return (
+        f"[model_providers.{pid}]\n"
+        f'name = "{_PROVIDER_DISPLAY}"\n'
+        f'base_url = "{_PROVIDER_BASE_URL}"\n'
+        f'env_key = "OPENAI_API_KEY"\n'
+        f'wire_api = "responses"\n'
+        f"requires_openai_auth = false\n"
+    )
+
+
+def _has_provider_table(text: str, pid: str) -> bool:
+    """True if a [model_providers.<pid>] table header already exists."""
+    pat = re.compile(rf"^\s*\[model_providers\.{re.escape(pid)}\]\s*$", re.MULTILINE)
+    return bool(pat.search(text))
+
+
+def _set_top_level_model_provider(text: str, pid: str) -> str:
+    """Set/replace the top-level ``model_provider = "..."`` line, preserving the rest.
+
+    Only a line at column 0 (not inside a table) is treated as top-level.
+    If absent, it is inserted after the last top-level key / before the first
+    table header.
+    """
+    lines = text.splitlines(keepends=True)
+    # Find an existing top-level model_provider line (no leading whitespace,
+    # before any [table] header).
+    in_table = False
+    target_idx = None
+    first_table_idx = None
+    last_toplevel_idx = None
+    for i, ln in enumerate(lines):
+        stripped = ln.strip()
+        if stripped.startswith("["):
+            if not in_table and first_table_idx is None:
+                first_table_idx = i
+            in_table = True
+            continue
+        if not in_table:
+            last_toplevel_idx = i
+            if re.match(r'^model_provider\s*=', ln):
+                target_idx = i
+    if target_idx is not None:
+        lines[target_idx] = f'model_provider = "{pid}"\n'
+        return "".join(lines)
+    # Insert a new line in the top-level region.
+    new_line = f'model_provider = "{pid}"\n'
+    if last_toplevel_idx is not None:
+        lines.insert(last_toplevel_idx + 1, new_line)
+        # If the next line is a table header, add a blank separator.
+        nxt = last_toplevel_idx + 2
+        if nxt < len(lines) and lines[nxt].strip().startswith("["):
+            lines.insert(last_toplevel_idx + 2, "\n")
+    elif first_table_idx is not None:
+        # Insert before the first table, with a blank line so the top-level
+        # key doesn't butt against the table header.
+        lines.insert(first_table_idx, new_line)
+        lines.insert(first_table_idx + 1, "\n")
+    else:
+        lines.insert(0, new_line)
+    return "".join(lines)
+
+
+def _append_provider_table(text: str, pid: str) -> str:
+    """Append the provider table at end of file, separated by a blank line."""
+    if text and not text.endswith("\n"):
+        text += "\n"
+    block = "\n" + _provider_block(pid)
+    return text + block
+
+
+class CodexAdapter(HarnessAdapter):
+    name = "codex"
+    display = "Codex CLI"
+
+    def codex_home(self) -> Path:
+        return _codex_home()
+
+    # -- detection ---------------------------------------------------------
+    def detect(self) -> tuple[bool, str]:
+        # 1. binary on PATH
+        codex = shutil.which("codex")
+        home = self.codex_home()
+        if codex:
+            ver = ""
+            try:
+                import subprocess
+                r = subprocess.run([codex, "--version"], capture_output=True,
+                                   text=True, timeout=10)
+                ver = (r.stdout or r.stderr).strip().splitlines()[0] if (r.stdout or r.stderr) else ""
+            except Exception:
+                ver = "(version unknown)"
+            return True, f"found {codex} {ver}".strip()
+        # 2/3. state dir or config present even if not on PATH
+        if _config_path(home).is_file() or home.is_dir():
+            return True, f"codex home present at {home} (binary not on PATH)"
+        return False, (
+            "codex binary not found on PATH and no ~/.codex. "
+            "Install via `npm i -g @openai/codex`, `brew install codex`, "
+            "or the GitHub releases binary."
+        )
+
+    # -- planning ----------------------------------------------------------
+    def inspect_and_plan(self) -> AdapterResult:
+        home = self.codex_home()
+        cfg = _config_path(home)
+        original = cfg.read_text(encoding="utf-8") if cfg.is_file() else None
+
+        # Preserve 0600 if the file already exists with tight perms.
+        mode = None
+        if cfg.exists():
+            mode = os.stat(cfg).st_mode & 0o777
+
+        text = original if original is not None else ""
+
+        # Already configured?
+        if _has_provider_table(text, _PROVIDER_ID) and re.search(
+            rf'(?m)^model_provider\s*=\s*"{re.escape(_PROVIDER_ID)}"', text
+        ):
+            return AdapterResult(
+                changes=[],
+                env_notes=[f"ensure OPENAI_API_KEY={ATLAS_DUMMY_KEY} is exported"],
+                verify_hint="codex doctor",
+            )
+
+        new_text = _set_top_level_model_provider(text, _PROVIDER_ID)
+        # Avoid duplicating the table if a stale one exists without the pointer.
+        if not _has_provider_table(new_text, _PROVIDER_ID):
+            new_text = _append_provider_table(new_text, _PROVIDER_ID)
+
+        change = FileChange(
+            path=cfg,
+            original_content=original,
+            new_content=new_text,
+            mode=mode if mode is not None else 0o600,
+        )
+        summary = [
+            f"edit {cfg}",
+            f"  • set model_provider = \"{_PROVIDER_ID}\"",
+            f"  • add [model_providers.{_PROVIDER_ID}] → {_PROVIDER_BASE_URL} "
+            f"(wire_api=responses)",
+            f"  • export OPENAI_API_KEY={ATLAS_DUMMY_KEY}",
+        ]
+        return AdapterResult(
+            changes=[change],
+            env_notes=[f"export OPENAI_API_KEY={ATLAS_DUMMY_KEY}"],
+            summary=summary,
+            verify_hint="codex doctor",
+        )
+
+    # -- verification ------------------------------------------------------
+    def verify(self) -> tuple[bool, str]:
+        codex = shutil.which("codex")
+        if not codex:
+            return False, "codex not on PATH; run `codex doctor` manually"
+        try:
+            import subprocess
+            r = subprocess.run([codex, "doctor"], capture_output=True, text=True,
+                               timeout=20)
+            out = (r.stdout or "") + (r.stderr or "")
+            if "could not be loaded" in out.lower() or "invalid data" in out.lower():
+                return False, "config failed to load — run `codex doctor`"
+            if _PROVIDER_ID in out and "responses" in out.lower():
+                return True, "doctor shows the atlas provider + responses wire api"
+            return False, "run `codex doctor` to confirm routing"
+        except Exception as e:
+            return False, f"verification error: {e}"
