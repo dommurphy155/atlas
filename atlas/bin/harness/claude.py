@@ -52,6 +52,7 @@ def _settings_path(config_dir: Path) -> Path:
 class ClaudeAdapter(HarnessAdapter):
     name = "claude"
     display = "Claude Code"
+    verify_cmd = 'claude -p "say Claude Code configured and working"'
 
     # -- detection ---------------------------------------------------------
     def detect(self) -> tuple[bool, str]:

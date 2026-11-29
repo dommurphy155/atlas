@@ -65,6 +65,7 @@ def _config_path(home: Path) -> Path:
 class HermesAdapter(HarnessAdapter):
     name = "hermes"
     display = "Hermes Agent"
+    verify_cmd = 'hermes -z "say Hermes configured and working"'
 
     def hermes_home(self) -> Path:
         return _hermes_home()

@@ -67,6 +67,9 @@ class HarnessAdapter:
     name: str = "base"
     #: display name, e.g. "Codex CLI"
     display: str = "Base"
+    #: one-line command the user can run to confirm the harness works through
+    #: Atlas, shown after a successful configure. e.g. 'codex exec "say hi"'
+    verify_cmd: str = ""
 
     def detect(self) -> tuple[bool, str]:
         """Return (installed, human_message). Never raises."""
@@ -268,11 +271,11 @@ def dispatch(args) -> int:
     installed, msg = adapter.detect()
     if not installed:
         CONSOLE.print(f"[yellow]⚠ {_esc(adapter.display)} not detected.[/yellow]")
-        CONSOLE.print(f"  {_esc(msg)}")
         # The initial Yes is the user's explicit authorisation to install.
-        if not _confirm("Attempt to install it now?"):
+        if not _confirm("Install it now?"):
             CONSOLE.print("[yellow]cancelled — no changes made[/yellow]")
             return 0
+        CONSOLE.print(f"[cyan]Installing via {_esc(adapter.display)} and configuring Atlas...[/cyan]")
         # Install without further prompts, then fall through to configuration.
         ok, imsg = adapter.install()
         if not ok:
@@ -280,13 +283,18 @@ def dispatch(args) -> int:
             CONSOLE.print("[dim]  Install it manually, then re-run "
                           f"'atlas setup {adapter.name}'.[/dim]")
             return 1
-        CONSOLE.print(f"[green]✔ {_esc(adapter.display)} installed.[/green]")
         # Re-detect to confirm the binary is actually available now.
         installed, msg = adapter.detect()
         if not installed:
             CONSOLE.print(f"[red]✘ install reported success but {_esc(adapter.display)} "
                           f"is still not detectable: {_esc(msg)}[/red]")
             return 1
+    else:
+        CONSOLE.print(f"[green]✔ {_esc(adapter.display)} detected.[/green]")
+        # Already present — offer to (re)configure, but never force it.
+        if not _confirm("Reconfigure it now?"):
+            CONSOLE.print("[yellow]cancelled — no changes made[/yellow]")
+            return 0
 
     # 2. Inspect + plan (no writes)
     try:
@@ -309,14 +317,15 @@ def dispatch(args) -> int:
             pass  # health check must never block setup
 
     if not result.changes:
-        CONSOLE.print(f"[green]✔ {adapter.display} is already configured to use Atlas.[/green]")
-        for note in result.env_notes:
-            CONSOLE.print(f"  [dim]{_esc(note)}[/dim]")
+        CONSOLE.print(f"[green]✔ {_esc(adapter.display)} already configured.[/green]")
+        if adapter.verify_cmd:
+            CONSOLE.print("[dim]Verify with:[/dim]")
+            CONSOLE.print(f"  {adapter.verify_cmd}")
         return 0
 
     # 3. Warn + show plan
     CONSOLE.print()
-    CONSOLE.print(f"[bold]Configure {adapter.display} to use Atlas?[/bold]")
+    CONSOLE.print(f"[bold]Configure {_esc(adapter.display)} to use Atlas?[/bold]")
     CONSOLE.print(f"  Proxy: [cyan]{ATLAS_BASE_URL}[/cyan]")
     for line in result.summary:
         CONSOLE.print(f"  {_esc(line)}")
@@ -346,14 +355,15 @@ def dispatch(args) -> int:
     # 7. Verify (best-effort; never raises)
     ok, vmsg = adapter.verify()
     if ok:
-        CONSOLE.print(f"[green]✔ {adapter.display} configured.[/green]")
+        CONSOLE.print(f"[green]✔ {_esc(adapter.display)} configured.[/green]")
+        if adapter.verify_cmd:
+            CONSOLE.print("[dim]Verify with:[/dim]")
+            CONSOLE.print(f"  {adapter.verify_cmd}")
     else:
         CONSOLE.print(f"[yellow]⚠ configured, but verification inconclusive: {_esc(vmsg)}[/yellow]")
 
     for note in result.env_notes:
         CONSOLE.print(f"  [cyan]env:[/cyan] {_esc(note)}")
-    if result.verify_hint:
-        CONSOLE.print(f"  [dim]verify with: {_esc(result.verify_hint)}[/dim]")
 
     _JOURNAL = None
     _IN_APPROVED_SECTION = False

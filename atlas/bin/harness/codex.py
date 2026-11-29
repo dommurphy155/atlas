@@ -144,6 +144,7 @@ def _append_provider_table(text: str, pid: str) -> str:
 class CodexAdapter(HarnessAdapter):
     name = "codex"
     display = "Codex CLI"
+    verify_cmd = 'codex exec "say Codex configured and working"'
 
     def codex_home(self) -> Path:
         return _codex_home()
