@@ -88,7 +88,8 @@ class HermesAdapter(HarnessAdapter):
             return True, f"hermes home present at {home} (binary not on PATH)"
         return False, (
             "hermes binary not found on PATH and no ~/.hermes. "
-            "Install via `curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash`."
+            "Install via `curl -fsSL https://hermes-agent.nousresearch.com/install.sh "
+            "| bash -s -- --non-interactive`."
         )
 
     # -- installation ------------------------------------------------------
@@ -100,7 +101,8 @@ class HermesAdapter(HarnessAdapter):
         if method is None:
             return False, (
                 "no supported installer found. Install manually via "
-                "`curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash` "
+                "`curl -fsSL https://hermes-agent.nousresearch.com/install.sh "
+                "| bash -s -- --non-interactive` "
                 "(POSIX) or `iex (irm https://hermes-agent.nousresearch.com/install.ps1)` "
                 "(Windows PowerShell)."
             )
@@ -131,9 +133,11 @@ class HermesAdapter(HarnessAdapter):
 
     def _pick_install_method(self):
         import platform
-        import sys
         system = platform.system().lower()
         has = shutil.which
+        # Always non-interactive: the stock installer ends in an interactive
+        # setup menu that blocks automated installs. `--non-interactive` is
+        # passed through to the install script via `bash -s --`.
         candidates = []
         if system == "windows":
             # PowerShell installer (documented). Best effort via powershell.
@@ -146,7 +150,8 @@ class HermesAdapter(HarnessAdapter):
             if has("curl") and has("bash"):
                 candidates.append(("source installer",
                                    ["bash", "-c",
-                                    "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash"]))
+                                    "curl -fsSL https://hermes-agent.nousresearch.com/install.sh "
+                                    "| bash -s -- --non-interactive"]))
         return candidates[0] if candidates else None
 
     # -- planning ----------------------------------------------------------

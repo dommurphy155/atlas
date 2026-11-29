@@ -194,6 +194,17 @@ class TestPickInstall:
         m = HermesAdapter()._pick_install_method()
         assert m and "source installer" in m[0]
 
+    def test_posix_is_non_interactive(self, monkeypatch):
+        """The install command must pass --non-interactive so it never blocks
+        on the interactive setup menu."""
+        monkeypatch.setattr("platform.system", lambda: "Linux")
+        monkeypatch.setattr("harness.hermes.shutil.which",
+                            lambda n: "/usr/bin/" + n if n in ("curl", "bash") else None)
+        _label, cmd = HermesAdapter()._pick_install_method()
+        joined = " ".join(cmd)
+        assert "--non-interactive" in joined
+        assert "bash -s --" in joined
+
     def test_none(self, monkeypatch):
         monkeypatch.setattr("platform.system", lambda: "Linux")
         monkeypatch.setattr("harness.hermes.shutil.which", lambda n: None)
