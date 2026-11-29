@@ -32,15 +32,35 @@ import setup.core as core
 CONSOLE = Console()
 
 
-def _intro() -> None:
+def _panel(body: str) -> None:
+    """Print a centred, bordered panel."""
+    CONSOLE.print(Panel(Text.from_markup(body), border_style="cyan",
+                        padding=(1, 2)))
+
+
+def _intro(proxy_port: int = 8788, dash_port: int = 8080) -> None:
     body = (
-        "[bold]ATLAS PROXY SETUP[/bold]\n\n"
+        "[bold]ATLAS PROXY[/bold]\n\n"
         "One proxy. Any AI coding agent.\n"
         "Connect your tools and start building.\n\n"
-        "Proxy:     localhost:8788\n"
-        "Dashboard: localhost:8080"
+        f"Proxy     localhost:{proxy_port}\n"
+        f"Dashboard localhost:{dash_port}"
     )
-    CONSOLE.print(Panel(Text.from_markup(body), border_style="cyan"))
+    _panel(body)
+
+
+def _complete() -> None:
+    body = (
+        "[bold]✓ SETUP COMPLETE[/bold]\n\n"
+        "Atlas is ready to use.\n\n"
+        "Run atlas -h for available commands."
+    )
+    _panel(body)
+
+
+def _section(title: str) -> None:
+    CONSOLE.print(f"\n[bold cyan]{title}[/bold cyan]")
+    CONSOLE.print("[dim]" + "─" * 60 + "[/dim]")
 
 
 def _create_dashboard_admin(repo: Path, venv_py: Path) -> bool:
@@ -70,8 +90,6 @@ def _create_dashboard_admin(repo: Path, venv_py: Path) -> bool:
         except ValueError:
             pass
 
-    CONSOLE.print("\n[cyan]Set dashboard password[/cyan]")
-
     def _read_password(prompt: str) -> str:
         """Read password with getpass, fallback to Prompt."""
         if sys.stdin.isatty():
@@ -81,12 +99,12 @@ def _create_dashboard_admin(repo: Path, venv_py: Path) -> bool:
                 pass
         return Prompt.ask(prompt, password=True)
 
-    pw1 = _read_password("  Password: ")
+    pw1 = _read_password("Set dashboard password: ")
     if not pw1:
         CONSOLE.print("[red]No password entered — skipping dashboard admin.[/red]")
         return False
 
-    pw2 = _read_password("  Confirm:  ")
+    pw2 = _read_password("Confirm password: ")
     if pw1 != pw2:
         CONSOLE.print("[red]Passwords did not match — skipping dashboard admin.[/red]")
         return False
@@ -132,7 +150,7 @@ def _collect_keys(repo: Path) -> list[str]:
     target = core.key_file(repo)
     existing = core.read_keys(target)
 
-    CONSOLE.print("\n[cyan]OpenRouter API key[/cyan]")
+    _section("API KEYS")
     if existing:
         CONSOLE.print(
             f"  [dim]{len(existing)} key(s) already saved in {target}[/dim]"
@@ -155,8 +173,8 @@ def _collect_keys(repo: Path) -> list[str]:
                     "(expected 'sk-or-' prefix) — saving anyway[/yellow]"
                 )
             keys.append(key)
-            CONSOLE.print("  [green]✓ API key saved[/green]")
-            if not Confirm.ask("Would you like to add another API key?", default=False):
+            CONSOLE.print("  [green]✓ Key saved[/green]")
+            if not Confirm.ask("Add another API key?", default=False):
                 break
 
         # A blank key with nothing collected yet means the user must try again.
@@ -248,10 +266,9 @@ def _show_summary(repo: Path, added: int, total: int,
 def _show_exit(repo: Path, started_ok: bool,
                shim_ok: bool | None = None,
                dash: dict | None = None) -> None:
-    port = core.proxy_port(repo)
     if started_ok:
-        CONSOLE.print(f"\n[green]✓ Atlas setup complete[/green]")
-        CONSOLE.print("\n  Run atlas -h to see all available commands.")
+        CONSOLE.print()
+        _complete()
     else:
         CONSOLE.print(f"\n[red]✗ Setup failed.[/red]")
         log = core.log_file(repo)
@@ -297,13 +314,12 @@ def _dashboard_section(repo: Path, venv_py: Path) -> dict:
         if dash.admin_exists(repo, venv_py):
             CONSOLE.print("[yellow]An admin already exists — keeping it.[/yellow]")
         else:
-            CONSOLE.print("\n[cyan]Set dashboard password[/cyan]")
-            pw1 = _prompt_password("  Password: ")
+            pw1 = _prompt_password("Set dashboard password: ")
             if not pw1:
                 result["detail"] = "no password entered"
                 CONSOLE.print("[red]✘ No password entered — skipping dashboard.[/red]")
                 return result
-            pw2 = _prompt_password("  Confirm:  ")
+            pw2 = _prompt_password("Confirm password: ")
             if pw1 != pw2:
                 result["detail"] = "passwords did not match"
                 CONSOLE.print("[red]✘ Passwords did not match — skipping dashboard.[/red]")
@@ -330,13 +346,12 @@ def _dashboard_section(repo: Path, venv_py: Path) -> dict:
                 result["detail"] = msg
                 CONSOLE.print(f"[red]✘ Could not create the admin: {msg}[/red]")
                 return result
-            CONSOLE.print("[green]✓[/green] Admin password set")
+            CONSOLE.print("[green]✓[/green] Admin account created")
     except (EOFError, KeyboardInterrupt):
         result["detail"] = "cancelled"
         return result
 
     # ---- Start ----
-    CONSOLE.print("\n[cyan]Starting dashboard...[/cyan]")
     try:
         ok, msg, pid = dash.start_detached(repo, venv_py)
     except Exception as e:  # never let this break the install
@@ -365,7 +380,15 @@ def _dashboard_section(repo: Path, venv_py: Path) -> dict:
 
 def run_wizard(repo: Path, venv_py: Path) -> int:
     """Run the simplified setup flow. Returns 0 on success, 1 on failure."""
-    _intro()
+    # Pick bindable ports up front so the banner and every component agree.
+    proxy_p, proxy_changed = core.ensure_proxy_port(repo, 8788)
+    dash_p, dash_changed = core.ensure_dashboard_port(repo, 8080)
+    if proxy_changed:
+        CONSOLE.print(f"[dim]Port 8788 is occupied. Using port {proxy_p} instead.[/dim]")
+    if dash_changed:
+        CONSOLE.print(f"[dim]Port 8080 is occupied. Using port {dash_p} instead.[/dim]")
+
+    _intro(proxy_p, dash_p)
 
     osmod = _os_module()
 
@@ -378,12 +401,13 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
         return 1
 
     added, total = _save_keys(repo, keys)
+    CONSOLE.print(f"  [dim]Add more keys anytime: {core.key_file(repo)}[/dim]")
 
     # Write runtime provider config (OpenRouter only)
     core.write_runtime_provider(repo, "openrouter")
 
     # ---- Step 3: Start proxy with supervisor (stays alive) ----
-    CONSOLE.print("\n[cyan]Starting Atlas...[/cyan]")
+    _section("STARTING ATLAS")
     started_ok, message = _start_and_verify(repo, venv_py, len(keys))
 
     if not started_ok:
@@ -406,28 +430,19 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
     if os.environ.get("ATLAS_NPM_INSTALL"):
         shim_msg = "skipped (npm provides the atlas command)"
     else:
-        CONSOLE.print("\n[cyan]Optional: install `atlas` CLI?[/cyan]")
-        CONSOLE.print("  This lets you run `atlas status`, `atlas stop`, `atlas start` later.")
-        if core.is_windows() or Confirm.ask("Install CLI shim?", default=True):
+        _section("CLI")
+        if core.is_windows() or Confirm.ask("Install Atlas CLI?", default=True):
             shim_ok, shim_msg = _install_cli_shim(repo, osmod)
             shim_style = "[green]✓[/green]" if shim_ok else "[red]✘[/red]"
-            CONSOLE.print(f"  {shim_style} {shim_msg}")
-            # A failed CLI registration is not a failed proxy install. The proxy is
-            # already up and verified; report the shim state and let the user decide
-            # whether to fix PATH or use the venv python directly.
+            CONSOLE.print(f"  {shim_style} CLI installed" if shim_ok else f"  {shim_style} {shim_msg}")
             if not shim_ok:
                 CONSOLE.print("[yellow]The Atlas proxy is running; only the 'atlas' "
                               "convenience command is unavailable.[/yellow]")
                 CONSOLE.print(f"[dim]  Invoke the CLI directly: "
                               f"{core.venv_python(repo)} {repo / 'atlas' / 'bin' / 'atlas'}[/dim]")
-                if core.is_windows():
-                    CONSOLE.print(f"[dim]  Or add {Path.home() / '.local' / 'bin'} to your "
-                                  f"user PATH, then open a new shell.[/dim]")
-        else:
-            CONSOLE.print("[dim]  Skipped; proxy management still works via the runtime "
-                          "and the venv python.[/dim]")
 
     # ---- Step 5: Optional dashboard admin ----
+    _section("DASHBOARD")
     dash_admin_created = _create_dashboard_admin(repo, venv_py)
 
     # ---- Step 5b: Optional dashboard ----
@@ -455,11 +470,14 @@ def main() -> int:
     repo = core.repo_root()
 
     # ---- Step 1: Bootstrap ----
+    CONSOLE.print(f"[dim]→ Python {sys.version_info.major}.{sys.version_info.minor}[/dim]")
+    CONSOLE.print("[dim]→ Preparing environment[/dim]")
     try:
         venv_py = core.bootstrap(repo)
     except RuntimeError as e:
         CONSOLE.print(f"[red]✗ Bootstrap failed: {e}[/red]")
         return 1
+    CONSOLE.print("[green]✓ Dependencies installed[/green]")
 
     return run_wizard(repo, venv_py)
 

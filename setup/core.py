@@ -294,17 +294,27 @@ def uninstall_runtime(repo: Path) -> tuple[bool, str]:
 def proxy_port(repo: Path) -> int:
     """Resolve the port the proxy will bind to.
 
-    Priority: LISTEN_PORT env -> proxy.config.LISTEN_PORT -> 8000.
+    Priority: LISTEN_PORT env -> .env LISTEN_PORT -> proxy.config.LISTEN_PORT
+    -> 8788.
     """
     envp = os.environ.get("LISTEN_PORT")
     if envp and envp.isdigit():
         return int(envp)
+    # .env (written by ensure_proxy_port on a port collision) is authoritative
+    # for the running service, which reads it via EnvironmentFile.
+    env_file = repo / ".env"
+    if env_file.exists():
+        for ln in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+            if ln.strip().startswith("LISTEN_PORT="):
+                v = ln.split("=", 1)[1].strip()
+                if v.isdigit():
+                    return int(v)
     sys.path.insert(0, str(repo))
     try:
         from proxy.config import LISTEN_PORT  # type: ignore
         return int(LISTEN_PORT)
     except Exception:
-        return DEFAULT_PORT
+        return 8788
 
 
 def health_url(repo: Path) -> str:
@@ -353,6 +363,77 @@ def is_port_in_use(host: str, port: int, timeout: float = 1.0) -> bool:
             return True
     except OSError:
         return False
+
+
+def _can_bind(host: str, port: int) -> bool:
+    """True if a TCP port can actually be bound (stronger than a connect probe)."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((host, int(port)))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def find_available_port(preferred: int, host: str = "127.0.0.1",
+                        scan: int = 20) -> tuple[int, bool]:
+    """Return (port, changed). Try *preferred* first (bind test), then scan up.
+
+    A port is usable only if it can actually be bound — a connect probe alone
+    misses sockets bound to a specific interface and races with other binders.
+    """
+    if _can_bind(host, preferred):
+        return preferred, False
+    for candidate in range(preferred + 1, preferred + 1 + scan):
+        if _can_bind(host, candidate):
+            return candidate, True
+    return preferred, False  # give up; let the real bind surface the error
+
+
+def write_env_port(repo: Path, key: str, value: int) -> None:
+    """Set KEY=value in the repo .env, preserving all other lines. Atomic."""
+    env_file = repo / ".env"
+    lines = []
+    if env_file.exists():
+        lines = env_file.read_text(encoding="utf-8").splitlines()
+    out, found = [], False
+    for ln in lines:
+        if ln.strip().startswith(f"{key}="):
+            out.append(f"{key}={value}")
+            found = True
+        else:
+            out.append(ln)
+    if not found:
+        out.append(f"{key}={value}")
+    tmp = env_file.with_name(env_file.name + ".tmp")
+    tmp.write_text("\n".join(out) + "\n", encoding="utf-8")
+    os.replace(tmp, env_file)
+
+
+def ensure_proxy_port(repo: Path, preferred: int = 8788) -> tuple[int, bool]:
+    """Pick a bindable proxy port, persist it to .env, return (port, changed).
+
+    Sets LISTEN_PORT so the proxy, health checks and CLI all agree. No-op when
+    the preferred port is free.
+    """
+    port, changed = find_available_port(preferred)
+    if changed:
+        write_env_port(repo, "LISTEN_PORT", port)
+        os.environ["LISTEN_PORT"] = str(port)
+    return port, changed
+
+
+def ensure_dashboard_port(repo: Path, preferred: int = 8080) -> tuple[int, bool]:
+    """Pick a bindable dashboard port, persist it to .env, return (port, changed)."""
+    port, changed = find_available_port(preferred)
+    if changed:
+        write_env_port(repo, "DASHBOARD_PORT", port)
+        os.environ["DASHBOARD_PORT"] = str(port)
+    return port, changed
 
 
 # ---------------------------------------------------------------------------
