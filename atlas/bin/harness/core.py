@@ -226,9 +226,11 @@ def _load_adapter(harness: str) -> HarnessAdapter:
     if harness in ("claude", "claude-code", "claudecode"):
         from .claude import ClaudeAdapter
         return ClaudeAdapter()
+    if harness in ("hermes", "hermes-agent"):
+        from .hermes import HermesAdapter
+        return HermesAdapter()
     raise SetupError(
-        f"unknown harness '{harness}'. Supported: codex, claude. "
-        "(hermes is planned but not yet implemented.)"
+        f"unknown harness '{harness}'. Supported: codex, claude, hermes."
     )
 
 

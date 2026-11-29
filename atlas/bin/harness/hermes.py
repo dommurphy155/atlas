@@ -1,0 +1,335 @@
+"""Hermes Agent adapter (Nous Research).
+
+Mechanism (CONFIRMED against bundled docs + installed source, v0.23.4):
+Hermes reads ``$HERMES_HOME/config.yaml`` (default ``~/.hermes/config.yaml``)
+for routing. The model block is the single source of truth::
+
+    model:
+      default: <model>
+      provider: custom
+      base_url: http://127.0.0.1:8788/v1
+      api_key: atlas          # literal key, resolved directly (source-confirmed)
+
+Per the task requirements we use the LITERAL dummy key ``atlas`` written
+straight into ``model.api_key`` — NOT an env-var reference, NOT key_env, and
+we never touch ``.env`` or any shell/systemd environment. Source confirms a
+literal ``model.api_key`` is the first usable candidate
+(runtime_provider_custom.py:150), so no .env indirection is needed.
+
+``~/.hermes/config.toml`` is an inert decoy (never read by Hermes) — ignored.
+``auth.json`` (credential pool / OAuth) is never modified.
+
+Edits are surgical text-level line replacements inside the ``model:`` block so
+comments, key order, and every other setting (providers, tools, integrations,
+profiles) are preserved byte-for-byte. The orchestrator backs up + writes
+atomically and rolls back on failure.
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+from pathlib import Path
+
+from .core import (
+    AdapterResult,
+    ATLAS_BASE_URL,
+    FileChange,
+    HarnessAdapter,
+    SetupError,
+)
+
+# The literal local credential Hermes sends to Atlas (task requirement).
+ATLAS_LOCAL_KEY = "atlas"
+# OpenAI-compatible base (Codex/Hermes custom-provider convention).
+_OPENAI_BASE = f"{ATLAS_BASE_URL}/v1"
+# Default model Atlas serves for Claude-style clients.
+_DEFAULT_MODEL = "anthropic/claude-sonnet-4"
+
+
+def _hermes_home() -> Path:
+    """Hermes home: HERMES_HOME env → platform default. Mirrors Hermes itself."""
+    override = os.environ.get("HERMES_HOME")
+    if override:
+        return Path(override).expanduser()
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "hermes"
+    return Path.home() / ".hermes"
+
+
+def _config_path(home: Path) -> Path:
+    return home / "config.yaml"
+
+
+class HermesAdapter(HarnessAdapter):
+    name = "hermes"
+    display = "Hermes Agent"
+
+    def hermes_home(self) -> Path:
+        return _hermes_home()
+
+    # -- detection ---------------------------------------------------------
+    def detect(self) -> tuple[bool, str]:
+        hermes = shutil.which("hermes")
+        if hermes:
+            ver = ""
+            try:
+                import subprocess
+                r = subprocess.run([hermes, "--version"], capture_output=True,
+                                   text=True, timeout=15)
+                first = (r.stdout or r.stderr or "").strip().splitlines()
+                ver = first[0] if first else ""
+            except Exception:
+                ver = "(version unknown)"
+            return True, f"found {hermes} {ver}".strip()
+        home = _hermes_home()
+        if _config_path(home).is_file() or home.is_dir():
+            return True, f"hermes home present at {home} (binary not on PATH)"
+        return False, (
+            "hermes binary not found on PATH and no ~/.hermes. "
+            "Install via `curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash`."
+        )
+
+    # -- installation ------------------------------------------------------
+    def install(self) -> tuple[bool, str]:
+        import subprocess
+        if shutil.which("hermes"):
+            return True, "hermes already present on PATH"
+        method = self._pick_install_method()
+        if method is None:
+            return False, (
+                "no supported installer found. Install manually via "
+                "`curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash` "
+                "(POSIX) or `iex (irm https://hermes-agent.nousresearch.com/install.ps1)` "
+                "(Windows PowerShell)."
+            )
+        label, cmd = method
+        from .core import CONSOLE  # noqa: WPS433
+        CONSOLE.print(f"  [dim]installing via {label}: {' '.join(cmd)}[/dim]")
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+        except FileNotFoundError:
+            return False, f"{label} not found after selection"
+        except subprocess.TimeoutExpired:
+            return False, f"{label} timed out"
+        except Exception as e:
+            return False, f"{label} failed to run: {e}"
+        if r.returncode != 0:
+            lines = (r.stderr or r.stdout or "").strip().splitlines()
+            tail = lines[-1] if lines else f"exit {r.returncode}"
+            return False, f"{label} exited {r.returncode}: {tail}"
+        if shutil.which("hermes"):
+            return True, "installed"
+        local = Path.home() / ".local" / "bin" / "hermes"
+        if local.exists():
+            return True, "installed (in ~/.local/bin — open a new shell if not on PATH)"
+        return False, (
+            f"{label} reported success but 'hermes' is not on PATH. "
+            "Open a new shell or add the install dir to PATH."
+        )
+
+    def _pick_install_method(self):
+        import platform
+        import sys
+        system = platform.system().lower()
+        has = shutil.which
+        candidates = []
+        if system == "windows":
+            # PowerShell installer (documented). Best effort via powershell.
+            if has("powershell") or has("pwsh"):
+                ps = has("pwsh") or has("powershell")
+                candidates.append(("PowerShell installer",
+                                   [ps, "-NoProfile", "-Command",
+                                    "iex (irm https://hermes-agent.nousresearch.com/install.ps1)"]))
+        else:
+            if has("curl") and has("bash"):
+                candidates.append(("source installer",
+                                   ["bash", "-c",
+                                    "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash"]))
+        return candidates[0] if candidates else None
+
+    # -- planning ----------------------------------------------------------
+    def inspect_and_plan(self) -> AdapterResult:
+        cfg = _config_path(_hermes_home())
+        original = cfg.read_text(encoding="utf-8") if cfg.is_file() else None
+        text = original if original is not None else ""
+
+        new_text, changes_desc, already = self._patch_model_block(text)
+
+        mode = None
+        if cfg.exists():
+            mode = os.stat(cfg).st_mode & 0o777
+
+        if already and original is not None:
+            return AdapterResult(
+                changes=[],
+                env_notes=[],
+                summary=[f"already configured in {cfg}"],
+                verify_hint="hermes config get model --json",
+            )
+
+        change = FileChange(
+            path=cfg,
+            original_content=original,
+            new_content=new_text,
+            mode=mode if mode is not None else 0o600,
+        )
+        summary = [f"edit {cfg}"] + changes_desc
+        summary.append("  • literal api_key 'atlas' (no env var, .env untouched)")
+        return AdapterResult(
+            changes=[change],
+            env_notes=[],
+            summary=summary,
+            verify_hint="hermes config get model --json",
+        )
+
+    def _patch_model_block(self, text: str):
+        """Return (new_text, summary_lines, already_configured).
+
+        Surgically edits only the top-level ``model:`` block. Never reformats
+        the rest of the file. Sets provider/base_url/api_key; sets default only
+        when the block has no model default yet.
+        """
+        lines = text.splitlines(keepends=True)
+        # Locate the top-level `model:` block (column 0, no leading space).
+        start = None
+        for i, ln in enumerate(lines):
+            if re.match(r"^model:\s*(#.*)?$", ln):
+                start = i
+                break
+
+        summary: list[str] = []
+
+        if start is None:
+            # No model block — prepend a minimal one.
+            block = (
+                "model:\n"
+                f"  default: {_DEFAULT_MODEL}\n"
+                "  provider: custom\n"
+                f"  base_url: {_OPENAI_BASE}\n"
+                f"  api_key: {ATLAS_LOCAL_KEY}\n"
+            )
+            summary.append("  • create model: block (provider=custom → Atlas)")
+            return block + (("\n" + text) if text else ""), summary, False
+
+        # Find the end of the block (next column-0 key or EOF).
+        end = len(lines)
+        for j in range(start + 1, len(lines)):
+            if lines[j] and lines[j][0] not in (" ", "\t", "\n", "#"):
+                end = j
+                break
+
+        block_lines = lines[start + 1:end]
+        seen_default = False
+        seen = {"provider": False, "base_url": False, "api_key": False}
+        changed = {"provider": False, "base_url": False, "api_key": False, "default": False}
+
+        new_block: list[str] = []
+        for ln in block_lines:
+            m = re.match(r"^(\s+)([A-Za-z0-9_]+):\s*(.*?)(\s*#.*)?$", ln.rstrip("\n"))
+            if m:
+                indent, key, val, _cmt = m.groups()
+                nl = "\n" if ln.endswith("\n") else ""
+                if key == "provider":
+                    new_block.append(f"{indent}provider: custom{nl}")
+                    seen["provider"] = True
+                    if val.strip() != "custom":
+                        changed["provider"] = True
+                    continue
+                if key == "base_url":
+                    new_block.append(f"{indent}base_url: {_OPENAI_BASE}{nl}")
+                    seen["base_url"] = True
+                    if val.strip() != _OPENAI_BASE:
+                        changed["base_url"] = True
+                    continue
+                if key == "api_key":
+                    new_block.append(f"{indent}api_key: {ATLAS_LOCAL_KEY}{nl}")
+                    seen["api_key"] = True
+                    if val.strip() != ATLAS_LOCAL_KEY:
+                        changed["api_key"] = True
+                    continue
+                if key in ("default", "model"):
+                    seen_default = True
+                    # Preserve the user's model choice; do not override.
+                    new_block.append(ln)
+                    continue
+                new_block.append(ln)
+                continue
+            new_block.append(ln)
+
+        # Append any missing keys at the end of the block.
+        if not seen["provider"]:
+            new_block.append("  provider: custom\n")
+            changed["provider"] = True
+        if not seen["base_url"]:
+            new_block.append(f"  base_url: {_OPENAI_BASE}\n")
+            changed["base_url"] = True
+        if not seen["api_key"]:
+            new_block.append(f"  api_key: {ATLAS_LOCAL_KEY}\n")
+            changed["api_key"] = True
+        if not seen_default:
+            new_block.insert(0, f"  default: {_DEFAULT_MODEL}\n")
+            changed["default"] = True
+
+        for k in ("provider", "base_url", "api_key", "default"):
+            if changed.get(k):
+                summary.append(f"  • set model.{k}")
+
+        new_lines = lines[:start + 1] + new_block + lines[end:]
+        new_text = "".join(new_lines)
+
+        # Already configured? (provider/base_url/api_key all correct AND no
+        # change was actually needed.)
+        already = (
+            self._block_has(new_block, "provider", "custom")
+            and self._block_has(new_block, "base_url", _OPENAI_BASE)
+            and self._block_has(new_block, "api_key", ATLAS_LOCAL_KEY)
+            and not any(changed.values())
+        )
+        return new_text, summary, already
+
+    @staticmethod
+    def _block_has(block_lines, key, value) -> bool:
+        for ln in block_lines:
+            m = re.match(rf"^\s+{re.escape(key)}:\s*(.*?)\s*$", ln)
+            if m and m.group(1) == value:
+                return True
+        return False
+
+    # -- verification ------------------------------------------------------
+    def check_proxy(self) -> tuple[bool, str]:
+        import urllib.request
+        try:
+            with urllib.request.build_opener(
+                urllib.request.ProxyHandler({})
+            ).open(f"{ATLAS_BASE_URL}/health", timeout=3) as resp:
+                return True, f"{resp.status} {resp.reason}"
+        except Exception as e:
+            return False, str(e)
+
+    def verify(self) -> tuple[bool, str]:
+        hermes = shutil.which("hermes")
+        if not hermes:
+            return self._verify_static()
+        try:
+            import subprocess
+            r = subprocess.run([hermes, "config", "get", "model", "--json"],
+                               capture_output=True, text=True, timeout=20)
+            out = (r.stdout or "") + (r.stderr or "")
+            if _OPENAI_BASE in out and "custom" in out:
+                return True, "hermes resolves provider=custom + Atlas base_url"
+            return self._verify_static()
+        except Exception as e:
+            return False, f"verification error: {e}"
+
+    def _verify_static(self) -> tuple[bool, str]:
+        cfg = _config_path(_hermes_home())
+        try:
+            text = cfg.read_text(encoding="utf-8")
+        except Exception as e:
+            return False, f"could not read config.yaml: {e}"
+        ok = (_OPENAI_BASE in text and "provider: custom" in text
+              and f"api_key: {ATLAS_LOCAL_KEY}" in text)
+        return (True, "config.yaml has Atlas base_url + literal key") if ok \
+            else (False, "config.yaml missing Atlas values")
