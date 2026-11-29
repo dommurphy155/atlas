@@ -300,11 +300,11 @@ def dispatch(args) -> int:
     try:
         result = adapter.inspect_and_plan()
     except SetupError as e:
-        CONSOLE.print(f"[red]{_esc(str(e))}[/red]")
+        CONSOLE.print(f"[red]✘ {_esc(str(e))}[/red]")
         return 1
 
     # 2b. Optional proxy health check (adapter hook). Non-fatal if unavailable
-    # but the adapter can warn; we surface it before asking to apply changes.
+    # but the adapter can warn; we surface it before applying changes.
     health = getattr(adapter, "check_proxy", None)
     if callable(health):
         try:
@@ -323,27 +323,15 @@ def dispatch(args) -> int:
             CONSOLE.print(f"  {adapter.verify_cmd}")
         return 0
 
-    # 3. Warn + show plan
-    CONSOLE.print()
-    CONSOLE.print(f"[bold]Configure {_esc(adapter.display)} to use Atlas?[/bold]")
-    CONSOLE.print(f"  Proxy: [cyan]{ATLAS_BASE_URL}[/cyan]")
-    for line in result.summary:
-        CONSOLE.print(f"  {_esc(line)}")
-    CONSOLE.print("[yellow]  Only the settings above will change. Everything else "
-                  "(models, providers, MCP, hooks, permissions) is preserved.[/yellow]")
-
-    # 4. Approve
-    if not _confirm("Proceed?"):
-        CONSOLE.print("[yellow]cancelled — no changes made[/yellow]")
-        return 0
-
+    # 3. Apply automatically. The user already authorised this by agreeing to
+    # install / reconfigure; no second confirmation, no verbose plan output.
     _IN_APPROVED_SECTION = True
     _JOURNAL = _RollbackJournal()
 
     try:
-        # 5. Backup
+        # 4. Backup
         _backup(result.changes)
-        # 6. Apply atomically
+        # 5. Apply atomically
         for change in result.changes:
             _atomic_write(change.path, change.new_content, change.mode)
             _JOURNAL.record(change)
@@ -352,15 +340,19 @@ def dispatch(args) -> int:
         CONSOLE.print(f"[red]✘ {_esc(str(e))}[/red]")
         return 1
 
-    # 7. Verify (best-effort; never raises)
+    # 6. Verify (best-effort; never raises)
     ok, vmsg = adapter.verify()
     if ok:
-        CONSOLE.print(f"[green]✔ {_esc(adapter.display)} configured.[/green]")
+        CONSOLE.print(f"[green]✔ {_esc(adapter.display)} installed and configured.[/green]")
         if adapter.verify_cmd:
             CONSOLE.print("[dim]Verify with:[/dim]")
             CONSOLE.print(f"  {adapter.verify_cmd}")
     else:
         CONSOLE.print(f"[yellow]⚠ configured, but verification inconclusive: {_esc(vmsg)}[/yellow]")
+
+    _JOURNAL = None
+    _IN_APPROVED_SECTION = False
+    return 0
 
     for note in result.env_notes:
         CONSOLE.print(f"  [cyan]env:[/cyan] {_esc(note)}")
