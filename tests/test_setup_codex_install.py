@@ -65,8 +65,8 @@ class TestSuccessfulInstall:
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         # Force a known method so we don't depend on the host.
-        monkeypatch.setattr(adapter, "_pick_install_method",
-                            lambda: ("npm", ["npm", "install", "-g", "@openai/codex"]))
+        monkeypatch.setattr(adapter, "_install_methods",
+                            lambda: [("npm", ["npm", "install", "-g", "@openai/codex"])])
 
         ok, msg = adapter.install()
         assert ok is True
@@ -156,8 +156,8 @@ class TestInstallFailure:
     def test_installer_nonzero_exit_returns_failure(self, monkeypatch):
         adapter = CodexAdapter()
         monkeypatch.setattr("harness.codex.shutil.which", lambda name: None)
-        monkeypatch.setattr(adapter, "_pick_install_method",
-                            lambda: ("npm", ["npm", "install", "-g", "@openai/codex"]))
+        monkeypatch.setattr(adapter, "_install_methods",
+                            lambda: [("npm", ["npm", "install", "-g", "@openai/codex"])])
         monkeypatch.setattr(subprocess, "run",
                             lambda cmd, **kw: _FakeCompleted(1, stderr="EACCES: permission denied"))
 
@@ -165,10 +165,10 @@ class TestInstallFailure:
         assert ok is False
         assert "EACCES" in msg or "exited 1" in msg
 
-    def test_no_package_manager_returns_failure(self, monkeypatch):
+    def test_no_install_method_returns_failure(self, monkeypatch):
         adapter = CodexAdapter()
         monkeypatch.setattr("harness.codex.shutil.which", lambda name: None)
-        monkeypatch.setattr(adapter, "_pick_install_method", lambda: None)
+        monkeypatch.setattr(adapter, "_install_methods", lambda: [])
         ok, msg = adapter.install()
         assert ok is False
         assert "manually" in msg.lower()
@@ -205,35 +205,65 @@ class TestExistingInstall:
 # ---------------------------------------------------------------------------
 # Method selection (cross-platform)
 # ---------------------------------------------------------------------------
-class TestPickInstallMethod:
-    def test_windows_prefers_winget(self, monkeypatch):
-        adapter = CodexAdapter()
-        monkeypatch.setattr("platform.system", lambda: "Windows")
-        monkeypatch.setattr("harness.codex.shutil.which",
-                            lambda n: "C:/Windows/winget.exe" if n == "winget" else None)
-        label, cmd = adapter._pick_install_method()
-        assert label == "winget"
-        assert "OpenAI.Codex" in cmd
-
-    def test_macos_prefers_brew(self, monkeypatch):
-        adapter = CodexAdapter()
-        monkeypatch.setattr("platform.system", lambda: "Darwin")
-        monkeypatch.setattr("harness.codex.shutil.which",
-                            lambda n: "/opt/homebrew/bin/brew" if n == "brew" else None)
-        label, cmd = adapter._pick_install_method()
-        assert label == "homebrew"
-
-    def test_linux_uses_npm(self, monkeypatch):
+class TestInstallMethods:
+    def test_npm_is_primary_all_platforms(self, monkeypatch):
         adapter = CodexAdapter()
         monkeypatch.setattr("platform.system", lambda: "Linux")
         monkeypatch.setattr("harness.codex.shutil.which",
                             lambda n: "/usr/bin/npm" if n == "npm" else None)
-        label, cmd = adapter._pick_install_method()
-        assert label == "npm"
-        assert "@openai/codex" in cmd
+        methods = adapter._install_methods()
+        assert methods[0][0] == "npm"
+        assert "@openai/codex" in methods[0][1]
 
-    def test_none_available_returns_none(self, monkeypatch):
+    def test_posix_falls_back_to_curl_script(self, monkeypatch):
+        adapter = CodexAdapter()
+        monkeypatch.setattr("platform.system", lambda: "Linux")
+        monkeypatch.setattr("harness.codex.shutil.which",
+                            lambda n: "/usr/bin/curl" if n == "curl"
+                            else "/usr/bin/bash" if n == "bash" else None)
+        methods = adapter._install_methods()
+        labels = [m[0] for m in methods]
+        assert "source installer" in labels
+        script = next(m[1] for m in methods if m[0] == "source installer")
+        assert "chatgpt.com/codex/install.sh" in " ".join(script)
+
+    def test_windows_falls_back_to_powershell(self, monkeypatch):
+        adapter = CodexAdapter()
+        monkeypatch.setattr("platform.system", lambda: "Windows")
+        monkeypatch.setattr("harness.codex.shutil.which",
+                            lambda n: "C:/Windows/powershell.exe" if n == "powershell" else None)
+        methods = adapter._install_methods()
+        labels = [m[0] for m in methods]
+        assert "PowerShell installer" in labels
+        ps = next(m[1] for m in methods if m[0] == "PowerShell installer")
+        assert "chatgpt.com/codex/install.ps1" in " ".join(ps)
+
+    def test_none_available_returns_empty(self, monkeypatch):
         adapter = CodexAdapter()
         monkeypatch.setattr("platform.system", lambda: "Linux")
         monkeypatch.setattr("harness.codex.shutil.which", lambda n: None)
-        assert adapter._pick_install_method() is None
+        assert adapter._install_methods() == []
+
+    def test_falls_back_when_npm_fails(self, monkeypatch):
+        """npm exits non-zero → the curl script fallback is tried and succeeds."""
+        adapter = CodexAdapter()
+        state = {"installed": False}
+        monkeypatch.setattr("harness.codex.shutil.which",
+                            lambda n: "/usr/bin/npm" if n == "npm"
+                            else "/usr/bin/curl" if n == "curl"
+                            else "/usr/bin/bash" if n == "bash"
+                            else "/usr/bin/codex" if n == "codex" and state["installed"]
+                            else None)
+        monkeypatch.setattr(adapter, "_install_methods",
+                            lambda: [("npm", ["npm", "install", "-g", "@openai/codex"]),
+                                     ("source installer", ["bash", "-c", "curl … | bash"])])
+
+        def fake_run(cmd, **kw):
+            if cmd[0] == "npm":
+                return _FakeCompleted(1, stderr="npm failed")
+            state["installed"] = True  # script install works
+            return _FakeCompleted(0)
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        ok, msg = adapter.install()
+        assert ok is True

@@ -175,10 +175,12 @@ class CodexAdapter(HarnessAdapter):
 
     # -- installation ------------------------------------------------------
     def install(self) -> tuple[bool, str]:
-        """Install Codex CLI using the best method for this platform.
+        """Install Codex CLI: npm first, then the official install script.
 
-        Runs only after the user approved. Never prompts again. Prefers the
-        platform-appropriate official method, verifies the binary afterwards.
+        Runs only after the user approved. Never prompts again. Primary method
+        is ``npm i -g @openai/codex``; if that fails (or npm is absent) it
+        falls back to the official curl/PowerShell installer for the platform.
+        Verifies the binary afterwards.
         """
         import subprocess
 
@@ -187,73 +189,72 @@ class CodexAdapter(HarnessAdapter):
         if shutil.which("codex"):
             return True, "codex already present on PATH"
 
-        method = self._pick_install_method()
-        if method is None:
+        methods = self._install_methods()
+        if not methods:
             return False, (
-                "no supported package manager found. Install manually via "
-                "`npm i -g @openai/codex`, `brew install codex`, the GitHub "
-                "releases binary, or `winget install OpenAI.Codex`."
+                "no supported installer found. Install manually via "
+                "`npm i -g @openai/codex` or the official script "
+                "(curl …chatgpt.com/codex/install.sh | bash / "
+                "irm https://chatgpt.com/codex/install.ps1 | iex)."
             )
 
-        label, cmd = method
         from .core import CONSOLE  # noqa: WPS433
-        CONSOLE.print(f"  [dim]installing via {label}: {' '.join(cmd)}[/dim]")
-        try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-        except FileNotFoundError:
-            return False, f"{label} not found after selection"
-        except subprocess.TimeoutExpired:
-            return False, f"{label} timed out"
-        except Exception as e:
-            return False, f"{label} failed to run: {e}"
+        last_err = "no method succeeded"
+        for label, cmd in methods:
+            CONSOLE.print(f"  [dim]installing via {label}: {' '.join(cmd)}[/dim]")
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+            except FileNotFoundError:
+                last_err = f"{label} not found"
+                continue
+            except subprocess.TimeoutExpired:
+                last_err = f"{label} timed out"
+                continue
+            except Exception as e:
+                last_err = f"{label} failed to run: {e}"
+                continue
 
-        if r.returncode != 0:
-            err = (r.stderr or r.stdout or "").strip().splitlines()
-            tail = err[-1] if err else f"exit {r.returncode}"
-            return False, f"{label} exited {r.returncode}: {tail}"
+            if r.returncode != 0:
+                err = (r.stderr or r.stdout or "").strip().splitlines()
+                last_err = f"{label} exited {r.returncode}: {err[-1] if err else 'unknown'}"
+                continue
 
-        # Verify the binary is now available (don't assume success).
-        if not shutil.which("codex"):
-            return False, (
-                f"{label} reported success but 'codex' is not on PATH. "
-                "You may need to open a new shell or add the install dir to PATH."
-            )
-        return True, "installed"
+            # Verify the binary is now available (don't assume success).
+            if not shutil.which("codex"):
+                last_err = (f"{label} reported success but 'codex' is not on PATH. "
+                            "Open a new shell or add the install dir to PATH.")
+                continue
+            return True, "installed"
 
-    def _pick_install_method(self):
-        """Return (label, argv) for the best install method, or None.
+        return False, last_err
 
-        Platform-aware, prefers official supported channels. Cross-platform:
-          - Windows: winget, then npm
-          - macOS:   brew, then npm
-          - Linux:   npm (official), then brew
-        npm is the universal official fallback (package @openai/codex).
+    def _install_methods(self) -> list[tuple[str, list[str]]]:
+        """Ordered install methods: npm first, official script as fallback.
+
+        - npm: ``npm i -g @openai/codex`` (primary, all platforms).
+        - POSIX: ``curl -fsSL https://chatgpt.com/codex/install.sh | bash``.
+        - Windows: ``irm https://chatgpt.com/codex/install.ps1 | iex``.
         """
         import platform
-
         system = platform.system().lower()
         has = shutil.which
+        methods: list[tuple[str, list[str]]] = []
 
-        candidates = []
+        if has("npm"):
+            methods.append(("npm", ["npm", "install", "-g", "@openai/codex"]))
+
         if system == "windows":
-            if has("winget"):
-                candidates.append(("winget", ["winget", "install", "--id",
-                                              "OpenAI.Codex", "-e", "--accept-source-agreements",
-                                              "--accept-package-agreements"]))
-            if has("npm"):
-                candidates.append(("npm", ["npm", "install", "-g", "@openai/codex"]))
-        elif system == "darwin":
-            if has("brew"):
-                candidates.append(("homebrew", ["brew", "install", "codex"]))
-            if has("npm"):
-                candidates.append(("npm", ["npm", "install", "-g", "@openai/codex"]))
-        else:  # linux and other unix
-            if has("npm"):
-                candidates.append(("npm", ["npm", "install", "-g", "@openai/codex"]))
-            if has("brew"):
-                candidates.append(("homebrew", ["brew", "install", "codex"]))
-
-        return candidates[0] if candidates else None
+            if has("powershell") or has("pwsh"):
+                ps = has("pwsh") or has("powershell")
+                methods.append(("PowerShell installer",
+                                [ps, "-NoProfile", "-Command",
+                                 "irm https://chatgpt.com/codex/install.ps1 | iex"]))
+        else:
+            if has("curl") and has("bash"):
+                methods.append(("source installer",
+                                ["bash", "-c",
+                                 "curl -fsSL https://chatgpt.com/codex/install.sh | bash"]))
+        return methods
 
     # -- planning ----------------------------------------------------------
     def inspect_and_plan(self) -> AdapterResult:
