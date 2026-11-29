@@ -409,9 +409,21 @@ def write_env_port(repo: Path, key: str, value: int) -> None:
             out.append(ln)
     if not found:
         out.append(f"{key}={value}")
+    # .env holds secrets — write the temp file 0600, no symlink following, and
+    # re-assert the mode after the rename (mirrors append_keys()).
     tmp = env_file.with_name(env_file.name + ".tmp")
-    tmp.write_text("\n".join(out) + "\n", encoding="utf-8")
-    os.replace(tmp, env_file)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(tmp), flags, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(out) + "\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, env_file)
+    finally:
+        try:
+            os.chmod(env_file, 0o600)
+        except OSError:
+            pass
 
 
 def ensure_proxy_port(repo: Path, preferred: int = 8788) -> tuple[int, bool]:

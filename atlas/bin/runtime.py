@@ -1264,7 +1264,10 @@ def install_runtime(repo_root: Path, venv_py: Path,
         # them) and shown raw when invoked from the Python wizard.
         print(msg, flush=True)
 
-    _emit(f"Detecting runtime — candidates: {', '.join(candidates) or 'none'}")
+    # NOTE: the "Detecting runtime — candidates: ..." line is intentionally
+    # not emitted. It is internal detail the installer user does not need; the
+    # selected runtime is still reported on the next line. Detection itself is
+    # unchanged.
 
     last_message = "no runtime candidates available"
     first = True

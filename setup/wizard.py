@@ -33,9 +33,14 @@ CONSOLE = Console()
 
 
 def _panel(body: str) -> None:
-    """Print a centred, bordered panel."""
-    CONSOLE.print(Panel(Text.from_markup(body), border_style="cyan",
-                        padding=(1, 2)))
+    """Print a bordered panel with every line horizontally centred.
+
+    Uses rich's Justif.CENTER so content is centred inside the box (not just
+    the border), with dynamic padding and correct Unicode width handling.
+    """
+    text = Text.from_markup(body)
+    text.justify = "center"
+    CONSOLE.print(Panel(text, border_style="cyan", padding=(1, 2)))
 
 
 def _intro(proxy_port: int = 8788, dash_port: int = 8080) -> None:
@@ -199,16 +204,25 @@ def _os_module():
     return importlib.import_module(f".{name}_setup", package="setup")
 
 
-def _start_with_supervisor(repo: Path, osmod) -> tuple[bool, str]:
+def _start_with_supervisor(repo: Path, osmod, quiet_stdout=None) -> tuple[bool, str]:
     """Start the proxy via the OS supervisor so it stays alive after exit.
 
     Delegates to setup._supervisor.start_proxy -> runtime.install_runtime,
     which picks the best available supervisor (systemd / launchd /
     scheduled-task / tmux / nohup), starts the proxy, health-checks it, and
     persists the choice for later `atlas start/stop/status`.
+
+    When *quiet_stdout* is given, the proxy's startup logging is redirected
+    there for the duration of the call so it does not clutter the installer
+    output (the proxy still writes to its own log file).
     """
+    import contextlib
     try:
-        ok, msg = osmod.start_proxy(repo)
+        if quiet_stdout is not None:
+            with open(quiet_stdout, "ab") as sink, contextlib.redirect_stdout(sink):
+                ok, msg = osmod.start_proxy(repo)
+        else:
+            ok, msg = osmod.start_proxy(repo)
     except Exception as e:  # never crash the installer on a supervisor error
         return False, f"supervisor start failed: {type(e).__name__}: {e}"
     return ok, msg
@@ -240,9 +254,17 @@ def _verify(repo: Path, expected_keys: int) -> tuple[bool, str]:
 
 def _start_and_verify(repo: Path, venv_py: Path, expected_keys: int
                       ) -> tuple[bool, str]:
-    """Start the proxy with a supervisor and verify it is healthy with keys loaded."""
+    """Start the proxy with a supervisor and verify it is healthy with keys loaded.
+
+    The proxy's own startup logging (e.g. "Loaded system prompt override") goes
+    to stdout via the supervisor's tee. During the wizard that is noise, so the
+    start step runs with stdout redirected to the log file — the proxy still
+    logs normally to its file, the installer output stays clean.
+    """
     osmod = _os_module()
-    ok, msg = _start_with_supervisor(repo, osmod)
+    log = core.log_file(repo)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    ok, msg = _start_with_supervisor(repo, osmod, quiet_stdout=log)
     if not ok:
         return False, msg
 
