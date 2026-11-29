@@ -71,6 +71,12 @@ tsconfig.tsbuildinfo
 # Working notes and design docs stay out of the repo (removed in 22de889).
 docs/
 
+# --- Internal development material (local only, never published) ---
+# Research, plans and rollout notes. Kept on disk; excluded from git and from
+# the npm bundle built by npm/scripts/prebuild.js.
+cli_harness_plan/
+npm/plan/
+
 # Host-specific deploy files — reference this machine's live nginx config,
 # real IPs and cert paths. Tracked templates use SERVER_HOST placeholders.
 dashboard/deploy/nginx-live.conf

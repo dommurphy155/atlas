@@ -1,8 +1,9 @@
 {
   "name": "atlas-proxy",
   "version": "0.2.2",
-  "description": "Atlas Translation Proxy \u2014 self-contained npm distribution",
+  "description": "Atlas — 1 proxy. All harness. One connection between your AI coding agents and the models you want to use.",
   "license": "MIT",
+  "author": "Dom Murphy <dommurphy155@outlook.com>",
   "bin": {
     "atlas": "bin/atlas.js"
   },
@@ -20,9 +21,22 @@
     "proxy",
     "llm",
     "openrouter",
+    "nvidia",
     "anthropic",
-    "openai"
+    "openai",
+    "claude-code",
+    "codex",
+    "ai-gateway",
+    "api-proxy"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dommurphy155/atlas.git"
+  },
+  "homepage": "https://github.com/dommurphy155/atlas#readme",
+  "bugs": {
+    "url": "https://github.com/dommurphy155/atlas/issues"
+  },
   "scripts": {
     "prepack": "node scripts/prebuild.js",
     "prepublishOnly": "node scripts/prebuild.js",

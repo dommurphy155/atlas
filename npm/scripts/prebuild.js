@@ -34,6 +34,8 @@ const EXCLUDES = [
   "*.log",
   "*.pid",
   "node_modules",
+  "cli_harness_plan",
+  "npm",
 ];
 
 function run(cmd, args, opts = {}) {
@@ -66,6 +68,7 @@ function main() {
         OUT,
         "HEAD",
         ":(exclude)npm",
+        ":(exclude)cli_harness_plan",
         ":(exclude)data",
         ":(exclude).env",
         ":(exclude).env.*",
