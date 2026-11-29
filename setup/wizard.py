@@ -94,29 +94,35 @@ def _cli_picker_section(repo: Path, venv_py: Path) -> None:
                   "using atlas setup {harness}.[/dim]")
     for num, label, _slug in _CLI_PICKER:
         CONSOLE.print(f"  [cyan]{num}[/cyan]  {label}")
-    CONSOLE.print(f"  [cyan]4[/cyan]  Skip")
+    CONSOLE.print(f"  [cyan]4[/cyan]  All")
+    CONSOLE.print(f"  [cyan]5[/cyan]  Skip")
 
     try:
-        choice = Prompt.ask("Selection", choices=["1", "2", "3", "4"], default="4")
+        choice = Prompt.ask("Selection", choices=["1", "2", "3", "4", "5"], default="5")
     except (EOFError, KeyboardInterrupt):
         return
-    if choice == "4":
+    if choice == "5":
         return
 
-    slug = next((s for n, _l, s in _CLI_PICKER if n == choice), None)
-    if not slug:
+    if choice == "4":
+        targets = [s for _n, _l, s in _CLI_PICKER]
+    else:
+        slug = next((s for n, _l, s in _CLI_PICKER if n == choice), None)
+        targets = [slug] if slug else []
+    if not targets:
         return
 
     # Invoke the SAME entry point as the `atlas setup <harness>` command.
     sys.path.insert(0, str(repo / "atlas" / "bin"))
     try:
         from harness import dispatch  # noqa: WPS433
-        rc = dispatch([slug])
-        if rc != 0:
-            CONSOLE.print(f"[yellow]⚠ {slug} setup did not complete cleanly "
-                          f"(exit {rc}); continuing.[/yellow]")
+        for slug in targets:
+            rc = dispatch([slug])
+            if rc != 0:
+                CONSOLE.print(f"[yellow]⚠ {slug} setup did not complete cleanly "
+                              f"(exit {rc}); continuing.[/yellow]")
     except Exception as e:  # never fail the install on a harness problem
-        CONSOLE.print(f"[yellow]⚠ {slug} setup skipped: {e}[/yellow]")
+        CONSOLE.print(f"[yellow]⚠ harness setup skipped: {e}[/yellow]")
     finally:
         try:
             sys.path.remove(str(repo / "atlas" / "bin"))
