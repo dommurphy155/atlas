@@ -115,6 +115,44 @@ class TestInstall:
         ok, msg = a.install()
         assert ok is True
 
+    def test_install_detaches_from_tty(self, hermes_home, monkeypatch):
+        """Popen must use start_new_session=True so the installer can never be
+        suspended by a stray SIGTSTP (the overnight-hang cause)."""
+        a = HermesAdapter()
+        captured = {}
+
+        class _Proc:
+            def wait(self, timeout=None):
+                return 0
+            def kill(self):
+                pass
+
+        def fake_popen(cmd, **kwargs):
+            captured.update(kwargs)
+            return _Proc()
+
+        state = {"installed": False}
+        monkeypatch.setattr("harness.hermes.shutil.which",
+                            lambda n: "/usr/bin/hermes" if state["installed"] else None)
+        monkeypatch.setattr(a, "_pick_install_method",
+                            lambda: ("source installer", ["bash", "-c", "true"]))
+
+        class _Proc:
+            def wait(self, timeout=None):
+                state["installed"] = True
+                return 0
+            def kill(self):
+                pass
+
+        def fake_popen(cmd, **kwargs):
+            captured.update(kwargs)
+            return _Proc()
+
+        monkeypatch.setattr(subprocess, "Popen", fake_popen)
+        a.install()
+        assert captured.get("start_new_session") is True
+        assert captured.get("stdin") == subprocess.DEVNULL
+
     def test_install_nonzero_exit_is_failure(self, hermes_home, monkeypatch):
         a = HermesAdapter()
         monkeypatch.setattr("harness.hermes.shutil.which", lambda n: None)

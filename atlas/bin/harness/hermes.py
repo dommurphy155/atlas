@@ -128,8 +128,13 @@ class HermesAdapter(HarnessAdapter):
         try:
             fd = os.open(str(log), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, "wb") as fh:
+                # start_new_session detaches from the controlling TTY so the
+                # installer (and the `curl | bash` subshell) can never be
+                # suspended by a stray SIGTSTP. stdin is /dev/null at the shell
+                # level too — the pipeline must not reach for the terminal.
                 proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT,
-                                        stdin=subprocess.DEVNULL)
+                                        stdin=subprocess.DEVNULL,
+                                        start_new_session=True)
                 rc = proc.wait(timeout=1800)
         except FileNotFoundError:
             shutil.rmtree(tmpdir, ignore_errors=True)

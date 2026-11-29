@@ -2,21 +2,25 @@
 
 Detects how Atlas was installed and updates accordingly:
 
-  * npm    — managed by the npm shim (bin/atlas.js → lib/update.js). The shim
-             intercepts `atlas update` before this module runs; if reached, we
-             report and defer to it. The npm path never touches user data.
-  * github — a git checkout. Update is `git fetch` + fast-forward pull of the
-             tracked source tree only. User data (data/, .env, keys,
-             prompt_override.txt, runtime state) is gitignored and untouched.
+  * npm    — refresh the global package from npm (`npm i -g atlas-proxy@latest`)
+             then apply it locally via the shim (`atlas update`, which extracts
+             the new bundled version and flips the active-version pointer).
+             User data in ~/.atlas/data is never touched.
+  * github — a git checkout. `git pull --ff-only` of the tracked source tree.
+             User data (data/, .env, keys, prompt_override.txt, runtime state)
+             is gitignored and untouched. The proxy is NOT restarted — the user
+             is told to run `atlas restart` manually.
 
 Design rules (enforced by tests):
   - Incremental only: never uninstall/reinstall, never delete the install dir.
   - Preserve data, config, keys, services, runtime settings.
   - Verify the result; on failure leave the tree exactly as it was.
+  - Never bounce the running proxy mid-update.
 """
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -87,24 +91,6 @@ def _git(*args: str, cwd: Path, timeout: float = 60.0):
 # ---------------------------------------------------------------------------
 # GitHub update
 # ---------------------------------------------------------------------------
-def _github_latest_sha(repo_root: Path) -> str:
-    """Fetch and return the remote HEAD sha for the current branch's upstream."""
-    branch = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo_root, timeout=10)
-    if branch.returncode != 0:
-        raise UpdateError("could not determine current git branch")
-    upstream = _git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}",
-                    cwd=repo_root, timeout=10)
-    ref = upstream.stdout.strip() if upstream.returncode == 0 and upstream.stdout.strip() else "origin/main"
-    fetch = _git("fetch", "--quiet", ref.split("/")[0] if "/" in ref else "origin",
-                 cwd=repo_root, timeout=120)
-    if fetch.returncode != 0:
-        raise UpdateError(f"git fetch failed: {fetch.stderr.strip() or 'unknown error'}")
-    remote = _git("rev-parse", ref, cwd=repo_root, timeout=10)
-    if remote.returncode != 0:
-        raise UpdateError(f"could not resolve remote ref {ref}")
-    return remote.stdout.strip()
-
-
 def _local_sha(repo_root: Path) -> str:
     r = _git("rev-parse", "HEAD", cwd=repo_root, timeout=10)
     if r.returncode != 0:
@@ -113,49 +99,108 @@ def _local_sha(repo_root: Path) -> str:
 
 
 def update_github(repo_root: Path) -> UpdateResult:
-    """Fast-forward the git checkout. Preserves all gitignored user data."""
+    """`git pull --ff-only` on the checkout. Preserves all gitignored user data.
+
+    Does NOT restart the proxy — the user is told to restart manually, since a
+    running service must not be bounced out from under them mid-update.
+    """
     if not (repo_root / ".git").exists():
         raise UpdateError("not a git checkout — cannot update via git")
 
     current = current_version(repo_root)
     local = _local_sha(repo_root)
-    latest_sha = _github_latest_sha(repo_root)
-    latest = current if latest_sha == local else latest_sha[:8]
 
-    if latest_sha == local:
-        return UpdateResult("github", current, current, False,
-                            "already up to date")
-
-    # Fast-forward only — never a merge that could rewrite tracked files
-    # unexpectedly, never a rebase that could fail mid-way.
-    pull = _git("merge", "--ff-only", latest_sha, cwd=repo_root, timeout=120)
+    # git pull --ff-only: fetch + fast-forward in one step. Refuses (safely) if
+    # the local tree has diverged or has conflicting local commits.
+    pull = _git("pull", "--ff-only", cwd=repo_root, timeout=180)
     if pull.returncode != 0:
-        # ff-only refuses if diverged; that's a safe no-op, not a broken tree.
         raise UpdateError(
-            "fast-forward update refused (local changes or divergence). "
+            "git pull --ff-only failed (local changes or divergence). "
             "Commit or stash local changes, then retry. "
             f"git: {pull.stderr.strip() or pull.stdout.strip()}"
         )
 
     new_local = _local_sha(repo_root)
-    if new_local != latest_sha:
-        raise UpdateError("update did not land on the expected commit")
+    if new_local == local:
+        return UpdateResult("github", current, current, False,
+                            "already up to date")
 
     return UpdateResult("github", current, current_version(repo_root), True,
-                        "updated via git fast-forward")
+                        "updated via git pull")
 
 
 # ---------------------------------------------------------------------------
-# npm update (defensive — the shim normally handles this)
+# npm update
 # ---------------------------------------------------------------------------
 def update_npm(repo_root: Path) -> UpdateResult:
-    """npm installs are updated by the shim (lib/update.js). If we get here,
-    report and let the user know the shim owns it — never reinstall from here.
+    """Update an npm install: refresh the global package from npm, then apply
+    the new version locally (extract + flip the active-version pointer).
+
+    Two steps, both data-preserving:
+      1. `npm i -g atlas-proxy@latest` — pulls the new package (with its
+         bundled source archive) onto the machine.
+      2. `atlas update` via the npm shim — extracts the new bundled version
+         alongside the old and atomically flips the pointer. The shim owns
+         this step (lib/update.js); it never touches ~/.atlas/data.
     """
-    raise UpdateError(
-        "npm-managed install: run `npm i -g atlas-proxy@latest` then `atlas "
-        "restart`, or `atlas update` through the npm shim."
-    )
+    npm = shutil.which("npm")
+    if not npm:
+        raise UpdateError("npm not found on PATH — cannot update an npm install")
+
+    current = "unknown"
+    active = _npm_active_version()
+    if active:
+        current = active
+
+    # Step 1 — refresh the global package from the registry.
+    CONSOLE.print("[cyan]  npm i -g atlas-proxy@latest[/cyan]")
+    r = _run([npm, "install", "-g", "atlas-proxy@latest"], timeout=600)
+    if r.returncode != 0:
+        raise UpdateError(
+            f"npm install failed: {(r.stderr or r.stdout).strip().splitlines()[-1:] or 'unknown'}"
+        )
+
+    latest = _npm_registry_version(npm) or "latest"
+
+    # Step 2 — apply locally via the shim (extract new version + flip pointer).
+    # `atlas` on PATH is the npm shim, which intercepts `update` and runs the
+    # local extraction — it does not recurse back into this Python path.
+    atlas = shutil.which("atlas")
+    if atlas:
+        CONSOLE.print("[cyan]  applying update locally...[/cyan]")
+        lr = _run([atlas, "update"], timeout=600)
+        if lr.returncode != 0:
+            raise UpdateError(
+                f"local update step failed: {(lr.stderr or lr.stdout).strip() or 'unknown'}"
+            )
+
+    new_active = _npm_active_version() or latest
+    updated = new_active != current or current == "unknown"
+    return UpdateResult("npm", current, new_active, updated,
+                        "updated via npm + local apply" if updated else "already up to date")
+
+
+def _npm_active_version() -> str:
+    """Read the active version from ~/.atlas/runtime.json (npm layout)."""
+    try:
+        import json
+        rt = Path.home() / ".atlas" / "runtime.json"
+        if rt.is_file():
+            return json.loads(rt.read_text()).get("version", "")
+    except Exception:
+        pass
+    return ""
+
+
+def _npm_registry_version(npm: str) -> str:
+    """Best-effort: the latest published version from the npm registry."""
+    try:
+        r = _run([npm, "view", "atlas-proxy", "version"], timeout=60)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    except Exception:
+        pass
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -206,7 +251,6 @@ def run_update(repo_root: Path) -> int:
         return 0
 
     CONSOLE.print(f"  Latest version:  {result.latest}")
-    CONSOLE.print("[cyan]  Applying update...[/cyan]")
     ok, vmsg = verify(repo_root)
     CONSOLE.print("[cyan]  Verifying installation...[/cyan]")
     if not ok:
@@ -217,4 +261,9 @@ def run_update(repo_root: Path) -> int:
 
     CONSOLE.print(f"[green]✔ Atlas successfully updated to {result.latest}.[/green]")
     CONSOLE.print("[dim]  Your existing configuration and data have been preserved.[/dim]")
+    # The update never restarts the running proxy — that's the user's call.
+    if result.method == "github":
+        CONSOLE.print("[yellow]  Restart to apply: atlas restart[/yellow]")
+    else:
+        CONSOLE.print("[yellow]  Restart to apply: atlas restart[/yellow]")
     return 0
