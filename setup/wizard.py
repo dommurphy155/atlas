@@ -33,14 +33,16 @@ CONSOLE = Console()
 
 
 def _panel(body: str) -> None:
-    """Print a bordered panel with every line horizontally centred.
+    """Print a bordered panel sized to its content, text centred inside.
 
-    Uses rich's Justif.CENTER so content is centred inside the box (not just
-    the border), with dynamic padding and correct Unicode width handling.
+    ``expand=False`` makes the box hug the widest line (plus padding) instead
+    of filling the terminal width. Text.justify centres shorter lines within
+    that content width; rich handles Unicode width and narrow terminals.
     """
     text = Text.from_markup(body)
     text.justify = "center"
-    CONSOLE.print(Panel(text, border_style="cyan", padding=(1, 2)))
+    CONSOLE.print(Panel(text, border_style="cyan", padding=(1, 4),
+                        expand=False))
 
 
 def _intro(proxy_port: int = 8788, dash_port: int = 8080) -> None:
@@ -66,6 +68,60 @@ def _complete() -> None:
 def _section(title: str) -> None:
     CONSOLE.print(f"\n[bold cyan]{title}[/bold cyan]")
     CONSOLE.print("[dim]" + "─" * 60 + "[/dim]")
+
+
+# Harness ids the picker offers, in display order. The value is the argument
+# passed to the SAME `atlas setup <harness>` entry point the CLI uses, so any
+# future change to a harness install automatically applies here too.
+_CLI_PICKER = [
+    ("1", "Claude Code", "claude"),
+    ("2", "Codex", "codex"),
+    ("3", "Hermes", "hermes"),
+]
+
+
+def _cli_picker_section(repo: Path, venv_py: Path) -> None:
+    """Offer to configure a coding harness via the shared `atlas setup` path.
+
+    Runs the real harness dispatch in-process (the exact code `atlas setup
+    <harness>` runs) so harness installs stay in one place. The chosen setup's
+    own output is shown; any failure is a warning, never a failed install.
+    Skipping (or a non-TTY / EOF) leaves the rest of the install untouched.
+    """
+    _section("CLI PICKER")
+    CONSOLE.print("Atlas can automatically configure your preferred coding agent.")
+    CONSOLE.print("[dim]Choose one to set up now, or skip and configure it later "
+                  "using atlas setup {harness}.[/dim]")
+    for num, label, _slug in _CLI_PICKER:
+        CONSOLE.print(f"  [cyan]{num}[/cyan]  {label}")
+    CONSOLE.print(f"  [cyan]4[/cyan]  Skip")
+
+    try:
+        choice = Prompt.ask("Selection", choices=["1", "2", "3", "4"], default="4")
+    except (EOFError, KeyboardInterrupt):
+        return
+    if choice == "4":
+        return
+
+    slug = next((s for n, _l, s in _CLI_PICKER if n == choice), None)
+    if not slug:
+        return
+
+    # Invoke the SAME entry point as the `atlas setup <harness>` command.
+    sys.path.insert(0, str(repo / "atlas" / "bin"))
+    try:
+        from harness import dispatch  # noqa: WPS433
+        rc = dispatch([slug])
+        if rc != 0:
+            CONSOLE.print(f"[yellow]⚠ {slug} setup did not complete cleanly "
+                          f"(exit {rc}); continuing.[/yellow]")
+    except Exception as e:  # never fail the install on a harness problem
+        CONSOLE.print(f"[yellow]⚠ {slug} setup skipped: {e}[/yellow]")
+    finally:
+        try:
+            sys.path.remove(str(repo / "atlas" / "bin"))
+        except ValueError:
+            pass
 
 
 def _create_dashboard_admin(repo: Path, venv_py: Path) -> bool:
@@ -452,6 +508,9 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
 
     # ---- Step 5b: Optional dashboard ----
     dash_result = _dashboard_section(repo, venv_py) if dash_admin_created else {"wanted": False, "ok": False, "detail": "skipped (no admin)"}
+
+    # ---- Step 5c: Optional CLI harness picker ----
+    _cli_picker_section(repo, venv_py)
 
     # ---- Step 6: Summary + exit ----
     _show_summary(repo, added, total, True, message, shim_ok, shim_msg, dash_result)
