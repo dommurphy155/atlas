@@ -211,18 +211,9 @@ def _start_with_supervisor(repo: Path, osmod, quiet_stdout=None) -> tuple[bool, 
     which picks the best available supervisor (systemd / launchd /
     scheduled-task / tmux / nohup), starts the proxy, health-checks it, and
     persists the choice for later `atlas start/stop/status`.
-
-    When *quiet_stdout* is given, the proxy's startup logging is redirected
-    there for the duration of the call so it does not clutter the installer
-    output (the proxy still writes to its own log file).
     """
-    import contextlib
     try:
-        if quiet_stdout is not None:
-            with open(quiet_stdout, "ab") as sink, contextlib.redirect_stdout(sink):
-                ok, msg = osmod.start_proxy(repo)
-        else:
-            ok, msg = osmod.start_proxy(repo)
+        ok, msg = osmod.start_proxy(repo)
     except Exception as e:  # never crash the installer on a supervisor error
         return False, f"supervisor start failed: {type(e).__name__}: {e}"
     return ok, msg
@@ -254,17 +245,9 @@ def _verify(repo: Path, expected_keys: int) -> tuple[bool, str]:
 
 def _start_and_verify(repo: Path, venv_py: Path, expected_keys: int
                       ) -> tuple[bool, str]:
-    """Start the proxy with a supervisor and verify it is healthy with keys loaded.
-
-    The proxy's own startup logging (e.g. "Loaded system prompt override") goes
-    to stdout via the supervisor's tee. During the wizard that is noise, so the
-    start step runs with stdout redirected to the log file — the proxy still
-    logs normally to its file, the installer output stays clean.
-    """
+    """Start the proxy with a supervisor and verify it is healthy with keys loaded."""
     osmod = _os_module()
-    log = core.log_file(repo)
-    log.parent.mkdir(parents=True, exist_ok=True)
-    ok, msg = _start_with_supervisor(repo, osmod, quiet_stdout=log)
+    ok, msg = _start_with_supervisor(repo, osmod)
     if not ok:
         return False, msg
 
