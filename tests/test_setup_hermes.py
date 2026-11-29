@@ -94,6 +94,44 @@ class TestInstall:
         ok, _ = a.install()
         assert ok is True
 
+    def test_install_completes_when_binary_appears(self, hermes_home, monkeypatch):
+        """Installer must be detected as finished by the binary appearing, not
+        by a pipe EOF (which a detached daemon can hold open forever)."""
+        a = HermesAdapter()
+        state = {"installed": False}
+        monkeypatch.setattr("harness.hermes.shutil.which",
+                            lambda n: "/usr/bin/hermes" if state["installed"] else None)
+        monkeypatch.setattr(a, "_pick_install_method",
+                            lambda: ("source installer", ["bash", "-c", "true"]))
+
+        class _Proc:
+            def wait(self, timeout=None):
+                state["installed"] = True  # binary appears as the script finishes
+                return 0
+            def kill(self):
+                pass
+
+        monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _Proc())
+        ok, msg = a.install()
+        assert ok is True
+
+    def test_install_nonzero_exit_is_failure(self, hermes_home, monkeypatch):
+        a = HermesAdapter()
+        monkeypatch.setattr("harness.hermes.shutil.which", lambda n: None)
+        monkeypatch.setattr(a, "_pick_install_method",
+                            lambda: ("source installer", ["bash", "-c", "false"]))
+
+        class _Proc:
+            def wait(self, timeout=None):
+                return 1
+            def kill(self):
+                pass
+
+        monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _Proc())
+        ok, msg = a.install()
+        assert ok is False
+        assert "exited 1" in msg
+
 
 # ---------------------------------------------------------------------------
 # Config generation / preservation / literal key
@@ -204,6 +242,15 @@ class TestPickInstall:
         joined = " ".join(cmd)
         assert "--non-interactive" in joined
         assert "bash -s --" in joined
+
+    def test_windows_is_non_interactive(self, monkeypatch):
+        """The PowerShell installer must pass -NonInteractive so it never blocks
+        on the interactive setup stages."""
+        monkeypatch.setattr("platform.system", lambda: "Windows")
+        monkeypatch.setattr("harness.hermes.shutil.which",
+                            lambda n: "C:/Windows/powershell.exe" if n == "powershell" else None)
+        _label, cmd = HermesAdapter()._pick_install_method()
+        assert "-NonInteractive" in cmd
 
     def test_none(self, monkeypatch):
         monkeypatch.setattr("platform.system", lambda: "Linux")

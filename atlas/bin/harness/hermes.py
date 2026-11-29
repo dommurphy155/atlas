@@ -95,6 +95,9 @@ class HermesAdapter(HarnessAdapter):
     # -- installation ------------------------------------------------------
     def install(self) -> tuple[bool, str]:
         import subprocess
+        import tempfile
+        import time
+
         if shutil.which("hermes"):
             return True, "hermes already present on PATH"
         method = self._pick_install_method()
@@ -109,26 +112,53 @@ class HermesAdapter(HarnessAdapter):
         label, cmd = method
         from .core import CONSOLE  # noqa: WPS433
         CONSOLE.print(f"  [dim]installing via {label}: {' '.join(cmd)}[/dim]")
+
+        # The installer spawns long-lived children (a background daemon / pm
+        # stage) that inherit the stdout/stderr pipe. Capturing via a pipe makes
+        # subprocess wait for EOF that never arrives — the install "hangs" even
+        # though it finished. Redirect to a FILE (no pipe to hold open), then
+        # decide completion by the process exiting AND the binary appearing.
+        log = Path(tempfile.gettempdir()) / "atlas-hermes-install.log"
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+            with open(log, "wb") as fh:
+                proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT,
+                                        stdin=subprocess.DEVNULL)
+                rc = proc.wait(timeout=1800)
         except FileNotFoundError:
             return False, f"{label} not found after selection"
         except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except Exception:
+                pass
             return False, f"{label} timed out"
         except Exception as e:
             return False, f"{label} failed to run: {e}"
-        if r.returncode != 0:
-            lines = (r.stderr or r.stdout or "").strip().splitlines()
-            tail = lines[-1] if lines else f"exit {r.returncode}"
-            return False, f"{label} exited {r.returncode}: {tail}"
+
+        # Installer exited non-zero → real failure. Surface the tail.
+        if rc != 0:
+            tail = ""
+            try:
+                tail = log.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1]
+            except Exception:
+                pass
+            return False, f"{label} exited {rc}: {tail or 'see ' + str(log)}"
+
+        # Completion is proven by the binary existing, not by the exit code
+        # alone (a detached daemon can outlive the installer shell).
         if shutil.which("hermes"):
             return True, "installed"
         local = Path.home() / ".local" / "bin" / "hermes"
         if local.exists():
             return True, "installed (in ~/.local/bin — open a new shell if not on PATH)"
+        # Windows native installer drops a launcher under %LOCALAPPDATA%\hermes\bin.
+        win_local = Path(os.environ.get("LOCALAPPDATA", "")) / "hermes" / "bin" / "hermes.exe"
+        if win_local.exists():
+            return True, "installed (open a new shell to pick up PATH)"
         return False, (
-            f"{label} reported success but 'hermes' is not on PATH. "
-            "Open a new shell or add the install dir to PATH."
+            f"{label} exited 0 but 'hermes' is not on PATH yet. "
+            "Open a new shell (or add the install dir to PATH) and re-run "
+            f"'atlas setup hermes'. Install log: {log}"
         )
 
     def _pick_install_method(self):
@@ -140,11 +170,12 @@ class HermesAdapter(HarnessAdapter):
         # passed through to the install script via `bash -s --`.
         candidates = []
         if system == "windows":
-            # PowerShell installer (documented). Best effort via powershell.
+            # PowerShell installer (documented). -NonInteractive skips the
+            # stages that need input so automated installs never block.
             if has("powershell") or has("pwsh"):
                 ps = has("pwsh") or has("powershell")
                 candidates.append(("PowerShell installer",
-                                   [ps, "-NoProfile", "-Command",
+                                   [ps, "-NoProfile", "-NonInteractive", "-Command",
                                     "iex (irm https://hermes-agent.nousresearch.com/install.ps1)"]))
         else:
             if has("curl") and has("bash"):
