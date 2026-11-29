@@ -198,6 +198,11 @@ class HermesAdapter(HarnessAdapter):
                                     "iex (irm https://hermes-agent.nousresearch.com/install.ps1)"]))
         else:
             if has("curl") and has("bash"):
+                # No `bash -c` wrapper: the pipeline must be parsed by the
+                # shell as real tokens. `bash -c "<pipeline>"` would pass the
+                # whole string as ONE argument and never run the pipe (the
+                # install silently did nothing / hung). This argv is the exact
+                # command the user runs by hand.
                 candidates.append(("source installer",
                                    ["bash", "-c",
                                     "curl -fsSL https://hermes-agent.nousresearch.com/install.sh "

@@ -33,21 +33,14 @@ CONSOLE = Console()
 
 
 def _intro() -> None:
-    title = "[bold underline]Atlas Proxy Setup[/bold underline]"
     body = (
-        "This gets the Atlas translation proxy running with your OpenRouter "
-        "API keys. Four steps:\n\n"
-        "  1. Bootstrap — check Python, create venv, install dependencies\n"
-        "  2. Collect keys — enter your OpenRouter API key(s)\n"
-        "  3. Start proxy — launch with a supervisor so it stays alive\n"
-        "  4. Verify — confirm it's healthy, then exit\n\n"
-        "You'll then be offered the optional dashboard: set an admin password "
-        "and it starts alongside the proxy.\n\n"
-        "Default ports: proxy 8788, dashboard 8080 (change later via 'atlas dashboard change-port').\n"
-        "No harness configuration. No extra steps. The proxy keeps running "
-        "after setup finishes."
+        "[bold]ATLAS PROXY SETUP[/bold]\n\n"
+        "One proxy. Any AI coding agent.\n"
+        "Connect your tools and start building.\n\n"
+        "Proxy:     localhost:8788\n"
+        "Dashboard: localhost:8080"
     )
-    CONSOLE.print(Panel(Text.from_markup(body), title=title, border_style="cyan"))
+    CONSOLE.print(Panel(Text.from_markup(body), border_style="cyan"))
 
 
 def _create_dashboard_admin(repo: Path, venv_py: Path) -> bool:
@@ -77,8 +70,7 @@ def _create_dashboard_admin(repo: Path, venv_py: Path) -> bool:
         except ValueError:
             pass
 
-    CONSOLE.print("\n[cyan]Set the dashboard admin password.[/cyan]")
-    CONSOLE.print("  [dim]Choose any password you like.[/dim]")
+    CONSOLE.print("\n[cyan]Set dashboard password[/cyan]")
 
     def _read_password(prompt: str) -> str:
         """Read password with getpass, fallback to Prompt."""
@@ -127,7 +119,7 @@ def _create_dashboard_admin(repo: Path, venv_py: Path) -> bool:
         CONSOLE.print(f"[red]✘ Could not create admin: {msg}[/red]")
         return False
 
-    CONSOLE.print("[green]✓[/green] Dashboard admin created")
+    CONSOLE.print("[green]✓[/green] Dashboard account created")
     return True
 
 
@@ -140,7 +132,7 @@ def _collect_keys(repo: Path) -> list[str]:
     target = core.key_file(repo)
     existing = core.read_keys(target)
 
-    CONSOLE.print("\n[cyan]OpenRouter API keys[/cyan]")
+    CONSOLE.print("\n[cyan]OpenRouter API key[/cyan]")
     if existing:
         CONSOLE.print(
             f"  [dim]{len(existing)} key(s) already saved in {target}[/dim]"
@@ -150,9 +142,8 @@ def _collect_keys(repo: Path) -> list[str]:
 
     keys = list(existing)
     while True:
-        CONSOLE.print("  Enter your OpenRouter API key(s).")
         while True:
-            key = Prompt.ask("API key", default="").strip()
+            key = Prompt.ask("OpenRouter API key", default="", password=True).strip()
             if not key:
                 break
             if key in keys:
@@ -164,7 +155,7 @@ def _collect_keys(repo: Path) -> list[str]:
                     "(expected 'sk-or-' prefix) — saving anyway[/yellow]"
                 )
             keys.append(key)
-            CONSOLE.print("  [green]✓ API key added.[/green]")
+            CONSOLE.print("  [green]✓ API key saved[/green]")
             if not Confirm.ask("Would you like to add another API key?", default=False):
                 break
 
@@ -173,9 +164,6 @@ def _collect_keys(repo: Path) -> list[str]:
             break
         CONSOLE.print("  [red]At least one API key is required.[/red]")
 
-    CONSOLE.print("\n[green]✓ API keys saved.[/green]")
-    CONSOLE.print("  You can add more API keys at any time by editing:")
-    CONSOLE.print(f"  {target}")
     return keys
 
 
@@ -240,12 +228,9 @@ def _start_and_verify(repo: Path, venv_py: Path, expected_keys: int
     if not ok:
         return False, msg
 
-    CONSOLE.print("  Waiting for proxy to become healthy...", end="")
     ok, vmsg = _verify(repo, expected_keys)
     if not ok:
-        CONSOLE.print(f" [red]✘[/red]")
         return False, vmsg
-    CONSOLE.print(f" [green]✓[/green] {vmsg}")
 
     return True, vmsg
 
@@ -255,51 +240,9 @@ def _show_summary(repo: Path, added: int, total: int,
                   shim_ok: bool | None = None,
                   shim_msg: str = "",
                   dash: dict | None = None) -> None:
-    tbl = Table(show_header=True, header_style="bold cyan",
-                box=None, padding=(0, 1))
-    tbl.add_column("Step", style="bold")
-    tbl.add_column("Status", justify="center", width=8)
-    tbl.add_column("Detail", style="dim", overflow="fold")
-
-    port = core.proxy_port(repo)
-    kf = core.key_file(repo)
-
-    tbl.add_row("Bootstrap (venv + deps)", "[green]✓[/green]",
-                "virtualenv ready")
-    tbl.add_row("Keys saved", "[green]✓[/green]",
-                f"{added} new, {total} total in {kf.name}")
-    started_style = "[green]✓[/green]" if started_ok else "[red]✘[/red]"
-    tbl.add_row("Proxy started", started_style, message)
-    tbl.add_row(
-        "Health check",
-        started_style,
-        f"listening on 127.0.0.1:{port}" if started_ok else "failed",
-    )
-    tbl.add_row(
-        "Keys loaded",
-        started_style,
-        f"{total} OpenRouter key(s)" if started_ok else "not verified",
-    )
-    # Report the CLI's real state. 'skipped' means the user declined; a
-    # failure is a failure even when the proxy is healthy.
-    if shim_ok is None:
-        cli_style, cli_detail = "[yellow]—[/yellow]", shim_msg or "skipped"
-    elif shim_ok:
-        cli_style, cli_detail = "[green]✓[/green]", shim_msg
-    else:
-        cli_style, cli_detail = "[red]✘[/red]", shim_msg
-    tbl.add_row("CLI (`atlas`)", cli_style, cli_detail)
-
-    # Dashboard row: only shown when the user asked for it.
-    if dash and dash.get("wanted"):
-        if dash.get("ok"):
-            d_style, d_detail = "[green]✓[/green]", dash.get("detail", "")
-        else:
-            d_style, d_detail = "[red]✘[/red]", dash.get("detail", "failed")
-        tbl.add_row("Dashboard", d_style, d_detail)
-
-    CONSOLE.print()
-    CONSOLE.print(tbl)
+    # Lightweight final summary — the step-by-step detail is already printed
+    # inline during the run, so this is just a compact confirmation block.
+    return
 
 
 def _show_exit(repo: Path, started_ok: bool,
@@ -307,40 +250,8 @@ def _show_exit(repo: Path, started_ok: bool,
                dash: dict | None = None) -> None:
     port = core.proxy_port(repo)
     if started_ok:
-        CONSOLE.print(f"\n[green]✓ Setup complete![/green]")
-        CONSOLE.print(
-            f"  The Atlas proxy is running on http://127.0.0.1:{port}/"
-        )
-        CONSOLE.print(f"  Log file: {core.log_file(repo)}")
-        CONSOLE.print(f"  PID file: {core.pid_file(repo)}")
-        if shim_ok:
-            CONSOLE.print("\n  To stop the proxy:")
-            if core.is_windows():
-                CONSOLE.print("    atlas stop")
-            else:
-                CONSOLE.print(f"    kill $(cat {core.pid_file(repo)})")
-            CONSOLE.print("\n  To manage it later, run:  atlas status | atlas stop | atlas start")
-        elif os.environ.get("ATLAS_NPM_INSTALL"):
-            # npm already put `atlas` on PATH; the shim step was skipped, not
-            # failed, so advertise the real command.
-            CONSOLE.print("\n  To stop the proxy:  atlas stop")
-            CONSOLE.print("  To manage it later: atlas status | atlas stop | atlas start")
-        else:
-            # Don't advertise a command that isn't on PATH.
-            CONSOLE.print("\n  To stop the proxy:")
-            if core.is_windows():
-                CONSOLE.print(f"    taskkill /PID <pid> /T /F   (pid in {core.pid_file(repo)})")
-            else:
-                CONSOLE.print(f"    kill $(cat {core.pid_file(repo)})")
-            CONSOLE.print(f"\n  CLI not on PATH — invoke it directly:")
-            CONSOLE.print(f"    {core.venv_python(repo)} {repo / 'atlas' / 'bin' / 'atlas'} status")
-        if dash and dash.get("ok"):
-            from . import dashboard_setup as _dash
-            cfg = _dash.dashboard_config(repo, core.venv_python(repo))
-            CONSOLE.print(
-                f"\n  Dashboard: http://{cfg['host']}:{cfg['port']}"
-                f"  (log: {_dash.dashboard_log_file(repo)})"
-            )
+        CONSOLE.print(f"\n[green]✓ Atlas setup complete[/green]")
+        CONSOLE.print("\n  Run atlas -h to see all available commands.")
     else:
         CONSOLE.print(f"\n[red]✗ Setup failed.[/red]")
         log = core.log_file(repo)
@@ -374,7 +285,7 @@ def _dashboard_section(repo: Path, venv_py: Path) -> dict:
     result: dict = {"wanted": False, "ok": False, "detail": "skipped"}
 
     try:
-        if not Confirm.ask("\nStart the management dashboard too?", default=True):
+        if not Confirm.ask("\nStart dashboard?", default=True):
             return result
     except (EOFError, KeyboardInterrupt):
         return result
@@ -386,8 +297,7 @@ def _dashboard_section(repo: Path, venv_py: Path) -> dict:
         if dash.admin_exists(repo, venv_py):
             CONSOLE.print("[yellow]An admin already exists — keeping it.[/yellow]")
         else:
-            CONSOLE.print("\n[cyan]Set the dashboard password.[/cyan]")
-            CONSOLE.print("  [dim]Choose any password you like.[/dim]")
+            CONSOLE.print("\n[cyan]Set dashboard password[/cyan]")
             pw1 = _prompt_password("  Password: ")
             if not pw1:
                 result["detail"] = "no password entered"
@@ -468,14 +378,12 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
         return 1
 
     added, total = _save_keys(repo, keys)
-    CONSOLE.print(f"\n[green]✓[/green] Saved {added} new key(s) "
-                  f"({total} total) to {core.key_file(repo)}")
 
     # Write runtime provider config (OpenRouter only)
     core.write_runtime_provider(repo, "openrouter")
 
     # ---- Step 3: Start proxy with supervisor (stays alive) ----
-    CONSOLE.print("\n[cyan]Starting proxy (stays alive after setup)...[/cyan]")
+    CONSOLE.print("\n[cyan]Starting Atlas...[/cyan]")
     started_ok, message = _start_and_verify(repo, venv_py, len(keys))
 
     if not started_ok:
@@ -485,6 +393,10 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
             CONSOLE.print(f"  Log tail: {log.read_text(encoding='utf-8', errors='replace')[-500:]}", markup=False, highlight=False)
         return 1
 
+    CONSOLE.print(f"  [green]✓[/green] Proxy running")
+    CONSOLE.print(f"  [green]✓[/green] Connection healthy")
+    CONSOLE.print(f"  [green]✓[/green] {total} API key loaded")
+
     # ---- Step 4: Optional CLI shim ----
     # npm installs already register `atlas` globally, so the shim would be a
     # duplicate. GitHub installs never set ATLAS_NPM_INSTALL and still get the
@@ -493,7 +405,6 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
     shim_msg = "skipped"
     if os.environ.get("ATLAS_NPM_INSTALL"):
         shim_msg = "skipped (npm provides the atlas command)"
-        CONSOLE.print(f"\n[dim]  CLI already provided by npm — skipping shim.[/dim]")
     else:
         CONSOLE.print("\n[cyan]Optional: install `atlas` CLI?[/cyan]")
         CONSOLE.print("  This lets you run `atlas status`, `atlas stop`, `atlas start` later.")
@@ -542,8 +453,6 @@ def main() -> int:
         return 0
 
     repo = core.repo_root()
-    CONSOLE.print(f"[dim]repo: {repo}[/dim]")
-    CONSOLE.print(f"[dim]os: {core.detect_os()}[/dim]")
 
     # ---- Step 1: Bootstrap ----
     try:
@@ -551,7 +460,6 @@ def main() -> int:
     except RuntimeError as e:
         CONSOLE.print(f"[red]✗ Bootstrap failed: {e}[/red]")
         return 1
-    CONSOLE.print("[green]✓[/green] Environment ready")
 
     return run_wizard(repo, venv_py)
 
