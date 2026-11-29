@@ -319,7 +319,7 @@ def dispatch(args) -> int:
     if not result.changes:
         CONSOLE.print(f"[green]✔ {_esc(adapter.display)} already configured.[/green]")
         if adapter.verify_cmd:
-            CONSOLE.print("[dim]Verify with:[/dim]")
+            CONSOLE.print("[dim]Test with:[/dim]")
             CONSOLE.print(f"  {adapter.verify_cmd}")
         return 0
 
@@ -345,7 +345,7 @@ def dispatch(args) -> int:
     if ok:
         CONSOLE.print(f"[green]✔ {_esc(adapter.display)} installed and configured.[/green]")
         if adapter.verify_cmd:
-            CONSOLE.print("[dim]Verify with:[/dim]")
+            CONSOLE.print("[dim]Test with:[/dim]")
             CONSOLE.print(f"  {adapter.verify_cmd}")
     else:
         CONSOLE.print(f"[yellow]⚠ configured, but verification inconclusive: {_esc(vmsg)}[/yellow]")

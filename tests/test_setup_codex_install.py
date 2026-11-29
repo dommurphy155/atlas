@@ -212,7 +212,7 @@ class TestInstallMethods:
         monkeypatch.setattr("harness.codex.shutil.which",
                             lambda n: "/usr/bin/npm" if n == "npm" else None)
         methods = adapter._install_methods()
-        assert methods[0][0] == "npm"
+        assert methods[0][0] == "npm install -g @openai/codex"
         assert "@openai/codex" in methods[0][1]
 
     def test_posix_falls_back_to_curl_script(self, monkeypatch):
@@ -222,9 +222,7 @@ class TestInstallMethods:
                             lambda n: "/usr/bin/curl" if n == "curl"
                             else "/usr/bin/bash" if n == "bash" else None)
         methods = adapter._install_methods()
-        labels = [m[0] for m in methods]
-        assert "source installer" in labels
-        script = next(m[1] for m in methods if m[0] == "source installer")
+        script = next(m[1] for m in methods if "install.sh" in " ".join(m[1]))
         assert "chatgpt.com/codex/install.sh" in " ".join(script)
 
     def test_windows_falls_back_to_powershell(self, monkeypatch):
@@ -233,9 +231,7 @@ class TestInstallMethods:
         monkeypatch.setattr("harness.codex.shutil.which",
                             lambda n: "C:/Windows/powershell.exe" if n == "powershell" else None)
         methods = adapter._install_methods()
-        labels = [m[0] for m in methods]
-        assert "PowerShell installer" in labels
-        ps = next(m[1] for m in methods if m[0] == "PowerShell installer")
+        ps = next(m[1] for m in methods if "install.ps1" in " ".join(m[1]))
         assert "chatgpt.com/codex/install.ps1" in " ".join(ps)
 
     def test_none_available_returns_empty(self, monkeypatch):
@@ -243,6 +239,10 @@ class TestInstallMethods:
         monkeypatch.setattr("platform.system", lambda: "Linux")
         monkeypatch.setattr("harness.codex.shutil.which", lambda n: None)
         assert adapter._install_methods() == []
+
+    def test_install_env_sets_non_interactive(self):
+        env = CodexAdapter._install_env()
+        assert env["CODEX_NON_INTERACTIVE"] == "1"
 
     def test_falls_back_when_npm_fails(self, monkeypatch):
         """npm exits non-zero → the curl script fallback is tried and succeeds."""

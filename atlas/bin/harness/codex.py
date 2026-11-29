@@ -144,7 +144,7 @@ def _append_provider_table(text: str, pid: str) -> str:
 class CodexAdapter(HarnessAdapter):
     name = "codex"
     display = "Codex CLI"
-    verify_cmd = 'codex exec "say Codex configured and working"'
+    verify_cmd = 'codex exec "working"'
 
     def codex_home(self) -> Path:
         return _codex_home()
@@ -201,32 +201,48 @@ class CodexAdapter(HarnessAdapter):
         from .core import CONSOLE  # noqa: WPS433
         last_err = "no method succeeded"
         for label, cmd in methods:
-            CONSOLE.print(f"  [dim]installing via {label}: {' '.join(cmd)}[/dim]")
             try:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=900,
+                                   env=self._install_env())
             except FileNotFoundError:
+                CONSOLE.print(f"  {label} ❌ not found")
                 last_err = f"{label} not found"
                 continue
             except subprocess.TimeoutExpired:
+                CONSOLE.print(f"  {label} ❌ timed out")
                 last_err = f"{label} timed out"
                 continue
             except Exception as e:
+                CONSOLE.print(f"  {label} ❌ {e}")
                 last_err = f"{label} failed to run: {e}"
                 continue
 
             if r.returncode != 0:
                 err = (r.stderr or r.stdout or "").strip().splitlines()
-                last_err = f"{label} exited {r.returncode}: {err[-1] if err else 'unknown'}"
+                tail = err[-1] if err else "unknown"
+                CONSOLE.print(f"  {label} ❌ Failed")
+                last_err = f"{label} exited {r.returncode}: {tail}"
                 continue
 
             # Verify the binary is now available (don't assume success).
             if not shutil.which("codex"):
+                CONSOLE.print(f"  {label} ⚠ installed but not on PATH")
                 last_err = (f"{label} reported success but 'codex' is not on PATH. "
                             "Open a new shell or add the install dir to PATH.")
                 continue
+            CONSOLE.print(f"  {label} ✔ Success")
             return True, "installed"
 
         return False, last_err
+
+    @staticmethod
+    def _install_env() -> dict:
+        """Env for the installers. CODEX_NON_INTERACTIVE stops the official
+        script prompting on a non-TTY (the wizard has no controlling terminal),
+        which otherwise fails with 'stdin is not a terminal'."""
+        env = dict(os.environ)
+        env["CODEX_NON_INTERACTIVE"] = "1"
+        return env
 
     def _install_methods(self) -> list[tuple[str, list[str]]]:
         """Ordered install methods: npm first, official script as fallback.
@@ -241,17 +257,18 @@ class CodexAdapter(HarnessAdapter):
         methods: list[tuple[str, list[str]]] = []
 
         if has("npm"):
-            methods.append(("npm", ["npm", "install", "-g", "@openai/codex"]))
+            methods.append(("npm install -g @openai/codex",
+                            ["npm", "install", "-g", "@openai/codex"]))
 
         if system == "windows":
             if has("powershell") or has("pwsh"):
                 ps = has("pwsh") or has("powershell")
-                methods.append(("PowerShell installer",
+                methods.append(("irm https://chatgpt.com/codex/install.ps1 | iex",
                                 [ps, "-NoProfile", "-Command",
                                  "irm https://chatgpt.com/codex/install.ps1 | iex"]))
         else:
             if has("curl") and has("bash"):
-                methods.append(("source installer",
+                methods.append(("curl -fsSL https://chatgpt.com/codex/install.sh | bash",
                                 ["bash", "-c",
                                  "curl -fsSL https://chatgpt.com/codex/install.sh | bash"]))
         return methods
