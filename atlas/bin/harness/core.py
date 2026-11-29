@@ -223,9 +223,12 @@ def _load_adapter(harness: str) -> HarnessAdapter:
     if harness in ("codex",):
         from .codex import CodexAdapter
         return CodexAdapter()
+    if harness in ("claude", "claude-code", "claudecode"):
+        from .claude import ClaudeAdapter
+        return ClaudeAdapter()
     raise SetupError(
-        f"unknown harness '{harness}'. Supported: codex. "
-        "(claude and hermes are planned but not yet implemented.)"
+        f"unknown harness '{harness}'. Supported: codex, claude. "
+        "(hermes is planned but not yet implemented.)"
     )
 
 
@@ -289,6 +292,19 @@ def dispatch(args) -> int:
     except SetupError as e:
         CONSOLE.print(f"[red]{_esc(str(e))}[/red]")
         return 1
+
+    # 2b. Optional proxy health check (adapter hook). Non-fatal if unavailable
+    # but the adapter can warn; we surface it before asking to apply changes.
+    health = getattr(adapter, "check_proxy", None)
+    if callable(health):
+        try:
+            ok, hmsg = health()
+            if not ok:
+                CONSOLE.print(f"[yellow]⚠ Atlas proxy not reachable: {_esc(hmsg)}[/yellow]")
+                CONSOLE.print("[dim]  You can still configure the harness, but requests "
+                              "will fail until the proxy is running.[/dim]")
+        except Exception:
+            pass  # health check must never block setup
 
     if not result.changes:
         CONSOLE.print(f"[green]✔ {adapter.display} is already configured to use Atlas.[/green]")

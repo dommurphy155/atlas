@@ -752,6 +752,7 @@ HELP_TEXT = f"""
 
 [bold]Harness Setup[/bold]
   [cyan]atlas[/cyan] setup codex          Point Codex CLI at the Atlas proxy
+  [cyan]atlas[/cyan] setup claude         Point Claude Code at the Atlas proxy
   [dim]Backs up and surgically edits only the endpoint + key; the rest is untouched.[/dim]
 
 [bold]Misc[/bold]
