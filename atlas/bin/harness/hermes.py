@@ -118,21 +118,32 @@ class HermesAdapter(HarnessAdapter):
         # subprocess wait for EOF that never arrives — the install "hangs" even
         # though it finished. Redirect to a FILE (no pipe to hold open), then
         # decide completion by the process exiting AND the binary appearing.
-        log = Path(tempfile.gettempdir()) / "atlas-hermes-install.log"
+        #
+        # The log lives in a private 0700 mkdtemp dir, opened O_EXCL|O_NOFOLLOW
+        # with mode 0600 — no clobber/symlink primitive, unreadable by other
+        # users. Removed on success; kept only on failure for the operator.
+        tmpdir = Path(tempfile.mkdtemp(prefix="atlas-hermes-install-"))
+        log = tmpdir / "install.log"
+        proc = None
         try:
-            with open(log, "wb") as fh:
+            fd = os.open(str(log), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as fh:
                 proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT,
                                         stdin=subprocess.DEVNULL)
                 rc = proc.wait(timeout=1800)
         except FileNotFoundError:
+            shutil.rmtree(tmpdir, ignore_errors=True)
             return False, f"{label} not found after selection"
         except subprocess.TimeoutExpired:
             try:
-                proc.kill()
+                if proc is not None:
+                    proc.kill()
             except Exception:
                 pass
+            shutil.rmtree(tmpdir, ignore_errors=True)
             return False, f"{label} timed out"
         except Exception as e:
+            shutil.rmtree(tmpdir, ignore_errors=True)
             return False, f"{label} failed to run: {e}"
 
         # Installer exited non-zero → real failure. Surface the tail.
@@ -143,6 +154,9 @@ class HermesAdapter(HarnessAdapter):
             except Exception:
                 pass
             return False, f"{label} exited {rc}: {tail or 'see ' + str(log)}"
+
+        # Success — the private log is no longer needed.
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
         # Completion is proven by the binary existing, not by the exit code
         # alone (a detached daemon can outlive the installer shell).
@@ -158,7 +172,7 @@ class HermesAdapter(HarnessAdapter):
         return False, (
             f"{label} exited 0 but 'hermes' is not on PATH yet. "
             "Open a new shell (or add the install dir to PATH) and re-run "
-            f"'atlas setup hermes'. Install log: {log}"
+            "'atlas setup hermes'."
         )
 
     def _pick_install_method(self):
