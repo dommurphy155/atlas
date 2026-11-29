@@ -106,9 +106,11 @@ def _cli_picker_section(repo: Path, venv_py: Path) -> None:
 
     if choice == "4":
         targets = [s for _n, _l, s in _CLI_PICKER]
+        auto = True
     else:
         slug = next((s for n, _l, s in _CLI_PICKER if n == choice), None)
         targets = [slug] if slug else []
+        auto = False
     if not targets:
         return
 
@@ -116,10 +118,15 @@ def _cli_picker_section(repo: Path, venv_py: Path) -> None:
     sys.path.insert(0, str(repo / "atlas" / "bin"))
     try:
         from harness import dispatch  # noqa: WPS433
-        for slug in targets:
-            rc = dispatch([slug])
+        if auto:
+            # "All": no prompts, run concurrently to finish fast.
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=len(targets)) as ex:
+                list(ex.map(lambda s: dispatch([s], auto=True), targets))
+        else:
+            rc = dispatch(targets[0])
             if rc != 0:
-                CONSOLE.print(f"[yellow]⚠ {slug} setup did not complete cleanly "
+                CONSOLE.print(f"[yellow]⚠ {targets[0]} setup did not complete cleanly "
                               f"(exit {rc}); continuing.[/yellow]")
     except Exception as e:  # never fail the install on a harness problem
         CONSOLE.print(f"[yellow]⚠ harness setup skipped: {e}[/yellow]")
@@ -158,13 +165,9 @@ def _create_dashboard_admin(repo: Path, venv_py: Path) -> bool:
             pass
 
     def _read_password(prompt: str) -> str:
-        """Read password with getpass, fallback to Prompt."""
-        if sys.stdin.isatty():
-            try:
-                return getpass.getpass(prompt)
-            except (EOFError, OSError, Exception):
-                pass
-        return Prompt.ask(prompt, password=True)
+        """Read a line of input (visible — the wizard is a one-shot local setup
+        and hidden input confused users)."""
+        return Prompt.ask(prompt, default="")
 
     pw1 = _read_password("Set dashboard password: ")
     if not pw1:
@@ -228,7 +231,7 @@ def _collect_keys(repo: Path) -> list[str]:
     keys = list(existing)
     while True:
         while True:
-            key = Prompt.ask("OpenRouter API key", default="", password=True).strip()
+            key = Prompt.ask("OpenRouter API key", default="").strip()
             if not key:
                 break
             if key in keys:
@@ -344,18 +347,12 @@ def _show_exit(repo: Path, started_ok: bool,
 
 
 def _prompt_password(prompt: str) -> str:
-    """Read a password without echoing it.
-
-    getpass falls back to a visible prompt when no TTY is available (some CI
-    and container consoles); the wizard is interactive anyway, so warn once.
-    """
-    import getpass
+    """Read a line of input (visible). The wizard is a one-shot local setup;
+    hidden sudo-style input confused users, so the value is shown as typed."""
     try:
-        return getpass.getpass(prompt)
+        return Prompt.ask(prompt, default="")
     except (EOFError, KeyboardInterrupt):
         return ""
-    except Exception:
-        return Prompt.ask(prompt, password=True)
 
 
 def _dashboard_section(repo: Path, venv_py: Path) -> dict:

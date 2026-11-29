@@ -225,7 +225,7 @@ class CodexAdapter(HarnessAdapter):
                 continue
 
             # Verify the binary is now available (don't assume success).
-            if not shutil.which("codex"):
+            if not self._codex_on_path():
                 CONSOLE.print(f"  {label} ⚠ installed but not on PATH")
                 last_err = (f"{label} reported success but 'codex' is not on PATH. "
                             "Open a new shell or add the install dir to PATH.")
@@ -234,6 +234,25 @@ class CodexAdapter(HarnessAdapter):
             return True, "installed"
 
         return False, last_err
+
+    @staticmethod
+    def _codex_on_path() -> bool:
+        """True if codex is on PATH or in a well-known install location.
+
+        On Windows an npm global install lands in %APPDATA%\\npm, which may not
+        be on PATH in the current (pre-login) process — check it explicitly so
+        a successful install isn't reported as a failure.
+        """
+        if shutil.which("codex"):
+            return True
+        if os.name == "nt":
+            for base in (os.environ.get("APPDATA"), os.environ.get("LOCALAPPDATA")):
+                if base and (Path(base) / "npm" / "codex.cmd").exists():
+                    return True
+                if base and (Path(base) / "codex" / "bin" / "codex.exe").exists():
+                    return True
+        local = Path.home() / ".local" / "bin" / "codex"
+        return local.exists()
 
     @staticmethod
     def _install_env() -> dict:

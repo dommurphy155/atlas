@@ -327,11 +327,11 @@ if ($WizardExitCode -ne 0) {
 }
 
 # ---- Refresh and verify the Atlas CLI in this PowerShell session
-# The shim is written under the *current user's* profile. $HOME can diverge from
-# %USERPROFILE% (domain profiles, OneDrive-redirected folders, Git Bash), so
-# resolve both and prefer whichever actually holds the launcher.
+# The shim is written under the *current user's* profile. The Python shim
+# (make_windows_shim) writes to %USERPROFILE%\.local\bin, so check there FIRST;
+# $HOME can diverge (domain/OneDrive/Git Bash) and is only a fallback.
 $AtlasBin = $null
-foreach ($HomeDir in @($HOME, $env:USERPROFILE) | Select-Object -Unique) {
+foreach ($HomeDir in @($env:USERPROFILE, $HOME) | Select-Object -Unique) {
     if (-not $HomeDir) { continue }
     $CandidateBin = Join-Path $HomeDir ".local\bin"
     if (Test-Path (Join-Path $CandidateBin "atlas.cmd") -PathType Leaf) {
@@ -344,7 +344,7 @@ if (-not $AtlasBin) {
 }
 $AtlasShim = Join-Path $AtlasBin "atlas.cmd"
 if (-not (Test-Path $AtlasShim -PathType Leaf)) {
-    $Tried = (@($HOME, $env:USERPROFILE) | Select-Object -Unique | ForEach-Object { Join-Path $_ ".local\bin\atlas.cmd" }) -join ", "
+    $Tried = (@($env:USERPROFILE, $HOME) | Select-Object -Unique | ForEach-Object { Join-Path $_ ".local\bin\atlas.cmd" }) -join ", "
     Stop-Installer "Atlas CLI launcher was not created. Looked for: $Tried" 1
 }
 if ($ProfileMismatch) {

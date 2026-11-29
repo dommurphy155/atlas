@@ -171,10 +171,46 @@ def _already_running(repo: Path) -> bool:
     return False
 
 
+def _ensure_frontend_built(repo: Path) -> None:
+    """Build the dashboard SPA (dist/) if it is missing.
+
+    dist/ is gitignored and not shipped in the npm bundle, so a fresh install
+    has no frontend — the dashboard starts but '/' 404s. Build it once here so
+    the UI is actually served. Best-effort: never fails the install.
+    """
+    web = repo / "dashboard" / "web"
+    dist = web / "dist"
+    if (dist / "index.html").is_file():
+        return
+    if not (web / "package.json").is_file():
+        return
+    # Prefer bun (fast, present on most dev boxes), then npm.
+    import shutil as _sh
+    if _sh.which("bun"):
+        install = ["bun", "install"]
+        runner = ["bun", "run", "build"]
+    elif _sh.which("npm"):
+        install = ["npm", "install"]
+        runner = ["npm", "run", "build"]
+    else:
+        return
+    try:
+        # A fresh checkout has no node_modules — install before building.
+        if not (web / "node_modules").is_dir():
+            subprocess.run(install, cwd=str(web), capture_output=True, text=True,
+                           timeout=600, check=False)
+        subprocess.run(runner, cwd=str(web), capture_output=True, text=True,
+                       timeout=600, check=False)
+    except Exception:
+        pass  # best-effort; the dashboard still serves /api/health
+
+
 def start_detached(repo: Path, venv_py: Path) -> tuple[bool, str, int | None]:
     """Launch dashboard.api.main detached. Returns (ok, message, pid)."""
     if _already_running(repo):
         return True, "dashboard already running", None
+
+    _ensure_frontend_built(repo)
 
     cfg = dashboard_config(repo, venv_py)
     if port_in_use("127.0.0.1", cfg["port"]):

@@ -245,12 +245,15 @@ def _confirm(prompt: str) -> bool:
         return False
 
 
-def dispatch(args) -> int:
+def dispatch(args, auto: bool = False) -> int:
     """Entry point for ``atlas setup <harness>``.
 
     Flow: detect -> inspect/plan -> warn -> approve -> backup -> apply ->
     verify. Rollback on any failure after approval. Never touches the running
     proxy or restarts anything.
+
+    ``auto=True`` (used by the wizard's "All" option) skips the interactive
+    install/reconfigure confirmations and just does the work — no prompts.
     """
     global _JOURNAL, _IN_APPROVED_SECTION
 
@@ -271,8 +274,7 @@ def dispatch(args) -> int:
     installed, msg = adapter.detect()
     if not installed:
         CONSOLE.print(f"[yellow]⚠ {_esc(adapter.display)} not detected.[/yellow]")
-        # The initial Yes is the user's explicit authorisation to install.
-        if not _confirm("Install it now?"):
+        if not auto and not _confirm("Install it now?"):
             CONSOLE.print("[yellow]cancelled — no changes made[/yellow]")
             return 0
         CONSOLE.print(f"[cyan]Installing via {_esc(adapter.display)} and configuring Atlas...[/cyan]")
@@ -292,7 +294,7 @@ def dispatch(args) -> int:
     else:
         CONSOLE.print(f"[green]✔ {_esc(adapter.display)} detected.[/green]")
         # Already present — offer to (re)configure, but never force it.
-        if not _confirm("Reconfigure it now?"):
+        if not auto and not _confirm("Reconfigure it now?"):
             CONSOLE.print("[yellow]cancelled — no changes made[/yellow]")
             return 0
 
