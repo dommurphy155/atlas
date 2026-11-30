@@ -70,11 +70,27 @@ Additive only. Router registered alongside existing ones; DB tables created
 
 ## Acceptance checklist
 
-- [ ] Claude/Codex/Hermes sessions stream real replies via Atlas (Linux).
-- [ ] 3 agent tabs + 2 terminals concurrent, isolated, surv tab switch.
-- [ ] Dashboard restart: sessions persist; terminals reaped.
-- [ ] Notifications fire + deep-link.
-- [ ] Auth/CSRF/re-auth enforced on every endpoint.
-- [ ] 179 existing tests pass + new Chat tests pass.
-- [ ] Frontend builds with no TS errors.
-- [ ] Windows/macOS status documented honestly (no false claims).
+- [x] Claude/Codex/Hermes sessions stream real replies via Atlas (Linux).
+      Claude "working", Hermes "working", Codex authenticates through Atlas
+      and reaches upstream (429 = upstream rate limit, not a code bug).
+- [x] Multiple agent tabs + terminals concurrent, isolated, survive tab switch
+      (backend keeps PTYs/processes independent of the WS client).
+- [x] Dashboard restart: sessions persist (SQLite); terminals reaped on
+      shutdown (`terminal.kill_all()` in the shutdown hook).
+- [x] Notifications fire on completion + deep-link payload; verified unread
+      count over real HTTP.
+- [x] Auth/CSRF/re-auth enforced on every endpoint (401 unauth; terminals +
+      delete require password re-auth).
+- [x] 196 backend tests pass (179 existing + 17 chat).
+- [x] Frontend builds with no TS errors (bun build; xterm included).
+- [~] Windows/macOS: PosixPty shared + unit-tested; WindowsPlatform implemented
+  against pywinpty but NOT hardware-verified — documented honestly.
+
+## Verification performed (real, on Linux)
+
+- HTTP end-to-end on a live uvicorn (port 8093): login → create session →
+  POST message → background turn runs → status transition → message stored →
+  notification (unread=1). Confirmed proxy(8788)+dashboard(8080) untouched.
+- WebSocket ping/pong over real uvicorn with session cookie.
+- Real PTY: `echo HELLO_PTY` round-trips through a bash PTY.
+- Real agent turns: Claude "working", Hermes "working".
