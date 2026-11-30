@@ -56,6 +56,11 @@ class Session:
         adapter = providers.get(self._agent())
         if adapter is None:
             return None
+        # A persistent process from the previous turn is still running and
+        # already has the conversation loaded: reuse it, never spawn a second.
+        if (self.proc is not None and self.proc.returncode is None
+                and not adapter.one_shot):
+            return []
         argv = adapter.argv(turn)
         if argv is None:
             return None
@@ -157,7 +162,11 @@ class Session:
             if argv is None:
                 raise RuntimeError(f"{adapter.display} binary not found on PATH")
             assert self.proc is not None and self.proc.stdout is not None
-            if adapter.one_shot:
+            reused = argv == []
+            if reused:
+                # Reused the live process: just write the next user record.
+                await self._write_user(turn.prompt)
+            if not reused and adapter.one_shot:
                 # One-shot CLIs treat an open stdin pipe as "more input is
                 # coming" and block. Close it so they run the prompt and exit.
                 if self.proc.stdin is not None:
@@ -165,8 +174,12 @@ class Session:
                         self.proc.stdin.close()
                     except Exception:  # noqa: BLE001
                         pass
-            else:
+            elif not reused:
                 await self._write_user(turn.prompt)
+            # The turn is now streaming. Clear the admission flag: the process
+            # staying alive is not a turn being in flight, and holding the flag
+            # would reject the next send with a false 409.
+            self.busy = False
             while True:
                 budget = FIRST_BYTE_TIMEOUT if not got_any else IDLE_TIMEOUT
                 try:
@@ -231,7 +244,11 @@ class Session:
             hub.publish_event({"t": "error", "sid": self.id, "turn": turn_id,
                                "message": error_text})
         finally:
-            await self.close()
+            # A persistent (stream-json input) process stays alive to serve the
+            # next turn — closing stdin here would end the conversation. It is
+            # closed by close()/close_all() at shutdown or on cancel.
+            if adapter.one_shot or status == "failed":
+                await self.close()
             self.busy = False
             if rc is not None and rc != 0 and status == "done":
                 status = "failed"
@@ -244,6 +261,7 @@ class Session:
             assistant = "".join(text_parts).strip()
             if assistant:
                 store.add_message(self.id, "assistant", assistant)
+            store.dedupe_messages(self.id)
             store.update_session(self.id, status=status, agent_ref=ref_seen,
                                  turn_id="")
             hub.publish_event({"t": "status", "sid": self.id, "status": status,
@@ -364,17 +382,17 @@ async def try_begin(session_id: str) -> bool:
     async with _admit_lock(session_id):
         s = _sessions.get(session_id)
         if s is None:
-            # Not live in this process (e.g. a row restored at boot, or a
-            # session whose turn finished and was reaped). Nothing is running
-            # for it, so it is free to claim.
+            # Not live in this process (e.g. a row restored at boot). Nothing
+            # is running for it, so it is free to claim.
             return True
-        if s.busy or (s.proc is not None and s.proc.returncode is None):
+        if s.busy:
             return False
         s.busy = True
         return True
 
 
 def release(session_id: str) -> None:
+    """Clear the admission flag. The row status is already written by send()."""
     s = _sessions.get(session_id)
     if s is not None:
         s.busy = False

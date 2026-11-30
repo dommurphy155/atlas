@@ -205,11 +205,30 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
     rate_limit(request, 60, window=60)
     if not body.content.strip():
         raise HTTPException(400, "empty message")
-    if not store.get_session(sid):
-        # A discovered history row is read-only: say so instead of accepting
-        # a message that would silently go nowhere.
-        raise HTTPException(409, "session is read-only history; start a new "
-                                 "session to continue it")
+    sess = store.get_session(sid)
+    if not sess:
+        # A discovered history row has no Atlas row yet. Adopt it: the ref is
+        # already known, so the provider resumes the real conversation.
+        discovered = None
+        try:
+            from ..services.chat import discovery
+            for a in harness_service.list_harnesses():
+                for d in discovery.discover(a, limit=1000):
+                    if d["id"] == sid:
+                        discovered = d
+                        break
+                if discovered:
+                    break
+        except Exception:  # noqa: BLE001
+            discovered = None
+        if not discovered or not discovered.get("resumable"):
+            raise HTTPException(404, "unknown session")
+        sess = store.create_session(discovered["agent"],
+                                    discovered.get("title", ""), "",
+                                    discovered.get("cwd", ""))
+        # Carry the discovered id over so the provider resumes it, not a new one.
+        store.update_session(sess["id"], agent_ref=sid)
+        sess = store.get_session(sess["id"])
     # Claim the session atomically: a second send in the same tick must not
     # slip past the guard and interleave into the same stream.
     if not await agent_svc.try_begin(sid):
@@ -226,7 +245,10 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
     task = asyncio.create_task(_run())
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
-    return {"ok": True, "queued": True}
+    # When a history row was adopted, hand back the owned id so the client can
+    # switch to it instead of posting to an id that only exists on disk.
+    return {"ok": True, "queued": True, "session_id": sess["id"],
+            "adopted": sess["id"] != sid}
 
 
 _TASKS: set = set()

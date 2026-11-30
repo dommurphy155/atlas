@@ -15,20 +15,23 @@ const BASE = (() => {
 })();
 
 const REQUEST_TIMEOUT = 30_000; // 30s
+// Queuing a turn returns immediately; only a slow/queued backend hits this.
+const SEND_TIMEOUT = 8_000;
 
 function csrfToken(): string {
   const m = document.cookie.match(/(?:^|;\s*)atlas_csrf=([^;]+)/);
   return m ? decodeURIComponent(m[1]) : "";
 }
 
-async function req<T>(path: string, opts: RequestInit = {}): Promise<T> {
+async function req<T>(path: string, opts: RequestInit = {},
+                      timeoutMs = REQUEST_TIMEOUT): Promise<T> {
   const method = (opts.method || "GET").toUpperCase();
   const headers: Record<string, string> = { ...(opts.headers as any) };
   if (method !== "GET") headers["x-csrf-token"] = csrfToken();
   if (opts.body) headers["content-type"] = "application/json";
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(`${BASE}/api${path}`, {
@@ -220,7 +223,7 @@ export const api = {
     req<any>(`/chat/sessions/${sid}/message`, {
       method: "POST",
       body: JSON.stringify({ content }),
-    }),
+    }, SEND_TIMEOUT),
   chatRename: (sid: string, title: string) =>
     req<any>(`/chat/sessions/${sid}`, {
       method: "PATCH",

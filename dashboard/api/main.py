@@ -248,7 +248,9 @@ def _startup() -> None:
         _chat_store.init_chat_tables()
         # A turn that died with the previous process must not leave its row
         # "active" forever — that would wedge the composer for that session.
-        _reconciled = _chat_store.reconcile_active()
+        from .services.chat import runtime as _chat_runtime
+        _reconciled = _chat_store.reconcile_active(
+            exclude=set(_chat_runtime.running_ids()))
         if _reconciled:
             import logging
             logging.warning("reconciled %d orphaned active chat session(s)",

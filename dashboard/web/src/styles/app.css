@@ -2162,3 +2162,69 @@ input[type="checkbox"] {
   max-height: 220px;
   overflow: auto;
 }
+
+/* Stacked tool activity — one expandable row for a burst of calls. */
+.chat-stack {
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  margin-left: 35px;
+  overflow: hidden;
+}
+.chat-stack.open {
+  border-color: var(--border);
+}
+.chat-stack-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  width: 100%;
+  padding: 5px var(--s-2);
+  background: none;
+  border: none;
+  color: var(--text-2);
+  font-size: var(--t-xs);
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--dur-fast) var(--ease);
+}
+.chat-stack-head:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.chat-stack-label {
+  font-weight: 550;
+  color: var(--text);
+}
+.chat-stack-body {
+  border-top: 1px solid var(--border-soft);
+  padding: var(--s-1);
+  background: var(--bg);
+}
+.chat-stack-body .chat-act {
+  margin-left: 0;
+}
+.chat-stack-body .chat-act + .chat-act {
+  margin-top: var(--s-1);
+}
+
+/* "Show earlier messages" affordance */
+.chat-more {
+  align-self: center;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  color: var(--text-2);
+  font-size: var(--t-xs);
+  padding: 4px var(--s-3);
+  cursor: pointer;
+  font-family: inherit;
+  transition:
+    color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+.chat-more:hover {
+  color: var(--text);
+  border-color: var(--border);
+  background: var(--surface-2);
+}

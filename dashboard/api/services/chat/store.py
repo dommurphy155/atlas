@@ -164,6 +164,28 @@ def delete_messages(session_id: str, role: str) -> None:
                      (session_id, role))
 
 
+def dedupe_messages(session_id: str) -> int:
+    """Collapse identical consecutive rows, keeping the earliest.
+
+    A turn that is retried (or a history row adopted twice) can persist the same
+    user prompt more than once; the transcript must show it once.
+    """
+    removed = 0
+    with db.write_lock() as conn:
+        rows = conn.execute(
+            "SELECT id, role, content FROM chat_message WHERE session_id=? "
+            "ORDER BY ts ASC, id ASC", (session_id,)).fetchall()
+        seen: set = set()
+        for r in rows:
+            key = (r["role"], r["content"])
+            if key in seen:
+                conn.execute("DELETE FROM chat_message WHERE id=?", (r["id"],))
+                removed += 1
+            else:
+                seen.add(key)
+    return removed
+
+
 # ---------------------------------------------------------------------------
 # Events — normalised agent activity, ordered per session
 # ---------------------------------------------------------------------------
@@ -208,23 +230,27 @@ def clear_events(session_id: str) -> None:
 
 
 def active_sessions() -> List[str]:
-    """Session ids whose last turn never reported a terminal status.
-
-    A turn that dies with the process (or is orphaned by a raced task) would
-    otherwise leave the row ``active`` forever, which disables the composer.
-    """
+    """Session ids whose last turn never reported a terminal status."""
     with db.connect() as conn:
         rows = conn.execute(
             "SELECT id FROM chat_session WHERE status='active'").fetchall()
     return [r["id"] for r in rows]
 
 
-def reconcile_active() -> int:
-    """Flip orphaned ``active`` rows to ``failed``. Returns how many changed."""
-    ids = active_sessions()
-    for sid in ids:
+def reconcile_active(exclude: Optional[set] = None) -> int:
+    """Flip orphaned ``active`` rows to ``failed``. Returns how many changed.
+
+    ``exclude`` holds sessions a live turn is driving in this process: their
+    row is legitimately ``active`` and must not be reaped at boot.
+    """
+    skip = exclude or set()
+    changed = 0
+    for sid in active_sessions():
+        if sid in skip:
+            continue
         update_session(sid, status="failed", turn_id="")
-    return len(ids)
+        changed += 1
+    return changed
 
 
 # ---------------------------------------------------------------------------

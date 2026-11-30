@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  ChevronDown,
+  ChevronRight,
   ExternalLink,
   MoreHorizontal,
   Send,
@@ -63,12 +65,73 @@ function Rendered({ text }: { text: string }) {
   );
 }
 
+type Trail =
+  | { type: "msg"; msg: Message }
+  | { type: "ev"; ev: ChatEvent };
+
+// Collapse a run of adjacent activity rows into one expandable stack, so a
+// burst of tool calls reads as a single "3 actions" row instead of a wall.
+type Group =
+  | { kind: "single"; key: string; item: Trail }
+  | { kind: "stack"; key: string; events: ChatEvent[] };
+
+function groupTrail(trail: Trail[]): Group[] {
+  const out: Group[] = [];
+  let run: ChatEvent[] = [];
+  const flush = () => {
+    if (!run.length) return;
+    if (run.length === 1) {
+      out.push({ kind: "single", key: run[0].id, item: { type: "ev", ev: run[0] } });
+    } else {
+      out.push({ kind: "stack", key: `s-${run[0].id}`, events: run });
+    }
+    run = [];
+  };
+  for (const item of trail) {
+    if (item.type === "ev") {
+      run.push(item.ev);
+    } else {
+      flush();
+      out.push({ kind: "single", key: item.msg.id, item });
+    }
+  }
+  flush();
+  return out;
+}
+
+function ToolStack({ events }: { events: ChatEvent[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={`chat-stack ${open ? "open" : ""}`}>
+      <button
+        className="chat-stack-head"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+      >
+        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        <span className="chat-stack-label">
+          {events.length} tool {events.length === 1 ? "call" : "calls"}
+        </span>
+      </button>
+      {open && (
+        <div className="chat-stack-body">
+          {events.map((ev) => (
+            <ActivityRow key={ev.id} ev={ev} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Conversation({
   session,
   messages,
   events,
   streaming,
   activity,
+  shown,
+  onShowMore,
   onSend,
   onCancel,
   onOpenTab,
@@ -83,6 +146,8 @@ export default function Conversation({
   events: ChatEvent[];
   streaming: string;
   activity: string;
+  shown: number;
+  onShowMore: () => void;
   onSend: (text: string) => void;
   onCancel: () => void;
   onOpenTab: () => void;
@@ -124,19 +189,39 @@ export default function Conversation({
   }
 
   const busy = session.status === "active";
+  // Only the trailing window is rendered; older turns load on demand.
+  const hidden = Math.max(0, messages.length - shown);
+  const visible = hidden > 0 ? messages.slice(hidden) : messages;
+  const firstTs = visible.length ? visible[0].ts : 0;
   // Activity rows render in stream order alongside the prose they belong to.
   const trail: (
     { type: "msg"; msg: Message } | { type: "ev"; ev: ChatEvent }
   )[] = [
-    ...messages.map((msg) => ({ type: "msg" as const, msg })),
+    ...visible.map((msg) => ({ type: "msg" as const, msg })),
     ...events
-      .filter((e) => e.kind !== "raw")
+      .filter((e) => e.kind !== "raw" && (e.ts || 0) >= firstTs)
       .map((ev) => ({ type: "ev" as const, ev })),
   ].sort((a, b) => {
     const ta = a.type === "msg" ? a.msg.ts : a.ev.ts || 0;
     const tb = b.type === "msg" ? b.msg.ts : b.ev.ts || 0;
     return ta - tb;
   });
+
+  const renderItem = (item: Trail) =>
+    item.type === "msg" ? (
+      <div key={item.msg.id} className={`chat-msg ${item.msg.role}`}>
+        {item.msg.role === "assistant" && (
+          <div className="chat-avatar">
+            <AgentIcon agent={session.agent} size={16} />
+          </div>
+        )}
+        <div className="chat-bubble">
+          <Rendered text={item.msg.content} />
+        </div>
+      </div>
+    ) : (
+      <ActivityRow key={item.ev.id} ev={item.ev} />
+    );
 
   return (
     <div className="chat-conv">
@@ -154,7 +239,7 @@ export default function Conversation({
           </div>
           <div className="chat-conv-sub">
             {session.model || "default model"}
-            {session.history && " · read-only history"}
+            {session.history && " · continuing from history"}
           </div>
         </div>
         <div className="chat-conv-actions">
@@ -181,20 +266,16 @@ export default function Conversation({
         {messages.length === 0 && !streaming && events.length === 0 && (
           <div className="chat-empty">Send a message to begin.</div>
         )}
-        {trail.map((item) =>
-          item.type === "msg" ? (
-            <div key={item.msg.id} className={`chat-msg ${item.msg.role}`}>
-              {item.msg.role === "assistant" && (
-                <div className="chat-avatar">
-                  <AgentIcon agent={session.agent} size={16} />
-                </div>
-              )}
-              <div className="chat-bubble">
-                <Rendered text={item.msg.content} />
-              </div>
-            </div>
+        {hidden > 0 && (
+          <button className="chat-more" onClick={onShowMore}>
+            Show {Math.min(hidden, 40)} earlier messages
+          </button>
+        )}
+        {groupTrail(trail).map((group) =>
+          group.kind === "single" ? (
+            <div key={group.key}>{renderItem(group.item)}</div>
           ) : (
-            <ActivityRow key={item.ev.id} ev={item.ev} />
+            <ToolStack key={group.key} events={group.events} />
           ),
         )}
         {streaming && (
@@ -233,7 +314,7 @@ export default function Conversation({
             }
             aria-label="Message"
             rows={1}
-            disabled={busy || !!session.history}
+            disabled={busy}
           />
           <div className="chat-composer-bar">
             <div className="chat-quick">
@@ -267,7 +348,7 @@ export default function Conversation({
                 <button
                   className="chat-send"
                   onClick={submit}
-                  disabled={!draft.trim() || !!session.history}
+                  disabled={!draft.trim()}
                   title="Send"
                 >
                   <Send size={16} />

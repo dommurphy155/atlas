@@ -21,7 +21,11 @@ type Slot = {
   activity: string;
   busy: boolean;
   after: number; // last seq applied, for reconnect
+  shown: number; // how many trailing messages are rendered
 };
+
+// How many trailing messages to render before "Show more" is offered.
+const PAGE = 40;
 
 const emptySlot = (): Slot => ({
   sid: "",
@@ -31,6 +35,7 @@ const emptySlot = (): Slot => ({
   activity: "",
   busy: false,
   after: 0,
+  shown: PAGE,
 });
 
 export default function Chat({ go }: { go: (p: string) => void }) {
@@ -367,7 +372,18 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       busy: true,
     }));
     try {
-      await api.chatSend(sid, text);
+      const r = await api.chatSend(sid, text);
+      if (r?.adopted && r.session_id && r.session_id !== sid) {
+        // The backend adopted this history row; follow it to the owned id.
+        const s = sessions.find((x) => x.id === r.session_id);
+        if (s) {
+          ensureTab(s);
+          setActiveTab(s.id);
+          await loadInto(s, slot);
+        } else {
+          await loadSessions(activeAgent);
+        }
+      }
     } catch (e: any) {
       set((prev) => ({
         ...prev,
@@ -549,6 +565,11 @@ export default function Chat({ go }: { go: (p: string) => void }) {
         events={data.events}
         streaming={data.streaming}
         activity={data.activity}
+        shown={data.shown}
+        onShowMore={() => {
+          const bump = slot === "a" ? setSlotA : setSlotB;
+          bump((prev) => ({ ...prev, shown: prev.shown + 40 }));
+        }}
         onSend={(txt) => sendInto(txt, slot)}
         onCancel={() => api.chatCancel(s.id).catch(() => {})}
         onOpenTab={() => {
