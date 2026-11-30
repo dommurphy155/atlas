@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from . import routes
 from .config import (
+    ATLAS_API_TOKEN,
     CORS_ORIGINS,
     FALLBACK_KEY_FILE,
     KEY_FILE,
@@ -112,9 +113,14 @@ async def lifespan(app: FastAPI):
             lines = [ln for ln in f.read().splitlines() if ln.strip()]
         random.shuffle(lines)
         tmp = Path(str(_key_file) + ".tmp")
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        # Create the temp file owner-only. A plain open() takes the mode from
+        # the umask (0644 here), and os.replace() carries that mode onto the
+        # real key file — leaving pooled credentials world-readable.
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(lines) + "\n")
         os.replace(tmp, _key_file)
+        os.chmod(_key_file, 0o600)
     except FileNotFoundError:
         pass  # no key file yet — pool starts empty and hot-reloads
     except Exception as e:
@@ -247,6 +253,15 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization"],
     expose_headers=["x-request-id"],
 )
+
+# No-op unless ATLAS_API_TOKEN is set: loopback clients (the Hermes plugin, the
+# dashboard, the atlas CLI) always pass, and the default loopback bind means
+# there is nothing to gate. Set a token the moment LISTEN_HOST is bound wider,
+# because the proxy serves pooled keys with no other authentication.
+if ATLAS_API_TOKEN:
+    from .auth_gate import AuthGateMiddleware
+    app.add_middleware(AuthGateMiddleware, token=ATLAS_API_TOKEN)
+    log.info("auth gate enabled: non-loopback clients must present ATLAS_API_TOKEN")
 
 app.include_router(routes.router)
 

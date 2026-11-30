@@ -345,6 +345,14 @@ def get_key_prefix() -> str:
 LISTEN_HOST: str = _env("LISTEN_HOST", "127.0.0.1")
 LISTEN_PORT: int = _env_int("LISTEN_PORT", 8788)
 
+# Shared secret required from NON-loopback clients when the proxy is bound
+# wider than loopback. Empty (the default) disables the gate entirely — the
+# bind address is then the only boundary, which is fine for a loopback-only
+# install. Set it whenever LISTEN_HOST is a LAN IP or 0.0.0.0, because the
+# proxy hands out pooled upstream keys with no other authentication.
+# See proxy/auth_gate.py.
+ATLAS_API_TOKEN: str = _env("ATLAS_API_TOKEN", "")
+
 
 # ---------------------------------------------------------------------------
 # Connection pool / timeouts

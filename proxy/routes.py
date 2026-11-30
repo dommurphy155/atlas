@@ -505,6 +505,16 @@ async def responses_api(request: Request) -> Response:
         if instructions:
             msgs.append({"role": "system", "content": instructions})
         raw_input = body.pop("input", []) or []
+        # The Responses API allows `input` to be a bare string as well as a
+        # list of items. Iterating a string yields characters, and the item
+        # loop below calls .get() on each — so normalise to one shape first
+        # or a plain "hello" returns 500.
+        if isinstance(raw_input, str):
+            raw_input = [{
+                "type": "message",
+                "role": "user",
+                "content": raw_input,
+            }]
 
         # Codex's newer model families (gpt-6 / *-sol) declare their tool
         # catalogue inside an `additional_tools` input item using namespace
