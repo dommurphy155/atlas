@@ -78,33 +78,17 @@ export default function ActivityRow({ ev }: { ev: ChatEvent }) {
     );
   }
 
-  if (ev.kind === "error") {
+  if (ev.kind === "error" || (ev.kind === "done" && ev.status === "failed")) {
+    const text = ev.text || ev.meta || "";
     return (
-      <div className="chat-act bad open">
-        <div className="chat-act-head">
-          <X size={13} />
-          <span className="chat-act-label">Error</span>
-        </div>
-        <div className="chat-act-body">
-          <pre className="chat-act-v mono">{ev.text}</pre>
-        </div>
-      </div>
-    );
-  }
-
-  if (ev.kind === "done") {
-    const failed = ev.status === "failed";
-    return (
-      <div className={`chat-act ${failed ? "bad" : "ok"}`}>
+      <div className="chat-act bad">
         <div className="chat-act-head static">
-          {failed ? <X size={13} /> : <Check size={13} />}
-          <span className="chat-act-label">
-            {failed ? "Turn failed" : "Turn completed"}
-          </span>
+          <X size={13} />
+          <span className="chat-act-label">Turn failed</span>
         </div>
-        {failed && ev.text && (
+        {text && (
           <div className="chat-act-body">
-            <pre className="chat-act-v mono">{ev.text}</pre>
+            <pre className="chat-act-v mono">{text}</pre>
           </div>
         )}
       </div>

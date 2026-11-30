@@ -224,8 +224,10 @@ class Session:
                 rc = self.proc.returncode
         except Exception as exc:  # noqa: BLE001 — surfaced, never swallowed
             status = "failed"
-            error_text = str(exc)
+            error_text = str(exc) or type(exc).__name__
             log.exception("chat turn failed sid=%s turn=%s", self.id, turn_id)
+            # Persist the reason: without it the UI can only say "failed".
+            store.add_event(self.id, "error", text=error_text, turn_id=turn_id)
             hub.publish_event({"t": "error", "sid": self.id, "turn": turn_id,
                                "message": error_text})
         finally:
@@ -235,6 +237,10 @@ class Session:
                 status = "failed"
             if status == "done" and error_text:
                 status = "failed"
+            if status == "failed" and not error_text:
+                error_text = f"provider exited with code {rc}"
+                store.add_event(self.id, "error", text=error_text,
+                                turn_id=turn_id)
             assistant = "".join(text_parts).strip()
             if assistant:
                 store.add_message(self.id, "assistant", assistant)
@@ -358,7 +364,10 @@ async def try_begin(session_id: str) -> bool:
     async with _admit_lock(session_id):
         s = _sessions.get(session_id)
         if s is None:
-            return False
+            # Not live in this process (e.g. a row restored at boot, or a
+            # session whose turn finished and was reaped). Nothing is running
+            # for it, so it is free to claim.
+            return True
         if s.busy or (s.proc is not None and s.proc.returncode is None):
             return False
         s.busy = True

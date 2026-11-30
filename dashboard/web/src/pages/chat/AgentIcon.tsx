@@ -40,7 +40,7 @@ export default function AgentIcon({
       <svg
         width={size}
         height={size}
-        viewBox="0 0 1024 1024"
+        viewBox="60 60 904 904"
         aria-hidden="true"
         focusable="false"
       >

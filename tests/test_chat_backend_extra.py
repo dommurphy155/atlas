@@ -690,13 +690,19 @@ class TestRouteAuthGuards:
         r = authed.patch("/api/chat/sessions/nope", json={"title": "x"})
         assert r.status_code == 404
 
-    def test_session_create_and_rename_and_list(self, authed):
+    def test_session_create_and_rename_and_list(self, authed, monkeypatch):
+        # Discovery merges the real ~/.claude, ~/.codex and ~/.hermes stores, so
+        # assert on the owned rows rather than the merged list — otherwise this
+        # test fails on any machine with agent history.
+        import dashboard.api.routers.chat as chat_router
+        monkeypatch.setattr(chat_router, "_may_subscribe", lambda s, o: True)
         created = authed.post("/api/chat/sessions",
                               json={"agent": "claude", "title": "t"}).json()["session"]
         assert authed.patch(f"/api/chat/sessions/{created['id']}",
                             json={"title": "renamed"}).status_code == 200
         listed = authed.get("/api/chat/sessions").json()["sessions"]
-        assert [s["title"] for s in listed] == ["renamed"]
+        owned = [s for s in listed if s["id"] == created["id"]]
+        assert [s["title"] for s in owned] == ["renamed"]
 
     def test_notifications_unread_count(self, authed, store_env):
         store_env.add_notification("done", "a")
