@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
 
 from fastapi import APIRouter, Request, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
@@ -116,34 +117,38 @@ def sessions(request: Request, agent: str = "", limit: int = 200) -> dict:
     # loop because scanning a real home directory takes seconds; failures are
     # reported, not hidden.
     limit = max(1, min(int(limit), 1000))
+    from ..services.chat import cache as disc_cache
+
+    def _scan(a: str, lim: int) -> tuple[list, str]:
+        from ..services.chat import discovery
+        try:
+            return discovery.discover(a, limit=lim), ""
+        except Exception as e:  # noqa: BLE001
+            return [], f"{a}: {e}"
+
+    agents = [agent] if agent else harness_service.list_harnesses()
     discovered: list = []
     discovery_error = ""
-    try:
-        from ..services.chat import discovery
-        agents = [agent] if agent else harness_service.list_harnesses()
-
-        def _scan() -> tuple[list, str]:
-            found: list = []
-            err = ""
-            for a in agents:
-                try:
-                    found.extend(discovery.discover(a, limit=limit))
-                except Exception as e:  # noqa: BLE001
-                    err = f"{a}: {e}"
-            return found, err
-
-        # A sync route runs in Starlette's threadpool, where there is no
-        # running loop — asyncio.run() is correct here and keeps the multi-second
-        # scan off the event loop. Guard anyway so a future async caller cannot
-        # turn discovery into a silent empty list.
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            discovered, discovery_error = _scan()
+    stale = False
+    for a in agents:
+        hit = disc_cache.get(a, limit)
+        if hit is None:
+            # Nothing cached yet: pay for one scan so the first open is correct.
+            rows, err = _scan(a, limit)
+            disc_cache.refresh(a, limit, _scan)
+            discovered.extend(rows)
+            if err:
+                discovery_error = err
         else:
-            discovery_error = "discovery skipped: called from a running loop"
-    except Exception as e:  # noqa: BLE001
-        discovery_error = str(e)
+            rows, err, is_stale = hit
+            discovered.extend(rows)
+            stale = stale or is_stale
+            if err:
+                discovery_error = err
+            if is_stale:
+                # Serve the stale rows now, refresh behind the caller's back.
+                threading.Thread(target=disc_cache.refresh,
+                                 args=(a, limit, _scan), daemon=True).start()
     seen = {(s["agent"], s["id"]) for s in owned}
     merged = list(owned)
     for d in discovered:
@@ -153,7 +158,7 @@ def sessions(request: Request, agent: str = "", limit: int = 200) -> dict:
     merged.sort(key=lambda s: s.get("updated_at", 0), reverse=True)
     return {"sessions": merged, "discovered": len(discovered),
             "owned": len(owned), "discovery_error": discovery_error,
-            "busy": agent_svc.busy_ids()}
+            "stale": stale, "busy": agent_svc.busy_ids()}
 
 
 @router.post("/sessions")
@@ -392,9 +397,9 @@ def _origin_ok(ws: WebSocket) -> bool:
             return False
         allowed = {h.lower() for h in ALLOWED_HOSTS}
         allowed.update({"localhost", "127.0.0.1", "::1"})
-        if host in allowed:
-            return True
-        # Same-origin: the Host the browser addressed is the origin's host.
+        if host not in allowed:
+            return False
+        # Same-origin: the Host the browser addressed must be the origin's host.
         ws_host = (ws.headers.get("host") or "").split(":")[0].lower()
         return bool(ws_host) and ws_host == host
     except Exception:  # noqa: BLE001

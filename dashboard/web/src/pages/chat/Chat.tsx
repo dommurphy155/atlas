@@ -27,6 +27,12 @@ type Slot = {
 // How many trailing messages to render before "Show more" is offered.
 const PAGE = 40;
 
+// Last-loaded transcript per session id, so reopening or switching back is
+// instant while the fresh copy loads behind it.
+const transcriptCache = new Map<string, { messages: Message[]; events: ChatEvent[] }>();
+// Ids with a load in flight, so hover-prefetch and click don't double-fetch.
+const loading = new Set<string>();
+
 const emptySlot = (): Slot => ({
   sid: "",
   messages: [],
@@ -201,6 +207,10 @@ export default function Chat({ go }: { go: (p: string) => void }) {
         // The server has persisted the assistant row by now; pull the
         // authoritative transcript instead of trusting the buffer.
         void reload(sid, key, f.seq);
+      } else if (!streamBufHasContent(key)) {
+        // A turn started but we have no buffer for it (subscribed late, or the
+        // socket reconnected): seed from the ring snapshot.
+        subscribe(sid, 0);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -211,6 +221,10 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   async function reload(sid: string, key: "a" | "b", atSeq?: number) {
     try {
       const r = await api.chatSession(sid);
+      transcriptCache.set(sid, {
+        messages: (r.messages || []) as Message[],
+        events: (r.events || []) as ChatEvent[],
+      });
       const set = key === "a" ? setSlotA : setSlotB;
       set((prev) => {
         const cur = prev;
@@ -279,23 +293,61 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     loadSessions(activeAgent);
   }, [activeAgent, loadSessions]);
 
+  // Warm the transcripts for the visible list so the first click is instant.
+  useEffect(() => {
+    const t = setTimeout(() => sessions.slice(0, 5).forEach(prefetch), 400);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessions.length, activeAgent]);
+
+  function streamBufHasContent(key: "a" | "b") {
+    const cur = slotRef.current[key];
+    return !!(cur.streaming || cur.events.length);
+  }
+
+  async function fetchTranscript(s: Session) {
+    const r = await api.chatSession(s.id, s.history ? s.agent : "");
+    const data = {
+      messages: (r.messages || []) as Message[],
+      events: (r.events || []) as ChatEvent[],
+    };
+    transcriptCache.set(s.id, data);
+    loading.delete(s.id);
+    return data;
+  }
+
+  function prefetch(s: Session) {
+    if (loading.has(s.id)) return;
+    loading.add(s.id);
+    void fetchTranscript(s).catch(() => loading.delete(s.id));
+  }
+
   async function loadInto(s: Session, slot: "a" | "b") {
     const set = slot === "a" ? setSlotA : setSlotB;
-    set({ ...emptySlot(), sid: s.id, busy: s.status === "active" });
+    // Paint the cached transcript immediately, then refresh in place.
+    const cached = transcriptCache.get(s.id);
+    set({
+      ...emptySlot(),
+      sid: s.id,
+      busy: s.status === "active",
+      messages: cached?.messages ?? [],
+      events: cached?.events ?? [],
+    });
     subscribe(s.id, 0);
+    if (cached) prefetch(s);
+    else loading.add(s.id);
     try {
-      const r = await api.chatSession(s.id, s.history ? s.agent : "");
+      const data = cached ? await fetchTranscript(s) : await (async () => {
+        const d = await fetchTranscript(s);
+        return d;
+      })();
       set((prev) =>
         prev.sid === s.id
-          ? {
-              ...prev,
-              messages: (r.messages || []) as Message[],
-              events: (r.events || []) as ChatEvent[],
-            }
+          ? { ...prev, messages: data.messages, events: data.events }
           : prev,
       );
     } catch {
-      /* empty is fine */
+      loading.delete(s.id);
     }
   }
 
@@ -693,6 +745,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           query={query}
           onQuery={setQuery}
           onSelect={selectSession}
+          onPrefetch={prefetch}
           onNew={() => newSession()}
           onRename={renameSession}
           onDelete={deleteSession}

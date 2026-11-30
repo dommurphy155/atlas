@@ -18,6 +18,7 @@ export default function SessionSidebar({
   query,
   onQuery,
   onSelect,
+  onPrefetch,
   onNew,
   onRename,
   onDelete,
@@ -28,6 +29,7 @@ export default function SessionSidebar({
   query: string;
   onQuery: (q: string) => void;
   onSelect: (s: Session) => void;
+  onPrefetch?: (s: Session) => void;
   onNew: () => void;
   onRename: (s: Session) => void;
   onDelete: (s: Session) => void;
@@ -72,6 +74,8 @@ export default function SessionSidebar({
               tabIndex={0}
               aria-current={activeId === s.id}
               onClick={() => onSelect(s)}
+              onMouseEnter={() => onPrefetch?.(s)}
+              onFocus={() => onPrefetch?.(s)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
