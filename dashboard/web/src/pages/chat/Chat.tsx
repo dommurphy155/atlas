@@ -174,8 +174,22 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       setActivity("");
     } else setStreaming2("");
     try {
-      const r = await api.chatSession(s.id);
-      const msgs = (r.messages || []) as Message[];
+      // Discovered (read-only history) sessions need ?agent= so the backend
+      // reads the harness transcript; owned sessions ignore it.
+      const r = await api.chatSession(s.id, s.agent);
+      const raw = (r.messages || []) as any[];
+      const msgs: Message[] = raw.map((m, i) => ({
+        id: m.id || `h-${s.id}-${i}`,
+        session_id: s.id,
+        role: m.role,
+        content: m.content ?? "",
+        ts:
+          typeof m.ts === "number"
+            ? m.ts
+            : m.ts
+              ? Date.parse(String(m.ts)) / 1000
+              : 0,
+      }));
       if (slot === 1) setMessages(msgs);
       else setMessages2(msgs);
     } catch {

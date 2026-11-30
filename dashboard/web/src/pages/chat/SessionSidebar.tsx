@@ -88,7 +88,18 @@ export default function SessionSidebar({
                   <span>{s.title}</span>
                 </div>
                 <div className="chat-session-meta">
-                  {statusLabel(s.status)} · {relTime(s.updated_at)}
+                  {s.source === "history" ? (
+                    <span
+                      className="chat-hist-tag"
+                      title="From local harness history"
+                    >
+                      history{s.project ? ` · ${s.project}` : ""}
+                    </span>
+                  ) : (
+                    <>
+                      {statusLabel(s.status)} · {relTime(s.updated_at)}
+                    </>
+                  )}
                 </div>
               </div>
               {badge ? (

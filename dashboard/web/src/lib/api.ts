@@ -200,7 +200,10 @@ export const api = {
   chatAgents: () => req<any>("/chat/agents"),
   chatSessions: (agent = "") =>
     req<any>(`/chat/sessions?agent=${encodeURIComponent(agent)}`),
-  chatSession: (sid: string) => req<any>(`/chat/sessions/${sid}`),
+  chatSession: (sid: string, agent = "") =>
+    req<any>(
+      `/chat/sessions/${sid}${agent ? `?agent=${encodeURIComponent(agent)}` : ""}`,
+    ),
   chatNewSession: (agent: string, model = "", cwd = "", title = "") =>
     req<any>("/chat/sessions", {
       method: "POST",

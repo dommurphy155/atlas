@@ -17,6 +17,12 @@ export type Session = {
   created_at: number;
   updated_at: number;
   display?: string; // agent display name, filled in by the UI
+  // Set for sessions discovered from an existing harness's local storage
+  // (read-only history) rather than created in Atlas.
+  source?: string; // e.g. "history"
+  history?: boolean;
+  resumable?: boolean;
+  project?: string;
 };
 
 export type Message = {

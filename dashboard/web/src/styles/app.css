@@ -992,6 +992,9 @@ input[type="checkbox"] {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  /* Chat is a full workspace — let it use the entire content width, not the
+     centered 1560px reading column used by the other pages. */
+  max-width: none;
 }
 .chat-page {
   display: flex;
@@ -2049,3 +2052,7 @@ input[type="checkbox"] {
     right: -8px;
   }
 }
+
+/* Discovered-history session tag */
+.chat-hist-tag { font-size: 10px; color: var(--text-3); font-style: italic; }
+.chat-hist-tag::before { content: "↺ "; }

@@ -101,7 +101,31 @@ def agents(request: Request) -> dict:
 def sessions(request: Request, agent: str = "") -> dict:
     require_session(request)
     rate_limit(request, 120, window=60)
-    return {"sessions": store.list_sessions(agent or None)}
+    owned = store.list_sessions(agent or None)
+    # Discover existing local harness sessions (read-only) and merge, deduped by
+    # (agent, id). Owned sessions take precedence. Discovery failures are
+    # reported, not hidden.
+    discovered = []
+    discovery_error = ""
+    try:
+        from ..services.chat import discovery
+        agents = [agent] if agent else harness_service.list_harnesses()
+        for a in agents:
+            try:
+                discovered.extend(discovery.discover(a))
+            except Exception as e:  # noqa: BLE001
+                discovery_error = f"{a}: {e}"
+    except Exception as e:  # noqa: BLE001
+        discovery_error = str(e)
+    seen = {(s["agent"], s["id"]) for s in owned}
+    merged = list(owned)
+    for d in discovered:
+        if (d["agent"], d["id"]) not in seen:
+            merged.append(d)
+            seen.add((d["agent"], d["id"]))
+    merged.sort(key=lambda s: s.get("updated_at", 0), reverse=True)
+    return {"sessions": merged, "discovered": len(discovered),
+            "owned": len(owned), "discovery_error": discovery_error}
 
 
 @router.post("/sessions")
@@ -121,12 +145,25 @@ def new_session(body: NewSession, request: Request) -> dict:
 
 
 @router.get("/sessions/{sid}")
-def get_session(sid: str, request: Request) -> dict:
+def get_session(sid: str, request: Request, agent: str = "") -> dict:
     require_session(request)
     sess = store.get_session(sid)
-    if not sess:
-        raise HTTPException(404, "unknown session")
-    return {"session": sess, "messages": store.list_messages(sid)}
+    if sess:
+        return {"session": sess, "messages": store.list_messages(sid)}
+    # Not one of ours — try to read it as a discovered harness transcript.
+    if agent:
+        try:
+            from ..services.chat import discovery
+            hist = discovery.read_history(agent, sid)
+            return {
+                "session": {"id": sid, "agent": agent, "title": "",
+                            "model": "", "status": "done", "history": True,
+                            "resumable": True},
+                "messages": hist,
+            }
+        except Exception:  # noqa: BLE001
+            pass
+    raise HTTPException(404, "unknown session")
 
 
 @router.post("/sessions/{sid}/message")
