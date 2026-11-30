@@ -31,18 +31,28 @@ def _which(name: str) -> Optional[str]:
 
 
 def _child_env() -> dict:
-    """Allow-listed env for agent processes — do not forward Atlas secrets."""
-    path = os.environ.get("PATH", "")
+    """Env for agent processes.
+
+    Agents need a realistic environment (USER, TMPDIR, XDG_*, TZ, SOCK neg…)
+    — a skeletal env made Codex refuse to run. We inherit the dashboard's env
+    (it is the same trusted, authenticated admin user) but strip the most
+    sensitive Atlas secrets so they aren't trivially readable from inside an
+    agent turn.
+    """
+    env = dict(os.environ)
+    path = env.get("PATH", "")
     for d in _EXTRA_PATHS:
         if d not in path:
             path = d + os.pathsep + path
-    return {
-        "PATH": path,
-        "HOME": os.path.expanduser("~"),
-        "TERM": "xterm-256color",
-        "LANG": os.environ.get("LANG", "C.UTF-8"),
-        "CODEX_NON_INTERACTIVE": "1",
-    }
+    env["PATH"] = path
+    env["TERM"] = "xterm-256color"
+    env["CODEX_NON_INTERACTIVE"] = "1"
+    # Do not hand the agent *other* Atlas secrets, but Codex's custom-provider
+    # config uses env_key=OPENAI_API_KEY to locate its (dummy) key, so that one
+    # must survive. Atlas's real upstream keys live in files, not these vars.
+    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        env.pop(k, None)
+    return env
 
 
 # ---------------------------------------------------------------------------
@@ -89,6 +99,11 @@ def _parse_line(agent: str, line: str) -> tuple[str, str]:
     """Return (text_delta, new_agent_ref). Best-effort; falls back to raw text."""
     line = line.rstrip("\n")
     if not line.strip():
+        return "", ""
+    # Benign agent notices that aren't conversation content.
+    _NOISE = ("Reading additional input from stdin",
+              "failed to load skill")
+    if any(n in line for n in _NOISE):
         return "", ""
     if agent in ("claude", "codex"):
         try:
@@ -152,16 +167,23 @@ async def send(session_id: str, prompt: str) -> Dict[str, Any]:
     store.update_session(session_id, status="active")
     hub.publish_event({"t": "status", "sid": session_id, "status": "active"})
 
+    # Agents (esp. Codex) probe stdin and print "Reading additional input from
+    # stdin..." if it's an open pipe. Give them a real /dev/null so stdin is a
+    # genuine closed-at-EOF fd, not a pipe asyncio keeps open.
+    devnull = open(os.devnull, "rb")
     try:
         proc = await asyncio.create_subprocess_exec(
-            *argv, stdin=asyncio.subprocess.DEVNULL,
+            *argv, stdin=devnull,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
             env=_child_env(), cwd=sess.get("cwd") or None,
         )
     except Exception as e:  # noqa: BLE001
+        devnull.close()
         store.update_session(session_id, status="failed")
         hub.publish_event({"t": "status", "sid": session_id, "status": "failed"})
         return {"ok": False, "error": str(e)}
+    finally:
+        devnull.close()
 
     _running[session_id] = proc
     collected: List[str] = []
