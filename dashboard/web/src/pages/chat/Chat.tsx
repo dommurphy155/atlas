@@ -30,6 +30,10 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   const termSinks = useRef<Map<string, (d: string) => void>>(new Map());
   const activeSessionRef = useRef<string>("");
   const streamBuf = useRef<string>("");
+  // Tracks whether the active session is mid-turn, so a ring-buffer snapshot
+  // only seeds the stream view while a turn is genuinely running (otherwise a
+  // re-subscribe to a finished session would resurrect old output).
+  const activeIsBusy = useRef<boolean>(false);
 
   // --- socket frame handler -------------------------------------------------
   const onFrame = useCallback((f: Frame) => {
@@ -37,12 +41,15 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       streamBuf.current += f.delta || "";
       setStreaming(streamBuf.current);
     } else if (f.t === "snapshot" && f.sid === activeSessionRef.current) {
-      // recent replay — seed the streaming buffer on reconnect/subscribe
-      if (!streamBuf.current) {
+      // recent replay — only seed the stream view mid-turn (reconnect).
+      if (activeIsBusy.current && !streamBuf.current) {
         streamBuf.current = f.data || "";
         setStreaming(streamBuf.current);
       }
     } else if (f.t === "status" && f.sid) {
+      if (f.sid === activeSessionRef.current) {
+        activeIsBusy.current = f.status === "active";
+      }
       setSessions((prev) =>
         prev.map((s) => (s.id === f.sid ? { ...s, status: f.status } : s)),
       );
@@ -128,6 +135,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   async function selectSession(s: Session) {
     activeSessionRef.current = s.id;
     streamBuf.current = "";
+    activeIsBusy.current = s.status === "active";
     setStreaming("");
     openAgentTab(s);
     try {
@@ -168,6 +176,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       },
     ]);
     streamBuf.current = "";
+    activeIsBusy.current = true;
     setStreaming("");
     try {
       await api.chatSend(sid, text);

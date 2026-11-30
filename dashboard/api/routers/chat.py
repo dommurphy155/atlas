@@ -132,12 +132,13 @@ def rename_session(sid: str, body: Rename, request: Request) -> dict:
 
 
 @router.delete("/sessions/{sid}")
-def delete_session(sid: str, request: Request, password: str = "") -> dict:
+async def delete_session(sid: str, request: Request, password: str = "") -> dict:
     require_session(request)
     require_csrf(request)
     if not require_reauth(request, password):
         raise HTTPException(403, "password confirmation required")
-    await_cancel = agent_svc.running_ids()
+    # Stop any in-flight agent turn before removing the session.
+    await agent_svc.cancel(sid)
     store.delete_session(sid)
     return {"ok": True}
 
