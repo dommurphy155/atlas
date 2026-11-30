@@ -36,9 +36,16 @@ export default function TabBar({
               key={t.id}
               role="tab"
               aria-selected={isActive}
+              tabIndex={isActive ? 0 : -1}
               className={`chat-tab ${isActive ? "on" : ""} ${isSplit ? "split" : ""}`}
               onClick={() => onActivate(t.id)}
               onDoubleClick={() => onSplit(t.id)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onActivate(t.id);
+                }
+              }}
             >
               {t.kind === "terminal" ? (
                 <AgentIcon agent="terminal" size={13} />

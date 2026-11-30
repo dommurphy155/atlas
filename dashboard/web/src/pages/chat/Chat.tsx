@@ -263,12 +263,14 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     if (!password) return;
     try {
       const r = await api.chatNewTerminal("", "", password);
+      const id = r.id || r.tid;
+      if (!id) throw new Error("no terminal id returned");
       const label = `Terminal-${tabSeq++}`;
       setTabs((prev) => [
         ...prev,
-        { kind: "terminal", id: r.id, agent: "", label, status: "active" },
+        { kind: "terminal", id, agent: "", label, status: "active" },
       ]);
-      setActiveTab(r.id);
+      setActiveTab(id);
     } catch (e) {
       alert(`Terminal failed: ${e}`);
     }
@@ -294,14 +296,21 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       setSplitId("");
       return;
     }
-    const firstAgentTab = tabs.find((t) => t.kind === "agent" && t.id !== id);
-    if (!firstAgentTab) {
+    // The double-clicked tab goes to the right pane, the first remaining agent
+    // tab to the left — both actually load and subscribe, or the right pane
+    // renders an empty, dead conversation.
+    const other = tabs.find((t) => t.kind === "agent" && t.id !== id);
+    const target = sessions.find((s) => s.id === id);
+    const left = other ? sessions.find((s) => s.id === other.id) : null;
+    if (!other || !target || !left) {
       alert("Open a second agent tab to split.");
       return;
     }
     setSplit(true);
     setSplitId(id);
-    selectSession(sessions.find((s) => s.id === firstAgentTab.id)!);
+    selectSession(left);
+    setActiveTab(left.id);
+    loadInto(target, 2);
   }
 
   async function renameSession(s: Session) {
@@ -503,6 +512,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
         agents={agents}
         active={activeAgent}
         onSelect={setActiveAgent}
+        onAdd={() => go("harnesses")}
       />
 
       <TabBar

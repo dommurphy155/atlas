@@ -176,7 +176,8 @@ async def cancel_session(sid: str, request: Request) -> dict:
 # Terminals
 # ---------------------------------------------------------------------------
 @router.post("/terminals")
-def new_terminal(body: NewTerminal, request: Request, password: str = "") -> dict:
+async def new_terminal(body: NewTerminal, request: Request,
+                       password: str = "") -> dict:
     require_session(request)
     require_csrf(request)
     try:

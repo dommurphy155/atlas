@@ -55,7 +55,7 @@ export function statusColor(status: string): string {
     case "disconnected":
       return "var(--bad)";
     default:
-      return "var(--text-dim, #6b7378)";
+      return "var(--text-3)";
   }
 }
 

@@ -188,10 +188,20 @@ async def send(session_id: str, prompt: str) -> Dict[str, Any]:
     _running[session_id] = proc
     collected: List[str] = []
     ref = sess.get("agent_ref", "")
+    rc: Optional[int] = None
     try:
         assert proc.stdout is not None
         while True:
-            raw = await proc.stdout.readline()
+            # One oversized stdout line would otherwise raise ValueError out of
+            # readline and strand the turn (and every later turn, via agent_ref
+            # reuse). A plain result payload can legitimately exceed the limit,
+            # so stream the tail and keep going instead of failing the turn.
+            try:
+                raw = await proc.stdout.readline()
+            except ValueError:
+                raw = await proc.stdout.read(65536)
+                if not raw:
+                    break
             if not raw:
                 break
             line = raw.decode("utf-8", "replace")
@@ -205,6 +215,19 @@ async def send(session_id: str, prompt: str) -> Dict[str, Any]:
         rc = await proc.wait()
     finally:
         _running.pop(session_id, None)
+        # Never exit this turn with the child still running or `rc` unbound: an
+        # exception above would otherwise skip the status update entirely and
+        # leave the row stuck at "active".
+        if rc is None:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                rc = await proc.wait()
+            except Exception:  # noqa: BLE001
+                rc = -1
 
     assistant = "\n".join(collected).strip()
     if assistant:

@@ -68,7 +68,16 @@ export default function SessionSidebar({
             <div
               key={s.id}
               className={`chat-session ${activeId === s.id ? "on" : ""}`}
+              role="button"
+              tabIndex={0}
+              aria-current={activeId === s.id}
               onClick={() => onSelect(s)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onSelect(s);
+                }
+              }}
             >
               <div className="chat-session-tl">
                 <StatusGlyph status={s.status} />

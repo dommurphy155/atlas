@@ -92,11 +92,21 @@ export default function Conversation({
 }) {
   const [draft, setDraft] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
+  const ta = useRef<HTMLTextAreaElement>(null);
   const stick = useRef(true);
 
   useEffect(() => {
     if (stick.current) scroller.current?.scrollTo({ top: 1e9 });
-  }, [messages.length, streaming]);
+  }, [messages, streaming]);
+
+  // Autosize the composer: grow with content up to the CSS max-height, then
+  // scroll internally. Keeps the pinned composer from ever eating the pane.
+  useEffect(() => {
+    const el = ta.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [draft]);
 
   function onScroll() {
     const el = scroller.current;
@@ -187,6 +197,7 @@ export default function Conversation({
       <div className="chat-composer">
         <div className="chat-composer-box">
           <textarea
+            ref={ta}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
@@ -196,11 +207,17 @@ export default function Conversation({
               }
             }}
             placeholder="Type your message…"
-            rows={2}
+            aria-label="Message"
+            rows={1}
             disabled={busy}
           />
           <div className="chat-composer-bar">
-            <button className="chat-cicon" title="Attach (not yet supported)">
+            <button
+              className="chat-cicon"
+              title="Attach (not yet supported)"
+              aria-label="Attach file"
+              disabled
+            >
               <Paperclip size={15} />
             </button>
             <div className="chat-quick">
