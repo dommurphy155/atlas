@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -223,6 +223,18 @@ export default function Conversation({
       <ActivityRow key={item.ev.id} ev={item.ev} />
     );
 
+  const rendered = useMemo(
+    () =>
+      groupTrail(trail).map((group) =>
+        group.kind === "single" ? (
+          <div key={group.key}>{renderItem(group.item)}</div>
+        ) : (
+          <ToolStack key={group.key} events={group.events} />
+        ),
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [trail],
+  );
   return (
     <div className="chat-conv">
       <div className="chat-conv-head">
@@ -271,13 +283,7 @@ export default function Conversation({
             Show {Math.min(hidden, 40)} earlier messages
           </button>
         )}
-        {groupTrail(trail).map((group) =>
-          group.kind === "single" ? (
-            <div key={group.key}>{renderItem(group.item)}</div>
-          ) : (
-            <ToolStack key={group.key} events={group.events} />
-          ),
-        )}
+        {rendered}
         {streaming && (
           <div className="chat-msg assistant">
             <div className="chat-avatar">

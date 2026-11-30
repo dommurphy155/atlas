@@ -80,7 +80,6 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   // dropped because a session is not one of the two visible panes: the event
   // is folded into that slot's state so switching tabs shows the whole turn.
   const apply = useCallback((f: Frame) => {
-    const sid = f.sid;
     if (f.t === "terminal_output" && f.tid) {
       termSinks.current.get(f.tid)?.(f.data || "");
       return;
@@ -109,6 +108,8 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       });
       return;
     }
+    // Status frames are broadcast to every client and carry their own sid.
+    const sid = f.sid || f.tid;
     if (!sid) return;
 
     const key =
@@ -281,8 +282,9 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   async function loadInto(s: Session, slot: "a" | "b") {
     const set = slot === "a" ? setSlotA : setSlotB;
     set({ ...emptySlot(), sid: s.id, busy: s.status === "active" });
+    subscribe(s.id, 0);
     try {
-      const r = await api.chatSession(s.id, s.agent);
+      const r = await api.chatSession(s.id, s.history ? s.agent : "");
       set((prev) =>
         prev.sid === s.id
           ? {
@@ -295,9 +297,6 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     } catch {
       /* empty is fine */
     }
-    // A fresh load starts from seq 0: the slot state was just reset, so the
-    // previous high-water mark would skip the replay window.
-    subscribe(s.id, 0);
   }
 
   function ensureTab(s: Session) {
