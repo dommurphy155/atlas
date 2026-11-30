@@ -106,6 +106,13 @@ def create(cwd: str = "", shell: str = "", owner: str = "") -> Dict[str, Any]:
                                     cols=80, rows=24)
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
+        if not owner:
+            # An unowned PTY could never be authorised, so do not create one.
+            try:
+                plat.kill(handle)
+            except Exception:  # noqa: BLE001
+                pass
+            return {"ok": False, "error": "terminal owner is required"}
         term = Terminal(tid, chosen, cwd, handle, plat)
         term.owner = owner
         _terminals[tid] = term
@@ -195,7 +202,8 @@ def owned_by(tid: str, owner: str) -> bool:
     """
     with _lock:
         term = _terminals.get(tid)
-    return bool(term and term.owner and term.owner == owner)
+    # Fail closed: a PTY with no recorded owner is not adoptable by anyone.
+    return bool(term and owner and term.owner == owner)
 
 
 def kill_all() -> None:

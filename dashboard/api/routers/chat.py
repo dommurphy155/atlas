@@ -166,8 +166,10 @@ def new_session(body: NewSession, request: Request) -> dict:
         cap = 8
     if active >= cap:
         raise HTTPException(429, "session limit reached")
-    return {"session": store.create_session(body.agent, body.title,
-                                            body.model, body.cwd)}
+    created = store.create_session(body.agent, body.title,
+                                   body.model, body.cwd)
+    _SESSION_STREAMS.add(created["id"])
+    return {"session": created}
 
 
 @router.get("/sessions/{sid}")
@@ -244,11 +246,12 @@ async def delete_session(sid: str, request: Request,
     require_session(request)
     require_csrf(request)
     password = (body.password if body else "") or ""
-    if not require_reauth(request, password):
+    if not require_reauth_strict(request, password):
         raise HTTPException(403, "password confirmation required")
     # Stop any in-flight agent turn before removing the session.
     await agent_svc.cancel(sid)
     store.delete_session(sid)
+    _SESSION_STREAMS.discard(sid)
     hub.forget(sid)
     return {"ok": True}
 
@@ -273,7 +276,7 @@ async def new_terminal(body: NewTerminal, request: Request) -> dict:
                                                        "true") == "true"
     except Exception:
         require_reauth_flag = True
-    if require_reauth_flag and not require_reauth(request, body.password):
+    if require_reauth_flag and not require_reauth_strict(request, body.password):
         raise HTTPException(403, "password confirmation required")
     res = term_svc.create(cwd=body.cwd, shell=body.shell,
                           owner=request.cookies.get(SESSION_COOKIE, ""))
@@ -294,7 +297,7 @@ async def delete_terminal(tid: str, request: Request,
     require_session(request)
     require_csrf(request)
     password = (body.password if body else "") or ""
-    if not require_reauth(request, password):
+    if not require_reauth_strict(request, password):
         raise HTTPException(403, "password confirmation required")
     return {"ok": term_svc.kill(tid)}
 
@@ -375,19 +378,25 @@ def _origin_ok(ws: WebSocket) -> bool:
         return False
 
 
-def _may_subscribe(stream: str, owner: str) -> bool:
-    """Only the owner of a stream may subscribe to it.
+# Chat sessions are single-operator rows with no per-row owner column, so any
+# authenticated session may read one. Terminals are PTYs and are always
+# owner-scoped — existence is never authorization for those.
+_SESSION_STREAMS: set = set()
 
-    Existence is not authorization: an authenticated client must not be able to
-    attach to a PTY (or inject keystrokes into it) that it did not open, just
-    because it knows the id. Chat sessions are single-operator rows, so any
-    authenticated session may read them; terminals are owned by their creator.
+
+def _may_subscribe(stream: str, owner: str) -> bool:
+    """Authorise one stream subscription; fail closed.
+
+    A terminal requires an unforgeable owner match. A chat session requires
+    that the id is a row this process actually owns — never merely that the
+    id exists somewhere, which is what made an unowned or foreign stream
+    adoptable by guessing its id.
     """
-    if not stream:
+    if not stream or not owner:
         return False
     if term_svc.exists(stream):
         return term_svc.owned_by(stream, owner)
-    return bool(store.get_session(stream))
+    return stream in _SESSION_STREAMS
 
 
 @router.websocket("/ws")

@@ -642,16 +642,36 @@ class TestRouteAuthGuards:
         assert r.status_code == 200
         assert store_env.get_session(s["id"]) is None
 
-    def test_recent_signin_satisfies_step_up(self, authed, store_env):
-        """Signing in proves the password, so a second sensitive action inside
-        the window must not demand it again."""
+    def test_recent_signin_satisfies_step_up_where_opted_in(self, authed):
+        """A low-risk action that opted into the window does not re-prompt."""
+        r = authed.post("/api/system/backup", json={"label": "t"})
+        assert r.status_code == 200, r.text
+
+    def test_destructive_action_stays_strict_after_signin(self, authed, store_env):
+        """Deleting a session always demands the password, even in the window."""
         s = store_env.create_session("claude")
         r = authed.request("DELETE", f"/api/chat/sessions/{s['id']}", json={})
-        assert r.status_code == 200
+        assert r.status_code == 403
 
     def test_terminal_requires_password(self, fresh):
         r = fresh.post("/api/chat/terminals", json={"cwd": "/tmp"})
         assert r.status_code == 403
+
+    def test_unowned_terminal_is_not_adoptable(self, store_env):
+        """A PTY with no recorded owner must not be subscribable by anyone."""
+        from dashboard.api.services.chat import terminal as term_svc
+        res = term_svc.create(cwd="/tmp", shell="/bin/sh")  # no owner
+        assert res["ok"] is False
+        assert res["error"] == "terminal owner is required"
+
+    def test_foreign_terminal_is_not_adoptable(self, store_env):
+        from dashboard.api.services.chat import terminal as term_svc
+        mine = term_svc.create(cwd="/tmp", shell="/bin/sh", owner="sess-a")
+        assert mine["ok"] is True
+        assert term_svc.owned_by(mine["id"], "sess-a") is True
+        assert term_svc.owned_by(mine["id"], "sess-b") is False
+        assert term_svc.owned_by(mine["id"], "") is False
+        term_svc.kill(mine["id"])
 
     def test_settings_cannot_flip_terminal_reauth(self, fresh):
         r = fresh.post("/api/chat/settings",
@@ -720,7 +740,7 @@ class TestTerminalService:
         from dashboard.api.services.chat import terminal as term_svc
 
         store_env.set_settings({"terminal_max": "2"})
-        res = term_svc.create(cwd="/tmp", shell="/bin/sh")
+        res = term_svc.create(cwd="/tmp", shell="/bin/sh", owner="sess-1")
         assert res["ok"] is True, res
         try:
             assert [t["id"] for t in term_svc.list_terminals()] == [res["id"]]

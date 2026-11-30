@@ -109,21 +109,22 @@ def _verify_admin_password(password: str) -> bool:
     return True
 
 
-def require_reauth(request: Request, password: str) -> bool:
-    """Re-authenticate with the password for a genuinely sensitive operation.
+def require_reauth(request: Request, password: str,
+                   allow_window: bool = False) -> bool:
+    """Step-up authentication for a sensitive operation. Fails closed.
 
-    A recent successful verification inside ``REAUTH_WINDOW_SECONDS`` is
-    honoured, so an administrator who signed in and proved the password a
-    moment ago is not asked to type it again for every ordinary action. The
-    timestamp lives in the HttpOnly session cookie's server-side row, never in
-    the client.
+    The password is required unless the call site opts in with
+    ``allow_window=True``, which is reserved for genuinely low-risk actions: a
+    recent verification inside ``REAUTH_WINDOW_SECONDS`` then satisfies the
+    check, so an administrator who just signed in is not re-prompted. The
+    timestamp lives in the server-side session row, never in the client.
 
     Each call is rate limited and audited, so this is not an unthrottled
     password oracle.
     """
     if not password:
-        # No password offered: accept only inside the step-up window.
-        return _reauth_recent(request)
+        # Fail closed unless the call site explicitly opted into the window.
+        return allow_window and _reauth_recent(request)
     return _verify_and_stamp(request, password)
 
 

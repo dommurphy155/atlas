@@ -168,7 +168,8 @@ def unit_action(unit: str, action: str, body: ActionBody, request: Request) -> d
 
 
 class BackupBody(BaseModel):
-    password: str
+    # Optional: a backup is reversible, so the step-up window may satisfy it.
+    password: str = ""
     label: str = ""
 
 
@@ -177,7 +178,9 @@ def make_backup(body: BackupBody, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 3, window=60)  # max 3 backups/min
-    if not require_reauth(request, body.password):
+    # A backup is reversible and writes nothing destructive: the step-up
+    # window is enough, so an admin who just signed in is not re-prompted.
+    if not require_reauth(request, body.password, allow_window=True):
         raise HTTPException(403, "Reauthentication failed")
     res = system_service.backup_config(body.label.strip()[:32])
     security.audit("config_backed_up", "", client_ip(request), res.get("backup", ""))

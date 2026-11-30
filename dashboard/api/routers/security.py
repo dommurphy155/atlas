@@ -69,6 +69,10 @@ def change_password(body: PasswordBody, request: Request) -> dict:
 
     sid = request.cookies.get(SESSION_COOKIE)
     n = security.revoke_all_sessions(except_sid=sid or "")
+    # A credential change invalidates any standing step-up grant: the next
+    # sensitive action must prove the *new* password.
+    with db.connect() as conn:
+        conn.execute("UPDATE sessions SET reauth_at = 0")
     security.audit("password_changed", admin["username"], client_ip(request),
                    f"revoked={n}")
     return {"ok": True, "revoked_sessions": n}
@@ -167,6 +171,8 @@ def totp_verify(body: TotpVerifyBody, request: Request) -> dict:
 
     with db.connect() as conn:
         conn.execute("UPDATE admin SET totp_enabled = 1 WHERE id = 1")
+        # Enrolling a second factor invalidates any standing step-up grant.
+        conn.execute("UPDATE sessions SET reauth_at = 0")
 
     # Generate recovery codes
     codes = security.generate_recovery_codes(10)
