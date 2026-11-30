@@ -1,0 +1,200 @@
+"""Platform abstraction for PTY terminals.
+
+POSIX uses stdlib ``pty``; Windows uses ConPTY (via ``pywinpty`` if present).
+Feature code calls ``get_platform().spawn_pty(...)`` — the only OS branch lives
+here.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+from typing import List, Optional
+
+
+class PtyHandle:
+    """An opaque handle to a running PTY-backed process."""
+
+    def __init__(self, pid: int, kind: str) -> None:
+        self.pid = pid
+        self.kind = kind  # "posix" | "winpty"
+        self.master_fd: Optional[int] = None     # POSIX
+        self.proc = None                          # subprocess / PtyProcess
+        self.closed = False
+
+
+class Platform:
+    name = "base"
+
+    def shell_candidates(self) -> List[str]:
+        return []
+
+    def default_shell(self) -> Optional[str]:
+        for c in self.shell_candidates():
+            if shutil.which(c):
+                return c
+        return None
+
+    def spawn_pty(self, shell: str, cwd: str, cols: int, rows: int) -> PtyHandle:
+        raise NotImplementedError
+
+    def read(self, h: PtyHandle, n: int = 65536) -> bytes:
+        raise NotImplementedError
+
+    def write(self, h: PtyHandle, data: bytes) -> None:
+        raise NotImplementedError
+
+    def resize(self, h: PtyHandle, cols: int, rows: int) -> None:
+        raise NotImplementedError
+
+    def kill(self, h: PtyHandle) -> None:
+        raise NotImplementedError
+
+    def poll(self, h: PtyHandle) -> Optional[int]:
+        """Return exit code if the process has exited, else None."""
+        raise NotImplementedError
+
+
+class PosixPlatform(Platform):
+    name = "posix"
+
+    def shell_candidates(self) -> List[str]:
+        return [os.environ.get("SHELL", ""), "bash", "zsh", "sh"]
+
+    def spawn_pty(self, shell: str, cwd: str, cols: int, rows: int) -> PtyHandle:
+        import fcntl
+        import pty
+        import struct
+        import subprocess
+        import termios
+
+        master, slave = pty.openpty()
+        # Set initial window size so line-oriented apps (vim, etc.) size right.
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ,
+                        struct.pack("HHHH", rows, cols, 0, 0))
+        except OSError:
+            pass
+        proc = subprocess.Popen(
+            [shell], stdin=slave, stdout=slave, stderr=slave,
+            cwd=cwd or os.path.expanduser("~"),
+            preexec_fn=os.setsid, close_fds=True,
+            env=self._child_env(),
+        )
+        os.close(slave)
+        h = PtyHandle(proc.pid, "posix")
+        h.master_fd = master
+        h.proc = proc
+        return h
+
+    def _child_env(self) -> dict:
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "HOME": os.path.expanduser("~"),
+            "TERM": "xterm-256color",
+            "LANG": os.environ.get("LANG", "C.UTF-8"),
+            "SHELL": os.environ.get("SHELL", "/bin/bash"),
+        }
+        return env
+
+    def read(self, h: PtyHandle, n: int = 65536) -> bytes:
+        try:
+            return os.read(h.master_fd, n)  # type: ignore[arg-type]
+        except OSError:
+            return b""
+
+    def write(self, h: PtyHandle, data: bytes) -> None:
+        try:
+            os.write(h.master_fd, data)  # type: ignore[arg-type]
+        except OSError:
+            pass
+
+    def resize(self, h: PtyHandle, cols: int, rows: int) -> None:
+        import fcntl
+        import struct
+        import termios
+        try:
+            fcntl.ioctl(h.master_fd, termios.TIOCSWINSZ,
+                        struct.pack("HHHH", rows, cols, 0, 0))  # type: ignore[arg-type]
+        except OSError:
+            pass
+
+    def kill(self, h: PtyHandle) -> None:
+        if h.closed:
+            return
+        h.closed = True
+        try:
+            if h.proc and h.proc.poll() is None:
+                os.killpg(os.getpgid(h.pid), 15)  # SIGTERM the group
+        except OSError:
+            pass
+        try:
+            if h.master_fd is not None:
+                os.close(h.master_fd)
+        except OSError:
+            pass
+
+    def poll(self, h: PtyHandle) -> Optional[int]:
+        if h.proc is None:
+            return None
+        return h.proc.poll()
+
+
+class WindowsPlatform(Platform):
+    name = "windows"
+
+    def shell_candidates(self) -> List[str]:
+        return ["pwsh", "powershell", "cmd"]
+
+    def spawn_pty(self, shell: str, cwd: str, cols: int, rows: int) -> PtyHandle:
+        try:
+            from winpty import PtyProcess  # type: ignore
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError(
+                "Terminal support on Windows needs the 'pywinpty' package "
+                "(ConPTY). Install it with: pip install pywinpty") from e
+        proc = PtyProcess.spawn(shell, dimensions=(rows, cols),
+                                cwd=cwd or os.path.expanduser("~"))
+        h = PtyHandle(getattr(proc, "pid", 0), "winpty")
+        h.proc = proc
+        return h
+
+    def read(self, h: PtyHandle, n: int = 65536) -> bytes:
+        try:
+            data = h.proc.read(n)
+            return data.encode("utf-8", "replace") if isinstance(data, str) else data
+        except Exception:  # noqa: BLE001
+            return b""
+
+    def write(self, h: PtyHandle, data: bytes) -> None:
+        try:
+            h.proc.write(data.decode("utf-8", "replace"))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def resize(self, h: PtyHandle, cols: int, rows: int) -> None:
+        try:
+            h.proc.setwinsize(rows, cols)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def kill(self, h: PtyHandle) -> None:
+        if h.closed:
+            return
+        h.closed = True
+        try:
+            h.proc.terminate(force=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def poll(self, h: PtyHandle) -> Optional[int]:
+        try:
+            if h.proc and h.proc.isalive():
+                return None
+            return getattr(h.proc, "exitstatus", 0) or 0
+        except Exception:  # noqa: BLE001
+            return 0
+
+
+def get_platform() -> Platform:
+    return WindowsPlatform() if sys.platform == "win32" else PosixPlatform()

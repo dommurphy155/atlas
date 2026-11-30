@@ -9,6 +9,7 @@ import {
   Server,
   ShieldCheck,
   Plug,
+  MessageSquare,
 } from "lucide-react";
 
 export const NAV = [
@@ -21,7 +22,19 @@ export const NAV = [
   { id: "live", label: "Live Requests", icon: Activity, section: "Monitor" },
   { id: "analytics", label: "Analytics", icon: BarChart3 },
   { id: "logs", label: "Logs & Diagnostics", icon: ScrollText },
-  { id: "security", label: "Security & Account", icon: ShieldCheck, section: "Account" },
+  {
+    id: "security",
+    label: "Security & Account",
+    icon: ShieldCheck,
+    section: "Account",
+  },
+  {
+    id: "chat",
+    label: "Chat",
+    icon: MessageSquare,
+    section: "Workspace",
+    beta: true,
+  },
 ];
 
 export default function Sidebar({
@@ -58,10 +71,13 @@ export default function Sidebar({
                 onClick={() => setPage(n.id)}
                 role="button"
                 tabIndex={0}
-                onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && setPage(n.id)}
+                onKeyDown={(e) =>
+                  (e.key === "Enter" || e.key === " ") && setPage(n.id)
+                }
               >
                 <Icon />
                 <span>{n.label}</span>
+                {(n as any).beta && <span className="nav-beta">BETA</span>}
               </div>
             </div>
           );

@@ -14,6 +14,7 @@ import Security from "./pages/Security";
 import Setup from "./pages/Setup";
 import Login from "./pages/Login";
 import Harnesses from "./pages/Harnesses";
+import Chat from "./pages/chat/Chat";
 import { ToastProvider } from "./components/Toast";
 
 type Phase = "loading" | "setup" | "login" | "app";
@@ -75,6 +76,7 @@ export default function App() {
             {page === "system" && <System />}
             {page === "logs" && <Logs />}
             {page === "security" && <Security />}
+            {page === "chat" && <Chat go={go} />}
           </div>
         </div>
       </div>

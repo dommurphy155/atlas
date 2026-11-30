@@ -195,6 +195,58 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ path, password }),
     }),
+
+  // Chat workspace
+  chatAgents: () => req<any>("/chat/agents"),
+  chatSessions: (agent = "") =>
+    req<any>(`/chat/sessions?agent=${encodeURIComponent(agent)}`),
+  chatSession: (sid: string) => req<any>(`/chat/sessions/${sid}`),
+  chatNewSession: (agent: string, model = "", cwd = "", title = "") =>
+    req<any>("/chat/sessions", {
+      method: "POST",
+      body: JSON.stringify({ agent, model, cwd, title }),
+    }),
+  chatSend: (sid: string, content: string) =>
+    req<any>(`/chat/sessions/${sid}/message`, {
+      method: "POST",
+      body: JSON.stringify({ content }),
+    }),
+  chatRename: (sid: string, title: string) =>
+    req<any>(`/chat/sessions/${sid}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    }),
+  chatDelete: (sid: string, password: string) =>
+    req<any>(`/chat/sessions/${sid}?password=${encodeURIComponent(password)}`, {
+      method: "DELETE",
+    }),
+  chatCancel: (sid: string) =>
+    req<any>(`/chat/sessions/${sid}/cancel`, { method: "POST" }),
+  chatNewTerminal: (cwd = "", shell = "", password = "") =>
+    req<any>(`/chat/terminals?password=${encodeURIComponent(password)}`, {
+      method: "POST",
+      body: JSON.stringify({ cwd, shell }),
+    }),
+  chatTerminals: () => req<any>("/chat/terminals"),
+  chatDeleteTerminal: (tid: string, password: string) =>
+    req<any>(
+      `/chat/terminals/${tid}?password=${encodeURIComponent(password)}`,
+      {
+        method: "DELETE",
+      },
+    ),
+  chatNotifications: () => req<any>("/chat/notifications"),
+  chatReadNotifications: (ids: string[] | null = null) =>
+    req<any>("/chat/notifications/read", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
+  chatSettings: () => req<any>("/chat/settings"),
+  chatSetSettings: (values: Record<string, string>) =>
+    req<any>("/chat/settings", {
+      method: "POST",
+      body: JSON.stringify({ values }),
+    }),
 };
 
-export { csrfToken };
+export { csrfToken, BASE };

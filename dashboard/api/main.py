@@ -16,7 +16,7 @@ from .config import (
     SECURITY_CONTACT, WEB_DIST,
 )
 from . import db
-from .routers import auth, system, keys, config, monitor, analytics, security, models, harness
+from .routers import auth, system, keys, config, monitor, analytics, security, models, harness, chat
 from .services import analytics_service, log_service
 
 app = FastAPI(
@@ -48,6 +48,7 @@ CSP = (
     "font-src 'self' data:; "
     "img-src 'self' data:; "
     "connect-src 'self'; "
+    "worker-src 'self'; "
     "frame-ancestors 'none'; "
     "base-uri 'self'; "
     "form-action 'self'; "
@@ -240,6 +241,14 @@ def _startup() -> None:
     log_service.poll()
     analytics_service.start_sampler()
 
+    # Chat workspace tables (additive; created IF NOT EXISTS).
+    try:
+        from .services.chat import store as _chat_store
+        _chat_store.init_chat_tables()
+    except Exception:  # noqa: BLE001 — never block boot on chat
+        import logging
+        logging.warning("chat tables init failed", exc_info=True)
+
     from . import security
     from .config import AUDIT_HMAC_KEY, PUBLIC_TLS, TOTP_ENCRYPTION_KEY
 
@@ -272,6 +281,12 @@ def _startup() -> None:
 @app.on_event("shutdown")
 def _shutdown() -> None:
     analytics_service.stop_sampler()
+    # Reap any live PTY terminals so no shells are orphaned on shutdown.
+    try:
+        from .services.chat import terminal as _term
+        _term.kill_all()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -286,6 +301,7 @@ app.include_router(analytics.router)   # /analytics/* — session required
 app.include_router(security.router)    # /security/* — session + CSRF + reauth
 app.include_router(models.router)      # /models/* — session + CSRF + reauth
 app.include_router(harness.router)     # /harness/* — session + CSRF + reauth
+app.include_router(chat.router)        # /chat/* — session + CSRF; terminals +reauth; /ws
 
 
 @app.get("/api/health")
