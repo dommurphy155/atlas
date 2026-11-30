@@ -103,9 +103,22 @@ atlas dashboard start
 
 Then open **http://localhost:8080**.
 
-Nine views: Overview, Keypool, Models & Routing, Live Requests, Analytics, Logs, Configuration, System, Security.
+Nine views: Overview, Keypool, Models & Routing, Integrations, Live Requests, Analytics, Logs, Configuration, System, Security.
 
 Live requests stream as they happen. The key pool shows health at a glance. Model switching is one click. It runs on your machine, bound to localhost, behind a password.
+
+### Chat — multi-agent workspace
+
+The dashboard also ships a **Chat** workspace that drives Claude Code, Codex and Hermes (and real shell terminals) from one interface — no separate windows.
+
+- **Agent picker** — each agent shows its real install/route status (green = routed to Atlas).
+- **Workspace tabs** — run several agents and terminals at once; switching tabs never restarts a process.
+- **Sessions** — create, rename, search, delete; status (active / done / failed) and history persist in SQLite.
+- **Real terminals** — genuine PTYs (POSIX `pty`, Windows ConPTY), streamed over WebSocket.
+- **Live output** — agent replies stream token-by-token through one multiplexed WebSocket.
+- **Notifications** — completion / error events fire a badge + panel that deep-links to the session.
+
+Chat is additive: it reuses the existing harness adapters, auth (session + CSRF + password re-auth for terminals), and design tokens. The plan and research live in `dashboard/chat-workspace/plan/`.
 
 ## Common commands
 
