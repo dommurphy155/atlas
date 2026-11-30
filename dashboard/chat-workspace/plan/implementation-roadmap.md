@@ -94,3 +94,26 @@ Additive only. Router registered alongside existing ones; DB tables created
 - WebSocket ping/pong over real uvicorn with session cookie.
 - Real PTY: `echo HELLO_PTY` round-trips through a bash PTY.
 - Real agent turns: Claude "working", Hermes "working".
+
+## Final verification (post-implementation)
+
+- Backend: **294 tests pass** (17 chat core + 98 chat-extra + existing 179).
+- Frontend: builds clean (bun/vite, no TS errors).
+- Live UI verified via headless browser (1440×900):
+  - 3 agent chips render with icons + status dots + Add Agent.
+  - Full-height workspace layout (panels fill viewport).
+  - Real conversation: user + agent bubbles, Done status, no duplication.
+  - All 11 existing nav pages still load (no regressions).
+- Real turns through Atlas: Claude "hello", Hermes "working"; Codex
+  authenticates (upstream 429 = provider limit, not a bug).
+- API: `/api/chat/agents` non-blocking (0.1s; was 40s+ blocking on Hermes
+  `--version`).
+- PTY terminal: `echo HELLO_PTY` round-trips through a real bash PTY.
+
+### Known limitations (documented, not hidden)
+- Windows ConPTY path implemented against `pywinpty`; not hardware-verified.
+- Terminal open in UI requires the password dialog; automation of that dialog
+  is flaky in headless tests, though the underlying PTY is verified via API.
+- Hermes uses `-z` one-shot (no streaming JSON); Claude/Codex stream JSON.
+- Split View / Expand are functional toggles; deep multi-panel persistence is
+  basic.
