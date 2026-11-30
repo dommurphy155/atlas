@@ -1,72 +1,123 @@
+import { ArrowRight, CheckCircle2, XCircle, Plus } from "lucide-react";
 import { Session, statusColor, statusLabel, relTime } from "./types";
+import AgentIcon from "./AgentIcon";
 
-// Session list for the active agent — create, switch, rename, delete.
+function StatusGlyph({ status }: { status: string }) {
+  if (status === "done") return <CheckCircle2 size={14} color="var(--ok)" />;
+  if (status === "failed") return <XCircle size={14} color="var(--bad)" />;
+  return (
+    <span className="chat-dot" style={{ background: statusColor(status) }} />
+  );
+}
+
+// Session list — rich cards with status glyph, title, meta, activity bar,
+// Done/Failed badge. Create / switch / rename / delete / search.
 export default function SessionSidebar({
   sessions,
   activeId,
+  query,
+  onQuery,
   onSelect,
   onNew,
   onRename,
   onDelete,
+  onViewAll,
 }: {
   sessions: Session[];
   activeId: string;
+  query: string;
+  onQuery: (q: string) => void;
   onSelect: (s: Session) => void;
   onNew: () => void;
   onRename: (s: Session) => void;
   onDelete: (s: Session) => void;
+  onViewAll: () => void;
 }) {
+  const shown = query
+    ? sessions.filter((s) =>
+        s.title.toLowerCase().includes(query.toLowerCase()),
+      )
+    : sessions;
+
   return (
     <aside className="chat-sessions">
       <div className="chat-sessions-head">
-        <span>Sessions</span>
-        <button className="btn btn-sm" onClick={onNew}>
-          + New
+        <span className="chat-sessions-title">Sessions</span>
+        <button className="chat-new-session" onClick={onNew}>
+          <Plus size={13} /> New Session
         </button>
       </div>
+      <input
+        className="chat-session-search"
+        placeholder="Search sessions…"
+        value={query}
+        onChange={(e) => onQuery(e.target.value)}
+      />
       <div className="chat-sessions-list">
-        {sessions.length === 0 && (
+        {shown.length === 0 && (
           <div className="chat-empty-sm">No sessions yet — start one.</div>
         )}
-        {sessions.map((s) => (
-          <div
-            key={s.id}
-            className={`chat-session ${activeId === s.id ? "on" : ""}`}
-            onClick={() => onSelect(s)}
-          >
-            <span
-              className="chat-dot"
-              style={{ background: statusColor(s.status) }}
-            />
-            <div className="chat-session-main">
-              <div className="chat-session-title">{s.title}</div>
-              <div className="chat-session-meta">
-                {statusLabel(s.status)} · {relTime(s.updated_at)}
+        {shown.map((s) => {
+          const badge =
+            s.status === "done"
+              ? "Done"
+              : s.status === "failed"
+                ? "Failed"
+                : "";
+          return (
+            <div
+              key={s.id}
+              className={`chat-session ${activeId === s.id ? "on" : ""}`}
+              onClick={() => onSelect(s)}
+            >
+              <div className="chat-session-tl">
+                <StatusGlyph status={s.status} />
+              </div>
+              <div className="chat-session-main">
+                <div className="chat-session-title">
+                  <AgentIcon agent={s.agent} size={13} />
+                  <span>{s.title}</span>
+                </div>
+                <div className="chat-session-meta">
+                  {statusLabel(s.status)} · {relTime(s.updated_at)}
+                </div>
+              </div>
+              {badge ? (
+                <span className={`chat-badge ${s.status}`}>{badge}</span>
+              ) : s.status === "active" ? (
+                <span className="chat-activity" title="Agent working">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+              ) : null}
+              <div className="chat-session-actions">
+                <button
+                  aria-label="Rename"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRename(s);
+                  }}
+                >
+                  ✎
+                </button>
+                <button
+                  aria-label="Delete"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDelete(s);
+                  }}
+                >
+                  <XCircle size={13} />
+                </button>
               </div>
             </div>
-            <div className="chat-session-actions">
-              <button
-                aria-label="Rename"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onRename(s);
-                }}
-              >
-                ✎
-              </button>
-              <button
-                aria-label="Delete"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDelete(s);
-                }}
-              >
-                🗑
-              </button>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
+      <button className="chat-sessions-foot" onClick={onViewAll}>
+        View all sessions <ArrowRight size={13} />
+      </button>
     </aside>
   );
 }

@@ -63,11 +63,30 @@ class SettingsUpdate(BaseModel):
 def agents(request: Request) -> dict:
     require_session(request)
     rate_limit(request, 60, window=60)
+    # Fast path: do NOT call harness_service.overview() — that runs each
+    # adapter's detect(), which shells out to `<agent> --version` and can block
+    # the request for tens of seconds (Hermes loads plugins first). The picker
+    # only needs name/display/installed/configured, so use the harness
+    # registry + a cheap presence check and skip the slow version probe.
+    import shutil
+    from pathlib import Path
+    items = []
     try:
-        ov = harness_service.overview()
-        items = [{"name": h["name"], "display": h["display"],
-                  "installed": h["installed"], "configured": h["configured"]}
-                 for h in ov["harnesses"]]
+        for name in harness_service.list_harnesses():
+            adapter = harness_service._adapter(name)
+            display = getattr(adapter, "display", name)
+            installed = False
+            for exe in getattr(adapter, "executables", lambda: [name])():
+                if shutil.which(exe) or (Path.home() / ".local" / "bin" / exe).exists():
+                    installed = True
+                    break
+            configured = False
+            try:
+                configured = bool(adapter.config_state().get("points_at_proxy"))
+            except Exception:  # noqa: BLE001
+                configured = False
+            items.append({"name": name, "display": display,
+                          "installed": installed, "configured": configured})
     except Exception:  # noqa: BLE001
         items = []
     return {"agents": items}

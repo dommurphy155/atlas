@@ -16,6 +16,7 @@ export type Session = {
   agent_ref: string;
   created_at: number;
   updated_at: number;
+  display?: string; // agent display name, filled in by the UI
 };
 
 export type Message = {
@@ -38,8 +39,8 @@ export type Notification = {
 };
 
 export type Tab =
-  | { kind: "agent"; id: string; agent: string; label: string }
-  | { kind: "terminal"; id: string; agent: ""; label: string };
+  | { kind: "agent"; id: string; agent: string; label: string; status?: string }
+  | { kind: "terminal"; id: string; agent: ""; label: string; status?: string };
 
 export function statusColor(status: string): string {
   switch (status) {
