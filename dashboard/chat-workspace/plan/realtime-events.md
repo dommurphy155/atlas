@@ -3,66 +3,76 @@
 ## Transport: one multiplexed WebSocket
 
 `GET /api/chat/ws` (upgrade). Browsers send cookies on the upgrade, so the
-handshake validates the session the same way REST does (re-check
-`require_session` semantics against the WS request; reject unauthenticated
-upgrades with close code 1008). Origin checked against `ALLOWED_HOSTS`.
+handshake validates the session the same way REST does; unauthenticated or
+cross-origin upgrades are rejected with close code 1008. The socket is then
+re-validated every 30 s so a revoked session cannot keep a live stream open.
 
-Why one socket: a browser tab may have many sessions + terminals open; one
-socket per tab multiplexes them, simpler than N sockets, and easy to
-authorise once.
+One socket per tab multiplexes every session and terminal the tab is showing.
+
+## Delivery contract
+
+Every chat frame carries:
+
+- `seq` — per-stream, monotonic from 1
+- `id` — globally unique for that stream (`"<sid>:<seq>"`)
+
+A client that reconnects sends the last `seq` it applied:
+
+```json
+{ "t": "subscribe", "sid": "…", "after": 42 }
+```
+
+The hub replays every retained frame newer than `after` (512 frames per
+stream). If the client fell behind the retained window, or the hub had to
+drop its queue, the client receives `{"t":"resync"}` and refetches the
+authoritative transcript from `GET /api/chat/sessions/{id}`.
+
+Delivery is therefore **at-least-once and idempotent**: the client drops any
+frame whose `seq` it has already applied, so a replayed frame is never
+rendered twice and a dropped frame is always recoverable.
+
+Terminal frames are raw PTY bytes, not events. They are written straight to
+xterm and are not sequenced.
 
 ## Wire protocol (JSON frames)
 
 Server→client:
 
 ```json
-{"t":"output","sid":"…","delta":"…"}          // agent or terminal output
-{"t":"status","sid":"…","status":"active"}    // session status
-{"t":"terminal_output","tid":"…","data":"…"}  // base64 PTY bytes
+{"t":"text_delta","sid":"…","seq":3,"id":"…","delta":"…"}
+{"t":"tool_use","sid":"…","seq":4,"id":"…","name":"Read","id":"call_1","arg":"/etc/hostname","status":"running"}
+{"t":"tool_result","sid":"…","seq":5,"id":"…","name":"Read","status":"ok","output":"…"}
+{"t":"agent_status","sid":"…","seq":6,"status":"active","meta":"init"}
+{"t":"error","sid":"…","seq":7,"message":"…"}
+{"t":"status","sid":"…","status":"active"}     // turn lifecycle, not sequenced
+{"t":"snapshot","sid":"…","after":42}          // refetch from seq 42
+{"t":"terminal_output","tid":"…","data":"…"}
 {"t":"terminal_exit","tid":"…","code":0}
 {"t":"notification","id":"…","kind":"done","agent":"claude","sid":"…",
  "title":"Session completed","body":"…","ts":…}
-{"t":"resync","sid":"…"}                       // client should refetch buffer
+{"t":"resync"}                                  // client is behind: refetch
 ```
 
 Client→server:
 
 ```json
-{"t":"subscribe","sid":"…"} / {"t":"subscribe","tid":"…"}
+{"t":"subscribe","sid":"…","after":42}
+{"t":"unsubscribe","sid":"…"}
 {"t":"terminal_input","tid":"…","data":"…"}
-{"t":"terminal_resize","tid":"…","rows":24,"cols":80}
+{"t":"terminal_resize","tid":"…","cols":80,"rows":24}
 {"t":"ping"}
 ```
 
-## Event hub (`services/event_hub.py`)
+## What is _not_ a frame
 
-- `publish(event)`: fan out to subscribed clients.
-- Per-client bounded `asyncio.Queue` (e.g. 1000). On overflow: drop oldest,
-  emit `resync` so the client re-fetches a snapshot (keeps memory bounded).
-- Ring buffer per sid/tid (last N KB) so `subscribe` first returns a snapshot
-  then live deltas — reconnection shows recent output immediately.
-- Thread-safe publishing: agent subprocess readers run in the asyncio loop;
-  terminal reader threads marshal via `loop.call_soon_threadsafe`.
+Provider tool payloads, system prompts, developer instructions, skill and
+workflow envelopes, and raw CLI notices never reach the conversation. They are
+normalised into `tool_use` / `tool_result` activity rows, or recorded as `raw`
+events for diagnostics. Only assistant-authored prose becomes `text_delta`.
 
-## Notifications
+## Ordering
 
-- Generated on status transitions in `chat_service` / `terminal_service`:
-  done, failed, awaiting_input, terminal_exit, disconnected.
-- Persisted (`notification` table) so the badge survives reload.
-- `POST /api/chat/notifications/read {ids?|all}` marks read.
-- Deep-link: notification carries `agent` + `sid`; the frontend clicking it
-  routes to that agent + session tab.
-
-## Reliability
-
-- Client auto-reconnect with backoff; on reconnect, re-`subscribe` and replay
-  buffers (server sends snapshot).
-- Server heartbeat (`ping`) every ~25s; dead sockets pruned.
-- Backpressure guarded so one slow client can't stall the hub for others.
-- No event is lost for the _active_ session because the DB holds completed
-  messages and the ring buffer holds recent deltas.
-
-## Do-not-assume
-
-Agent "completion" is derived from the child process exit + protocol terminal
-event, never from a heuristic on output text. This avoids false "done" states.
+`seq` is assigned by the hub at publish time, in the same order the runtime
+persists the event, so a reconnecting client sees exactly the order the agent
+produced. Messages and activity rows are merged client-side by timestamp, with
+activity rows breaking ties in stream order.

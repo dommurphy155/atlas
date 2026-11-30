@@ -1,5 +1,9 @@
 /* Atlas design tokens — graphite + amber. No gradients anywhere in this system.
-   Every component references these; no stray hex values in component files. */
+   Every component references these; no stray hex values in component files.
+
+   Type is a fixed 1.125-step scale (product register): a dashboard is read at a
+   consistent DPI, so fluid headings would only make a sidebar label shrink.
+   Spacing is a 4px grid with a 2px half-step for icon-to-label gaps. */
 
 :root {
   /* Surfaces — a graphite ramp, cool-neutral, four steps */
@@ -14,6 +18,7 @@
   --text: #e8eaed;
   --text-2: #a8b0b8;
   --text-3: #7e878f;
+  --text-disabled: #5c646b;
 
   /* Single accent — amber. Used for focus, active, primary action, key figures. */
   --accent: #e8a33d;
@@ -30,13 +35,20 @@
   --bad: #cc7770;
   --bad-wash: rgba(181, 96, 90, 0.12);
   --info: #6b8ba8;
+  --info-wash: rgba(107, 139, 168, 0.12);
+
+  /* Ink on a saturated fill (badges, primary buttons). */
+  --ink: #0d0f11;
+  --on-accent: #17130c;
 
   /* Radius — tight. This is an instrument, not a mobile app. */
   --r-1: 4px;
   --r-2: 6px;
   --r-3: 8px;
+  --r-pill: 999px;
 
-  /* Spacing — 4px base */
+  /* Spacing — 4px base, 2px half-step */
+  --s-0: 2px;
   --s-1: 4px;
   --s-2: 8px;
   --s-3: 12px;
@@ -47,15 +59,39 @@
   --s-8: 40px;
   --s-9: 48px;
 
-  /* Type */
+  /* Type — one family, fixed scale, ratio ≈1.125 */
   --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  --t-2xs: 10px; /* metadata, table headers */
+  --t-xs: 11px; /* labels, badges */
+  --t-sm: 12px; /* secondary body, nav */
+  --t-base: 13px; /* body */
+  --t-md: 14px; /* emphasis, card titles */
+  --t-lg: 16px; /* page section */
+  --t-xl: 20px; /* page title */
+  --t-2xl: 24px; /* display */
+
+  /* Line heights that pair with the scale */
+  --lh-tight: 1.25;
+  --lh-normal: 1.5;
+
+  /* Elevation is a border, not a shadow. One soft shadow for overlays only. */
+  --shadow-pop: 0 8px 28px rgba(0, 0, 0, 0.55);
+
+  /* Motion — product register: 150-250ms, ease-out, state not decoration. */
+  --dur-fast: 120ms;
+  --dur: 180ms;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 
   --sidebar-w: 232px;
   --topbar-h: 52px;
 
-  /* Elevation is a border, not a shadow. One soft shadow for overlays only. */
-  --shadow-pop: 0 8px 28px rgba(0, 0, 0, 0.55);
+  /* Semantic z-index scale — never an arbitrary 999. */
+  --z-sticky: 10;
+  --z-dropdown: 20;
+  --z-modal: 30;
+  --z-toast: 40;
 }
 
 * {
@@ -74,8 +110,8 @@ body {
   font-family: var(--font-sans);
   background: var(--bg);
   color: var(--text);
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: var(--t-base);
+  line-height: var(--lh-normal);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -94,7 +130,7 @@ body {
 }
 ::-webkit-scrollbar-thumb {
   background: var(--surface-3);
-  border-radius: 6px;
+  border-radius: var(--r-pill);
   border: 2px solid var(--bg);
 }
 ::-webkit-scrollbar-thumb:hover {

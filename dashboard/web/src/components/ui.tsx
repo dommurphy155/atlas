@@ -1,4 +1,4 @@
-import { ReactNode, useEffect } from "react";
+import { ReactNode, useEffect, useRef } from "react";
 
 /* Shared primitives. Everything here is graphite + amber, hairline borders,
    tight radii. No gradients, no glow, no drop-shadow cards. */
@@ -221,14 +221,40 @@ export function Modal({
   children: ReactNode;
   actions?: ReactNode;
 }) {
+  const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const h = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const h = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+      if (e.key !== "Tab") return;
+      // Keep focus inside the dialog: a modal that lets Tab escape into the
+      // page behind it is a keyboard trap in the wrong direction.
+      const items = box.current?.querySelectorAll<HTMLElement>(
+        'button, input, select, textarea, [href], [tabindex]:not([tabindex="-1"])',
+      );
+      if (!items || items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [onClose]);
   return (
     <div className="modal-scrim" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        ref={box}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="modal-title">{title}</div>
         {children}
         {actions && <div className="modal-actions">{actions}</div>}
@@ -249,8 +275,9 @@ export function PasswordField({
 }) {
   return (
     <div className="field">
-      <label>{label}</label>
+      <label htmlFor="atlas-password-field">{label}</label>
       <input
+        id="atlas-password-field"
         className="input"
         type="password"
         value={value}

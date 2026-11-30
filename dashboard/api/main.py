@@ -4,6 +4,7 @@ Run:  .venv/bin/python -m dashboard.api.main
 """
 from __future__ import annotations
 
+import asyncio
 import secrets
 from urllib.parse import urlparse
 
@@ -245,6 +246,13 @@ def _startup() -> None:
     try:
         from .services.chat import store as _chat_store
         _chat_store.init_chat_tables()
+        # A turn that died with the previous process must not leave its row
+        # "active" forever — that would wedge the composer for that session.
+        _reconciled = _chat_store.reconcile_active()
+        if _reconciled:
+            import logging
+            logging.warning("reconciled %d orphaned active chat session(s)",
+                            _reconciled)
     except Exception:  # noqa: BLE001 — never block boot on chat
         import logging
         logging.warning("chat tables init failed", exc_info=True)
@@ -281,10 +289,15 @@ def _startup() -> None:
 @app.on_event("shutdown")
 def _shutdown() -> None:
     analytics_service.stop_sampler()
-    # Reap any live PTY terminals so no shells are orphaned on shutdown.
+    # Reap any live PTY terminals and agent processes so nothing is orphaned.
     try:
         from .services.chat import terminal as _term
         _term.kill_all()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from .services.chat import runtime as _rt
+        asyncio.run(_rt.close_all())
     except Exception:  # noqa: BLE001
         pass
 

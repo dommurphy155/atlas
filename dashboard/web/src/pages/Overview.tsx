@@ -113,9 +113,9 @@ export default function Overview({ go }: { go: (p: string) => void }) {
           title="Keypool health"
           sub={`${fmt(k.total)} keys · ${healthyPct.toFixed(0)}% healthy`}
           link={
-            <span className="card-link" onClick={() => go("keypool")}>
+            <button className="card-link" onClick={() => go("keypool")}>
               manage →
-            </span>
+            </button>
           }
         >
           <Bar
@@ -138,7 +138,7 @@ export default function Overview({ go }: { go: (p: string) => void }) {
           </div>
         </Card>
 
-        <Card title="Session traffic" sub={`${d.session_requests ?? 0} requests parsed this session`}>
+        <Card title="Session traffic" sub={`${metrics.session_requests ?? 0} requests parsed this session`}>
           <Spark data={series} />
           <div style={{ height: 10 }} />
           <div className="card-sub" style={{ marginBottom: 4 }}>
@@ -148,7 +148,7 @@ export default function Overview({ go }: { go: (p: string) => void }) {
           <div style={{ marginTop: 14 }}>
             <KV
               rows={[
-                ["Failed (session)", fmt(d.session_failed ?? 0)],
+                ["Failed (session)", fmt(metrics.session_failed ?? 0)],
                 ["Samples", fmt((d.series || []).length)],
               ]}
             />
@@ -161,9 +161,9 @@ export default function Overview({ go }: { go: (p: string) => void }) {
           title="Integrations"
           sub={`${hs.summary.configured}/${hs.summary.total} harnesses routed through Atlas`}
           link={
-            <span className="card-link" onClick={() => go("harnesses")}>
+            <button className="card-link" onClick={() => go("harnesses")}>
               manage →
-            </span>
+            </button>
           }
           style={{ marginBottom: 12 }}
         >
@@ -199,9 +199,9 @@ export default function Overview({ go }: { go: (p: string) => void }) {
           title="Top models"
           sub="from parsed request log"
           link={
-            <span className="card-link" onClick={() => go("analytics")}>
+            <button className="card-link" onClick={() => go("analytics")}>
               analytics →
-            </span>
+            </button>
           }
         >
           {d.models?.length ? (
@@ -240,9 +240,9 @@ export default function Overview({ go }: { go: (p: string) => void }) {
           title="Recent activity"
           sub="administrative audit"
           link={
-            <span className="card-link" onClick={() => go("security")}>
+            <button className="card-link" onClick={() => go("security")}>
               all →
-            </span>
+            </button>
           }
         >
           {d.audit?.length ? (

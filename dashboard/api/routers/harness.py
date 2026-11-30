@@ -13,7 +13,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request, HTTPException
 from pydantic import BaseModel
 
-from ..deps import require_session, require_csrf, require_reauth, client_ip, rate_limit
+from ..deps import require_session, require_csrf, require_reauth_strict, client_ip, rate_limit
 from ..services import harness_service
 from .. import security
 
@@ -76,7 +76,7 @@ def harness_apply(harness: str, body: ApplyBody, request: Request) -> dict:
     rate_limit(request, 3, window=60)  # installs are slow; 3/min is plenty
     if harness not in harness_service.list_harnesses():
         raise HTTPException(404, "Unknown harness")
-    if not require_reauth(request, body.password):
+    if not require_reauth_strict(request, body.password):
         raise HTTPException(403, "Reauthentication failed")
 
     res = harness_service.start_install(harness)

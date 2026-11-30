@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS chat_session (
     cwd         TEXT NOT NULL DEFAULT '',
     status      TEXT NOT NULL DEFAULT 'idle',
     agent_ref   TEXT NOT NULL DEFAULT '',
+    turn_id     TEXT NOT NULL DEFAULT '',
     created_at  INTEGER NOT NULL,
     updated_at  INTEGER NOT NULL
 );
@@ -31,6 +32,21 @@ CREATE TABLE IF NOT EXISTS chat_message (
     ts          INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_chat_message_session ON chat_message(session_id, ts);
+-- Normalised agent activity (tool calls, results, status, errors). Kept apart
+-- from chat_message so a tool call is never rendered as conversation text.
+CREATE TABLE IF NOT EXISTS chat_event (
+    id          TEXT PRIMARY KEY,
+    session_id  TEXT NOT NULL,
+    turn_id     TEXT NOT NULL DEFAULT '',
+    kind        TEXT NOT NULL,
+    name        TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT '',
+    text        TEXT NOT NULL DEFAULT '',
+    meta        TEXT NOT NULL DEFAULT '',
+    seq         INTEGER NOT NULL,
+    ts          INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_event_session ON chat_event(session_id, seq);
 CREATE TABLE IF NOT EXISTS chat_notification (
     id          TEXT PRIMARY KEY,
     kind        TEXT NOT NULL,
@@ -52,6 +68,11 @@ def init_chat_tables() -> None:
     """Create chat tables if absent. Safe to call every boot."""
     with db.connect() as conn:
         conn.executescript(_SCHEMA)
+        # Additive migrations for databases created before these columns existed.
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(chat_session)")}
+        if "turn_id" not in cols:
+            conn.execute("ALTER TABLE chat_session ADD COLUMN turn_id TEXT "
+                         "NOT NULL DEFAULT ''")
 
 
 def _uid() -> str:
@@ -110,6 +131,7 @@ def update_session(sid: str, **fields: Any) -> None:
 def delete_session(sid: str) -> None:
     with db.write_lock() as conn:
         conn.execute("DELETE FROM chat_message WHERE session_id=?", (sid,))
+        conn.execute("DELETE FROM chat_event WHERE session_id=?", (sid,))
         conn.execute("DELETE FROM chat_session WHERE id=?", (sid,))
 
 
@@ -133,6 +155,76 @@ def list_messages(session_id: str) -> List[Dict[str, Any]]:
             "SELECT * FROM chat_message WHERE session_id=? ORDER BY ts ASC",
             (session_id,)).fetchall()
     return [dict(r) for r in rows]
+
+
+def delete_messages(session_id: str, role: str) -> None:
+    """Drop stored rows for one role — used to undo an optimistic user row."""
+    with db.connect() as conn:
+        conn.execute("DELETE FROM chat_message WHERE session_id=? AND role=?",
+                     (session_id, role))
+
+
+# ---------------------------------------------------------------------------
+# Events — normalised agent activity, ordered per session
+# ---------------------------------------------------------------------------
+def add_event(session_id: str, kind: str, text: str = "", name: str = "",
+              status: str = "", meta: str = "", turn_id: str = "",
+              seq: Optional[int] = None) -> Dict[str, Any]:
+    """Append one event.
+
+    ``seq`` is allocated inside the write transaction (``MAX(seq)+1`` under the
+    same lock that inserts), so two concurrent writers cannot read the same
+    maximum and produce a duplicate sequence number.
+    """
+    eid = _uid()
+    ts = _now()
+    with db.write_lock() as conn:
+        if seq is None:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(seq), 0) AS n FROM chat_event "
+                "WHERE session_id=?", (session_id,)).fetchone()
+            seq = int(row["n"]) + 1
+        conn.execute(
+            "INSERT INTO chat_event (id,session_id,turn_id,kind,name,status,"
+            "text,meta,seq,ts) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (eid, session_id, turn_id, kind, name, status, text, meta, seq, ts))
+    return {"id": eid, "session_id": session_id, "turn_id": turn_id,
+            "kind": kind, "name": name, "status": status, "text": text,
+            "meta": meta, "seq": seq, "ts": ts}
+
+
+def list_events(session_id: str, after_seq: int = 0) -> List[Dict[str, Any]]:
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM chat_event WHERE session_id=? AND seq>? "
+            "ORDER BY seq ASC",
+            (session_id, after_seq)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def clear_events(session_id: str) -> None:
+    with db.connect() as conn:
+        conn.execute("DELETE FROM chat_event WHERE session_id=?", (session_id,))
+
+
+def active_sessions() -> List[str]:
+    """Session ids whose last turn never reported a terminal status.
+
+    A turn that dies with the process (or is orphaned by a raced task) would
+    otherwise leave the row ``active`` forever, which disables the composer.
+    """
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT id FROM chat_session WHERE status='active'").fetchall()
+    return [r["id"] for r in rows]
+
+
+def reconcile_active() -> int:
+    """Flip orphaned ``active`` rows to ``failed``. Returns how many changed."""
+    ids = active_sessions()
+    for sid in ids:
+        update_session(sid, status="failed", turn_id="")
+    return len(ids)
 
 
 # ---------------------------------------------------------------------------

@@ -1,9 +1,11 @@
 """Chat routes — multi-agent sessions, terminals, notifications, WebSocket.
 
-Every REST endpoint requires a session and (for mutations) CSRF. Terminal
-creation and session deletion additionally require password re-auth, matching
-how Atlas treats other destructive surfaces. The WebSocket upgrade validates
-the session cookie and Origin before subscribing.
+Every REST endpoint requires a session and (for mutations) CSRF. Genuinely
+sensitive surfaces (deleting a session, opening or closing a PTY, flipping the
+terminal security toggle) call :func:`require_reauth`, which honours a recent
+password verification — so an administrator who signed in is not re-prompted
+for ordinary work. The WebSocket upgrade validates the session cookie and
+Origin, and each subscription is authorised against the session registry.
 """
 from __future__ import annotations
 
@@ -14,9 +16,10 @@ import os
 from fastapi import APIRouter, Request, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
-from ..deps import require_session, require_csrf, require_reauth, rate_limit
+from ..config import SESSION_COOKIE
+from ..deps import require_session, require_csrf, require_reauth, require_reauth_strict, rate_limit
 from ..services.chat import store
-from ..services.chat import agent as agent_svc
+from ..services.chat import runtime as agent_svc
 from ..services.chat import terminal as term_svc
 from ..services.chat.events import hub, Client
 from ..services import harness_service
@@ -48,6 +51,11 @@ class Rename(BaseModel):
 class NewTerminal(BaseModel):
     cwd: str = ""
     shell: str = ""
+    password: str = ""
+
+
+class DeleteBody(BaseModel):
+    password: str = ""
 
 
 class ReadNotes(BaseModel):
@@ -56,6 +64,7 @@ class ReadNotes(BaseModel):
 
 class SettingsUpdate(BaseModel):
     values: dict[str, str]
+    password: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -98,23 +107,37 @@ def agents(request: Request) -> dict:
 # Sessions
 # ---------------------------------------------------------------------------
 @router.get("/sessions")
-def sessions(request: Request, agent: str = "") -> dict:
+def sessions(request: Request, agent: str = "", limit: int = 200) -> dict:
     require_session(request)
     rate_limit(request, 120, window=60)
     owned = store.list_sessions(agent or None)
     # Discover existing local harness sessions (read-only) and merge, deduped by
-    # (agent, id). Owned sessions take precedence. Discovery failures are
+    # (agent, id). Owned sessions take precedence. Discovery runs off the event
+    # loop because scanning a real home directory takes seconds; failures are
     # reported, not hidden.
-    discovered = []
+    limit = max(1, min(int(limit), 1000))
+    discovered: list = []
     discovery_error = ""
     try:
         from ..services.chat import discovery
         agents = [agent] if agent else harness_service.list_harnesses()
-        for a in agents:
-            try:
-                discovered.extend(discovery.discover(a))
-            except Exception as e:  # noqa: BLE001
-                discovery_error = f"{a}: {e}"
+
+        def _scan() -> tuple[list, str]:
+            found: list = []
+            err = ""
+            for a in agents:
+                try:
+                    found.extend(discovery.discover(a, limit=limit))
+                except Exception as e:  # noqa: BLE001
+                    err = f"{a}: {e}"
+            return found, err
+
+        try:
+            discovered, discovery_error = asyncio.run(_scan())
+        except RuntimeError:
+            # Already inside a loop (shouldn't happen for a sync route) — fall
+            # back to the owned rows rather than failing the request.
+            discovery_error = "discovery skipped: event loop already running"
     except Exception as e:  # noqa: BLE001
         discovery_error = str(e)
     seen = {(s["agent"], s["id"]) for s in owned}
@@ -125,7 +148,8 @@ def sessions(request: Request, agent: str = "") -> dict:
             seen.add((d["agent"], d["id"]))
     merged.sort(key=lambda s: s.get("updated_at", 0), reverse=True)
     return {"sessions": merged, "discovered": len(discovered),
-            "owned": len(owned), "discovery_error": discovery_error}
+            "owned": len(owned), "discovery_error": discovery_error,
+            "busy": agent_svc.busy_ids()}
 
 
 @router.post("/sessions")
@@ -133,7 +157,9 @@ def new_session(body: NewSession, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 30, window=60)
-    active = len(store.list_sessions())
+    # Cap concurrent *live* sessions, not every row ever created — otherwise
+    # the limit is reached permanently after enough history accumulates.
+    active = len(agent_svc.busy_ids())
     try:
         cap = int(store.get_settings().get("chat_max_active", "8"))
     except Exception:
@@ -149,17 +175,19 @@ def get_session(sid: str, request: Request, agent: str = "") -> dict:
     require_session(request)
     sess = store.get_session(sid)
     if sess:
-        return {"session": sess, "messages": store.list_messages(sid)}
+        return {"session": sess, "messages": store.list_messages(sid),
+                "events": store.list_events(sid)}
     # Not one of ours — try to read it as a discovered harness transcript.
     if agent:
         try:
             from ..services.chat import discovery
-            hist = discovery.read_history(agent, sid)
+            hist = discovery.read_history(agent, sid)[:2000]
             return {
                 "session": {"id": sid, "agent": agent, "title": "",
                             "model": "", "status": "done", "history": True,
                             "resumable": True},
                 "messages": hist,
+                "events": [],
             }
         except Exception:  # noqa: BLE001
             pass
@@ -173,10 +201,31 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
     rate_limit(request, 60, window=60)
     if not body.content.strip():
         raise HTTPException(400, "empty message")
-    # Fire the agent turn as a background task so the HTTP reply is instant and
-    # output arrives over the WebSocket.
-    asyncio.create_task(agent_svc.send(sid, body.content))
+    if not store.get_session(sid):
+        # A discovered history row is read-only: say so instead of accepting
+        # a message that would silently go nowhere.
+        raise HTTPException(409, "session is read-only history; start a new "
+                                 "session to continue it")
+    # Claim the session atomically: a second send in the same tick must not
+    # slip past the guard and interleave into the same stream.
+    if not await agent_svc.try_begin(sid):
+        raise HTTPException(409, "a turn is already running for this session")
+
+    async def _run() -> None:
+        try:
+            await agent_svc.send(sid, body.content)
+        finally:
+            agent_svc.release(sid)
+
+    # The turn runs in the background; output arrives over the WebSocket. The
+    # task is tracked so a crash cannot leave the row stuck at "active".
+    task = asyncio.create_task(_run())
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
     return {"ok": True, "queued": True}
+
+
+_TASKS: set = set()
 
 
 @router.patch("/sessions/{sid}")
@@ -190,14 +239,17 @@ def rename_session(sid: str, body: Rename, request: Request) -> dict:
 
 
 @router.delete("/sessions/{sid}")
-async def delete_session(sid: str, request: Request, password: str = "") -> dict:
+async def delete_session(sid: str, request: Request,
+                         body: DeleteBody | None = None) -> dict:
     require_session(request)
     require_csrf(request)
+    password = (body.password if body else "") or ""
     if not require_reauth(request, password):
         raise HTTPException(403, "password confirmation required")
     # Stop any in-flight agent turn before removing the session.
     await agent_svc.cancel(sid)
     store.delete_session(sid)
+    hub.forget(sid)
     return {"ok": True}
 
 
@@ -213,8 +265,7 @@ async def cancel_session(sid: str, request: Request) -> dict:
 # Terminals
 # ---------------------------------------------------------------------------
 @router.post("/terminals")
-async def new_terminal(body: NewTerminal, request: Request,
-                       password: str = "") -> dict:
+async def new_terminal(body: NewTerminal, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     try:
@@ -222,9 +273,10 @@ async def new_terminal(body: NewTerminal, request: Request,
                                                        "true") == "true"
     except Exception:
         require_reauth_flag = True
-    if require_reauth_flag and not require_reauth(request, password):
+    if require_reauth_flag and not require_reauth(request, body.password):
         raise HTTPException(403, "password confirmation required")
-    res = term_svc.create(cwd=body.cwd, shell=body.shell)
+    res = term_svc.create(cwd=body.cwd, shell=body.shell,
+                          owner=request.cookies.get(SESSION_COOKIE, ""))
     if not res.get("ok"):
         raise HTTPException(400, res.get("error", "terminal failed"))
     return res
@@ -237,9 +289,11 @@ def list_terminals(request: Request) -> dict:
 
 
 @router.delete("/terminals/{tid}")
-def delete_terminal(tid: str, request: Request, password: str = "") -> dict:
+async def delete_terminal(tid: str, request: Request,
+                          body: DeleteBody | None = None) -> dict:
     require_session(request)
     require_csrf(request)
+    password = (body.password if body else "") or ""
     if not require_reauth(request, password):
         raise HTTPException(403, "password confirmation required")
     return {"ok": term_svc.kill(tid)}
@@ -274,34 +328,66 @@ def get_settings(request: Request) -> dict:
 
 
 @router.post("/settings")
-def set_settings(body: SettingsUpdate, request: Request, password: str = "") -> dict:
+def set_settings(body: SettingsUpdate, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     # Flipping the terminal security toggle weakens re-auth, so it must be
     # confirmed with the password — rejecting it outright was both a lockout
     # (the UI could never turn it back on) and no proof of intent.
     if "terminal_require_reauth" in body.values:
-        if not require_reauth(request, password):
+        # Weakening the terminal security toggle must always be proven, never
+        # inferred from a recent sign-in.
+        if not require_reauth_strict(request, body.password):
             raise HTTPException(403, "password confirmation required")
-    return {"settings": store.set_settings(body.values)}
+    values = {k: str(v) for k, v in body.values.items()}
+    return {"settings": store.set_settings(values)}
 
 
 # ---------------------------------------------------------------------------
 # WebSocket — multiplexed live stream
 # ---------------------------------------------------------------------------
 def _origin_ok(ws: WebSocket) -> bool:
+    """Accept only same-origin upgrades.
+
+    An absent Origin is accepted because non-browser clients (and the tests)
+    omit it; a present Origin must match the Host the client addressed, which
+    is the same check the REST security-headers middleware applies. Deferring
+    to an empty ALLOWED_HOSTS list failed open, so the Host header is the
+    fallback authority.
+    """
     origin = ws.headers.get("origin", "")
     if not origin:
-        return True  # non-browser (tests) / same-origin sometimes omits
+        return True
     try:
         from urllib.parse import urlparse
         from ..config import ALLOWED_HOSTS
-        host = urlparse(origin).hostname or ""
-        if not ALLOWED_HOSTS:
+        host = (urlparse(origin).hostname or "").lower()
+        if not host:
+            return False
+        allowed = {h.lower() for h in ALLOWED_HOSTS}
+        allowed.update({"localhost", "127.0.0.1", "::1"})
+        if host in allowed:
             return True
-        return host in ALLOWED_HOSTS or host in ("localhost", "127.0.0.1")
+        # Same-origin: the Host the browser addressed is the origin's host.
+        ws_host = (ws.headers.get("host") or "").split(":")[0].lower()
+        return bool(ws_host) and ws_host == host
     except Exception:  # noqa: BLE001
         return False
+
+
+def _may_subscribe(stream: str, owner: str) -> bool:
+    """Only the owner of a stream may subscribe to it.
+
+    Existence is not authorization: an authenticated client must not be able to
+    attach to a PTY (or inject keystrokes into it) that it did not open, just
+    because it knows the id. Chat sessions are single-operator rows, so any
+    authenticated session may read them; terminals are owned by their creator.
+    """
+    if not stream:
+        return False
+    if term_svc.exists(stream):
+        return term_svc.owned_by(stream, owner)
+    return bool(store.get_session(stream))
 
 
 @router.websocket("/ws")
@@ -329,13 +415,22 @@ async def chat_ws(ws: WebSocket) -> None:
             t = data.get("t")
             if t == "subscribe":
                 stream = data.get("sid") or data.get("tid")
+                if stream and _may_subscribe(stream, sid_cookie):
+                    await hub.subscribe(client, stream,
+                                        after=int(data.get("after") or 0))
+            elif t == "unsubscribe":
+                stream = data.get("sid") or data.get("tid")
                 if stream:
-                    await hub.subscribe(client, stream)
+                    hub.unsubscribe(client, stream)
             elif t == "terminal_input":
-                term_svc.write(data.get("tid", ""), data.get("data", ""))
+                tid = data.get("tid", "")
+                if term_svc.owned_by(tid, sid_cookie):
+                    term_svc.write(tid, data.get("data", ""))
             elif t == "terminal_resize":
-                term_svc.resize(data.get("tid", ""),
-                                int(data.get("cols", 80)), int(data.get("rows", 24)))
+                tid = data.get("tid", "")
+                if term_svc.owned_by(tid, sid_cookie):
+                    term_svc.resize(tid, int(data.get("cols", 80)),
+                                    int(data.get("rows", 24)))
             elif t == "ping":
                 await ws.send_text('{"t":"pong"}')
 

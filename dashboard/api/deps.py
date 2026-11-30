@@ -9,7 +9,7 @@ from typing import Optional
 from fastapi import HTTPException, Request
 
 from . import security
-from .config import SESSION_COOKIE, TRUSTED_PROXIES
+from .config import REAUTH_WINDOW_SECONDS, SESSION_COOKIE, TRUSTED_PROXIES
 
 CSRF_COOKIE = "atlas_csrf"
 CSRF_HEADER = "x-csrf-token"
@@ -31,31 +31,32 @@ def _is_trusted_proxy(ip_str: str) -> bool:
 
 
 def client_ip(request: Request) -> str:
-    """Real client IP, validated against trusted proxy chain.
+    """Real client IP, validated against the trusted proxy chain.
 
-    X-Real-IP is set by nginx from $remote_addr — trusted because the app
-    binds to loopback and nginx is the sole ingress. X-Forwarded-For is
-    only trusted if the connecting peer is a known proxy; the left-most
-    non-proxy IP in the chain is the real client.
+    X-Real-IP is set by nginx from $remote_addr and is only trusted when the
+    direct peer is itself a trusted proxy. Trusting it unconditionally let any
+    local client forge the header, which defeated lockout, rate limiting and
+    audit integrity. X-Forwarded-For is walked right-to-left and only trusted
+    when every hop closer than the real client is a known proxy.
     """
-    # X-Real-IP: set by nginx, trustworthy
-    real = request.headers.get("x-real-ip", "").strip()
-    if real:
-        return real
+    peer = request.client.host if request.client else "unknown"
+    peer_trusted = _is_trusted_proxy(peer)
 
-    # X-Forwarded-For: validate the chain
     forwarded = request.headers.get("x-forwarded-for", "").strip()
-    if forwarded:
+    if forwarded and peer_trusted:
         chain = [h.strip() for h in forwarded.split(",") if h.strip()]
-        # Walk right-to-left; first non-trusted IP is the real client
         for hop in reversed(chain):
             if not _is_trusted_proxy(hop):
                 return hop
-        # All hops trusted — return left-most (edge case)
-        return chain[0] if chain else "unknown"
+        return chain[0] if chain else peer
 
-    # Direct connection
-    return request.client.host if request.client else "unknown"
+    real = request.headers.get("x-real-ip", "").strip()
+    if real and peer_trusted:
+        return real
+
+    # Direct connection, or an untrusted peer: the socket address is the only
+    # value we can actually vouch for.
+    return peer
 
 
 def csrf_token_for(request: Request) -> str:
@@ -91,18 +92,14 @@ def require_csrf(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Invalid CSRF token")
 
 
-def require_reauth(request: Request, password: str) -> bool:
-    """Re-authenticate with password for sensitive operations.
-
-    Also upgrades the password hash if Argon2 params have changed.
-    """
+def _verify_admin_password(password: str) -> bool:
+    """Argon2 check against the admin row, with hash upgrade on success."""
     admin = security.get_admin()
     if not admin:
         return False
     ok, new_hash = security.verify_password(password, admin["password_hash"])
     if not ok:
         return False
-    # Upgrade hash if needed
     if new_hash:
         from . import db
         with db.connect() as conn:
@@ -110,6 +107,69 @@ def require_reauth(request: Request, password: str) -> bool:
                 "UPDATE admin SET password_hash = ? WHERE id = 1", (new_hash,)
             )
     return True
+
+
+def require_reauth(request: Request, password: str) -> bool:
+    """Re-authenticate with the password for a genuinely sensitive operation.
+
+    A recent successful verification inside ``REAUTH_WINDOW_SECONDS`` is
+    honoured, so an administrator who signed in and proved the password a
+    moment ago is not asked to type it again for every ordinary action. The
+    timestamp lives in the HttpOnly session cookie's server-side row, never in
+    the client.
+
+    Each call is rate limited and audited, so this is not an unthrottled
+    password oracle.
+    """
+    if not password:
+        # No password offered: accept only inside the step-up window.
+        return _reauth_recent(request)
+    return _verify_and_stamp(request, password)
+
+
+def require_reauth_strict(request: Request, password: str) -> bool:
+    """Always demand the password — for changing it, or revealing secrets.
+
+    The step-up window is deliberately ignored here: these are the operations
+    where a stolen session must not be enough on its own.
+    """
+    if not password:
+        return False
+    return _verify_and_stamp(request, password)
+
+
+def _verify_and_stamp(request: Request, password: str) -> bool:
+    rate_limit(request, 10, window=60)
+    ok = _verify_admin_password(password)
+    security.audit("reauth_ok" if ok else "reauth_failed", "",
+                   client_ip(request))
+    if not ok:
+        return False
+    _stamp_reauth(request)
+    return True
+
+
+def _stamp_reauth(request: Request) -> None:
+    sid = request.cookies.get(SESSION_COOKIE)
+    if not sid:
+        return
+    from . import db
+    with db.connect() as conn:
+        conn.execute("UPDATE sessions SET reauth_at = ? WHERE id = ?",
+                     (db.now(), sid))
+
+
+def _reauth_recent(request: Request) -> bool:
+    sid = request.cookies.get(SESSION_COOKIE)
+    if not sid:
+        return False
+    from . import db
+    with db.connect() as conn:
+        row = conn.execute("SELECT reauth_at FROM sessions WHERE id = ?",
+                           (sid,)).fetchone()
+    if not row or not row["reauth_at"]:
+        return False
+    return (db.now() - row["reauth_at"]) <= REAUTH_WINDOW_SECONDS
 
 
 def rate_limit(request: Request, limit: int, window: int = 60) -> None:

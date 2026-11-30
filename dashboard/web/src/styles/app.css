@@ -33,17 +33,17 @@
   display: grid;
   place-items: center;
   font-weight: 800;
-  color: #14100a;
-  font-size: 14px;
+  color: var(--on-accent);
+  font-size: var(--t-md);
   letter-spacing: -0.02em;
 }
 .brand-name {
   font-weight: 650;
-  font-size: 13.5px;
+  font-size: var(--t-lg);
   letter-spacing: -0.01em;
 }
 .brand-sub {
-  font-size: 10px;
+  font-size: var(--t-2xs);
   color: var(--text-3);
   letter-spacing: 0.09em;
   text-transform: uppercase;
@@ -55,7 +55,7 @@
   flex: 1;
 }
 .nav-section {
-  font-size: 10px;
+  font-size: var(--t-2xs);
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -71,7 +71,7 @@
   color: var(--text-2);
   cursor: pointer;
   font-weight: 500;
-  font-size: 12.5px;
+  font-size: var(--t-base);
   border: 1px solid transparent;
   transition:
     background 0.12s,
@@ -110,7 +110,7 @@
 }
 .nav-badge {
   margin-left: auto;
-  font-size: 10px;
+  font-size: var(--t-2xs);
   padding: 0 5px;
   border-radius: var(--r-1);
   background: var(--surface);
@@ -138,7 +138,7 @@
   display: grid;
   place-items: center;
   font-weight: 700;
-  font-size: 11px;
+  font-size: var(--t-xs);
   color: var(--text-2);
 }
 
@@ -162,7 +162,7 @@
 }
 .crumb {
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--t-sm);
   display: flex;
   align-items: center;
   gap: var(--s-2);
@@ -211,12 +211,12 @@
   margin-bottom: var(--s-5);
 }
 .page-title {
-  font-size: 17px;
+  font-size: var(--t-lg);
   font-weight: 650;
   letter-spacing: -0.015em;
 }
 .page-sub {
-  font-size: 12px;
+  font-size: var(--t-sm);
   color: var(--text-3);
   margin-top: 2px;
 }
@@ -234,7 +234,7 @@
   padding: 5px var(--s-3);
   border-radius: var(--r-1);
   font-weight: 550;
-  font-size: 12px;
+  font-size: var(--t-sm);
   cursor: pointer;
   border: 1px solid var(--border);
   background: var(--surface-2);
@@ -258,7 +258,7 @@
 }
 .btn-primary {
   background: var(--accent);
-  color: #14100a;
+  color: var(--on-accent);
   border-color: var(--accent);
 }
 .btn-primary:hover {
@@ -282,7 +282,7 @@
 }
 .btn-sm {
   padding: 4px var(--s-2);
-  font-size: 11px;
+  font-size: var(--t-xs);
   min-height: 26px;
 }
 .btn-block {
@@ -346,18 +346,22 @@
 }
 .card-title {
   font-weight: 600;
-  font-size: 12.5px;
+  font-size: var(--t-base);
 }
 .card-sub {
-  font-size: 11px;
+  font-size: var(--t-xs);
   color: var(--text-3);
 }
 .card-link {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--t-xs);
   color: var(--accent);
   cursor: pointer;
   font-weight: 500;
+  background: none;
+  border: none;
+  padding: 0;
+  font-family: inherit;
 }
 .card-link:hover {
   text-decoration: underline;
@@ -388,7 +392,7 @@
   border-right: none;
 }
 .strip-label {
-  font-size: 10.5px;
+  font-size: var(--t-xs);
   text-transform: uppercase;
   letter-spacing: 0.07em;
   color: var(--text-3);
@@ -402,20 +406,20 @@
 }
 .strip-value {
   overflow-wrap: anywhere;
-  font-size: 21px;
+  font-size: var(--t-xl);
   font-weight: 650;
   letter-spacing: -0.02em;
   margin-top: 2px;
   line-height: 1.15;
 }
 .strip-value .unit {
-  font-size: 11px;
+  font-size: var(--t-xs);
   color: var(--text-3);
   font-weight: 500;
   margin-left: 3px;
 }
 .strip-foot {
-  font-size: 10.5px;
+  font-size: var(--t-xs);
   color: var(--text-3);
 }
 
@@ -442,10 +446,10 @@
 }
 .status-name {
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--t-base);
 }
 .status-meta {
-  font-size: 11.5px;
+  font-size: var(--t-sm);
   color: var(--text-3);
   font-family: var(--font-mono);
 }
@@ -456,7 +460,7 @@
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--t-sm);
 }
 /* Rows are the click target for selection; the checkbox itself is 16px but
    sits in a 24px+ cell so the effective target clears WCAG 2.5.8. */
@@ -475,7 +479,7 @@ input[type="checkbox"] {
   text-align: left;
   font-weight: 600;
   color: var(--text-3);
-  font-size: 10px;
+  font-size: var(--t-2xs);
   text-transform: uppercase;
   letter-spacing: 0.07em;
   padding: 6px var(--s-2);
@@ -518,7 +522,7 @@ input[type="checkbox"] {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 10.5px;
+  font-size: var(--t-xs);
   font-weight: 600;
   padding: 1px 6px;
   border-radius: var(--r-1);
@@ -561,7 +565,7 @@ input[type="checkbox"] {
 }
 .field label {
   display: block;
-  font-size: 11px;
+  font-size: var(--t-xs);
   font-weight: 600;
   color: var(--text-2);
   margin-bottom: 4px;
@@ -574,7 +578,7 @@ input[type="checkbox"] {
   border: 1px solid var(--border);
   border-radius: var(--r-1);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: var(--t-base);
   font-family: inherit;
   transition: border-color 0.12s;
 }
@@ -585,23 +589,23 @@ input[type="checkbox"] {
 }
 .input.mono {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--t-sm);
 }
 /* Header-inline inputs are compact but must still clear 24px. */
 .card-head .input,
 .card-head .select {
   padding: 4px 8px;
   min-height: 26px;
-  font-size: 12px;
+  font-size: var(--t-sm);
 }
 .hint {
   color: var(--text-3);
-  font-size: 11px;
+  font-size: var(--t-xs);
   margin-top: 3px;
 }
 .form-error {
   color: #d08b85;
-  font-size: 12px;
+  font-size: var(--t-sm);
   margin-bottom: var(--s-3);
   background: var(--bad-wash);
   border: 1px solid rgba(181, 96, 90, 0.3);
@@ -623,7 +627,7 @@ input[type="checkbox"] {
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 5px var(--s-4);
-  font-size: 12px;
+  font-size: var(--t-sm);
 }
 .kv dt {
   color: var(--text-3);
@@ -644,7 +648,7 @@ input[type="checkbox"] {
   align-items: center;
   gap: var(--s-2);
   padding: 5px 0;
-  font-size: 12px;
+  font-size: var(--t-sm);
   border-bottom: 1px solid var(--border-soft);
 }
 .activity-row:last-child {
@@ -659,13 +663,13 @@ input[type="checkbox"] {
 .activity-time {
   margin-left: auto;
   color: var(--text-3);
-  font-size: 11px;
+  font-size: var(--t-xs);
 }
 
 /* ---------- Log viewer ---------- */
 .logview {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--t-sm);
   line-height: 1.65;
   background: var(--bg);
   border: 1px solid var(--border-soft);
@@ -718,7 +722,7 @@ input[type="checkbox"] {
   padding: var(--s-8) var(--s-4);
   color: var(--text-3);
   text-align: center;
-  font-size: 12px;
+  font-size: var(--t-sm);
 }
 .state svg {
   width: 22px;
@@ -763,13 +767,13 @@ input[type="checkbox"] {
   margin-bottom: var(--s-5);
 }
 .auth-title {
-  font-size: 15px;
+  font-size: var(--t-md);
   font-weight: 650;
   letter-spacing: -0.01em;
 }
 .auth-sub {
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--t-sm);
   margin-bottom: var(--s-5);
 }
 
@@ -792,7 +796,7 @@ input[type="checkbox"] {
   display: flex;
   align-items: center;
   gap: var(--s-2);
-  font-size: 12px;
+  font-size: var(--t-sm);
   max-width: 340px;
   animation: slidein 0.16s ease;
 }
@@ -848,7 +852,7 @@ input[type="checkbox"] {
   box-shadow: var(--shadow-pop);
 }
 .modal-title {
-  font-size: 14px;
+  font-size: var(--t-base);
   font-weight: 650;
   margin-bottom: var(--s-3);
 }
@@ -871,7 +875,7 @@ input[type="checkbox"] {
   border: none;
   border-right: 1px solid var(--border);
   color: var(--text-2);
-  font-size: 11px;
+  font-size: var(--t-xs);
   font-weight: 550;
   padding: 5px var(--s-2);
   min-height: 26px;
@@ -905,7 +909,7 @@ input[type="checkbox"] {
   gap: var(--s-3);
   flex-wrap: wrap;
   margin-top: var(--s-2);
-  font-size: 11px;
+  font-size: var(--t-xs);
   color: var(--text-2);
 }
 .kdot {
@@ -1029,14 +1033,14 @@ input[type="checkbox"] {
   color: var(--accent);
 }
 .chat-h1 {
-  font-size: 22px;
+  font-size: var(--t-xl);
   font-weight: 650;
   letter-spacing: -0.01em;
   line-height: 1.1;
 }
 .chat-sub {
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: var(--t-base);
   margin-top: 3px;
 }
 .chat-pagehead-right {
@@ -1073,8 +1077,8 @@ input[type="checkbox"] {
   top: -5px;
   right: -5px;
   background: var(--bad);
-  color: #fff;
-  font-size: 10px;
+  color: var(--ink);
+  font-size: var(--t-2xs);
   font-weight: 700;
   border-radius: 999px;
   padding: 1px 5px;
@@ -1097,7 +1101,7 @@ input[type="checkbox"] {
   border-radius: var(--r-2);
   color: var(--text-2);
   cursor: pointer;
-  font-size: 12.5px;
+  font-size: var(--t-base);
   font-weight: 550;
   transition:
     border-color 0.15s,
@@ -1131,7 +1135,7 @@ input[type="checkbox"] {
   color: var(--text-3);
   border-radius: var(--r-2);
   cursor: pointer;
-  font-size: 12.5px;
+  font-size: var(--t-base);
 }
 .chat-agent-add:hover {
   color: var(--text-2);
@@ -1175,7 +1179,7 @@ input[type="checkbox"] {
   border-bottom: 2px solid transparent;
   color: var(--text-2);
   cursor: pointer;
-  font-size: 12.5px;
+  font-size: var(--t-base);
   white-space: nowrap;
   border-radius: var(--r-2) var(--r-2) 0 0;
 }
@@ -1232,7 +1236,7 @@ input[type="checkbox"] {
   border: none;
   color: var(--text-2);
   cursor: pointer;
-  font-size: 12.5px;
+  font-size: var(--t-base);
   padding: 8px 10px;
   white-space: nowrap;
   flex: none;
@@ -1256,7 +1260,7 @@ input[type="checkbox"] {
   border-radius: var(--r-2);
   padding: 5px 9px;
   cursor: pointer;
-  font-size: 11.5px;
+  font-size: var(--t-sm);
 }
 .chat-ctl:hover {
   color: var(--text);
@@ -1319,10 +1323,10 @@ input[type="checkbox"] {
   justify-content: space-between;
   padding: 11px 12px 8px;
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--t-base);
 }
 .chat-sessions-title {
-  font-size: 13px;
+  font-size: var(--t-base);
 }
 .chat-new-session {
   display: inline-flex;
@@ -1334,7 +1338,7 @@ input[type="checkbox"] {
   border-radius: var(--r-2);
   padding: 4px 9px;
   cursor: pointer;
-  font-size: 11.5px;
+  font-size: var(--t-sm);
 }
 .chat-new-session:hover {
   color: var(--text);
@@ -1347,7 +1351,7 @@ input[type="checkbox"] {
   border-radius: var(--r-2);
   padding: 6px 9px;
   color: var(--text);
-  font-size: 12px;
+  font-size: var(--t-sm);
   font-family: inherit;
 }
 .chat-session-search::placeholder {
@@ -1413,7 +1417,7 @@ input[type="checkbox"] {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: var(--t-base);
   font-weight: 550;
 }
 .chat-session-title span {
@@ -1422,12 +1426,12 @@ input[type="checkbox"] {
   white-space: nowrap;
 }
 .chat-session-meta {
-  font-size: 11px;
+  font-size: var(--t-xs);
   color: var(--text-3);
   margin-top: 1px;
 }
 .chat-badge {
-  font-size: 9.5px;
+  font-size: var(--t-2xs);
   font-weight: 700;
   padding: 1px 7px;
   border-radius: 999px;
@@ -1492,7 +1496,7 @@ input[type="checkbox"] {
   border-radius: 3px;
   display: grid;
   place-items: center;
-  font-size: 11px;
+  font-size: var(--t-xs);
 }
 .chat-session-actions button:hover {
   color: var(--text);
@@ -1511,7 +1515,7 @@ input[type="checkbox"] {
   border-bottom: none;
   color: var(--text-3);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--t-sm);
 }
 .chat-sessions-foot:hover {
   color: var(--accent);
@@ -1539,13 +1543,6 @@ input[type="checkbox"] {
 .chat-term-pane {
   padding: 0;
 }
-.chat-conv-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--border-soft);
-}
 .chat-conv-titlewrap {
   min-width: 0;
 }
@@ -1554,10 +1551,10 @@ input[type="checkbox"] {
   align-items: center;
   gap: 8px;
   font-weight: 600;
-  font-size: 13.5px;
+  font-size: var(--t-base);
 }
 .chat-pill {
-  font-size: 10.5px;
+  font-size: var(--t-xs);
   font-weight: 600;
   padding: 1px 7px;
   border-radius: 999px;
@@ -1565,7 +1562,7 @@ input[type="checkbox"] {
   flex: none;
 }
 .chat-conv-sub {
-  font-size: 11.5px;
+  font-size: var(--t-sm);
   color: var(--text-3);
   margin-top: 2px;
   overflow: hidden;
@@ -1587,7 +1584,7 @@ input[type="checkbox"] {
   border-radius: var(--r-2);
   padding: 5px 10px;
   cursor: pointer;
-  font-size: 11.5px;
+  font-size: var(--t-sm);
 }
 .chat-hbtn:hover {
   color: var(--text);
@@ -1630,7 +1627,7 @@ input[type="checkbox"] {
   border-radius: var(--r-3);
   background: var(--surface-2);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--t-base);
   line-height: 1.6;
   word-break: break-word;
   border: 1px solid var(--border-soft);
@@ -1648,13 +1645,13 @@ input[type="checkbox"] {
   margin: 6px 0 2px;
 }
 .chat-prose .chat-h1 {
-  font-size: 15px;
+  font-size: var(--t-md);
 }
 .chat-prose .chat-h2 {
-  font-size: 14px;
+  font-size: var(--t-base);
 }
 .chat-prose .chat-h3 {
-  font-size: 13px;
+  font-size: var(--t-base);
 }
 .chat-prose .chat-li {
   padding-left: 4px;
@@ -1670,7 +1667,7 @@ input[type="checkbox"] {
   padding: 10px 12px;
   margin: 6px 0;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--t-sm);
   overflow-x: auto;
   white-space: pre;
   color: #cfd6dd;
@@ -1679,7 +1676,7 @@ input[type="checkbox"] {
   position: absolute;
   top: 4px;
   right: 8px;
-  font-size: 9.5px;
+  font-size: var(--t-2xs);
   color: var(--text-3);
   text-transform: uppercase;
 }
@@ -1688,7 +1685,7 @@ input[type="checkbox"] {
   align-items: center;
   gap: 8px;
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: var(--t-base);
 }
 .chat-spin {
   width: 11px;
@@ -1737,7 +1734,7 @@ input[type="checkbox"] {
   color: var(--text);
   padding: 5px 6px;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--t-base);
   line-height: 1.5;
   min-height: 40px;
   max-height: 168px;
@@ -1789,7 +1786,7 @@ input[type="checkbox"] {
   border: none;
   color: var(--text-2);
   cursor: pointer;
-  font-size: 11px;
+  font-size: var(--t-xs);
   padding: 4px 7px;
   border-radius: var(--r-1);
   transition:
@@ -1810,7 +1807,7 @@ input[type="checkbox"] {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11.5px;
+  font-size: var(--t-sm);
   color: var(--text-2);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1846,7 +1843,7 @@ input[type="checkbox"] {
 .chat-stop-sq {
   width: 9px;
   height: 9px;
-  background: #fff;
+  background: var(--ink);
   border-radius: 1px;
 }
 
@@ -1889,14 +1886,14 @@ input[type="checkbox"] {
   padding: 12px 14px;
   border-bottom: 1px solid var(--border-soft);
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--t-base);
 }
 .chat-link {
   background: none;
   border: none;
   color: var(--accent);
   cursor: pointer;
-  font-size: 11.5px;
+  font-size: var(--t-sm);
   border-radius: var(--r-1);
   padding: 2px 4px;
 }
@@ -1926,11 +1923,11 @@ input[type="checkbox"] {
   min-width: 0;
 }
 .chat-notif-title {
-  font-size: 12.5px;
+  font-size: var(--t-base);
   font-weight: 600;
 }
 .chat-notif-body {
-  font-size: 11.5px;
+  font-size: var(--t-sm);
   color: var(--text-2);
   margin-top: 1px;
 }
@@ -1939,7 +1936,7 @@ input[type="checkbox"] {
   align-items: center;
   justify-content: space-between;
   margin-top: 7px;
-  font-size: 11px;
+  font-size: var(--t-xs);
   color: var(--text-3);
 }
 .chat-view-btn {
@@ -1949,7 +1946,7 @@ input[type="checkbox"] {
   border-radius: var(--r-1);
   padding: 2px 12px;
   cursor: pointer;
-  font-size: 11px;
+  font-size: var(--t-xs);
 }
 .chat-view-btn:hover {
   background: var(--accent-wash);
@@ -1965,7 +1962,7 @@ input[type="checkbox"] {
   background: none;
   color: var(--text-3);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--t-sm);
 }
 .chat-notif-foot:hover {
   color: var(--accent);
@@ -1974,7 +1971,7 @@ input[type="checkbox"] {
 .chat-empty,
 .chat-empty-sm {
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: var(--t-base);
   text-align: center;
   padding: 22px;
 }
@@ -1996,12 +1993,12 @@ input[type="checkbox"] {
   padding: 24px;
 }
 .chat-placeholder p {
-  font-size: 12.5px;
+  font-size: var(--t-base);
 }
 
 .nav-beta {
   margin-left: auto;
-  font-size: 9px;
+  font-size: var(--t-2xs);
   font-weight: 700;
   letter-spacing: 0.04em;
   color: var(--accent);
@@ -2047,6 +2044,15 @@ input[type="checkbox"] {
   .chat-quick button span {
     display: none;
   }
+  .chat-quick button,
+  .chat-tab-x,
+  .chat-bell,
+  .chat-ctl,
+  .icon-btn {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+  }
   .chat-notif-pop {
     width: calc(100vw - 24px);
     right: -8px;
@@ -2054,5 +2060,105 @@ input[type="checkbox"] {
 }
 
 /* Discovered-history session tag */
-.chat-hist-tag { font-size: 10px; color: var(--text-3); font-style: italic; }
+.chat-hist-tag { font-size: var(--t-2xs); color: var(--text-3); font-style: italic; }
 .chat-hist-tag::before { content: "↺ "; }
+
+/* ---------------------------------------------------------------------------
+   Activity rows — what the agent is doing, collapsed by default. Compact,
+   minimal, expandable. Never conversation text.
+   --------------------------------------------------------------------------- */
+.chat-act {
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  overflow: hidden;
+  margin-left: 35px;
+}
+.chat-act.open {
+  border-color: var(--border);
+}
+.chat-act.bad {
+  border-color: var(--bad-wash);
+}
+.chat-act-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  width: 100%;
+  padding: 5px var(--s-2);
+  background: none;
+  border: none;
+  color: var(--text-2);
+  font-size: var(--t-xs);
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--dur-fast) var(--ease);
+}
+.chat-act-head:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.chat-act-head.static {
+  cursor: default;
+}
+.chat-act-head.static:hover {
+  background: none;
+  color: var(--text-2);
+}
+.chat-act-ic {
+  display: inline-flex;
+  color: var(--text-3);
+  flex: none;
+}
+.chat-act.bad .chat-act-ic {
+  color: var(--bad);
+}
+.chat-act.ok .chat-act-ic {
+  color: var(--ok);
+}
+.chat-act-label {
+  color: var(--text);
+  font-weight: 550;
+}
+.chat-act-arg {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+  font-size: var(--t-2xs);
+}
+.chat-act-body {
+  border-top: 1px solid var(--border-soft);
+  padding: var(--s-2);
+  background: var(--bg);
+}
+.chat-act-row {
+  display: flex;
+  gap: var(--s-2);
+  align-items: flex-start;
+}
+.chat-act-row + .chat-act-row {
+  margin-top: var(--s-1);
+}
+.chat-act-k {
+  flex: none;
+  width: 64px;
+  color: var(--text-3);
+  font-size: var(--t-2xs);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding-top: 1px;
+}
+.chat-act-v {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: var(--t-xs);
+  color: var(--text-2);
+  max-height: 220px;
+  overflow: auto;
+}

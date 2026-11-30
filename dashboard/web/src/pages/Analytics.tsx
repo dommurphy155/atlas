@@ -17,7 +17,12 @@ export default function Analytics() {
 
   async function load() {
     try {
-      setD(await api.analytics());
+      // The range control is real: the series endpoint is what `hours` drives.
+      const [a, series] = await Promise.all([
+        api.analytics(),
+        api.series(hours).catch(() => null),
+      ]);
+      setD(series && series.series ? { ...a, series: series.series } : a);
       setErr("");
     } catch (e: any) {
       setErr(e.message);
@@ -27,7 +32,7 @@ export default function Analytics() {
     load();
     const t = setInterval(load, 15000);
     return () => clearInterval(t);
-  }, []);
+  }, [hours]);
 
   if (err)
     return (

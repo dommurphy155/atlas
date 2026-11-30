@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     expires_at    INTEGER NOT NULL,
     ip            TEXT,
     user_agent    TEXT,
-    revoked       INTEGER NOT NULL DEFAULT 0
+    revoked       INTEGER NOT NULL DEFAULT 0,
+    reauth_at     INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -114,6 +115,12 @@ def init_db() -> None:
             conn.execute("SELECT hmac FROM audit_log LIMIT 1")
         except sqlite3.OperationalError:
             conn.execute("ALTER TABLE audit_log ADD COLUMN hmac TEXT")
+        # Migrate: step-up re-auth timestamp on sessions (existing DBs)
+        try:
+            conn.execute("SELECT reauth_at FROM sessions LIMIT 1")
+        except sqlite3.OperationalError:
+            conn.execute("ALTER TABLE sessions ADD COLUMN reauth_at "
+                         "INTEGER NOT NULL DEFAULT 0")
 
     # Lock down the DB file and its directory every boot: SQLite creates 0644,
     # which would expose the admin hash and session tokens to local accounts.

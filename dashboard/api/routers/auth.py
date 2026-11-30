@@ -167,6 +167,12 @@ def login(body: LoginBody, request: Request, response: Response) -> dict:
         security.revoke_session(old)
     sid = security.create_session(ip, request.headers.get("user-agent", ""))
     csrf = secrets.token_urlsafe(24)
+    # Signing in proves the password now, so ordinary step-up actions inside
+    # the window do not ask for it again.
+    from .. import db
+    with db.connect() as conn:
+        conn.execute("UPDATE sessions SET reauth_at = ? WHERE id = ?",
+                     (db.now(), sid))
     _set_cookies(response, sid, csrf)
     security.audit("login_success", admin["username"], ip)
     return {"ok": True, "csrf_token": csrf}

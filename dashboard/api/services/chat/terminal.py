@@ -26,6 +26,8 @@ class Terminal:
         self.handle = handle
         self.platform = platform
         self.alive = True
+        self.streaming = False
+        self.owner = ""
         self._reader: Optional[threading.Thread] = None
 
     def start_reader(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -60,6 +62,7 @@ class Terminal:
         self._reader = threading.Thread(target=_pump, name=f"pty-{self.id}",
                                         daemon=True)
         self._reader.start()
+        self.streaming = True
 
     def write(self, data: bytes) -> None:
         self.platform.write(self.handle, data)
@@ -70,6 +73,11 @@ class Terminal:
     def kill(self) -> None:
         self.alive = False
         self.platform.kill(self.handle)
+        # Join the reader so a closed tab does not leave a thread blocked in
+        # read() holding the PTY fd.
+        reader = self._reader
+        if reader is not None and reader.is_alive():
+            reader.join(timeout=1.0)
 
 
 # Registry
@@ -84,7 +92,7 @@ def _settings_cap() -> int:
         return 6
 
 
-def create(cwd: str = "", shell: str = "") -> Dict[str, Any]:
+def create(cwd: str = "", shell: str = "", owner: str = "") -> Dict[str, Any]:
     with _lock:
         if len(_terminals) >= _settings_cap():
             return {"ok": False, "error": "terminal limit reached"}
@@ -99,15 +107,48 @@ def create(cwd: str = "", shell: str = "") -> Dict[str, Any]:
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
         term = Terminal(tid, chosen, cwd, handle, plat)
+        term.owner = owner
         _terminals[tid] = term
+        started = False
     try:
         loop = asyncio.get_running_loop()
         term.start_reader(loop)
+        started = True
     except RuntimeError:
         # No running loop (shouldn't happen in an async endpoint) — the terminal
         # exists but won't stream until subscribed via a later call.
         pass
+    if not term.streaming:
+        # No loop in this thread (a sync caller, or a test): the PTY exists and
+        # is listed, but nothing drains it yet. Attach a loop on first use
+        # rather than leaking a shell the user can never see.
+        try:
+            term.start_reader(asyncio.run_coroutine_threadsafe(
+                _noop(), _background_loop()).result(5))
+        except Exception:  # noqa: BLE001
+            with _lock:
+                _terminals.pop(tid, None)
+            term.kill()
+            return {"ok": False, "error": "terminal could not start streaming"}
     return {"ok": True, "id": tid, "shell": chosen}
+
+
+async def _noop() -> None:
+    return None
+
+
+_BG_LOOP: Optional[asyncio.AbstractEventLoop] = None
+
+
+def _background_loop() -> asyncio.AbstractEventLoop:
+    """A process-wide loop for PTY readers created outside the server loop."""
+    global _BG_LOOP
+    if _BG_LOOP is None or _BG_LOOP.is_closed():
+        import threading as _t
+        _BG_LOOP = asyncio.new_event_loop()
+        t = _t.Thread(target=_BG_LOOP.run_forever, name="pty-loop", daemon=True)
+        t.start()
+    return _BG_LOOP
 
 
 def write(tid: str, data: str) -> None:
@@ -137,6 +178,24 @@ def list_terminals() -> list[Dict[str, Any]]:
         terms = list(_terminals.values())
     return [{"id": t.id, "shell": t.shell, "cwd": t.cwd, "alive": t.alive}
             for t in terms]
+
+
+def exists(tid: str) -> bool:
+    """True when this process owns that PTY."""
+    with _lock:
+        return tid in _terminals
+
+
+def owned_by(tid: str, owner: str) -> bool:
+    """True when ``owner`` created that PTY.
+
+    Existence alone is not authorization: ids are unguessable but must not be
+    enough to attach to a shell (or inject keystrokes into it) that the caller
+    did not open.
+    """
+    with _lock:
+        term = _terminals.get(tid)
+    return bool(term and term.owner and term.owner == owner)
 
 
 def kill_all() -> None:

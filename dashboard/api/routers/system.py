@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request, HTTPException
 from pydantic import BaseModel
 
-from ..deps import require_session, require_csrf, require_reauth, client_ip, rate_limit
+from ..deps import require_session, require_csrf, require_reauth, require_reauth_strict, client_ip, rate_limit
 from ..services import (
     proxy_client, runtime_service, config_service, key_service,
     system_service, analytics_service, log_service,
@@ -113,7 +113,7 @@ def apply_update(body: UpdateBody, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 2, window=300)  # updates are slow and rare
-    if not require_reauth(request, body.password):
+    if not require_reauth_strict(request, body.password):
         raise HTTPException(403, "Reauthentication failed")
     res = system_service.apply_update()
     security.audit("atlas_updated", "", client_ip(request),
@@ -134,7 +134,7 @@ def set_port(body: PortBody, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 3, window=60)
-    if not require_reauth(request, body.password):
+    if not require_reauth_strict(request, body.password):
         raise HTTPException(403, "Reauthentication failed")
     res = system_service.change_port(body.port)
     if not res.get("ok"):
@@ -153,7 +153,7 @@ def unit_action(unit: str, action: str, body: ActionBody, request: Request) -> d
     require_session(request)
     require_csrf(request)
     rate_limit(request, 5, window=60)  # max 5 system actions/min
-    if not require_reauth(request, body.password):
+    if not require_reauth_strict(request, body.password):
         raise HTTPException(403, "Reauthentication failed")
     if unit not in ("proxy", "dashboard"):
         raise HTTPException(400, "Unknown unit")

@@ -4,83 +4,66 @@
 
 A _chat session_ = one conversation with one agent. Backed by:
 
-- A SQLite row (`chat_session`) — durable, survives dashboard restart.
-- An in-memory `AgentSession` — the live process + ring buffer.
+- A SQLite row (`chat_session`) — durable, survives a dashboard restart.
+- An in-memory `Session` (`runtime.py`) — the live process, if the provider
+  keeps one alive across turns.
 
 ## Lifecycle
 
 ```
-create ─► active ─┬─► awaiting_input ─► active …   (each turn)
-                  ├─► done        (turn finished, process exited 0)
-                  ├─► failed      (non-zero exit / parse error)
-                  └─► disconnected(process died / dashboard restarted)
+create ─► idle ─► active ─┬─► done      (turn reported a terminal event)
+                          ├─► failed    (non-zero exit, error, or no completion)
+                          └─► active    (orphaned by a dead process → reconciled)
 ```
 
-### Create
+`reconcile_active()` runs at boot: any row still `active` from a previous
+process is flipped to `failed`, because nothing is driving it any more. Without
+this, a crashed turn left the row `active` forever and the composer stayed
+permanently disabled.
 
-1. REST `POST /api/chat/sessions {agent, model?, cwd?}`.
-2. `chat_service.create()` inserts the row, pre-resolves the agent binary via
-   the harness adapter (`detect()`), stores `title` default `"<Display> session"`.
-3. Session is idle until the first message (no process spawned yet) — agents
-   are invoked per-turn in headless mode, so there is no long-lived daemon to
-   start. (Terminals ARE long-lived; see terminal-management.md.)
+## Turn admission
 
-### Send message
+One turn at a time per session. `POST …/message` returns **409** if a turn is
+already running for that session, so two sends can never interleave into one
+stream and corrupt `agent_ref`.
 
-1. REST `POST /api/chat/sessions/{id}/message {content}`.
-2. `chat_service.send()` appends the user `chat_message`, spawns the agent
-   headless for this turn:
-   - Claude: `claude -p <content> --output-format stream-json --verbose
-[--resume <ref>]`
-   - Codex: `codex exec <content> --json --skip-git-repo-check [resume <ref>]`
-   - Hermes: `hermes -z <content> [--resume <ref>]`
-3. Streams stdout lines → `event_hub` → client. On terminal event/exit,
-   status → done/failed, assistant message stored, notification emitted.
-4. Captures resume handle (`session_id` from Claude/Codex output) into
-   `agent_ref` for the next turn.
+## Create
 
-### Resume
+1. `POST /api/chat/sessions {agent, model?, cwd?}`.
+2. The row is inserted; status is `idle`. No process starts until the first
+   message.
+3. The cap (`chat_max_active`) counts **live turns**, not rows ever created —
+   counting rows meant the limit was reached permanently once enough history
+   accumulated.
 
-- Supported: Claude (`--resume <id>`), Codex (`exec resume <id>`),
-  Hermes (`--resume SESSION`).
-- If `agent_ref` is absent (older run / unsupported), a new turn starts fresh
-  and we note it in the session detail. **Documented limitation.**
+## Send message
 
-### Rename / Delete
+1. `POST /api/chat/sessions/{id}/message {content}`.
+2. The user's message is persisted **verbatim** as the only user bubble, before
+   the process starts, so the transcript and the UI cannot diverge on an early
+   exit.
+3. The turn runs as a tracked background task; output arrives over the
+   WebSocket. The provider process is spawned per the adapter's `argv()`.
+4. Each provider event is persisted to `chat_event` with a sequence number and
+   published to the hub with the hub's own `seq`.
+5. `finally` always writes a terminal status, persists any assistant text, and
+   emits a notification. A turn cannot exit without one.
 
-- `PATCH` updates `title`.
-- `DELETE` removes the row + messages; no live process to kill for per-turn
-  agents (terminals handled separately).
+## Resume
 
-## Persistence & restart
+- Claude Code: a **persistent** stream-json process; the same process serves
+  the next turn. `--resume <id>` reattaches after a restart.
+- Codex: `codex exec resume <thread_id>`; the id comes from
+  `thread.started.thread_id`.
+- Hermes: `hermes chat --resume <session_id>`; the id comes from the
+  `result`/plain `Session:` line.
 
-- Rows in SQLite; messages persisted as they complete.
-- On dashboard restart, in-memory sessions are gone. `chat_service.load()`
-  reconstructs session _metadata_ from the DB and marks them
-  `disconnected` until the next turn (which resumes via `agent_ref`).
-- Ring buffers (recent transcript) are persisted opportunistically: the last
-  assistant message is in `chat_message`, so reconnecting clients see history
-  from the DB, not just memory.
+If `agent_ref` is absent, a new conversation starts and the session detail says
+so. **Documented limitation.**
 
-## Concurrency
+## Read-only history
 
-- Independent `AgentSession` per id; no shared mutable state except the DB
-  (guarded by `db.write_lock()`).
-- A global concurrency cap (`chat_max_active`, default e.g. 8) prevents
-  resource exhaustion; creating beyond it is rejected with a clear error.
-
-## Status ↔ notification mapping
-
-| Transition       | Notification                  |
-| ---------------- | ----------------------------- |
-| → done           | "Session completed"           |
-| → failed         | "Session error"               |
-| → awaiting_input | "Session ready / needs input" |
-| terminal exit    | "Terminal exited"             |
-| disconnected     | "Session disconnected"        |
-
-## Data (reuses db.py)
-
-Uses the tables in `architecture.md`. All created via `IF NOT EXISTS` in a
-`_ensure_chat_tables()` helper called from `db.init_db()` — does not alter
-existing schema or break current installs.
+Sessions discovered from the CLIs' own on-disk transcripts are readable but not
+writable. `POST …/message` on one returns **409** with an explanation instead of
+accepting a message that would go nowhere. Continuing one means creating a new
+session; the UI disables the composer and labels the pane "read-only history".

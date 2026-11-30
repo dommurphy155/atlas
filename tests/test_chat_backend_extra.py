@@ -25,7 +25,9 @@ sys.path.insert(0, str(REPO))
 # at import time from this variable.
 os.environ.setdefault("DASHBOARD_DATA_DIR", "/tmp/atlas-chat-extra-pytest")
 
-from dashboard.api.services.chat import agent as agent_svc  # noqa: E402
+from dashboard.api.services.chat import providers as agent_svc  # noqa: E402
+from dashboard.api.services.chat import runtime as runtime_svc  # noqa: E402
+from dashboard.api.services.chat import providers  # noqa: E402
 from dashboard.api.services.chat import events as ev  # noqa: E402
 
 
@@ -50,6 +52,22 @@ def store_env(tmp_path, monkeypatch):
 
 
 @pytest.fixture()
+def fresh(store_env, monkeypatch):
+    """A client whose session has never proved the password (no step-up)."""
+    from fastapi.testclient import TestClient
+    from dashboard.api import security
+    from dashboard.api.main import app
+
+    security.create_admin("admin", "pw-Extra-Test123!")
+    sid = security.create_session("127.0.0.1", "pytest")
+    client = TestClient(app)
+    client.cookies.set("atlas_session", sid)
+    client.cookies.set("atlas_csrf", "csrf-token")
+    client.headers["x-csrf-token"] = "csrf-token"
+    return client
+
+
+@pytest.fixture()
 def authed(store_env, monkeypatch):
     """TestClient with a valid session cookie + CSRF pair."""
     from fastapi.testclient import TestClient
@@ -62,6 +80,12 @@ def authed(store_env, monkeypatch):
     client.cookies.set("atlas_session", sid)
     client.cookies.set("atlas_csrf", "csrf-token")
     client.headers["x-csrf-token"] = "csrf-token"
+    # A real sign-in stamps the step-up window; this fixture mints the session
+    # directly, so stamp it here.
+    from dashboard.api import db as _db
+    with _db.connect() as conn:
+        conn.execute("UPDATE sessions SET reauth_at = ? WHERE id = ?",
+                     (_db.now(), sid))
     return client
 
 
@@ -242,34 +266,36 @@ class TestStoreSettings:
 # Event hub — ring buffer
 # ---------------------------------------------------------------------------
 class TestRingBuffer:
-    def test_ring_caps_total_bytes(self):
-        ring = ev._Ring(cap=10)
-        for chunk in ("aaaa", "bbbb", "cccc", "dddd"):
-            ring.append(chunk)
-        snap = ring.snapshot()
-        assert len(snap) <= 10
-        assert snap.endswith("dddd")  # newest retained, oldest evicted
+    def test_ring_caps_retained_frames(self):
+        ring = ev._Ring(cap=3)
+        for i in range(5):
+            ring.append({"seq": i + 1, "t": "output", "delta": str(i)})
+        kept = [f["seq"] for f in ring.since(0)]
+        assert kept == [3, 4, 5]  # oldest evicted, newest retained
 
-    def test_single_chunk_larger_than_cap_does_not_loop_forever(self):
-        ring = ev._Ring(cap=4)
-        ring.append("0123456789")
-        assert ring.snapshot() == ""
+    def test_since_returns_only_newer_frames(self):
+        ring = ev._Ring(cap=10)
+        for i in range(4):
+            ring.append({"seq": i + 1})
+        assert [f["seq"] for f in ring.since(2)] == [3, 4]
 
     def test_clear_empties_ring(self):
-        ring = ev._Ring(cap=100)
-        ring.append("abc")
+        ring = ev._Ring(cap=10)
+        ring.append({"seq": 1})
         ring.clear()
-        assert ring.snapshot() == ""
+        assert ring.since(0) == []
 
-    def test_publish_without_payload_stores_nothing(self):
+    def test_every_published_frame_is_sequenced(self):
         hub = ev.EventHub()
-        hub.publish("s", {"t": "status", "status": "done"})
-        assert hub._ring("s").snapshot() == ""
+        a = hub.publish("s", {"t": "status", "status": "done"})
+        b = hub.publish("s", {"t": "output", "delta": "x"})
+        assert a["seq"] == 1 and b["seq"] == 2
+        assert a["id"] != b["id"]
 
-    def test_publish_falls_back_to_data_key(self):
+    def test_terminal_frames_are_also_sequenced(self):
         hub = ev.EventHub()
-        hub.publish("t1", {"t": "terminal_output", "data": "ls\r\n"})
-        assert hub._ring("t1").snapshot() == "ls\r\n"
+        frame = hub.publish("t1", {"t": "terminal_output", "data": "ls\r\n"})
+        assert frame["seq"] == 1
 
 
 class TestEventHubRouting:
@@ -280,7 +306,11 @@ class TestEventHubRouting:
         assert asyncio.run(hub.subscribe(client, "s1")) is None
         hub.unsubscribe(client, "s1")
         hub.publish("s1", {"t": "output", "delta": "x"})
-        assert client.queue.empty()
+        # Only the subscribe marker is queued; the live frame is not delivered.
+        drained = []
+        while not client.queue.empty():
+            drained.append(client.queue.get_nowait())
+        assert all(f["t"] == "snapshot" for f in drained)
 
     def test_other_streams_not_delivered(self):
         hub = ev.EventHub()
@@ -290,7 +320,10 @@ class TestEventHubRouting:
             hub.register(client)
             await hub.subscribe(client, "s1")
             hub.publish("s2", {"t": "output", "delta": "nope"})
-            assert client.queue.empty()
+            drained = []
+            while not client.queue.empty():
+                drained.append(client.queue.get_nowait())
+            assert all(f["t"] == "snapshot" for f in drained)
 
         asyncio.run(run())
 
@@ -303,8 +336,13 @@ class TestEventHubRouting:
             hub.register(b)
             await hub.subscribe(a, "s1")
             hub.publish_event({"t": "notification", "id": "n"})
-            assert a.queue.get_nowait()["t"] == "notification"
-            assert b.queue.get_nowait()["t"] == "notification"
+            # Drain the subscribe markers, then the broadcast must be present.
+            for c in (a, b):
+                while not c.queue.empty():
+                    if c.queue.get_nowait()["t"] == "notification":
+                        break
+                else:
+                    raise AssertionError("notification not delivered")
 
         asyncio.run(run())
 
@@ -318,18 +356,19 @@ class TestEventHubRouting:
     def test_forget_drops_ring(self):
         hub = ev.EventHub()
         hub.publish("s1", {"t": "output", "delta": "abc"})
-        assert hub._ring("s1").snapshot() == "abc"
+        assert [f["delta"] for f in hub._ring("s1").since(0)] == ["abc"]
         hub.forget("s1")
-        assert hub._ring("s1").snapshot() == ""
+        assert hub._ring("s1").since(0) == []
 
-    def test_subscribe_to_empty_stream_sends_no_snapshot(self):
+    def test_subscribe_to_empty_stream_sends_snapshot_marker(self):
         hub = ev.EventHub()
 
         async def run():
             client = ev.Client()
             hub.register(client)
             await hub.subscribe(client, "empty")
-            assert client.queue.empty()
+            # Nothing retained: the client is told to refetch instead.
+            assert client.queue.get_nowait()["t"] == "snapshot"
 
         asyncio.run(run())
 
@@ -377,45 +416,57 @@ class TestOverflowResync:
 class TestArgvAllAgents:
     @pytest.fixture(autouse=True)
     def _present(self, monkeypatch):
-        monkeypatch.setattr(agent_svc, "_which", lambda n: f"/usr/bin/{n}")
+        monkeypatch.setattr(agent_svc, "which", lambda n: f"/usr/bin/{n}")
 
-    def test_claude_minimal(self):
-        assert agent_svc._argv("claude", "hi", "", "") == [
-            "/usr/bin/claude", "-p", "hi", "--output-format", "stream-json",
-            "--verbose"]
+    def test_claude_stream_json(self):
+        cmd = agent_svc.get("claude").argv(agent_svc.Turn(prompt="hi"))
+        assert cmd[:2] == ["/usr/bin/claude", "-p"]
+        assert "--input-format" in cmd and "stream-json" in cmd
+        assert "--include-partial-messages" in cmd
 
     def test_claude_model_and_resume(self):
-        cmd = agent_svc._argv("claude", "hi", "opus", "ref-1")
+        cmd = agent_svc.get("claude").argv(
+            agent_svc.Turn(prompt="hi", model="opus", ref="ref-1"))
         assert cmd[cmd.index("--model") + 1] == "opus"
         assert cmd[cmd.index("--resume") + 1] == "ref-1"
 
+    def test_claude_new_session_id(self):
+        cmd = agent_svc.get("claude").argv(
+            agent_svc.Turn(prompt="hi", session_id="sid-1"))
+        assert cmd[cmd.index("--session-id") + 1] == "sid-1"
+
     def test_codex_fresh(self):
-        assert agent_svc._argv("codex", "hi", "", "") == [
-            "/usr/bin/codex", "exec", "hi", "--json", "--skip-git-repo-check"]
+        cmd = agent_svc.get("codex").argv(agent_svc.Turn(prompt="hi"))
+        assert cmd[:2] == ["/usr/bin/codex", "exec"]
+        assert cmd[2] == "hi" and "--json" in cmd
 
     def test_codex_resume_places_ref_before_prompt(self):
-        cmd = agent_svc._argv("codex", "hi", "", "ref-1")
+        cmd = agent_svc.get("codex").argv(
+            agent_svc.Turn(prompt="hi", ref="ref-1"))
         assert cmd[:5] == ["/usr/bin/codex", "exec", "resume", "ref-1", "hi"]
 
     def test_codex_model_flag(self):
-        cmd = agent_svc._argv("codex", "hi", "gpt-x", "")
+        cmd = agent_svc.get("codex").argv(
+            agent_svc.Turn(prompt="hi", model="gpt-x"))
         assert cmd[cmd.index("-m") + 1] == "gpt-x"
 
-    def test_hermes_oneshot(self):
-        assert agent_svc._argv("hermes", "hi", "", "") == ["/usr/bin/hermes", "-z", "hi"]
+    def test_hermes_structured_output(self):
+        cmd = agent_svc.get("hermes").argv(agent_svc.Turn(prompt="hi"))
+        assert cmd[:3] == ["/usr/bin/hermes", "chat", "-q"]
+        assert "--format" in cmd and "stream-json" in cmd
 
-    def test_hermes_ignores_model_but_honours_resume(self):
-        cmd = agent_svc._argv("hermes", "hi", "ignored", "ref-1")
-        assert "ignored" not in cmd
+    def test_hermes_honours_resume(self):
+        cmd = agent_svc.get("hermes").argv(
+            agent_svc.Turn(prompt="hi", ref="ref-1"))
         assert cmd[cmd.index("--resume") + 1] == "ref-1"
 
     def test_unknown_agent_returns_none(self):
-        assert agent_svc._argv("not-an-agent", "hi", "", "") is None
+        assert agent_svc.get("not-an-agent") is None
 
     @pytest.mark.parametrize("agent", ["claude", "codex", "hermes"])
     def test_missing_binary_returns_none(self, agent, monkeypatch):
-        monkeypatch.setattr(agent_svc, "_which", lambda n: None)
-        assert agent_svc._argv(agent, "hi", "", "") is None
+        monkeypatch.setattr(agent_svc, "which", lambda n: None)
+        assert agent_svc.get(agent).argv(agent_svc.Turn(prompt="hi")) is None
 
 
 class TestChildEnv:
@@ -423,7 +474,7 @@ class TestChildEnv:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "secret")
         monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "secret")
         monkeypatch.setenv("SOME_HARMLESS_VAR", "kept")
-        env = agent_svc._child_env()
+        env = agent_svc.child_env()
         assert "ANTHROPIC_API_KEY" not in env
         assert "ANTHROPIC_AUTH_TOKEN" not in env
         assert env["SOME_HARMLESS_VAR"] == "kept"
@@ -431,83 +482,100 @@ class TestChildEnv:
 
     def test_adds_local_bin_to_path(self, monkeypatch):
         monkeypatch.setenv("PATH", "/usr/bin")
-        env = agent_svc._child_env()
+        env = agent_svc.child_env()
         assert env["PATH"].startswith(os.path.expanduser("~/.local/bin"))
 
 
-# ---------------------------------------------------------------------------
-# Parsers
-# ---------------------------------------------------------------------------
+def _events(agent, obj):
+    return agent_svc.get(agent).parse(json.dumps(obj))
+
+
 class TestParsersClaude:
-    def test_concatenates_multiple_text_blocks(self):
-        line = json.dumps({"type": "assistant", "message": {"content": [
+    def test_multiple_text_blocks_become_text_events(self):
+        events = _events("claude", {"type": "assistant", "message": {"content": [
             {"type": "text", "text": "a"}, {"type": "text", "text": "b"},
             {"type": "tool_use", "name": "Bash"}]}})
-        text, _ = agent_svc._parse_line("claude", line)
-        assert text == "ab"
+        assert [e.text for e in events if e.kind == "text"] == ["a", "b"]
+        assert [e.kind for e in events] == ["text", "text", "tool_use"]
 
-    def test_result_event_text(self):
-        text, _ = agent_svc._parse_line("claude", json.dumps({"type": "result", "result": "done"}))
-        assert text == "done"
+    def test_result_event_is_terminal_not_text(self):
+        events = _events("claude", {"type": "result", "result": "done"})
+        assert [(e.kind, e.status) for e in events] == [("done", "done")]
 
     def test_missing_content_does_not_raise(self):
-        assert agent_svc._parse_line("claude", json.dumps({"type": "assistant"})) == ("", "")
+        assert _events("claude", {"type": "assistant"}) == []
 
-    def test_session_id_preferred_over_id(self):
-        line = json.dumps({"type": "system", "id": "other", "session_id": "real"})
-        assert agent_svc._parse_line("claude", line)[1] == "real"
-
-    def test_non_dict_json_returns_raw_line(self):
-        text, ref = agent_svc._parse_line("claude", "[1, 2, 3]")
-        assert text == "[1, 2, 3]" and ref == ""
+    def test_non_dict_json_is_raw(self):
+        events = agent_svc.get("claude").parse("[1, 2, 3]")
+        assert [(e.kind, e.text) for e in events] == [("raw", "[1, 2, 3]")]
 
     def test_trailing_newline_stripped(self):
-        text, _ = agent_svc._parse_line("claude", "plain line\n")
-        assert text == "plain line"
+        events = agent_svc.get("claude").parse("plain line\n")
+        assert events[0].text == "plain line"
 
     def test_whitespace_only_line_dropped(self):
-        assert agent_svc._parse_line("claude", "   \n") == ("", "")
+        assert agent_svc.get("claude").parse("   \n") == []
 
 
 class TestParsersCodex:
-    def test_text_key(self):
-        assert agent_svc._parse_line("codex", json.dumps({"text": "t"}))[0] == "t"
+    def test_agent_message_is_text(self):
+        events = _events("codex", {"type": "item.completed", "item": {
+            "type": "agent_message", "text": "t"}})
+        assert [(e.kind, e.text) for e in events] == [("text", "t")]
 
-    def test_delta_key(self):
-        assert agent_svc._parse_line("codex", json.dumps({"delta": "d"}))[0] == "d"
+    def test_thread_id_is_the_resume_ref(self):
+        events = _events("codex", {"type": "thread.started",
+                                   "thread_id": "sess-9"})
+        assert events[0].ref == "sess-9"
 
-    def test_item_fallback(self):
-        assert agent_svc._parse_line("codex", json.dumps({"item": {"text": "i"}}))[0] == "i"
+    def test_command_execution_is_activity(self):
+        events = _events("codex", {"type": "item.completed", "item": {
+            "type": "command_execution", "id": "i1", "command": "ls",
+            "aggregated_output": "x", "exit_code": 0}})
+        assert [e.kind for e in events] == ["tool_result"]
 
-    def test_session_id_captured(self):
-        line = json.dumps({"session_id": "sess-9", "text": "x"})
-        text, ref = agent_svc._parse_line("codex", line)
-        assert (text, ref) == ("x", "sess-9")
-
-    def test_plain_text_fallback(self):
-        assert agent_svc._parse_line("codex", "not json")[0] == "not json"
+    def test_plain_text_is_raw(self):
+        assert [e.kind for e in agent_svc.get("codex").parse("not json")] == ["raw"]
 
 
 class TestParsersHermes:
-    def test_plain_text_passthrough(self):
-        assert agent_svc._parse_line("hermes", "answer") == ("answer", "")
+    def test_text_event(self):
+        events = _events("hermes", {"type": "text", "text": "answer"})
+        assert [(e.kind, e.text) for e in events] == [("text", "answer")]
 
-    def test_json_line_is_not_interpreted(self):
-        raw = json.dumps({"type": "assistant", "message": {"content": []}})
-        assert agent_svc._parse_line("hermes", raw)[0] == raw
+    def test_session_line_and_result(self):
+        events = agent_svc.get("hermes").parse("Session: local-1")
+        assert events[0].ref == "local-1"
+        done = _events("hermes", {"type": "result", "session_id": "local-1",
+                                  "exit_code": 0, "text": "x"})
+        assert done[0].kind == "done" and done[0].status == "done"
+
+    def test_tool_events(self):
+        use = _events("hermes", {"type": "tool_use", "name": "terminal",
+                                 "tool_call_id": "c1",
+                                 "input": {"command": "ls"}})
+        res = _events("hermes", {"type": "tool_result", "name": "terminal",
+                                 "tool_call_id": "c1", "output": "x",
+                                 "is_error": False})
+        assert use[0].kind == "tool_use" and res[0].kind == "tool_result"
 
 
-class TestNoiseFiltering:
+class TestNoPayloadLeakage:
+    """Transport and tool payloads must never become conversation text."""
+
     @pytest.mark.parametrize("agent", ["claude", "codex", "hermes"])
     @pytest.mark.parametrize("noise", [
         "Reading additional input from stdin...",
         "warning: failed to load skill foo",
     ])
-    def test_known_noise_dropped(self, agent, noise):
-        assert agent_svc._parse_line(agent, noise) == ("", "")
+    def test_known_noise_is_not_text(self, agent, noise):
+        events = agent_svc.get(agent).parse(noise)
+        assert all(e.kind not in ("text", "text_delta") for e in events)
 
-    def test_ordinary_text_kept(self):
-        assert agent_svc._parse_line("hermes", "still working") == ("still working", "")
+    def test_command_envelope_is_not_a_user_message(self):
+        events = agent_svc.get("claude").parse(
+            "<command-message>workflow-authoring</command-message>")
+        assert all(e.kind == "raw" for e in events)
 
 
 # ---------------------------------------------------------------------------
@@ -554,29 +622,39 @@ class TestRouteAuthGuards:
         r = authed.post("/api/chat/sessions", json={"agent": "claude"})
         assert r.status_code == 403
 
-    def test_delete_session_requires_password(self, authed, store_env):
+    def test_delete_session_requires_password(self, fresh, store_env):
         s = store_env.create_session("claude")
-        r = authed.delete(f"/api/chat/sessions/{s['id']}")
+        r = fresh.request("DELETE", f"/api/chat/sessions/{s['id']}", json={})
         assert r.status_code == 403
         assert store_env.get_session(s["id"]) is not None
 
-    def test_delete_session_wrong_password_is_403(self, authed, store_env):
+    def test_delete_session_wrong_password_is_403(self, fresh, store_env):
         s = store_env.create_session("claude")
-        r = authed.delete(f"/api/chat/sessions/{s['id']}?password=wrong")
+        r = fresh.request("DELETE", f"/api/chat/sessions/{s['id']}",
+                          json={"password": "wrong"})
         assert r.status_code == 403
 
     def test_delete_session_with_password_succeeds(self, authed, store_env):
+        # The password travels in the JSON body, never the query string.
         s = store_env.create_session("claude")
-        r = authed.delete(f"/api/chat/sessions/{s['id']}?password=pw-Extra-Test123!")
+        r = authed.request("DELETE", f"/api/chat/sessions/{s['id']}",
+                           json={"password": "pw-Extra-Test123!"})
         assert r.status_code == 200
         assert store_env.get_session(s["id"]) is None
 
-    def test_terminal_requires_password(self, authed):
-        r = authed.post("/api/chat/terminals", json={"cwd": "/tmp"})
+    def test_recent_signin_satisfies_step_up(self, authed, store_env):
+        """Signing in proves the password, so a second sensitive action inside
+        the window must not demand it again."""
+        s = store_env.create_session("claude")
+        r = authed.request("DELETE", f"/api/chat/sessions/{s['id']}", json={})
+        assert r.status_code == 200
+
+    def test_terminal_requires_password(self, fresh):
+        r = fresh.post("/api/chat/terminals", json={"cwd": "/tmp"})
         assert r.status_code == 403
 
-    def test_settings_cannot_flip_terminal_reauth(self, authed):
-        r = authed.post("/api/chat/settings",
+    def test_settings_cannot_flip_terminal_reauth(self, fresh):
+        r = fresh.post("/api/chat/settings",
                         json={"values": {"terminal_require_reauth": "false"}})
         assert r.status_code == 403
 
@@ -607,9 +685,16 @@ class TestRouteAuthGuards:
         assert authed.post("/api/chat/notifications/read", json={}).status_code == 200
         assert authed.get("/api/chat/notifications").json()["unread"] == 0
 
-    def test_session_limit_enforced(self, authed, store_env):
+    def test_session_limit_counts_live_turns(self, authed, store_env, monkeypatch):
+        # The cap is on concurrent *live* turns, not on rows ever created —
+        # otherwise a full history would 429 new sessions forever.
+        from dashboard.api.services.chat import runtime as rt
         store_env.set_settings({"chat_max_active": "1"})
         store_env.create_session("claude")
+        store_env.create_session("claude")
+        r = authed.post("/api/chat/sessions", json={"agent": "claude"})
+        assert r.status_code == 200  # history alone does not fill the cap
+        monkeypatch.setattr(rt, "busy_ids", lambda: ["live-1"])
         r = authed.post("/api/chat/sessions", json={"agent": "claude"})
         assert r.status_code == 429
 
@@ -650,8 +735,9 @@ class TestTerminalService:
         from dashboard.api.services.chat import terminal as term_svc
 
         try:
-            r = authed.post("/api/chat/terminals?password=pw-Extra-Test123!",
-                            json={"cwd": "/tmp", "shell": "/bin/sh"})
+            r = authed.post("/api/chat/terminals",
+                            json={"cwd": "/tmp", "shell": "/bin/sh",
+                                  "password": "pw-Extra-Test123!"})
             assert r.status_code == 200, r.text
             tid = r.json()["id"]
             term = term_svc._terminals[tid]
@@ -664,20 +750,36 @@ class TestTerminalService:
 # Agent turn robustness
 # ---------------------------------------------------------------------------
 class TestAgentTurnRobustness:
+    """The runtime always terminates a turn and always records the outcome."""
+
     @staticmethod
-    def _fake_argv(monkeypatch, script: str):
+    def _fake_argv(monkeypatch, script: str, agent="hermes"):
+        """Point one agent adapter at a local script instead of the real CLI.
+
+        The script must emit the provider's own JSONL; a bare ``print`` is not
+        a provider event and is correctly recorded as raw, not as a reply.
+        """
+        adapter = providers.get(agent)
+        monkeypatch.setattr(adapter, "available", lambda: sys.executable)
         monkeypatch.setattr(
-            agent_svc, "_argv",
-            lambda agent, prompt, model, ref: [sys.executable, "-c", script])
+            adapter, "argv",
+            lambda turn: [sys.executable, "-c", script])
+
+    @staticmethod
+    def _emit(*events) -> str:
+        """Build a script that prints the given provider events as JSONL."""
+        body = "\n".join("print(json.dumps(%r))" % (e,) for e in events)
+        return "import json\n" + body
 
     def test_oversized_stdout_line_does_not_strand_turn(self, store_env, monkeypatch):
         """Regression: a >64 KiB line made readline() raise ValueError, skipping
         the status update entirely and leaving the session stuck on "active"."""
-        script = ("import sys; sys.stdout.write('x'*200000 + chr(10));"
-                  "sys.stdout.write('tail' + chr(10))")
+        script = ("import sys, json;"
+                  "sys.stdout.write('x'*200000 + chr(10));"
+                  "print(json.dumps({'type': 'text', 'text': 'tail'}))")
         self._fake_argv(monkeypatch, script)
         s = store_env.create_session("hermes")
-        res = asyncio.run(agent_svc.send(s["id"], "hi"))
+        res = asyncio.run(runtime_svc.send(s["id"], "hi"))
         assert res["ok"] is True, res
         assert store_env.get_session(s["id"])["status"] == "done"
         roles = [m["role"] for m in store_env.list_messages(s["id"])]
@@ -686,43 +788,89 @@ class TestAgentTurnRobustness:
     def test_failed_spawn_reports_failed_status(self, store_env, monkeypatch):
         self._fake_argv(monkeypatch, "print(1)")
         s = store_env.create_session("hermes", cwd="/nonexistent-dir-xyz")
-        res = asyncio.run(agent_svc.send(s["id"], "hi"))
+        res = asyncio.run(runtime_svc.send(s["id"], "hi"))
         assert res["ok"] is False
         assert store_env.get_session(s["id"])["status"] == "failed"
 
     def test_missing_binary_marks_failed_and_notifies(self, store_env, monkeypatch):
-        monkeypatch.setattr(agent_svc, "_which", lambda n: None)
+        monkeypatch.setattr(providers.get("claude"), "available", lambda: None)
         s = store_env.create_session("claude")
-        res = asyncio.run(agent_svc.send(s["id"], "hi"))
+        res = asyncio.run(runtime_svc.send(s["id"], "hi"))
         assert res["ok"] is False
         assert store_env.get_session(s["id"])["status"] == "failed"
+        assert store_env.get_session(s["id"])["turn_id"] == ""
 
     def test_turn_stores_user_and_assistant_messages(self, store_env, monkeypatch):
-        self._fake_argv(monkeypatch, "print('hello there')")
+        self._fake_argv(monkeypatch, self._emit(
+            {"type": "text", "text": "hello there"}))
         s = store_env.create_session("hermes")
-        asyncio.run(agent_svc.send(s["id"], "ping"))
+        asyncio.run(runtime_svc.send(s["id"], "ping"))
         msgs = store_env.list_messages(s["id"])
-        assert msgs[0] == {**msgs[0], "role": "user", "content": "ping"}
+        assert msgs[0]["role"] == "user" and msgs[0]["content"] == "ping"
         assert "hello there" in msgs[1]["content"]
+        assert msgs[1]["role"] == "assistant"
+
+    def test_reply_is_recorded_once(self, store_env, monkeypatch):
+        """A provider that emits the same text twice must not double the reply."""
+        script = ("import json,sys;"
+                  "print(json.dumps({'type':'text','text':'once'}));"
+                  "print(json.dumps({'type':'result','exit_code':0,"
+                  "'text':'once'}))")
+        self._fake_argv(monkeypatch, script)
+        s = store_env.create_session("hermes")
+        asyncio.run(runtime_svc.send(s["id"], "ping"))
+        assistant = [m for m in store_env.list_messages(s["id"])
+                     if m["role"] == "assistant"]
+        assert len(assistant) == 1
+        assert assistant[0]["content"].count("once") == 1
 
     def test_unknown_session_returns_error(self, store_env):
-        assert asyncio.run(agent_svc.send("nope", "hi"))["ok"] is False
+        assert asyncio.run(runtime_svc.send("nope", "hi"))["ok"] is False
 
     def test_cancel_of_idle_turn_returns_false(self, store_env):
-        assert asyncio.run(agent_svc.cancel("no-such-session")) is False
+        assert asyncio.run(runtime_svc.cancel("no-such-session")) is False
 
     def test_notification_suppressed_when_disabled(self, store_env, monkeypatch):
         store_env.set_settings({"notifications_enabled": "false"})
-        self._fake_argv(monkeypatch, "print('x')")
+        self._fake_argv(monkeypatch, self._emit({"type": "text", "text": "x"}))
         s = store_env.create_session("hermes")
-        asyncio.run(agent_svc.send(s["id"], "hi"))
+        asyncio.run(runtime_svc.send(s["id"], "hi"))
         assert store_env.list_notifications() == []
 
     def test_notification_created_on_completion(self, store_env, monkeypatch):
-        self._fake_argv(monkeypatch, "print('x')")
+        self._fake_argv(monkeypatch, self._emit({"type": "text", "text": "x"}))
         s = store_env.create_session("hermes")
-        asyncio.run(agent_svc.send(s["id"], "hi"))
+        asyncio.run(runtime_svc.send(s["id"], "hi"))
         notes = store_env.list_notifications()
         assert len(notes) == 1
         assert notes[0]["kind"] == "done"
         assert notes[0]["session_id"] == s["id"]
+
+    def test_tool_events_are_persisted_not_rendered(self, store_env, monkeypatch):
+        script = ("import json;"
+                  "print(json.dumps({'type':'tool_use','name':'terminal',"
+                  "'tool_call_id':'c1','input':{'command':'ls'}}));"
+                  "print(json.dumps({'type':'tool_result','name':'terminal',"
+                  "'tool_call_id':'c1','output':'a','is_error':False}));"
+                  "print(json.dumps({'type':'text','text':'done'}))")
+        self._fake_argv(monkeypatch, script)
+        s = store_env.create_session("hermes")
+        asyncio.run(runtime_svc.send(s["id"], "go"))
+        kinds = [e["kind"] for e in store_env.list_events(s["id"])]
+        assert "tool_use" in kinds and "tool_result" in kinds
+        # Tool output never becomes an assistant message.
+        assistant = [m for m in store_env.list_messages(s["id"])
+                     if m["role"] == "assistant"]
+        assert "ls" not in assistant[0]["content"]
+
+    def test_turn_id_cleared_and_reconciled(self, store_env, monkeypatch):
+        self._fake_argv(monkeypatch, self._emit({"type": "text", "text": "x"}))
+        s = store_env.create_session("hermes")
+        asyncio.run(runtime_svc.send(s["id"], "hi"))
+        assert store_env.get_session(s["id"])["turn_id"] == ""
+        # A row orphaned by a dead process is recovered at boot.
+        store_env.update_session(s["id"], status="active", turn_id="stuck")
+        assert store_env.reconcile_active() == 1
+        assert store_env.get_session(s["id"])["status"] == "failed"
+
+

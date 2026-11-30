@@ -332,9 +332,9 @@ export default function System() {
           sub="atlas doctor, verbatim"
           style={{ marginTop: 12 }}
           link={
-            <span className="card-link" onClick={() => setDoc(null)}>
+            <button className="card-link" onClick={() => setDoc(null)}>
               dismiss
-            </span>
+            </button>
           }
         >
           <pre className="logview" style={{ maxHeight: 260, overflow: "auto", margin: 0 }}>

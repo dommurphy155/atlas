@@ -33,6 +33,21 @@ export type Message = {
   ts: number;
 };
 
+// Normalised agent activity. Tool calls and results are never conversation.
+export type ChatEvent = {
+  id: string;
+  session_id: string;
+  turn_id?: string;
+  kind: string; // tool_use|tool_result|status|error|done|raw
+  name?: string;
+  status?: string;
+  text?: string;
+  meta?: string;
+  arg?: string; // tool_use argument summary
+  seq?: number;
+  ts?: number;
+};
+
 export type Notification = {
   id: string;
   kind: string;

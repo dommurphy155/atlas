@@ -7,10 +7,31 @@ import SessionSidebar from "./SessionSidebar";
 import Conversation from "./Conversation";
 import TerminalPane from "./TerminalPane";
 import NotificationCentre from "./NotificationCentre";
+import PromptModal from "./PromptModal";
 import { useChatSocket, Frame } from "./useChatSocket";
-import { Agent, Session, Message, Notification, Tab } from "./types";
+import { Agent, Session, Message, ChatEvent, Notification, Tab } from "./types";
 
 let tabSeq = 1;
+
+type Slot = {
+  sid: string;
+  messages: Message[];
+  events: ChatEvent[];
+  streaming: string;
+  activity: string;
+  busy: boolean;
+  after: number; // last seq applied, for reconnect
+};
+
+const emptySlot = (): Slot => ({
+  sid: "",
+  messages: [],
+  events: [],
+  streaming: "",
+  activity: "",
+  busy: false,
+  after: 0,
+});
 
 export default function Chat({ go }: { go: (p: string) => void }) {
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -21,101 +42,191 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   const [split, setSplit] = useState(false);
   const [splitId, setSplitId] = useState("");
   const [expanded, setExpanded] = useState(false);
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [messages2, setMessages2] = useState<Message[]>([]);
-  const [streaming, setStreaming] = useState("");
-  const [streaming2, setStreaming2] = useState("");
-  const [activity, setActivity] = useState("");
+  const [slotA, setSlotA] = useState<Slot>(emptySlot);
+  const [slotB, setSlotB] = useState<Slot>(emptySlot);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unread, setUnread] = useState(0);
   const [notifOpen, setNotifOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
+  const [prompt, setPrompt] = useState<{
+    title: string;
+    label?: string;
+    placeholder?: string;
+    secret?: boolean;
+    confirm?: string;
+    resolve: (v: string) => void;
+  } | null>(null);
 
   const termSinks = useRef<Map<string, (d: string) => void>>(new Map());
-  const activeRef = useRef<string>("");
-  const active2Ref = useRef<string>("");
-  const streamBuf = useRef<string>("");
-  const streamBuf2 = useRef<string>("");
-  const busyRef = useRef(false);
-  const busy2Ref = useRef(false);
+  const slotRef = useRef<{ a: Slot; b: Slot }>({
+    a: emptySlot(),
+    b: emptySlot(),
+  });
+  slotRef.current = { a: slotA, b: slotB };
 
-  const onFrame = useCallback((f: Frame) => {
-    if (f.t === "output") {
-      if (f.sid === activeRef.current) {
-        streamBuf.current += f.delta || "";
-        setStreaming(streamBuf.current);
-      } else if (f.sid === active2Ref.current) {
-        streamBuf2.current += f.delta || "";
-        setStreaming2(streamBuf2.current);
+  const ask = useCallback(
+    (opts: Omit<NonNullable<typeof prompt>, "resolve">) =>
+      new Promise<string>((resolve) => setPrompt({ ...opts, resolve })),
+    [],
+  );
+
+  // All frames for a stream are applied to whichever slot owns it. Nothing is
+  // dropped because a session is not one of the two visible panes: the event
+  // is folded into that slot's state so switching tabs shows the whole turn.
+  const apply = useCallback((f: Frame) => {
+    const sid = f.sid;
+    if (f.t === "terminal_output" && f.tid) {
+      termSinks.current.get(f.tid)?.(f.data || "");
+      return;
+    }
+    if (f.t === "terminal_exit" && f.tid) {
+      termSinks.current.get(f.tid)?.(`\r\n[process exited: ${f.code}]\r\n`);
+      return;
+    }
+    if (f.t === "notification") {
+      // A replayed frame must not inflate the unread count.
+      let isNew = false;
+      setNotifications((prev) => {
+        if (prev.some((n) => n.id === f.id)) return prev;
+        isNew = true;
+        return [f as any, ...prev];
+      });
+      if (isNew) setUnread((n) => n + 1);
+      return;
+    }
+    if (f.t === "resync") {
+      // The hub dropped us behind: refetch the authoritative transcript for
+      // every live slot rather than guessing what we missed.
+      (["a", "b"] as const).forEach((k) => {
+        const cur = slotRef.current[k];
+        if (cur.sid) void reload(cur.sid, k);
+      });
+      return;
+    }
+    if (!sid) return;
+
+    const key =
+      slotRef.current.a.sid === sid
+        ? "a"
+        : slotRef.current.b.sid === sid
+          ? "b"
+          : null;
+    if (!key) return; // not a visible pane; the DB already has it
+
+    const set = key === "a" ? setSlotA : setSlotB;
+    set((prev) => {
+      const cur = prev;
+      if (f.seq !== undefined && f.seq <= cur.after) return prev; // dup
+      const next: Slot = { ...cur, after: f.seq ?? cur.after };
+      switch (f.t) {
+        case "text_delta":
+          next.streaming = cur.streaming + (f.delta || "");
+          break;
+        case "snapshot":
+          break; // refetch path handles it
+        case "tool_use":
+          next.events = [
+            ...cur.events,
+            {
+              id: f.id || `tu-${cur.events.length}`,
+              session_id: sid,
+              kind: "tool_use",
+              name: f.name,
+              text: f.id,
+              arg: f.arg,
+              status: "running",
+              ts: Date.now() / 1000,
+            },
+          ];
+          break;
+        case "tool_result":
+          next.events = [
+            ...cur.events,
+            {
+              id: f.id || `tr-${cur.events.length}`,
+              session_id: sid,
+              kind: "tool_result",
+              name: f.name,
+              text: f.id,
+              status: f.status,
+              meta: f.output,
+              ts: Date.now() / 1000,
+            },
+          ];
+          break;
+        case "error":
+          next.events = [
+            ...cur.events,
+            {
+              id: f.id || `er-${cur.events.length}`,
+              session_id: sid,
+              kind: "error",
+              text: f.message,
+              ts: Date.now() / 1000,
+            },
+          ];
+          break;
+        case "status": {
+          if (f.status === "active") {
+            next.busy = true;
+            next.activity = "Thinking…";
+          } else {
+            next.busy = false;
+            next.streaming = "";
+            next.activity = "";
+          }
+          break;
+        }
+        default:
+          break;
       }
-    } else if (f.t === "snapshot") {
-      if (
-        f.sid === activeRef.current &&
-        busyRef.current &&
-        !streamBuf.current
-      ) {
-        streamBuf.current = f.data || "";
-        setStreaming(streamBuf.current);
-      } else if (
-        f.sid === active2Ref.current &&
-        busy2Ref.current &&
-        !streamBuf2.current
-      ) {
-        streamBuf2.current = f.data || "";
-        setStreaming2(streamBuf2.current);
-      }
-    } else if (f.t === "status" && f.sid) {
-      const isA = f.sid === activeRef.current;
-      const isB = f.sid === active2Ref.current;
-      if (isA) busyRef.current = f.status === "active";
-      if (isB) busy2Ref.current = f.status === "active";
+      return next;
+    });
+    // Side effects belong outside the updater: React may invoke it twice.
+    if (f.t === "status" && f.status) {
       setSessions((prev) =>
-        prev.map((s) => (s.id === f.sid ? { ...s, status: f.status } : s)),
+        prev.map((s) => (s.id === sid ? { ...s, status: f.status } : s)),
       );
       setTabs((prev) =>
-        prev.map((t) => (t.id === f.sid ? { ...t, status: f.status } : t)),
+        prev.map((t) => (t.id === sid ? { ...t, status: f.status } : t)),
       );
       if (f.status !== "active") {
-        if (isA) {
-          streamBuf.current = "";
-          setStreaming("");
-          setActivity("");
-        }
-        if (isB) {
-          streamBuf2.current = "";
-          setStreaming2("");
-        }
-        // The server persists the assistant message and the turn is done.
-        // Re-fetch the authoritative transcript for the affected slot instead
-        // of fabricating a temp message from the stream buffer — that buffer
-        // is also replayed as snapshots and would otherwise duplicate output.
-        const sid = f.sid;
-        api
-          .chatSession(sid)
-          .then((r) => {
-            const msgs = (r.messages || []) as Message[];
-            if (sid === activeRef.current) setMessages(msgs);
-            else if (sid === active2Ref.current) setMessages2(msgs);
-          })
-          .catch(() => {});
+        // The server has persisted the assistant row by now; pull the
+        // authoritative transcript instead of trusting the buffer.
+        void reload(sid, key, f.seq);
       }
-    } else if (f.t === "terminal_output" && f.tid) {
-      termSinks.current.get(f.tid)?.(f.data || "");
-    } else if (f.t === "terminal_exit" && f.tid) {
-      termSinks.current.get(f.tid)?.(`\r\n[process exited: ${f.code}]\r\n`);
-    } else if (f.t === "notification") {
-      setNotifications((prev) => [f as any, ...prev]);
-      setUnread((n) => n + 1);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const { send, subscribe } = useChatSocket(onFrame);
+  const { send, subscribe } = useChatSocket(apply);
+
+  async function reload(sid: string, key: "a" | "b", atSeq?: number) {
+    try {
+      const r = await api.chatSession(sid);
+      const set = key === "a" ? setSlotA : setSlotB;
+      set((prev) => {
+        const cur = prev;
+        if (cur.sid !== sid) return prev;
+        // A frame newer than the status that triggered this refetch already
+        // landed: keep its buffer rather than clobbering it with the DB view.
+        if (atSeq !== undefined && cur.after > atSeq) return prev;
+        return {
+          ...cur,
+          after: Math.max(cur.after, atSeq ?? 0),
+          messages: (r.messages || []) as Message[],
+          events: (r.events || []) as ChatEvent[],
+          streaming: "",
+          busy: false,
+        };
+      });
+    } catch {
+      /* keep what we have */
+    }
+  }
 
   useEffect(() => {
-    // Load agents first and independently — a notifications hiccup must never
-    // blank the agent picker.
     (async () => {
       try {
         const a = await api.chatAgents();
@@ -162,41 +273,26 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     loadSessions(activeAgent);
   }, [activeAgent, loadSessions]);
 
-  async function loadInto(s: Session, slot: 1 | 2) {
-    const ref = slot === 1 ? activeRef : active2Ref;
-    const buf = slot === 1 ? streamBuf : streamBuf2;
-    const busyRefCur = slot === 1 ? busyRef : busy2Ref;
-    ref.current = s.id;
-    buf.current = "";
-    busyRefCur.current = s.status === "active";
-    if (slot === 1) {
-      setStreaming("");
-      setActivity("");
-    } else setStreaming2("");
+  async function loadInto(s: Session, slot: "a" | "b") {
+    const set = slot === "a" ? setSlotA : setSlotB;
+    set({ ...emptySlot(), sid: s.id, busy: s.status === "active" });
     try {
-      // Discovered (read-only history) sessions need ?agent= so the backend
-      // reads the harness transcript; owned sessions ignore it.
       const r = await api.chatSession(s.id, s.agent);
-      const raw = (r.messages || []) as any[];
-      const msgs: Message[] = raw.map((m, i) => ({
-        id: m.id || `h-${s.id}-${i}`,
-        session_id: s.id,
-        role: m.role,
-        content: m.content ?? "",
-        ts:
-          typeof m.ts === "number"
-            ? m.ts
-            : m.ts
-              ? Date.parse(String(m.ts)) / 1000
-              : 0,
-      }));
-      if (slot === 1) setMessages(msgs);
-      else setMessages2(msgs);
+      set((prev) =>
+        prev.sid === s.id
+          ? {
+              ...prev,
+              messages: (r.messages || []) as Message[],
+              events: (r.events || []) as ChatEvent[],
+            }
+          : prev,
+      );
     } catch {
-      if (slot === 1) setMessages([]);
-      else setMessages2([]);
+      /* empty is fine */
     }
-    subscribe(s.id);
+    // A fresh load starts from seq 0: the slot state was just reset, so the
+    // previous high-water mark would skip the replay window.
+    subscribe(s.id, 0);
   }
 
   function ensureTab(s: Session) {
@@ -208,7 +304,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           kind: "agent",
           id: s.id,
           agent: s.agent,
-          label: `${s.agent}-${tabSeq++}`,
+          label: s.title || `${s.agent}-${tabSeq++}`,
           status: s.status,
         },
       ];
@@ -216,15 +312,14 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   }
 
   async function selectSession(s: Session) {
-    if (split && active2Ref.current && s.id !== active2Ref.current) {
-      await loadInto(s, 2);
+    if (split && slotRef.current.b.sid && s.id !== slotRef.current.b.sid) {
+      await loadInto(s, "b");
       setSplitId(s.id);
       return;
     }
-    activeRef.current = s.id;
     ensureTab(s);
     setActiveTab(s.id);
-    await loadInto(s, 1);
+    await loadInto(s, "a");
   }
 
   async function newSession(agentOverride?: string) {
@@ -235,45 +330,66 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       const r = await api.chatNewSession(agent);
       const s: Session = { ...r.session, display: displayOf(agent) };
       setSessions((prev) => [s, ...prev]);
-      activeRef.current = s.id;
       ensureTab(s);
       setActiveTab(s.id);
-      await loadInto(s, 1);
-    } catch (e) {
-      alert(`Could not create session: ${e}`);
+      await loadInto(s, "a");
+    } catch (e: any) {
+      setPrompt(null);
+      alert(`Could not create session: ${e.message || e}`);
     } finally {
       setBusy(false);
     }
   }
 
-  async function sendMessage(text: string) {
-    const sid = activeRef.current;
+  async function sendInto(text: string, slot: "a" | "b") {
+    const cur = slotRef.current[slot];
+    const sid = cur.sid;
     if (!sid) return;
-    setMessages((prev) => [
+    const set = slot === "a" ? setSlotA : setSlotB;
+    // The optimistic bubble carries its own id so a failed send can remove
+    // exactly this message from exactly this slot, even if the user switched
+    // panes while the request was in flight.
+    const localId = `u-${Date.now()}`;
+    set((prev) => ({
       ...prev,
-      {
-        id: `u-${Date.now()}`,
-        session_id: sid,
-        role: "user",
-        content: text,
-        ts: Date.now() / 1000,
-      },
-    ]);
-    streamBuf.current = "";
-    busyRef.current = true;
-    setStreaming("");
-    setActivity("Thinking…");
+      messages: [
+        ...prev.messages,
+        {
+          id: localId,
+          session_id: sid,
+          role: "user",
+          content: text,
+          ts: Date.now() / 1000,
+        },
+      ],
+      streaming: "",
+      activity: "Thinking…",
+      busy: true,
+    }));
     try {
       await api.chatSend(sid, text);
-    } catch (e) {
-      alert(`Send failed: ${e}`);
+    } catch (e: any) {
+      set((prev) => ({
+        ...prev,
+        messages: prev.messages.filter((m) => m.id !== localId),
+        busy: false,
+        activity: "",
+        streaming: "",
+      }));
+      setSessions((prev) =>
+        prev.map((s) => (s.id === sid ? { ...s, status: "failed" } : s)),
+      );
+      alert(`Send failed: ${e.message || e}`);
     }
   }
 
   async function newTerminalTab() {
-    const password =
-      window.prompt("Confirm your dashboard password to open a terminal:") ||
-      "";
+    const password = await ask({
+      title: "Open a terminal",
+      label: "Confirm with your dashboard password",
+      secret: true,
+      confirm: "Open terminal",
+    });
     if (!password) return;
     try {
       const r = await api.chatNewTerminal("", "", password);
@@ -285,8 +401,8 @@ export default function Chat({ go }: { go: (p: string) => void }) {
         { kind: "terminal", id, agent: "", label, status: "active" },
       ]);
       setActiveTab(id);
-    } catch (e) {
-      alert(`Terminal failed: ${e}`);
+    } catch (e: any) {
+      alert(`Terminal failed: ${e.message || e}`);
     }
   }
 
@@ -298,21 +414,30 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       setSplitId("");
     }
     if (t?.kind === "terminal") {
-      const pw = window.prompt("Confirm password to close terminal:") || "";
-      api.chatDeleteTerminal(id, pw).catch(() => {});
+      termSinks.current.delete(id);
+      void (async () => {
+        const pw = await ask({
+          title: "Close terminal",
+          label: "Confirm with your dashboard password",
+          secret: true,
+          confirm: "Close terminal",
+        });
+        try {
+          await api.chatDeleteTerminal(id, pw);
+        } catch {
+          /* already gone */
+        }
+      })();
     }
     if (activeTab === id) setActiveTab("");
   }
 
-  function toggleSplit(id: string) {
+  async function toggleSplit(id: string) {
     if (split) {
       setSplit(false);
       setSplitId("");
       return;
     }
-    // The double-clicked tab goes to the right pane, the first remaining agent
-    // tab to the left — both actually load and subscribe, or the right pane
-    // renders an empty, dead conversation.
     const other = tabs.find((t) => t.kind === "agent" && t.id !== id);
     const target = sessions.find((s) => s.id === id);
     const left = other ? sessions.find((s) => s.id === other.id) : null;
@@ -322,13 +447,18 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     }
     setSplit(true);
     setSplitId(id);
-    selectSession(left);
+    // Await the left pane: it mutates the same slotRef the right pane reads.
+    await selectSession(left);
     setActiveTab(left.id);
-    loadInto(target, 2);
+    await loadInto(target, "b");
   }
 
   async function renameSession(s: Session) {
-    const title = window.prompt("Rename session:", s.title);
+    const title = await ask({
+      title: "Rename session",
+      placeholder: s.title,
+      confirm: "Rename",
+    });
     if (!title) return;
     await api.chatRename(s.id, title).catch(() => {});
     setSessions((prev) =>
@@ -340,13 +470,18 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   }
 
   async function deleteSession(s: Session) {
-    const pw = window.prompt("Confirm password to delete session:") || "";
+    const pw = await ask({
+      title: "Delete session",
+      label: "Confirm with your dashboard password",
+      secret: true,
+      confirm: "Delete",
+    });
     try {
       await api.chatDelete(s.id, pw);
       setSessions((prev) => prev.filter((x) => x.id !== s.id));
       setTabs((prev) => prev.filter((x) => x.id !== s.id));
-    } catch (e) {
-      alert(`Delete failed: ${e}`);
+    } catch (e: any) {
+      alert(`Delete failed: ${e.message || e}`);
     }
   }
 
@@ -366,15 +501,16 @@ export default function Chat({ go }: { go: (p: string) => void }) {
 
   const activeSession =
     sessions.find(
-      (s) => s.id === (split && splitId ? activeRef.current : activeTab),
+      (s) => s.id === (split && splitId ? slotRef.current.a.sid : activeTab),
     ) || null;
   const tabObj = tabs.find((t) => t.id === activeTab);
   const splitSession = split ? sessions.find((s) => s.id === splitId) : null;
   const splitTab = split ? tabs.find((t) => t.id === splitId) : null;
 
-  function renderPane(slot: 1 | 2) {
-    const s = slot === 1 ? activeSession : splitSession;
-    const t = slot === 1 ? tabObj : splitTab;
+  function renderPane(slot: "a" | "b") {
+    const s = slot === "a" ? activeSession : splitSession;
+    const t = slot === "a" ? tabObj : splitTab;
+    const data = slotRef.current[slot];
     if (t?.kind === "terminal") {
       return (
         <div className="chat-conv chat-term-pane">
@@ -408,53 +544,36 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     }
     return (
       <Conversation
-        session={s}
-        messages={slot === 1 ? messages : messages2}
-        streaming={slot === 1 ? streaming : streaming2}
-        activity={slot === 1 ? activity : ""}
-        onSend={
-          slot === 1
-            ? sendMessage
-            : (txt) => {
-                const sid = active2Ref.current;
-                if (!sid) return;
-                setMessages2((prev) => [
-                  ...prev,
-                  {
-                    id: `u2-${Date.now()}`,
-                    session_id: sid,
-                    role: "user",
-                    content: txt,
-                    ts: Date.now() / 1000,
-                  },
-                ]);
-                streamBuf2.current = "";
-                busy2Ref.current = true;
-                setStreaming2("");
-                api.chatSend(sid, txt).catch((e) => alert(`Send failed: ${e}`));
-              }
-        }
+        session={{ ...s, status: data.busy ? "active" : s.status }}
+        messages={data.messages}
+        events={data.events}
+        streaming={data.streaming}
+        activity={data.activity}
+        onSend={(txt) => sendInto(txt, slot)}
         onCancel={() => api.chatCancel(s.id).catch(() => {})}
         onOpenTab={() => {
           ensureTab(s);
           setActiveTab(s.id);
         }}
-        onMenu={() => {
-          const action = window.prompt(
-            `Session: ${s.title}\nType: rename / delete / cancel`,
-          );
+        onMenu={async () => {
+          const action = await ask({
+            title: `Session: ${s.title}`,
+            placeholder: "rename / delete / cancel",
+            confirm: "Apply",
+          });
           if (action === "rename") renameSession(s);
           else if (action === "delete") deleteSession(s);
           else if (action === "cancel") api.chatCancel(s.id).catch(() => {});
         }}
         onQuickTerminal={newTerminalTab}
-        onSwitchAgent={() => {
+        onSwitchAgent={async () => {
           const others = agents
             .filter((a) => a.name !== s.agent)
             .map((a) => a.name);
-          const pick = window.prompt(
-            `Switch to agent (${others.join(" / ")}):`,
-          );
+          const pick = await ask({
+            title: `Switch to agent (${others.join(" / ")})`,
+            confirm: "Switch",
+          });
           if (pick && others.includes(pick)) newSession(pick);
         }}
         onViewSessions={() => setQuery("")}
@@ -485,6 +604,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
             className="chat-bell"
             onClick={() => setNotifOpen((v) => !v)}
             aria-label="Notifications"
+            aria-expanded={notifOpen}
           >
             <Bell size={18} />
             {unread > 0 && <span className="chat-bell-badge">{unread}</span>}
@@ -507,15 +627,13 @@ export default function Chat({ go }: { go: (p: string) => void }) {
             onOpenSession={openFromNotification}
             onViewAll={() => {
               setNotifOpen(false);
-              alert(
-                "Notification history is shown in the panel; full history view is on the roadmap.",
-              );
+              setQuery("");
             }}
           />
           <button
             className="chat-ctl"
             onClick={() => setExpanded((v) => !v)}
-            title="Expand workspace"
+            title={expanded ? "Restore workspace" : "Expand workspace"}
           >
             <Maximize2 size={15} />
           </button>
@@ -539,10 +657,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           const t = tabs.find((x) => x.id === id);
           if (t?.kind === "agent") {
             const s = sessions.find((x) => x.id === id);
-            if (s) {
-              activeRef.current = id;
-              loadInto(s, 1);
-            }
+            if (s) loadInto(s, "a");
           }
         }}
         onSplit={toggleSplit}
@@ -554,7 +669,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       <div className={`chat-body ${split ? "is-split" : ""}`}>
         <SessionSidebar
           sessions={sessions}
-          activeId={activeRef.current}
+          activeId={slotRef.current.a.sid}
           query={query}
           onQuery={setQuery}
           onSelect={selectSession}
@@ -564,12 +679,30 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           onViewAll={() => setQuery("")}
         />
         <div className="chat-main">
-          <div className="chat-pane">{renderPane(1)}</div>
+          <div className="chat-pane">{renderPane("a")}</div>
           {split && (
-            <div className="chat-pane chat-pane-2">{renderPane(2)}</div>
+            <div className="chat-pane chat-pane-2">{renderPane("b")}</div>
           )}
         </div>
       </div>
+
+      {prompt && (
+        <PromptModal
+          title={prompt.title}
+          label={prompt.label}
+          placeholder={prompt.placeholder}
+          secret={prompt.secret}
+          confirmLabel={prompt.confirm}
+          onCancel={() => {
+            prompt.resolve("");
+            setPrompt(null);
+          }}
+          onSubmit={(v) => {
+            prompt.resolve(v);
+            setPrompt(null);
+          }}
+        />
+      )}
     </div>
   );
 }

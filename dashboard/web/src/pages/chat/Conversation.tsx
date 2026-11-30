@@ -2,15 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import {
   ExternalLink,
   MoreHorizontal,
-  Paperclip,
   Send,
   SquareTerminal,
   ArrowLeftRight,
   ListChecks,
   Activity,
 } from "lucide-react";
-import { Message, Session, statusColor, statusLabel } from "./types";
+import { Message, Session, ChatEvent, statusColor, statusLabel } from "./types";
 import AgentIcon from "./AgentIcon";
+import ActivityRow from "./ActivityRow";
 
 // Minimal, safe markdown-ish renderer: splits fenced code blocks out and
 // renders prose as pre-wrapped text. No HTML injection — everything is React
@@ -66,6 +66,7 @@ function Rendered({ text }: { text: string }) {
 export default function Conversation({
   session,
   messages,
+  events,
   streaming,
   activity,
   onSend,
@@ -79,6 +80,7 @@ export default function Conversation({
 }: {
   session: Session;
   messages: Message[];
+  events: ChatEvent[];
   streaming: string;
   activity: string;
   onSend: (text: string) => void;
@@ -97,7 +99,7 @@ export default function Conversation({
 
   useEffect(() => {
     if (stick.current) scroller.current?.scrollTo({ top: 1e9 });
-  }, [messages, streaming]);
+  }, [messages, streaming, events]);
 
   // Autosize the composer: grow with content up to the CSS max-height, then
   // scroll internally. Keeps the pinned composer from ever eating the pane.
@@ -122,6 +124,19 @@ export default function Conversation({
   }
 
   const busy = session.status === "active";
+  // Activity rows render in stream order alongside the prose they belong to.
+  const trail: (
+    { type: "msg"; msg: Message } | { type: "ev"; ev: ChatEvent }
+  )[] = [
+    ...messages.map((msg) => ({ type: "msg" as const, msg })),
+    ...events
+      .filter((e) => e.kind !== "raw")
+      .map((ev) => ({ type: "ev" as const, ev })),
+  ].sort((a, b) => {
+    const ta = a.type === "msg" ? a.msg.ts : a.ev.ts || 0;
+    const tb = b.type === "msg" ? b.msg.ts : b.ev.ts || 0;
+    return ta - tb;
+  });
 
   return (
     <div className="chat-conv">
@@ -139,6 +154,7 @@ export default function Conversation({
           </div>
           <div className="chat-conv-sub">
             {session.model || "default model"}
+            {session.history && " · read-only history"}
           </div>
         </div>
         <div className="chat-conv-actions">
@@ -162,21 +178,25 @@ export default function Conversation({
         ref={scroller}
         onScroll={onScroll}
       >
-        {messages.length === 0 && !streaming && (
+        {messages.length === 0 && !streaming && events.length === 0 && (
           <div className="chat-empty">Send a message to begin.</div>
         )}
-        {messages.map((m) => (
-          <div key={m.id} className={`chat-msg ${m.role}`}>
-            {m.role === "assistant" && (
-              <div className="chat-avatar">
-                <AgentIcon agent={session.agent} size={16} />
+        {trail.map((item) =>
+          item.type === "msg" ? (
+            <div key={item.msg.id} className={`chat-msg ${item.msg.role}`}>
+              {item.msg.role === "assistant" && (
+                <div className="chat-avatar">
+                  <AgentIcon agent={session.agent} size={16} />
+                </div>
+              )}
+              <div className="chat-bubble">
+                <Rendered text={item.msg.content} />
               </div>
-            )}
-            <div className="chat-bubble">
-              <Rendered text={m.content} />
             </div>
-          </div>
-        ))}
+          ) : (
+            <ActivityRow key={item.ev.id} ev={item.ev} />
+          ),
+        )}
         {streaming && (
           <div className="chat-msg assistant">
             <div className="chat-avatar">
@@ -206,32 +226,28 @@ export default function Conversation({
                 submit();
               }
             }}
-            placeholder="Type your message…"
+            placeholder={
+              session.history
+                ? "Read-only history — start a new session to reply"
+                : "Type your message…"
+            }
             aria-label="Message"
             rows={1}
-            disabled={busy}
+            disabled={busy || !!session.history}
           />
           <div className="chat-composer-bar">
-            <button
-              className="chat-cicon"
-              title="Attach (not yet supported)"
-              aria-label="Attach file"
-              disabled
-            >
-              <Paperclip size={15} />
-            </button>
             <div className="chat-quick">
               <button onClick={onQuickTerminal} title="Open new terminal">
-                <SquareTerminal size={14} /> Open new terminal
+                <SquareTerminal size={14} /> <span>Open new terminal</span>
               </button>
               <button onClick={onSwitchAgent} title="Switch agent">
-                <ArrowLeftRight size={14} /> Switch agent
+                <ArrowLeftRight size={14} /> <span>Switch agent</span>
               </button>
               <button onClick={onViewSessions} title="View sessions">
-                <ListChecks size={14} /> View sessions
+                <ListChecks size={14} /> <span>View sessions</span>
               </button>
               <button onClick={onCheckStatus} title="Check status">
-                <Activity size={14} /> Check status
+                <Activity size={14} /> <span>Check status</span>
               </button>
             </div>
             <div className="chat-composer-right">
@@ -251,7 +267,7 @@ export default function Conversation({
                 <button
                   className="chat-send"
                   onClick={submit}
-                  disabled={!draft.trim()}
+                  disabled={!draft.trim() || !!session.history}
                   title="Send"
                 >
                   <Send size={16} />

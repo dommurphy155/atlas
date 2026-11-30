@@ -53,7 +53,14 @@ async function req<T>(path: string, opts: RequestInit = {}): Promise<T> {
       } catch {
         /* ignore parse errors */
       }
-      throw new Error(detail);
+      // An expired or revoked session must return the user to the login screen
+      // rather than leaving every page showing a stale error.
+      if (res.status === 401 && !path.startsWith("/auth/")) {
+        if (window.location.pathname !== "/login") location.reload();
+      }
+      const err = new Error(detail) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
     }
     return res.json() as Promise<T>;
   } finally {
@@ -220,24 +227,23 @@ export const api = {
       body: JSON.stringify({ title }),
     }),
   chatDelete: (sid: string, password: string) =>
-    req<any>(`/chat/sessions/${sid}?password=${encodeURIComponent(password)}`, {
+    req<any>(`/chat/sessions/${sid}`, {
       method: "DELETE",
+      body: JSON.stringify({ password }),
     }),
   chatCancel: (sid: string) =>
     req<any>(`/chat/sessions/${sid}/cancel`, { method: "POST" }),
   chatNewTerminal: (cwd = "", shell = "", password = "") =>
-    req<any>(`/chat/terminals?password=${encodeURIComponent(password)}`, {
+    req<any>("/chat/terminals", {
       method: "POST",
-      body: JSON.stringify({ cwd, shell }),
+      body: JSON.stringify({ cwd, shell, password }),
     }),
   chatTerminals: () => req<any>("/chat/terminals"),
   chatDeleteTerminal: (tid: string, password: string) =>
-    req<any>(
-      `/chat/terminals/${tid}?password=${encodeURIComponent(password)}`,
-      {
-        method: "DELETE",
-      },
-    ),
+    req<any>(`/chat/terminals/${tid}`, {
+      method: "DELETE",
+      body: JSON.stringify({ password }),
+    }),
   chatNotifications: () => req<any>("/chat/notifications"),
   chatReadNotifications: (ids: string[] | null = null) =>
     req<any>("/chat/notifications/read", {

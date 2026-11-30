@@ -1,6 +1,7 @@
 // useChatSocket — one WebSocket per Chat mount, multiplexed over sessions and
-// terminals. Auto-reconnects with backoff; reseeds from ring-buffer snapshots
-// on subscribe.
+// terminals. Auto-reconnects with backoff and re-subscribes every stream the
+// caller replays, passing the last seq it saw so delivery resumes rather than
+// duplicating.
 import { useEffect, useRef, useCallback } from "react";
 import { BASE } from "../../lib/api";
 
@@ -9,12 +10,12 @@ type Handler = (f: Frame) => void;
 
 export function useChatSocket(onFrame: Handler) {
   const wsRef = useRef<WebSocket | null>(null);
-  const handlers = useRef<Set<Handler>>(new Set());
+  const handler = useRef(onFrame);
+  handler.current = onFrame; // one slot, refreshed each render — never grows
   const retry = useRef(0);
   const closedByUs = useRef(false);
-
-  // Keep the latest handler without re-opening the socket each render.
-  handlers.current.add(onFrame);
+  // Streams we want to be subscribed to across reconnects: id -> last seq seen.
+  const wanted = useRef<Map<string, number>>(new Map());
 
   const connect = useCallback(() => {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -29,10 +30,19 @@ export function useChatSocket(onFrame: Handler) {
       } catch {
         return;
       }
-      handlers.current.forEach((h) => h(frame));
+      const sid = frame.sid || frame.tid;
+      if (sid && typeof frame.seq === "number") {
+        const prev = wanted.current.get(sid) ?? 0;
+        if (frame.seq > prev) wanted.current.set(sid, frame.seq);
+      }
+      handler.current(frame);
     };
     ws.onopen = () => {
       retry.current = 0;
+      // Re-subscribe everything we were watching, resuming from the last seq.
+      wanted.current.forEach((after, sid) => {
+        ws.send(JSON.stringify({ t: "subscribe", sid, after }));
+      });
     };
     ws.onclose = () => {
       if (closedByUs.current) return;
@@ -65,9 +75,20 @@ export function useChatSocket(onFrame: Handler) {
   }, []);
 
   const subscribe = useCallback(
-    (sid: string) => send({ t: "subscribe", sid }),
+    (sid: string, after = 0) => {
+      wanted.current.set(sid, after);
+      send({ t: "subscribe", sid, after });
+    },
     [send],
   );
 
-  return { send, subscribe };
+  const unsubscribe = useCallback(
+    (sid: string) => {
+      wanted.current.delete(sid);
+      send({ t: "unsubscribe", sid });
+    },
+    [send],
+  );
+
+  return { send, subscribe, unsubscribe };
 }

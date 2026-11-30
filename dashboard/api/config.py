@@ -31,6 +31,11 @@ SESSION_COOKIE = "atlas_session"
 SESSION_IDLE_SECONDS = int(os.environ.get("DASHBOARD_SESSION_IDLE", "1800"))       # 30 min
 SESSION_ABSOLUTE_SECONDS = int(os.environ.get("DASHBOARD_SESSION_ABS", "43200"))   # 12 h
 
+# How long a successful password verification is trusted for step-up actions.
+# Sign in once, then ordinary administrative work does not re-prompt; changing
+# the password or revealing a credential still demands it every time.
+REAUTH_WINDOW_SECONDS = int(os.environ.get("DASHBOARD_REAUTH_WINDOW", "900"))      # 15 min
+
 # Setup token
 SETUP_TOKEN_TTL_SECONDS = int(os.environ.get("DASHBOARD_SETUP_TTL", "900"))       # 15 min
 
@@ -78,12 +83,17 @@ TOTP_ENCRYPTION_KEY = os.environ.get("DASHBOARD_TOTP_KEY", "").encode()
 # Request body limit (bytes).
 MAX_BODY_BYTES = int(os.environ.get("DASHBOARD_MAX_BODY", str(1024 * 1024)))
 
-# Trusted proxy CIDRs for X-Forwarded-For validation.
+# Trusted proxy CIDRs for X-Forwarded-For / X-Real-IP validation.
+#
+# Loopback only by default: the shipped deployment puts nginx on the same host,
+# and the dashboard binds to 127.0.0.1. A blanket private-range default meant
+# *any* container or VM on the box could forge X-Real-IP and poison rate
+# limiting, lockout and the audit trail. Add the real proxy ranges explicitly
+# (comma-separated) when the proxy is on another host.
 TRUSTED_PROXIES = [
     c.strip()
-    for c in os.environ.get(
-        "DASHBOARD_TRUSTED_PROXIES", "127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
-    ).split(",")
+    for c in os.environ.get("DASHBOARD_TRUSTED_PROXIES", "127.0.0.1/32,::1/128")
+    .split(",")
     if c.strip()
 ]
 

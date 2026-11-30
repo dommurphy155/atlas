@@ -17,7 +17,7 @@ the existing proxy admin API — not less.
 | T1  | Unauthenticated access to terminal/agent                 | Every REST + WS endpoint requires a valid session cookie. WS upgrade re-validates the session and Origin.                                                                                                |
 | T2  | CSRF: malicious site triggers a chat/terminal action     | REST mutations require `x-csrf-token` (existing double-submit). WS: Origin allowlist check on upgrade.                                                                                                   |
 | T3  | Session hijack via XSS                                   | Existing hardened CSP (`script-src 'self'`, no inline scripts, `script-src-attr 'none'`). Chat UI renders output as **text**, never `innerHTML`.                                                         |
-| T4  | Terminal = arbitrary command execution                   | Accepted by design for an authenticated admin (equivalent to shell access). Gated behind **password re-auth** (`require_reauth`) to open a terminal, matching how destructive ops are already protected. |
+| T4  | Terminal = arbitrary command execution                   | Accepted by design for an authenticated admin (equivalent to shell access). Gated behind **step-up re-auth** (`require_reauth`) to open a terminal: a sign-in stamps `sessions.reauth_at`, and a sensitive action inside `REAUTH_WINDOW_SECONDS` is allowed without retyping the password. Changing the password or enrolling TOTP always demands it (`require_reauth_strict`). |
 | T5  | Credential leakage via terminal output (e.g. `cat .env`) | Cannot prevent an admin from running commands — but never auto-inject secrets; PTY env excludes Atlas secrets where feasible; `log_service.redact()` applies to persisted transcripts.                   |
 | T6  | Resource exhaustion (spawn storms)                       | Hard caps: `chat_max_active` sessions, `terminal_max` terminals; per-client WS queue bounds; PTY ring buffer caps; process reaping.                                                                      |
 | T7  | One session interfering with another                     | Separate processes/PTYs; no shared mutable state except DB with `write_lock()`.                                                                                                                          |
@@ -25,15 +25,20 @@ the existing proxy admin API — not less.
 | T9  | Path traversal in cwd                                    | `pathlib` normalise; (v1) allow any cwd the user can access, since a terminal is already shell access — documented, to be re-evaluated if Chat is exposed to non-admins.                                 |
 | T10 | Env var exposure to child processes                      | Pass a minimal, explicit env (PATH, HOME, plus agent-specific like `CODEX_NON_INTERACTIVE`); do **not** forward the dashboard's full env including secrets.                                              |
 | T11 | DoS via huge PTY output                                  | Backpressure + bounded buffers; slow-client `resync`.                                                                                                                                                    |
-| T12 | WebSocket cross-origin hijack                            | Verify `Origin` header on upgrade against `ALLOWED_HOSTS`/same-origin; reject otherwise.                                                                                                                 |
+| T12 | WebSocket cross-origin hijack                            | Verify `Origin` on upgrade against `ALLOWED_HOSTS`/same-origin, **and** authorise every `subscribe` / `terminal_input` against the stream registry, so an authenticated client cannot attach to a PTY it did not open. |
 | T13 | Command injection into agent args                        | Never build shell strings; use `create_subprocess_exec` with argv lists. Prompt passed as a single argv element or via stdin — never `shell=True`.                                                       |
+| T14 | Password written to a log via the URL                    | Re-auth secrets travel in the JSON **body**, never the query string, so they cannot land in an access log or `Referer`.                                                                                    |
+| T15 | Forged client IP defeating lockout/audit                 | `X-Real-IP` / `X-Forwarded-For` are honoured only when the direct peer is a trusted proxy; otherwise the socket address is used.                                                                          |
+| T16 | Unthrottled password oracle                              | `require_reauth` is rate limited and every attempt (success or failure) writes an audit row.                                                                                                             |
 
 ## Non-negotiables encoded in the implementation
 
 1. `shell=True` is **never** used.
 2. All chat REST routes: `require_session` + `require_csrf`.
-3. Terminal creation + session delete: additionally `require_reauth`.
-4. WS: session + Origin validated before subscribing.
+3. Terminal creation + session delete: additionally `require_reauth`
+   (step-up window honoured; `require_reauth_strict` for password/TOTP changes).
+4. WS: session + Origin validated at upgrade, and every stream subscription
+   authorised against the registry.
 5. Output rendered as text in the UI (React escapes by default; we never use
    `dangerouslySetInnerHTML` for agent output).
 6. Child env is allow-listed, not inherited wholesale.

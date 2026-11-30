@@ -10,7 +10,7 @@ from fastapi import APIRouter, Request, HTTPException
 from pydantic import BaseModel
 
 from ..config import SESSION_COOKIE
-from ..deps import CSRF_COOKIE, client_ip, rate_limit, require_csrf, require_reauth, require_session
+from ..deps import CSRF_COOKIE, client_ip, rate_limit, require_csrf, require_reauth, require_reauth_strict, require_session
 from .. import security, db
 
 router = APIRouter(prefix="/api", tags=["security"])
@@ -121,7 +121,7 @@ def totp_setup(body: TotpSetupBody, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 3, window=60)  # max 3 setups/min
-    if not require_reauth(request, body.password):
+    if not require_reauth_strict(request, body.password):
         raise HTTPException(403, "Reauthentication failed")
 
     admin = security.get_admin()
@@ -154,7 +154,7 @@ def totp_verify(body: TotpVerifyBody, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 5, window=60)  # max 5 verifies/min
-    if not require_reauth(request, body.password):
+    if not require_reauth_strict(request, body.password):
         raise HTTPException(403, "Reauthentication failed")
 
     admin = security.get_admin()
