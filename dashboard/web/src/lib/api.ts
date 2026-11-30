@@ -164,6 +164,37 @@ export const api = {
 
   // Audit chain verification
   auditVerify: () => req<any>("/security/audit/verify"),
+
+  // Harness integrations (Claude Code / Codex / Hermes / …)
+  harnesses: (deep = false) => req<any>(`/harness?deep=${deep}`),
+  harnessPlan: (name: string) => req<any>(`/harness/${name}/plan`),
+  harnessApply: (name: string, password: string, installMissing = true) =>
+    req<any>(`/harness/${name}/apply`, {
+      method: "POST",
+      body: JSON.stringify({ password, install_missing: installMissing }),
+    }),
+  harnessVerify: (name: string) =>
+    req<any>(`/harness/${name}/verify`, { method: "POST" }),
+  installState: () => req<any>("/harness/install/state"),
+
+  // CLI surfaces
+  doctor: () => req<any>("/system/doctor"),
+  updateInfo: () => req<any>("/system/update"),
+  applyUpdate: (password: string) =>
+    req<any>("/system/update", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
+  changePort: (port: number, password: string) =>
+    req<any>("/system/port", {
+      method: "POST",
+      body: JSON.stringify({ port, password }),
+    }),
+  importKeyFile: (path: string, password: string) =>
+    req<any>("/keys/import-file", {
+      method: "POST",
+      body: JSON.stringify({ path, password }),
+    }),
 };
 
 export { csrfToken };

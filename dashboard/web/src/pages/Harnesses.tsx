@@ -1,0 +1,438 @@
+import { useEffect, useState } from "react";
+import { api } from "../lib/api";
+import {
+  Card,
+  PageHead,
+  Badge,
+  Empty,
+  Modal,
+  PasswordField,
+  Strip,
+} from "../components/ui";
+import { useToast } from "../components/Toast";
+
+type Routing = {
+  points_at_proxy: boolean;
+  endpoint: string;
+  expected: string;
+  warnings: string[];
+  exists: boolean;
+  path?: string;
+  provider?: string;
+  auth?: string;
+  model?: string;
+  error?: string;
+};
+
+type H = {
+  name: string;
+  display: string;
+  verify_cmd: string;
+  installed: boolean;
+  configured: boolean;
+  active: boolean;
+  detected: string;
+  config_path: string;
+  detail: string;
+  error: string;
+  binary: string;
+  runnable: boolean;
+  routing?: Routing;
+  verify_hint?: string;
+  verify_detail?: string;
+};
+
+type Plan = {
+  ok: boolean;
+  installed: boolean;
+  detected: string;
+  changes: { path: string; action: string }[];
+  summary: string[];
+  verify_hint?: string;
+  already?: boolean;
+  error?: string;
+};
+
+type InstallState = {
+  running: boolean;
+  harness: string;
+  log: string;
+  ok: boolean | null;
+  started: number;
+  finished: number;
+};
+
+export default function Harnesses() {
+  const [d, setD] = useState<any>(null);
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [plan, setPlan] = useState<{ name: string; data: Plan } | null>(null);
+  const [apply, setApply] = useState<{ name: string; display: string } | null>(null);
+  const [pw, setPw] = useState("");
+  const [install, setInstall] = useState<InstallState | null>(null);
+  const toast = useToast();
+
+  async function load(deep = false) {
+    try {
+      setD(await api.harnesses(deep));
+      setErr("");
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  }
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  // Poll only while an install is in flight — the transcript streams into
+  // install_state, so the page shows real progress instead of a spinner.
+  useEffect(() => {
+    if (!install?.running) return;
+    const t = setInterval(async () => {
+      try {
+        const s = await api.installState();
+        setInstall(s);
+        if (!s.running) {
+          toast(s.ok ? "Harness configured" : "Install failed — see log", s.ok ? "ok" : "bad");
+          load();
+        }
+      } catch {
+        /* keep polling */
+      }
+    }, 1500);
+    return () => clearInterval(t);
+  }, [install?.running]);
+
+  async function showPlan(name: string) {
+    setBusy(true);
+    try {
+      const p = await api.harnessPlan(name);
+      setPlan({ name, data: p });
+    } catch (e: any) {
+      toast(e.message, "bad");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runApply() {
+    if (!apply) return;
+    setBusy(true);
+    try {
+      const r = await api.harnessApply(apply.name, pw, true);
+      setApply(null);
+      setPw("");
+      setInstall(r.state || (await api.installState()));
+      toast("Started — watch the log below");
+    } catch (e: any) {
+      toast(e.message, "bad");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runVerify(name: string) {
+    setBusy(true);
+    try {
+      const r = await api.harnessVerify(name);
+      toast(r.ok ? `Verified: ${r.message}` : r.message, r.ok ? "ok" : "bad");
+      await load(true);
+    } catch (e: any) {
+      toast(e.message, "bad");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (err && !d)
+    return (
+      <Card>
+        <Empty>Could not load integrations: {err}</Empty>
+      </Card>
+    );
+  if (!d) return <div className="skeleton" style={{ height: 360 }} />;
+
+  const items: H[] = d.harnesses || [];
+  const s = d.summary || {};
+  const proxyOk = d.proxy?.reachable;
+
+  // The next action depends on measured state, not on a hardcoded assumption:
+  // missing → Install & configure; present but not routing → Configure;
+  // routing correctly → Test.
+  const nextAction = (h: H) =>
+    !h.installed ? "Install & configure" : !h.configured ? "Configure" : "Test";
+
+  return (
+    <>
+      <PageHead
+        title="Integrations"
+        sub={`${s.configured ?? 0} of ${s.total ?? 0} harnesses routed through Atlas`}
+        actions={
+          <>
+            <button className="btn" disabled={busy} onClick={() => load(true)}>
+              {busy ? "Checking…" : "Run tests"}
+            </button>
+            <button className="btn" disabled={busy} onClick={() => showPlan(items[0]?.name)}>
+              Inspect first
+            </button>
+          </>
+        }
+      />
+
+      <StatusBarLine ok={proxyOk} />
+
+      <Card
+        title="Coding harnesses"
+        sub="each row is the real detected state — nothing here is assumed"
+        style={{ marginBottom: 12 }}
+      >
+        {items.length ? (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Harness</th>
+                  <th>State</th>
+                  <th>Detected</th>
+                  <th>Configuration</th>
+                  <th className="num">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((h) => (
+                  <tr key={h.name}>
+                    <td>
+                      <div style={{ fontWeight: 600 }}>{h.display}</div>
+                      <div className="mono" style={{ fontSize: 10.5, color: "var(--text-3)" }}>
+                        {h.name}
+                      </div>
+                    </td>
+                    <td>
+                      <div className="row" style={{ gap: 4 }}>
+                        <Badge tone={h.installed ? "ok" : "bad"}>
+                          {h.installed ? "installed" : "missing"}
+                        </Badge>
+                        {h.installed && (
+                          <Badge tone={h.configured ? "ok" : "warn"}>
+                            {h.configured ? "configured" : "not configured"}
+                          </Badge>
+                        )}
+                        {h.active && <Badge tone="ok">verified</Badge>}
+                      </div>
+                    </td>
+                    <td
+                      className="mono"
+                      style={{ fontSize: 11, color: "var(--text-2)", maxWidth: 260 }}
+                    >
+                      {h.detected || "—"}
+                      {!h.runnable && h.binary && (
+                        <div style={{ color: "var(--warn)", marginTop: 2 }}>
+                          binary at {h.binary} (not on PATH)
+                        </div>
+                      )}
+                      {h.error && (
+                        <div style={{ color: "var(--bad)", marginTop: 2 }}>{h.error}</div>
+                      )}
+                    </td>
+                    <td
+                      className="mono"
+                      style={{ fontSize: 10.5, color: "var(--text-3)", maxWidth: 220 }}
+                    >
+                      {h.config_path || "—"}
+                      {h.routing?.endpoint ? (
+                        <div
+                          style={{
+                            marginTop: 2,
+                            color: h.routing.points_at_proxy
+                              ? "var(--ok)"
+                              : "var(--bad)",
+                          }}
+                        >
+                          → {h.routing.endpoint}
+                        </div>
+                      ) : (
+                        <div style={{ marginTop: 2 }}>{h.detail}</div>
+                      )}
+                      {h.routing?.warnings?.length ? (
+                        <div style={{ marginTop: 2, color: "var(--warn)" }}>
+                          {h.routing.warnings.join(" · ")}
+                        </div>
+                      ) : null}
+                    </td>
+                    <td className="num">
+                      <div className="row" style={{ gap: 6, justifyContent: "flex-end" }}>
+                        <button
+                          className="btn btn-sm"
+                          disabled={busy}
+                          onClick={() => showPlan(h.name)}
+                        >
+                          Plan
+                        </button>
+                        <button
+                          className={`btn btn-sm ${h.configured ? "" : "btn-primary"}`}
+                          disabled={busy || install?.running}
+                          onClick={() => {
+                            if (h.configured) runVerify(h.name);
+                            else {
+                              setApply({ name: h.name, display: h.display });
+                              setPw("");
+                            }
+                          }}
+                        >
+                          {nextAction(h)}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <Empty>No harnesses discovered in the codebase.</Empty>
+        )}
+      </Card>
+
+      {install && (install.running || install.log) && (
+        <Card
+          title={install.running ? `Configuring ${install.harness}…` : `Last run — ${install.harness}`}
+          sub={
+            install.running
+              ? "installing and editing config; the proxy is never restarted"
+              : install.ok
+                ? "completed"
+                : "failed"
+          }
+          style={{ marginBottom: 12 }}
+        >
+          <pre
+            className="logview"
+            style={{ maxHeight: 220, overflow: "auto", margin: 0 }}
+          >
+            {install.log || "starting…"}
+          </pre>
+        </Card>
+      )}
+
+      <Card title="How this works" sub="the same path as atlas setup <harness>">
+        <div className="hint">
+          Each action runs the CLI's own adapter: it detects the harness, plans the
+          minimal edit, backs the file up, writes atomically, and rolls back on
+          failure. Only the Atlas endpoint and key are touched — every other
+          setting in the file is preserved.
+        </div>
+      </Card>
+
+      {plan && (
+        <Modal
+          title={`Plan — ${plan.data.detected || plan.name}`}
+          onClose={() => setPlan(null)}
+          actions={
+            <>
+              <button className="btn" onClick={() => setPlan(null)}>
+                Close
+              </button>
+              <button
+                className="btn btn-primary"
+                disabled={busy || !plan.data.ok || plan.data.already}
+                onClick={() => {
+                  const name = plan.name;
+                  const display = items.find((i) => i.name === name)?.display || name;
+                  setPlan(null);
+                  setApply({ name, display });
+                  setPw("");
+                }}
+              >
+                {plan.data.already ? "Already configured" : "Apply"}
+              </button>
+            </>
+          }
+        >
+          {!plan.data.ok && (
+            <div className="form-error">{plan.data.error || plan.data.detected}</div>
+          )}
+          {plan.data.changes.length > 0 && (
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Action</th>
+                  <th>File</th>
+                </tr>
+              </thead>
+              <tbody>
+                {plan.data.changes.map((c) => (
+                  <tr key={c.path}>
+                    <td>
+                      <Badge tone={c.action === "create" ? "info" : "warn"}>{c.action}</Badge>
+                    </td>
+                    <td className="mono" style={{ fontSize: 11 }}>
+                      {c.path}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {plan.data.summary.length > 0 && (
+            <pre className="logview" style={{ maxHeight: 160, overflow: "auto", marginTop: 10 }}>
+              {plan.data.summary.join("\n")}
+            </pre>
+          )}
+        </Modal>
+      )}
+
+      {apply && (
+        <Modal
+          title={`${nextActionLabel(apply.name, items)} ${apply.display}`}
+          onClose={() => setApply(null)}
+          actions={
+            <>
+              <button className="btn" onClick={() => setApply(null)}>
+                Cancel
+              </button>
+              <button
+                className="btn btn-primary"
+                disabled={busy || !pw}
+                onClick={runApply}
+              >
+                {busy ? "Working…" : "Confirm"}
+              </button>
+            </>
+          }
+        >
+          <p style={{ fontSize: 12, color: "var(--text-2)", marginBottom: 12 }}>
+            {applyActionCopy(apply.name, items)}
+          </p>
+          <PasswordField value={pw} onChange={setPw} />
+        </Modal>
+      )}
+    </>
+  );
+}
+
+function nextActionLabel(name: string, items: H[]): string {
+  const h = items.find((i) => i.name === name);
+  if (!h) return "Configure";
+  return !h.installed ? "Install & configure" : !h.configured ? "Configure" : "Test";
+}
+
+function applyActionCopy(name: string, items: H[]): string {
+  const h = items.find((i) => i.name === name);
+  if (!h) return "";
+  if (!h.installed)
+    return `Installs ${h.display}, then points it at the Atlas proxy. Existing configuration is backed up first.`;
+  return `Edits ${h.config_path || "the config file"} to route through Atlas. A timestamped backup is written and the change is rolled back if verification fails.`;
+}
+
+function StatusBarLine({ ok }: { ok: boolean }) {
+  const color = ok ? "var(--ok)" : "var(--bad)";
+  return (
+    <div className="statusbar" style={{ marginBottom: 12 }}>
+      <span className="dot" style={{ background: color }} />
+      <span className="status-name">
+        {ok ? "Proxy reachable — harnesses can route" : "Proxy unreachable — configure now, traffic fails until it is up"}
+      </span>
+    </div>
+  );
+}

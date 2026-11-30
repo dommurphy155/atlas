@@ -8,12 +8,14 @@ import {
   ScrollText,
   Server,
   ShieldCheck,
+  Plug,
 } from "lucide-react";
 
 export const NAV = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
   { id: "keypool", label: "Keypool", icon: KeyRound, section: "Manage" },
   { id: "models", label: "Models & Routing", icon: Boxes },
+  { id: "harnesses", label: "Integrations", icon: Plug },
   { id: "config", label: "Configuration", icon: Settings },
   { id: "system", label: "System", icon: Server },
   { id: "live", label: "Live Requests", icon: Activity, section: "Monitor" },

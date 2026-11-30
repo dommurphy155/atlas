@@ -17,9 +17,13 @@ export default function System() {
   const [diag, setDiag] = useState<any>(null);
   const [ups, setUps] = useState<any>(null);
   const [backups, setBackups] = useState<any[]>([]);
+  const [doc, setDoc] = useState<any>(null);
+  const [upd, setUpd] = useState<any>(null);
   const [err, setErr] = useState("");
-  const [modal, setModal] = useState<null | { unit: string; action: string } | "backup">(null);
+  const [modal, setModal] =
+    useState<null | { unit: string; action: string } | "backup" | "update" | "port">(null);
   const [pw, setPw] = useState("");
+  const [port, setPort] = useState("");
   const [busy, setBusy] = useState(false);
   const toast = useToast();
 
@@ -44,6 +48,21 @@ export default function System() {
     } catch {
       /* non-fatal */
     }
+    // CLI-derived surfaces, each independently non-fatal.
+    api.updateInfo().then(setUpd).catch(() => setUpd(null));
+  }
+
+  async function runDoctor() {
+    setBusy(true);
+    try {
+      const r = await api.doctor();
+      setDoc(r);
+      toast(r.ok ? "doctor: all checks passed" : "doctor: issues found", r.ok ? "ok" : "bad");
+    } catch (e: any) {
+      toast(e.message, "bad");
+    } finally {
+      setBusy(false);
+    }
   }
   useEffect(() => {
     load();
@@ -59,6 +78,13 @@ export default function System() {
       if (modal === "backup") {
         await api.backup(pw);
         toast("Backup written");
+      } else if (modal === "update") {
+        const r = await api.applyUpdate(pw);
+        setDoc({ output: r.output, ok: r.ok, code: r.code });
+        toast("Update finished — restart to apply");
+      } else if (modal === "port") {
+        const r = await api.changePort(Number(port), pw);
+        toast(`Port set to ${r.port} — restart the dashboard to apply`);
       } else {
         await api.unitAction(modal.unit, modal.action, pw);
         toast(`${modal.unit} ${modal.action} issued`);
@@ -93,6 +119,9 @@ export default function System() {
         sub={`dashboard ${d.version?.dashboard} · commit ${d.version?.commit}`}
         actions={
           <>
+            <button className="btn" disabled={busy} onClick={runDoctor}>
+              {busy ? "Running…" : "Run doctor"}
+            </button>
             <button
               className="btn"
               onClick={() => {
@@ -113,7 +142,7 @@ export default function System() {
             </button>
           </>
         }
-      />
+        />
 
       <div className="strip">
         {[
@@ -217,9 +246,17 @@ export default function System() {
               ["Commit", d.version?.commit || "—"],
               ["Branch", d.version?.branch || "—"],
               ["Working tree", d.version?.dirty ? "dirty" : "clean"],
+              ["Install", upd?.method || "—"],
+              ["CLI version", upd?.current || "—"],
               [
                 "Updates",
-                ups ? (
+                upd ? (
+                  upd.available ? (
+                    <Badge tone="warn">{upd.behind} behind</Badge>
+                  ) : (
+                    <Badge tone="ok">up to date</Badge>
+                  )
+                ) : ups ? (
                   ups.available ? (
                     <Badge tone="warn">{ups.behind} behind</Badge>
                   ) : (
@@ -231,10 +268,31 @@ export default function System() {
               ],
             ]}
           />
+          <div className="row" style={{ marginTop: 14 }}>
+            <button
+              className="btn"
+              disabled={busy || !upd?.available}
+              onClick={() => {
+                setModal("update");
+                setPw("");
+              }}
+            >
+              Update now
+            </button>
+            <button
+              className="btn"
+              onClick={() => {
+                setPort(String(diag?.port || ""));
+                setModal("port");
+                setPw("");
+              }}
+            >
+              Change port
+            </button>
+          </div>
           <div className="hint" style={{ marginTop: 10 }}>
-            Updates are checked with <span className="mono">git fetch --dry-run</span>.
-            Applying an update is deliberately not exposed here — do it from the
-            CLI so the backup and rollback path stays yours.
+            Update runs <span className="mono">atlas update</span> — incremental and
+            data-preserving. It never restarts the proxy; do that when you are ready.
           </div>
         </Card>
       </div>
@@ -268,12 +326,33 @@ export default function System() {
         )}
       </Card>
 
+      {doc && (
+        <Card
+          title={doc.ok ? "doctor — all checks passed" : "doctor — issues found"}
+          sub="atlas doctor, verbatim"
+          style={{ marginTop: 12 }}
+          link={
+            <span className="card-link" onClick={() => setDoc(null)}>
+              dismiss
+            </span>
+          }
+        >
+          <pre className="logview" style={{ maxHeight: 260, overflow: "auto", margin: 0 }}>
+            {doc.output}
+          </pre>
+        </Card>
+      )}
+
       {modal && (
         <Modal
           title={
             modal === "backup"
               ? "Back up configuration"
-              : `${modal.action} ${modal.unit}`
+              : modal === "update"
+                ? "Update Atlas"
+                : modal === "port"
+                  ? "Change dashboard port"
+                  : `${modal.action} ${modal.unit}`
           }
           onClose={() => setModal(null)}
           actions={
@@ -282,8 +361,8 @@ export default function System() {
                 Cancel
               </button>
               <button
-                className={`btn ${modal !== "backup" && modal.action === "stop" ? "btn-danger" : "btn-primary"}`}
-                disabled={busy || !pw}
+                className={`btn ${modal !== "backup" && modal !== "port" && modal !== "update" && modal.action === "stop" ? "btn-danger" : "btn-primary"}`}
+                disabled={busy || !pw || (modal === "port" && !port)}
                 onClick={run}
               >
                 {busy ? "Working…" : "Confirm"}
@@ -294,12 +373,28 @@ export default function System() {
           <p style={{ fontSize: 12, color: "var(--text-2)", marginBottom: 12 }}>
             {modal === "backup"
               ? "Copies .env, the runtime provider file and the key file into an owner-only backup directory."
-              : modal.action === "restart"
-                ? "The proxy restarts. In-flight requests are dropped. The dashboard stays up."
-                : modal.action === "stop"
-                  ? "The proxy stops. API traffic fails until you start it again."
-                  : "The proxy starts."}
+              : modal === "update"
+                ? "Runs atlas update. Incremental and data-preserving; the proxy is not restarted."
+                : modal === "port"
+                  ? "Writes DASHBOARD_PORT to .env. Takes effect on the next dashboard restart."
+                  : modal.action === "restart"
+                    ? "The proxy restarts. In-flight requests are dropped. The dashboard stays up."
+                    : modal.action === "stop"
+                      ? "The proxy stops. API traffic fails until you start it again."
+                      : "The proxy starts."}
           </p>
+          {modal === "port" && (
+            <div className="field">
+              <label>Dashboard port</label>
+              <input
+                className="input mono"
+                value={port}
+                onChange={(e) => setPort(e.target.value)}
+                placeholder="8080"
+                inputMode="numeric"
+              />
+            </div>
+          )}
           <PasswordField value={pw} onChange={setPw} />
         </Modal>
       )}

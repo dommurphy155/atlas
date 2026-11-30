@@ -37,6 +37,7 @@ from .core import (
     FileChange,
     HarnessAdapter,
     SetupError,
+    _same_base,
 )
 
 # The literal local credential Hermes sends to Atlas (task requirement).
@@ -70,6 +71,9 @@ class HermesAdapter(HarnessAdapter):
     def hermes_home(self) -> Path:
         return _hermes_home()
 
+    def config_path(self) -> Path:
+        return _config_path(self.hermes_home())
+
     # -- detection ---------------------------------------------------------
     def detect(self) -> tuple[bool, str]:
         hermes = shutil.which("hermes")
@@ -77,12 +81,22 @@ class HermesAdapter(HarnessAdapter):
             ver = ""
             try:
                 import subprocess
+                # Hermes loads plugins and skills before printing anything, so
+                # this takes tens of seconds on a real install. A short timeout
+                # reports a healthy install as "version unknown".
                 r = subprocess.run([hermes, "--version"], capture_output=True,
-                                   text=True, timeout=15)
+                                   text=True, timeout=90)
                 first = (r.stdout or r.stderr or "").strip().splitlines()
                 ver = first[0] if first else ""
+            except subprocess.TimeoutExpired:
+                ver = "(version probe timed out)"
             except Exception:
                 ver = "(version unknown)"
+            # Hermes writes diagnostics (lock/permission failures) to the same
+            # stream. Never present those as a version — that puts an error
+            # string in the UI's version field and hides the real problem.
+            if ver and not re.match(r"^\s*Hermes\b", ver):
+                return True, f"found {hermes} — {ver.strip()[:120]}"
             return True, f"found {hermes} {ver}".strip()
         home = _hermes_home()
         if _config_path(home).is_file() or home.is_dir():
@@ -358,6 +372,63 @@ class HermesAdapter(HarnessAdapter):
                 return True
         return False
 
+    # -- routing -----------------------------------------------------------
+    def config_state(self) -> dict:
+        """Judge routing from the live config.yaml ``model:`` block.
+
+        Only ``base_url`` decides. ``provider`` and ``api_key`` may legitimately
+        differ (a literal key, an env reference, another label) and still route
+        to the proxy, so they are reported as warnings rather than failures.
+        """
+        cfg = _config_path(_hermes_home())
+        out = {"points_at_proxy": False, "endpoint": "", "expected": _OPENAI_BASE,
+               "warnings": [], "exists": cfg.is_file(), "path": str(cfg),
+               "provider": "", "model": ""}
+        if not cfg.is_file():
+            out["warnings"].append("no config.yaml yet")
+            return out
+        try:
+            text = cfg.read_text(encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001
+            out["warnings"].append(f"could not read config.yaml: {exc}")
+            return out
+
+        lines = text.splitlines()
+        start = None
+        for i, ln in enumerate(lines):
+            if re.match(r"^model:\s*(#.*)?$", ln):
+                start = i
+                break
+        if start is None:
+            out["warnings"].append("no top-level model: block")
+            return out
+        end = len(lines)
+        for j in range(start + 1, len(lines)):
+            if lines[j] and lines[j][0] not in (" ", "\t", "\n", "#"):
+                end = j
+                break
+        block = lines[start + 1:end]
+
+        base = ""
+        for ln in block:
+            m = re.match(r"^\s+base_url:\s*(.*?)\s*$", ln)
+            if m:
+                base = m.group(1).strip().strip('"').strip("'")
+            m = re.match(r"^\s+provider:\s*(.*?)\s*$", ln)
+            if m:
+                out["provider"] = m.group(1).strip()
+            m = re.match(r"^\s+(?:default|model):\s*(.*?)\s*$", ln)
+            if m and not out["model"]:
+                out["model"] = m.group(1).strip()
+
+        out["endpoint"] = base
+        out["points_at_proxy"] = _same_base(base, _OPENAI_BASE)
+        if base and not out["points_at_proxy"]:
+            out["warnings"].append(f"base URL is {base}")
+        if not base:
+            out["warnings"].append("no base_url in the model: block")
+        return out
+
     # -- verification ------------------------------------------------------
     def check_proxy(self) -> tuple[bool, str]:
         import urllib.request
@@ -375,8 +446,11 @@ class HermesAdapter(HarnessAdapter):
             return self._verify_static()
         try:
             import subprocess
+            # Hermes' CLI is slow to start (it loads plugins and skills), so the
+            # 20s used by the lighter adapters is not enough here — a timeout
+            # would read as a failed verification on a healthy install.
             r = subprocess.run([hermes, "config", "get", "model", "--json"],
-                               capture_output=True, text=True, timeout=20)
+                               capture_output=True, text=True, timeout=60)
             out = (r.stdout or "") + (r.stderr or "")
             if _OPENAI_BASE in out and "custom" in out:
                 return True, "hermes resolves provider=custom + Atlas base_url"

@@ -30,6 +30,7 @@ from .core import (
     FileChange,
     HarnessAdapter,
     SetupError,
+    _same_base,
 )
 
 # The model Atlas serves for Claude Code by default. Kept as a note only —
@@ -53,6 +54,9 @@ class ClaudeAdapter(HarnessAdapter):
     name = "claude"
     display = "Claude Code"
     verify_cmd = 'claude -p "say Claude Code configured and working"'
+
+    def config_path(self) -> Path:
+        return _settings_path(_claude_config_dir())
 
     # -- detection ---------------------------------------------------------
     def detect(self) -> tuple[bool, str]:
@@ -217,6 +221,36 @@ class ClaudeAdapter(HarnessAdapter):
             summary=summary,
             verify_hint="claude auth status --text",
         )
+
+    # -- routing -----------------------------------------------------------
+    def config_state(self) -> dict:
+        """Read the live settings file and judge routing, not formatting.
+
+        Configured means: the file exists and ``env.ANTHROPIC_BASE_URL`` points
+        at the Atlas proxy. The token is deliberately NOT required to equal the
+        dummy — a real Anthropic key or any other value routes fine, and the
+        proxy accepts Bearer regardless.
+        """
+        cfg = _settings_path(_claude_config_dir())
+        out = {"points_at_proxy": False, "endpoint": "", "expected": ATLAS_BASE_URL,
+               "warnings": [], "exists": cfg.is_file(), "path": str(cfg)}
+        if not cfg.is_file():
+            out["warnings"].append("no settings.json yet")
+            return out
+        try:
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            out["warnings"].append(f"settings.json is not valid JSON: {exc}")
+            return out
+        env = data.get("env") if isinstance(data.get("env"), dict) else {}
+        base = str(env.get("ANTHROPIC_BASE_URL") or "").strip()
+        out["endpoint"] = base
+        out["points_at_proxy"] = _same_base(base, ATLAS_BASE_URL)
+        if base and not out["points_at_proxy"]:
+            out["warnings"].append(f"base URL is {base}")
+        if not env.get("ANTHROPIC_AUTH_TOKEN"):
+            out["warnings"].append("no ANTHROPIC_AUTH_TOKEN set")
+        return out
 
     # -- verification ------------------------------------------------------
     def check_proxy(self) -> tuple[bool, str]:

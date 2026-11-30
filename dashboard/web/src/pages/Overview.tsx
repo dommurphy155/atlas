@@ -1,24 +1,11 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
-import {
-  Card,
-  Strip,
-  StatusBar,
-  Badge,
-  Empty,
-  KV,
-  Bar,
-  Spark,
-  PageHead,
-  fmt,
-  secs,
-  ago,
-  clock,
-} from "../components/ui";
+import { Card, Strip, StatusBar, Badge, Empty, KV, Bar, Spark, PageHead, fmt, secs, ago, clock } from "../components/ui";
 import { useToast } from "../components/Toast";
 
 export default function Overview({ go }: { go: (p: string) => void }) {
   const [d, setD] = useState<any>(null);
+  const [hs, setHs] = useState<any>(null);
   const [err, setErr] = useState("");
   const toast = useToast();
 
@@ -29,6 +16,8 @@ export default function Overview({ go }: { go: (p: string) => void }) {
     } catch (e: any) {
       setErr(e.message);
     }
+    // Non-fatal: a harness read failure must not blank the overview.
+    api.harnesses().then(setHs).catch(() => setHs(null));
   }
   useEffect(() => {
     load();
@@ -68,8 +57,8 @@ export default function Overview({ go }: { go: (p: string) => void }) {
             <button className="btn" onClick={load}>
               Refresh
             </button>
-            <button className="btn btn-primary" onClick={() => go("system")}>
-              Restart proxy
+            <button className="btn btn-primary" onClick={() => go("harnesses")}>
+              Integrations
             </button>
           </>
         }
@@ -166,6 +155,44 @@ export default function Overview({ go }: { go: (p: string) => void }) {
           </div>
         </Card>
       </div>
+
+      {hs?.harnesses?.length ? (
+        <Card
+          title="Integrations"
+          sub={`${hs.summary.configured}/${hs.summary.total} harnesses routed through Atlas`}
+          link={
+            <span className="card-link" onClick={() => go("harnesses")}>
+              manage →
+            </span>
+          }
+          style={{ marginBottom: 12 }}
+        >
+          <div className="activity">
+            {hs.harnesses.map((h: any) => (
+              <div className="activity-row" key={h.name}>
+                <span
+                  className="activity-dot"
+                  style={{
+                    background: !h.installed
+                      ? "var(--bad)"
+                      : h.configured
+                        ? "var(--ok)"
+                        : "var(--warn)",
+                  }}
+                />
+                <span style={{ fontWeight: 550 }}>{h.display}</span>
+                <span
+                  className="mono"
+                  style={{ fontSize: 10.5, color: "var(--text-3)", flex: 1 }}
+                >
+                  {h.configured ? "routed" : h.installed ? "not configured" : "not installed"}
+                </span>
+                <span className="activity-time mono">{h.active ? "verified" : ""}</span>
+              </div>
+            ))}
+          </div>
+        </Card>
+      ) : null}
 
       <div className="grid grid-2">
         <Card

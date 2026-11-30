@@ -1,6 +1,8 @@
 """Key management routes — masked only, CSRF-protected mutations."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import APIRouter, Request, HTTPException
 from pydantic import BaseModel
 
@@ -55,6 +57,50 @@ def import_keys(body: ImportBody, request: Request) -> dict:
     security.audit("keys_imported", "", client_ip(request),
                    f"added={result['added']} dup={result['duplicates']}")
     return {"ok": True, **result}
+
+
+class ImportFileBody(BaseModel):
+    path: str
+    password: str
+
+
+@router.post("/keys/import-file")
+def import_key_file(body: ImportFileBody, request: Request) -> dict:
+    """Append keys from a server-side file (`atlas import-key-file`).
+
+    The path is read on the server, so it must be constrained: only files under
+    the repo and the operator's home are accepted, and the content is parsed
+    with the same append+dedupe semantics as the CLI. Nothing is echoed back
+    but counts.
+    """
+    require_session(request)
+    require_csrf(request)
+    rate_limit(request, 5, window=60)
+    if not require_reauth(request, body.password):
+        raise HTTPException(403, "Reauthentication failed")
+
+    from ..config import REPO_ROOT
+    raw = body.path.strip()
+    if not raw:
+        raise HTTPException(400, "No path given")
+    p = Path(raw).expanduser()
+    if not p.is_absolute():
+        p = REPO_ROOT / p
+    try:
+        p = p.resolve()
+    except OSError:
+        raise HTTPException(400, "Invalid path")
+    allowed = [REPO_ROOT.resolve(), Path.home().resolve()]
+    if not any(a == p or a in p.parents for a in allowed):
+        raise HTTPException(403, "Path is outside the allowed roots")
+    if not p.is_file():
+        raise HTTPException(404, "File not found")
+
+    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    result = key_service.import_keys(lines)
+    security.audit("keys_imported_file", "", client_ip(request),
+                   f"file={p.name} added={result['added']} dup={result['duplicates']}")
+    return {"ok": True, "file": p.name, **result}
 
 
 class RemoveBody(BaseModel):

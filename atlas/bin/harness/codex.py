@@ -35,6 +35,7 @@ from .core import (
     FileChange,
     HarnessAdapter,
     SetupError,
+    _same_base,
 )
 
 # Reserved provider ids that cannot be redefined (CONFIRMED).
@@ -148,6 +149,9 @@ class CodexAdapter(HarnessAdapter):
 
     def codex_home(self) -> Path:
         return _codex_home()
+
+    def config_path(self) -> Path:
+        return _config_path(self.codex_home())
 
     # -- detection ---------------------------------------------------------
     def detect(self) -> tuple[bool, str]:
@@ -376,6 +380,61 @@ class CodexAdapter(HarnessAdapter):
             new_content=json.dumps(desired, indent=2) + "\n",
             mode=mode if mode is not None else 0o600,
         )
+
+    # -- routing -----------------------------------------------------------
+    def config_state(self) -> dict:
+        """Judge routing from the live config.toml, whatever the provider id.
+
+        The operator's file may name the provider anything (``myprovider``,
+        ``atlas``, …) and may authenticate via ``env_key`` or ``auth.json``.
+        None of that changes whether requests reach the proxy, so none of it
+        counts as unconfigured. Only the resolved ``base_url`` decides.
+        """
+        home = self.codex_home()
+        cfg = _config_path(home)
+        out = {"points_at_proxy": False, "endpoint": "", "expected": _PROVIDER_BASE_URL,
+               "warnings": [], "exists": cfg.is_file(), "path": str(cfg),
+               "provider": "", "auth": ""}
+        if not cfg.is_file():
+            out["warnings"].append("no config.toml yet")
+            return out
+        try:
+            text = cfg.read_text(encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001
+            out["warnings"].append(f"could not read config.toml: {exc}")
+            return out
+
+        # Which provider is active — any id, top-level only.
+        m = re.search(r'(?m)^model_provider\s*=\s*"([^"]+)"', text)
+        pid = m.group(1) if m else ""
+        out["provider"] = pid
+        if not pid:
+            out["warnings"].append("no top-level model_provider set")
+            return out
+
+        # That provider's base_url. Table header must match the id exactly.
+        base = ""
+        pat = re.compile(
+            rf"(?ms)^\[model_providers\.{re.escape(pid)}\]\s*\n(.*?)(?=^\[|\Z)"
+        )
+        bm = pat.search(text)
+        if bm:
+            um = re.search(r'(?m)^\s*base_url\s*=\s*"([^"]+)"', bm.group(1))
+            base = um.group(1) if um else ""
+            em = re.search(r'(?m)^\s*env_key\s*=\s*"([^"]+)"', bm.group(1))
+            out["auth"] = f"env_key {em.group(1)}" if em else "auth.json"
+        else:
+            out["warnings"].append(f"no [model_providers.{pid}] table")
+            return out
+
+        out["endpoint"] = base
+        out["points_at_proxy"] = _same_base(base, _PROVIDER_BASE_URL)
+        if base and not out["points_at_proxy"]:
+            out["warnings"].append(f"base URL is {base}")
+        # A missing auth source is a real fault even when the URL is right.
+        if out["auth"] == "auth.json" and not (home / "auth.json").is_file():
+            out["warnings"].append("no auth.json and no env_key")
+        return out
 
     # -- verification ------------------------------------------------------
     def verify(self) -> tuple[bool, str]:

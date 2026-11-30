@@ -184,6 +184,24 @@ def admin_exists() -> bool:
     return row is not None
 
 
+def setup_token_pending() -> bool:
+    """True when a minted, unused, unexpired setup token is waiting.
+
+    Read-only. The dashboard's first-run screen uses this to tell the operator
+    to run `atlas dashboard setup-token` instead of failing the submit.
+    """
+    try:
+        with db.connect() as conn:
+            row = conn.execute(
+                "SELECT used, expires_at FROM setup_token WHERE id = 1"
+            ).fetchone()
+        if not row or row["used"]:
+            return False
+        return row["expires_at"] >= db.now()
+    except Exception:  # noqa: BLE001 — a missing table just means "no token"
+        return False
+
+
 def validate_setup_token(token: str, consume: bool = False) -> bool:
     """Check a setup token. With consume=True, burn it on success.
 

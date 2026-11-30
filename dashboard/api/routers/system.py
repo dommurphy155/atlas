@@ -87,6 +87,63 @@ def backups(request: Request) -> dict:
     return {"backups": system_service.list_backups()}
 
 
+@router.get("/system/doctor")
+def doctor(request: Request) -> dict:
+    """`atlas doctor` output, verbatim. Read-only."""
+    require_session(request)
+    rate_limit(request, 6, window=60)
+    return system_service.doctor()
+
+
+@router.get("/system/update")
+def update_info(request: Request) -> dict:
+    """Update availability via the CLI's own updater detection. Read-only."""
+    require_session(request)
+    return system_service.update_available()
+
+
+class UpdateBody(BaseModel):
+    password: str
+
+
+@router.post("/system/update")
+def apply_update(body: UpdateBody, request: Request) -> dict:
+    """Run `atlas update`. Backs up nothing itself — the updater is
+    incremental and preserves data by contract, and never restarts the proxy."""
+    require_session(request)
+    require_csrf(request)
+    rate_limit(request, 2, window=300)  # updates are slow and rare
+    if not require_reauth(request, body.password):
+        raise HTTPException(403, "Reauthentication failed")
+    res = system_service.apply_update()
+    security.audit("atlas_updated", "", client_ip(request),
+                   (res.get("output") or "").strip().splitlines()[-1:] or "")
+    if not res.get("ok"):
+        raise HTTPException(502, (res.get("output") or "update failed")[-400:])
+    return res
+
+
+class PortBody(BaseModel):
+    port: int
+    password: str
+
+
+@router.post("/system/port")
+def set_port(body: PortBody, request: Request) -> dict:
+    """Change DASHBOARD_PORT in .env (the CLI's change-port)."""
+    require_session(request)
+    require_csrf(request)
+    rate_limit(request, 3, window=60)
+    if not require_reauth(request, body.password):
+        raise HTTPException(403, "Reauthentication failed")
+    res = system_service.change_port(body.port)
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("error", "invalid port"))
+    security.audit("dashboard_port_changed", "", client_ip(request),
+                   str(res.get("port")))
+    return res
+
+
 class ActionBody(BaseModel):
     password: str
 

@@ -8,11 +8,17 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List
 
 from ..config import ATLAS_ROOT, BACKUP_DIR, ENV_FILE, VERSION
+
+
+def _harness_dir() -> Path:
+    """Where the CLI's own modules live (atlas/bin) — updater, harness, runtime."""
+    return ATLAS_ROOT / "atlas" / "bin"
 
 PROXY_SERVICE = "atlas-proxy.service"
 DASHBOARD_SERVICE = "atlas-dashboard.service"
@@ -245,6 +251,7 @@ def list_backups() -> List[Dict[str, Any]]:
 
 def diagnostics() -> Dict[str, Any]:
     from . import proxy_client
+    from ..config import APP_PORT
     return {
         "version": version_info(),
         "proxy_unit": proxy_unit_status(),
@@ -255,9 +262,98 @@ def diagnostics() -> Dict[str, Any]:
         "env_present": ENV_FILE.exists(),
         "log": str(_log_path()),
         "disk_free_gb": round(shutil.disk_usage(str(ATLAS_ROOT)).free / 1e9, 2),
+        # The dashboard's own resolved port, so the change-port control shows
+        # the real current value instead of a placeholder.
+        "port": APP_PORT,
     }
 
 
 def _log_path() -> Path:
     from ..config import PROXY_LOG
     return PROXY_LOG
+
+
+# ---------------------------------------------------------------------------
+# CLI surfaces the dashboard did not expose
+# ---------------------------------------------------------------------------
+def _venv_py() -> Path:
+    return ATLAS_ROOT / ".venv" / ("Scripts" if os.name == "nt" else "bin") / \
+        ("python.exe" if os.name == "nt" else "python")
+
+
+def run_cli(*args: str, timeout: float = 300.0) -> Dict[str, Any]:
+    """Run an atlas CLI subcommand and hand back its transcript.
+
+    Fixed argv, never a shell string. Used for the read-only diagnostics the
+    dashboard shows verbatim (doctor), so there is no second implementation of
+    the checks to drift out of sync with the CLI.
+    """
+    script = ATLAS_ROOT / "atlas" / "bin" / "atlas"
+    py = _venv_py()
+    cmd = [str(py) if py.exists() else sys.executable, str(script), *args]
+    rc, out = _run(cmd, timeout=timeout)
+    return {"ok": rc == 0, "code": rc, "output": out, "argv": args}
+
+
+def doctor() -> Dict[str, Any]:
+    """`atlas doctor` — the CLI's own checks, verbatim."""
+    return run_cli("doctor", timeout=60)
+
+
+def update_available() -> Dict[str, Any]:
+    """What `atlas update` would do, without doing it.
+
+    Reads the same updater module the CLI calls, so npm vs github detection and
+    the version comparison have one implementation.
+    """
+    d = str(_harness_dir())
+    if d not in sys.path:
+        sys.path.insert(0, d)
+    try:
+        from updater import detect_method, current_version  # noqa: WPS433
+        method = detect_method(ATLAS_ROOT)
+        current = current_version(ATLAS_ROOT)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+    res = check_updates()
+    return {"ok": True, "method": method, "current": current,
+            "available": res.get("available", False),
+            "behind": res.get("behind", 0), "detail": res.get("detail", "")}
+
+
+def apply_update() -> Dict[str, Any]:
+    """Run `atlas update`. Data-preserving by the updater's own contract.
+
+    Never restarts the proxy — the updater deliberately leaves that to the
+    operator, and so does this.
+    """
+    return run_cli("update", timeout=900)
+
+
+def change_port(new_port: int) -> Dict[str, Any]:
+    """Set DASHBOARD_PORT in .env, exactly as the CLI's change-port does.
+
+    Writes only that one key; every other line in .env is preserved verbatim.
+    Takes effect on the next dashboard restart, which the caller can then issue
+    through the existing unit action.
+    """
+    from ..config import ENV_FILE
+    if not (1 <= int(new_port) <= 65535):
+        return {"ok": False, "error": "port must be between 1 and 65535"}
+    if not ENV_FILE.exists():
+        return {"ok": False, "error": f"{ENV_FILE} does not exist"}
+    lines = ENV_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
+    out, seen = [], False
+    for line in lines:
+        m = re.match(r"^\s*DASHBOARD_PORT\s*=", line)
+        if m:
+            out.append(f"DASHBOARD_PORT={int(new_port)}")
+            seen = True
+        else:
+            out.append(line)
+    if not seen:
+        out.append(f"DASHBOARD_PORT={int(new_port)}")
+    ENV_FILE.write_text("\n".join(out) + "\n", encoding="utf-8")
+    os.chmod(ENV_FILE, 0o600)
+    return {"ok": True, "port": int(new_port),
+            "note": "Applied on next dashboard restart."}

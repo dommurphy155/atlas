@@ -40,9 +40,10 @@ export default function Keypool() {
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<"all" | "healthy" | "cooling" | "disabled">("all");
   const [sel, setSel] = useState<Set<string>>(new Set());
-  const [modal, setModal] = useState<null | "import" | "remove" | "toggle" | "bulk">(null);
+  const [modal, setModal] = useState<null | "import" | "import-file" | "remove" | "toggle" | "bulk">(null);
   const [pw, setPw] = useState("");
   const [bulk, setBulk] = useState("");
+  const [filePath, setFilePath] = useState("");
   const [target, setTarget] = useState<K | null>(null);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
@@ -126,6 +127,16 @@ export default function Keypool() {
               }}
             >
               Import keys
+            </button>
+            <button
+              className="btn"
+              onClick={() => {
+                setModal("import-file");
+                setPw("");
+                setFilePath("");
+              }}
+            >
+              From file
             </button>
             <button
               className="btn"
@@ -321,6 +332,48 @@ export default function Keypool() {
             />
             <div className="hint">
               Duplicates are skipped. Keys are appended, never overwritten.
+            </div>
+          </div>
+          <PasswordField value={pw} onChange={setPw} />
+        </Modal>
+      )}
+
+      {modal === "import-file" && (
+        <Modal
+          title="Import keys from a file"
+          onClose={() => setModal(null)}
+          actions={
+            <>
+              <button className="btn" onClick={() => setModal(null)}>
+                Cancel
+              </button>
+              <button
+                className="btn btn-primary"
+                disabled={busy || !filePath.trim() || !pw}
+                onClick={() =>
+                  act(
+                    () => api.importKeyFile(filePath.trim(), pw),
+                    "Keys imported from file",
+                  )
+                }
+              >
+                {busy ? "Importing…" : "Import"}
+              </button>
+            </>
+          }
+        >
+          <div className="field">
+            <label>Path on the server</label>
+            <input
+              className="input mono"
+              value={filePath}
+              onChange={(e) => setFilePath(e.target.value)}
+              placeholder="~/keys.txt"
+            />
+            <div className="hint">
+              One key per line; <span className="mono">#</span> comments and blank
+              lines are ignored. Must be under the repo or your home directory.
+              Duplicates are skipped — the file is appended, never overwritten.
             </div>
           </div>
           <PasswordField value={pw} onChange={setPw} />

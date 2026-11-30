@@ -13,6 +13,7 @@ import Logs from "./pages/Logs";
 import Security from "./pages/Security";
 import Setup from "./pages/Setup";
 import Login from "./pages/Login";
+import Harnesses from "./pages/Harnesses";
 import { ToastProvider } from "./components/Toast";
 
 type Phase = "loading" | "setup" | "login" | "app";
@@ -67,6 +68,7 @@ export default function App() {
             {page === "overview" && <Overview go={go} />}
             {page === "keypool" && <Keypool />}
             {page === "models" && <Models />}
+            {page === "harnesses" && <Harnesses />}
             {page === "live" && <Live />}
             {page === "analytics" && <Analytics />}
             {page === "config" && <Config />}

@@ -30,6 +30,11 @@ def auth_status(request: Request) -> dict:
     return {
         "configured": admin,
         "authenticated": bool(sess),
+        # First-run setup needs a token minted on the console
+        # (`atlas dashboard setup-token`). The UI can't proceed without one,
+        # so say whether a usable one is waiting rather than letting the
+        # submit fail with a bare 403.
+        "setup_token_pending": (not admin) and security.setup_token_pending(),
     }
 
 

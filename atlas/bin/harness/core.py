@@ -78,6 +78,35 @@ class HarnessAdapter:
     def codex_home(self) -> Path:  # overridden per adapter
         raise NotImplementedError
 
+    def config_path(self) -> Path:
+        """The file this adapter edits. Shown in the dashboard; never written
+        by the status path. Adapters override; the default reports the home
+        dir so a missing override degrades instead of raising."""
+        for attr in ("codex_home", "hermes_home"):
+            fn = getattr(self, attr, None)
+            if callable(fn):
+                return Path(str(fn()))
+        return Path.home()
+
+    def executables(self) -> list[str]:
+        """Binary names to look for, in order. Adapters override."""
+        return [self.name]
+
+    def config_state(self) -> dict:
+        """Does the existing config actually route to the Atlas proxy?
+
+        Deliberately distinct from ``inspect_and_plan``: that asks "would setup
+        change anything" (an idempotency test, so any cosmetic difference counts
+        as a change). This asks "is routing correct", which is what an operator
+        means by configured. A file can be routed correctly while using a
+        different provider id, a different token, or a different key source —
+        all of which need no change to work.
+
+        Adapters override. Never raises.
+        """
+        return {"points_at_proxy": False, "endpoint": "", "expected": "",
+                "warnings": [], "exists": False}
+
     def install(self) -> tuple[bool, str]:
         """Install the harness using the best method for this platform.
 
@@ -94,6 +123,140 @@ class HarnessAdapter:
     def verify(self) -> tuple[bool, str]:
         """Best-effort post-write check. Never raises; returns (ok, message)."""
         return True, "no verification available"
+
+    # -- status ------------------------------------------------------------
+    def status(self, deep: bool = False) -> dict:
+        """Report this harness's real state. Never writes, never raises.
+
+        ``installed``  — binary on PATH, or a config dir that implies one.
+        ``configured`` — the config file already points at the Atlas proxy,
+                         derived from ``inspect_and_plan`` returning no changes
+                         (the same idempotency check setup uses).
+        ``active``     — ``verify()`` confirmed routing end-to-end. Only run
+                         when *deep* is set: it shells out to the harness and
+                         can take seconds.
+
+        Every field is measured. Nothing here is hardcoded per harness.
+        """
+        out: dict = {
+            "name": self.name,
+            "display": self.display,
+            "verify_cmd": self.verify_cmd,
+            "installed": False,
+            "configured": False,
+            "active": False,
+            "detected": "",
+            "config_path": "",
+            "detail": "",
+            "error": "",
+            # Installed and runnable are different questions. A native install
+            # can leave the binary out of this process's PATH while the config
+            # dir is plainly present; that is installed, just not runnable
+            # from here. Kept separate so the UI can say which.
+            "binary": "",
+            "runnable": False,
+        }
+        try:
+            installed, msg = self.detect()
+            out["installed"] = bool(installed)
+            out["detected"] = msg
+        except Exception as exc:  # noqa: BLE001 — status must never 500
+            out["error"] = f"detect failed: {exc}"
+            return out
+
+        # Resolve the binary independently of detect(), which also accepts a
+        # config dir as proof of installation.
+        for exe in self.executables():
+            found = shutil.which(exe)
+            if found:
+                out["binary"] = found
+                out["runnable"] = True
+                break
+        else:
+            for exe in self.executables():
+                local = Path.home() / ".local" / "bin" / exe
+                if local.exists():
+                    out["binary"] = str(local)
+                    break
+
+        # Where the config lives, for display.
+        try:
+            out["config_path"] = str(self.config_path())
+        except Exception:  # noqa: BLE001
+            pass
+
+        if not installed:
+            out["detail"] = "not detected"
+            return out
+
+        try:
+            plan = self.inspect_and_plan()
+        except SetupError as exc:
+            out["detail"] = str(exc)
+            out["error"] = str(exc)
+            return out
+        except Exception as exc:  # noqa: BLE001
+            out["error"] = f"inspect failed: {exc}"
+            return out
+
+        out["configured"] = not plan.changes
+        out["detail"] = "already configured" if out["configured"] else (
+            f"{len(plan.changes)} file(s) to change"
+        )
+        if plan.verify_hint:
+            out["verify_hint"] = plan.verify_hint
+
+        # Routing is the operator-facing answer, and it is not the same question
+        # as "would setup rewrite anything". A config can differ cosmetically
+        # from what setup writes (custom provider id, real API key, env_key
+        # instead of auth.json) and still route correctly — that is configured.
+        try:
+            cs = self.config_state()
+            out["routing"] = cs
+            out["configured"] = bool(cs.get("points_at_proxy"))
+            if out["configured"]:
+                out["detail"] = "routed to Atlas"
+            elif cs.get("endpoint"):
+                out["detail"] = f"points at {cs['endpoint']}, not Atlas"
+        except Exception as exc:  # noqa: BLE001
+            out.setdefault("routing", {})
+            out["routing"]["error"] = str(exc)
+
+        if deep:
+            try:
+                ok, vmsg = self.verify()
+                out["active"] = bool(ok)
+                out["verify_detail"] = vmsg
+            except Exception as exc:  # noqa: BLE001
+                out["verify_detail"] = f"verification error: {exc}"
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Endpoint comparison
+# ---------------------------------------------------------------------------
+def _same_base(found: str, expected: str) -> bool:
+    """True when *found* points at the same proxy base as *expected*.
+
+    Tolerant on purpose: a trailing slash, an explicit ``/v1`` suffix, or the
+    loopback host written as ``localhost`` all describe the same endpoint. A
+    different port or a remote host does not.
+    """
+    def _norm(u: str) -> tuple[str, str, str]:
+        u = (u or "").strip().rstrip("/")
+        if not u:
+            return ("", "", "")
+        if "://" not in u:
+            u = "http://" + u
+        scheme, rest = u.split("://", 1)
+        rest = rest.rstrip("/")
+        if rest.endswith("/v1"):
+            rest = rest[:-3]
+        host, _, port = rest.partition(":")
+        host = "127.0.0.1" if host in ("localhost", "127.0.0.1") else host.lower()
+        return (scheme.lower(), host, port or ("443" if scheme == "https" else "80"))
+
+    return bool(found) and _norm(found) == _norm(expected)
 
 
 # ---------------------------------------------------------------------------
@@ -221,6 +384,19 @@ def _backup(changes: list[FileChange]) -> list[Path]:
 # ---------------------------------------------------------------------------
 # Dispatch
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Registry — the single list of harnesses Atlas knows how to configure.
+# The dashboard reads this to discover what to show, so adding an adapter is
+# one entry here plus its module; nothing else needs touching.
+# ---------------------------------------------------------------------------
+HARNESS_IDS = ("claude", "codex", "hermes")
+
+
+def available_harnesses() -> list[str]:
+    """Harness ids Atlas can configure, in display order."""
+    return list(HARNESS_IDS)
+
+
 def _load_adapter(harness: str) -> HarnessAdapter:
     harness = harness.lower().strip()
     if harness in ("codex",):
@@ -233,7 +409,7 @@ def _load_adapter(harness: str) -> HarnessAdapter:
         from .hermes import HermesAdapter
         return HermesAdapter()
     raise SetupError(
-        f"unknown harness '{harness}'. Supported: codex, claude, hermes."
+        f"unknown harness '{harness}'. Supported: {', '.join(HARNESS_IDS)}."
     )
 
 
