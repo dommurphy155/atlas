@@ -24,6 +24,8 @@ from .. import security
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
+REVALIDATE_SECONDS = 30  # how often a live WS re-checks its session cookie
+
 
 # ---------------------------------------------------------------------------
 # Models
@@ -234,12 +236,15 @@ def get_settings(request: Request) -> dict:
 
 
 @router.post("/settings")
-def set_settings(body: SettingsUpdate, request: Request) -> dict:
+def set_settings(body: SettingsUpdate, request: Request, password: str = "") -> dict:
     require_session(request)
     require_csrf(request)
-    # Re-auth if flipping the terminal security toggle.
+    # Flipping the terminal security toggle weakens re-auth, so it must be
+    # confirmed with the password — rejecting it outright was both a lockout
+    # (the UI could never turn it back on) and no proof of intent.
     if "terminal_require_reauth" in body.values:
-        raise HTTPException(403, "security setting change requires re-auth")
+        if not require_reauth(request, password):
+            raise HTTPException(403, "password confirmation required")
     return {"settings": store.set_settings(body.values)}
 
 
@@ -306,8 +311,28 @@ async def chat_ws(ws: WebSocket) -> None:
             except Exception:  # noqa: BLE001
                 break
 
+    async def _watchdog() -> None:
+        """Drop the stream when the session behind it stops being valid.
+
+        The cookie is only checked at upgrade time; without this an expired or
+        revoked session (logout, revoke-all) would keep an authenticated live
+        terminal output stream open indefinitely.
+        """
+        while True:
+            await asyncio.sleep(REVALIDATE_SECONDS)
+            try:
+                ok = await asyncio.to_thread(security.get_valid_session, sid_cookie)
+            except Exception:  # noqa: BLE001
+                return
+            if not ok:
+                try:
+                    await ws.close(code=1008)
+                except Exception:  # noqa: BLE001
+                    pass
+                return
+
     try:
-        await asyncio.gather(_receiver(), _sender())
+        await asyncio.gather(_receiver(), _sender(), _watchdog())
     except WebSocketDisconnect:
         pass
     except Exception:  # noqa: BLE001

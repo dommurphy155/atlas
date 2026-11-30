@@ -30,17 +30,17 @@ class Terminal:
 
     def start_reader(self, loop: asyncio.AbstractEventLoop) -> None:
         def _pump() -> None:
-            buf = b""
             while self.alive:
                 chunk = self.platform.read(self.handle)
                 if not chunk:
-                    rc = self.platform.poll(self.handle)
-                    if rc is not None:
+                    # read() blocks up to a short timeout inside the platform
+                    # layer, so an empty chunk is either "no data yet" or EOF.
+                    # kill() may have landed while we were blocked — re-check.
+                    if not self.alive or self.platform.poll(self.handle) is not None:
                         break
-                    # No data, still running — brief sleep to avoid busy-wait.
-                    import time as _t
-                    _t.sleep(0.02)
                     continue
+                if not self.alive:
+                    break
                 text = chunk.decode("utf-8", "replace")
                 try:
                     loop.call_soon_threadsafe(
@@ -133,8 +133,10 @@ def kill(tid: str) -> bool:
 
 
 def list_terminals() -> list[Dict[str, Any]]:
+    with _lock:
+        terms = list(_terminals.values())
     return [{"id": t.id, "shell": t.shell, "cwd": t.cwd, "alive": t.alive}
-            for t in _terminals.values()]
+            for t in terms]
 
 
 def kill_all() -> None:
@@ -143,3 +145,4 @@ def kill_all() -> None:
         _terminals.clear()
     for t in terms:
         t.kill()
+        hub.forget(t.id)

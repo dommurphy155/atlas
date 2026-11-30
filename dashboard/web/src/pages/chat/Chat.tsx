@@ -40,11 +40,6 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   const busyRef = useRef(false);
   const busy2Ref = useRef(false);
 
-  const appendMsg = (sid: string, msg: Message) => {
-    if (sid === activeRef.current) setMessages((p) => [...p, msg]);
-    else if (sid === active2Ref.current) setMessages2((p) => [...p, msg]);
-  };
-
   const onFrame = useCallback((f: Frame) => {
     if (f.t === "output") {
       if (f.sid === activeRef.current) {
@@ -82,26 +77,28 @@ export default function Chat({ go }: { go: (p: string) => void }) {
         prev.map((t) => (t.id === f.sid ? { ...t, status: f.status } : t)),
       );
       if (f.status !== "active") {
-        const buf = isA ? streamBuf.current : isB ? streamBuf2.current : "";
-        const done = buf.trim();
         if (isA) {
           streamBuf.current = "";
           setStreaming("");
+          setActivity("");
         }
         if (isB) {
           streamBuf2.current = "";
           setStreaming2("");
         }
-        if (done) {
-          appendMsg(f.sid, {
-            id: `t-${Date.now()}`,
-            session_id: f.sid,
-            role: "assistant",
-            content: done,
-            ts: Date.now() / 1000,
-          });
-        }
-        if (isA) setActivity("");
+        // The server persists the assistant message and the turn is done.
+        // Re-fetch the authoritative transcript for the affected slot instead
+        // of fabricating a temp message from the stream buffer — that buffer
+        // is also replayed as snapshots and would otherwise duplicate output.
+        const sid = f.sid;
+        api
+          .chatSession(sid)
+          .then((r) => {
+            const msgs = (r.messages || []) as Message[];
+            if (sid === activeRef.current) setMessages(msgs);
+            else if (sid === active2Ref.current) setMessages2(msgs);
+          })
+          .catch(() => {});
       }
     } else if (f.t === "terminal_output" && f.tid) {
       termSinks.current.get(f.tid)?.(f.data || "");

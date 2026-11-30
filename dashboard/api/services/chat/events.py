@@ -8,6 +8,7 @@ blocking the publisher (bounded memory).
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections import deque
 from typing import Any, Deque, Dict, List, Optional, Set
@@ -45,6 +46,7 @@ class Client:
         self.queue: "asyncio.Queue[Optional[dict]]" = asyncio.Queue(CLIENT_QUEUE_MAX)
         self.subs: Set[str] = set()      # session/terminal ids subscribed
         self.dropped = False
+        self.loop: Optional[asyncio.AbstractEventLoop] = None
 
     def offer(self, frame: dict) -> None:
         try:
@@ -63,35 +65,71 @@ class Client:
             except Exception:
                 pass
 
+    def close(self) -> None:
+        """Terminate the sender loop by queueing the stop sentinel.
+
+        Safe from any thread: the sentinel is queued on the client's own loop, so
+        a hub torn down from a worker thread doesn't silently leave a sender
+        coroutine (and its WebSocket) alive.
+        """
+        def _put() -> None:
+            try:
+                self.queue.put_nowait(None)
+            except Exception:  # noqa: BLE001
+                pass
+        loop = self.loop
+        if loop is None or loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(_put)
+        except RuntimeError:
+            pass  # loop closed
+
 
 class EventHub:
     def __init__(self) -> None:
         self.clients: Set[Client] = set()
         self._rings: Dict[str, _Ring] = {}
         self._lock = asyncio.Lock()
+        # Guards ``clients``, ``_rings`` and ``Client.subs``. The hub is written
+        # from the loop and read from PTY reader threads, so plain set/dict
+        # mutation (which can rehash mid-iteration in another thread) needs a
+        # real lock, not an asyncio one.
+        self._sync = threading.Lock()
 
     def register(self, client: Client) -> None:
-        self.clients.add(client)
+        try:
+            client.loop = asyncio.get_running_loop()
+        except RuntimeError:
+            client.loop = None
+        with self._sync:
+            self.clients.add(client)
 
     def unregister(self, client: Client) -> None:
-        self.clients.discard(client)
+        with self._sync:
+            self.clients.discard(client)
+            client.subs.clear()
+        client.close()
 
     def _ring(self, stream_id: str) -> _Ring:
-        r = self._rings.get(stream_id)
-        if r is None:
-            r = _Ring()
-            self._rings[stream_id] = r
-        return r
+        with self._sync:
+            r = self._rings.get(stream_id)
+            if r is None:
+                r = _Ring()
+                self._rings[stream_id] = r
+            return r
 
     async def subscribe(self, client: Client, stream_id: str) -> None:
-        client.subs.add(stream_id)
+        with self._sync:
+            client.subs.add(stream_id)
         snap = self._ring(stream_id).snapshot()
         if snap:
             # Replay recent output so a (re)connecting client isn't blank.
             client.offer({"t": "snapshot", "sid": stream_id, "data": snap})
 
     def unsubscribe(self, client: Client, stream_id: str) -> None:
-        client.subs.discard(stream_id)
+        with self._sync:
+            client.subs.discard(stream_id)
 
     def publish(self, stream_id: str, frame: dict) -> None:
         """Record to the ring buffer and fan out to subscribers.
@@ -102,17 +140,21 @@ class EventHub:
         data = frame.get("delta") or frame.get("data") or ""
         if data:
             self._ring(stream_id).append(data)
-        for cl in list(self.clients):
-            if stream_id in cl.subs:
-                cl.offer(frame)
+        with self._sync:
+            targets = [cl for cl in self.clients if stream_id in cl.subs]
+        for cl in targets:
+            cl.offer(frame)
 
     def publish_event(self, frame: dict) -> None:
         """Broadcast a non-stream event (status, notification) to all clients."""
-        for cl in list(self.clients):
+        with self._sync:
+            targets = list(self.clients)
+        for cl in targets:
             cl.offer(frame)
 
     def forget(self, stream_id: str) -> None:
-        self._rings.pop(stream_id, None)
+        with self._sync:
+            self._rings.pop(stream_id, None)
 
 
 # Module-level singleton shared across services.

@@ -75,13 +75,21 @@ class PosixPlatform(Platform):
                         struct.pack("HHHH", rows, cols, 0, 0))
         except OSError:
             pass
-        proc = subprocess.Popen(
-            [shell], stdin=slave, stdout=slave, stderr=slave,
-            cwd=cwd or os.path.expanduser("~"),
-            preexec_fn=os.setsid, close_fds=True,
-            env=self._child_env(),
-        )
-        os.close(slave)
+        try:
+            proc = subprocess.Popen(
+                [shell], stdin=slave, stdout=slave, stderr=slave,
+                cwd=cwd or os.path.expanduser("~"),
+                # Child gets its own session + controlling tty.
+                preexec_fn=os.setsid, close_fds=True,
+                env=self._child_env(),
+            )
+        except BaseException:
+            # Spawn failure must not leak the pty fds — the caller has no
+            # handle yet and would never be able to close them.
+            os.close(master)
+            raise
+        finally:
+            os.close(slave)
         h = PtyHandle(proc.pid, "posix")
         h.master_fd = master
         h.proc = proc
@@ -98,8 +106,17 @@ class PosixPlatform(Platform):
         return env
 
     def read(self, h: PtyHandle, n: int = 65536) -> bytes:
+        fd = h.master_fd
+        if fd is None:
+            return b""
         try:
-            return os.read(h.master_fd, n)  # type: ignore[arg-type]
+            # Wait for readability instead of spinning: the reader thread parks
+            # here until the child writes (or the 0.5s EOF check ticks over).
+            import select
+            ready, _, _ = select.select([fd], [], [], 0.5)
+            if not ready:
+                return b""
+            return os.read(fd, n)
         except OSError:
             return b""
 
@@ -133,6 +150,8 @@ class PosixPlatform(Platform):
                 os.close(h.master_fd)
         except OSError:
             pass
+        # Drop the number: a later read() must never touch a recycled fd.
+        h.master_fd = None
 
     def poll(self, h: PtyHandle) -> Optional[int]:
         if h.proc is None:
@@ -191,7 +210,9 @@ class WindowsPlatform(Platform):
         try:
             if h.proc and h.proc.isalive():
                 return None
-            return getattr(h.proc, "exitstatus", 0) or 0
+            rc = getattr(h.proc, "exitstatus", None)
+            # pywinpty leaves exitstatus None while alive; 0 or an int once dead.
+            return rc if isinstance(rc, int) else 0
         except Exception:  # noqa: BLE001
             return 0
 
