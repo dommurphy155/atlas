@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import {
   Card,
@@ -30,6 +30,7 @@ export default function Models() {
   const [err, setErr] = useState("");
   const [provider, setProvider] = useState("openrouter");
   const [cat, setCat] = useState<any>(null);
+  const catSeq = useRef(0);
   const [loading, setLoading] = useState(false);
   const [q, setQ] = useState("");
   const [freeOnly, setFreeOnly] = useState(true);
@@ -50,13 +51,19 @@ export default function Models() {
   }
 
   async function loadCat(p = provider, refresh = false, free = freeOnly) {
+    // A slow response for the previous provider must not overwrite the list
+    // for the current one — that is how one provider's model id gets applied
+    // to another.
+    const seq = ++catSeq.current;
     setLoading(true);
     try {
-      setCat(await api.catalogue(p, refresh, free));
+      const r = await api.catalogue(p, refresh, free);
+      if (seq === catSeq.current) setCat(r);
     } catch (e: any) {
-      setCat({ ok: false, error: e.message, models: [] });
+      if (seq === catSeq.current)
+        setCat({ ok: false, error: e.message, models: [] });
     } finally {
-      setLoading(false);
+      if (seq === catSeq.current) setLoading(false);
     }
   }
 

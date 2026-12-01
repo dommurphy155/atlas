@@ -153,6 +153,8 @@ export default function Conversation({
   onQuickTerminal: () => void;
   onSwitchAgent: (agent: string) => void;
 }) {
+  // Keyed by session id from the parent, so a draft typed for one conversation
+  // cannot be delivered to another when the pane is reused.
   const [draft, setDraft] = useState("");
   const [sessionMenu, setSessionMenu] = useState(false);
   const [agentMenu, setAgentMenu] = useState(false);
@@ -234,8 +236,9 @@ export default function Conversation({
           <ToolStack key={group.key} events={group.events} />
         ),
       ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [trail],
+    // trail is rebuilt every render; key on its contents so a keystroke that
+    // only changes the draft does not re-render every row.
+    [trail.length, streaming],
   );
   return (
     <div className="chat-conv">

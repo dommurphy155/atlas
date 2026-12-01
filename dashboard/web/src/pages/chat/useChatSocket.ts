@@ -13,6 +13,7 @@ export function useChatSocket(onFrame: Handler) {
   const handler = useRef(onFrame);
   handler.current = onFrame; // one slot, refreshed each render — never grows
   const retry = useRef(0);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closedByUs = useRef(false);
   // Streams we want to be subscribed to across reconnects: id -> last seq seen.
   const wanted = useRef<Map<string, number>>(new Map());
@@ -48,7 +49,10 @@ export function useChatSocket(onFrame: Handler) {
       if (closedByUs.current) return;
       const delay = Math.min(1000 * 2 ** retry.current, 15000);
       retry.current += 1;
-      setTimeout(connect, delay);
+      // Track the timer: a pending reconnect used to outlive unmount and open
+      // a socket into a dead tree.
+      const t = setTimeout(connect, delay);
+      retryTimer.current = t;
     };
     ws.onerror = () => ws.close();
   }, []);
@@ -64,6 +68,7 @@ export function useChatSocket(onFrame: Handler) {
     return () => {
       closedByUs.current = true;
       clearInterval(ping);
+      if (retryTimer.current) clearTimeout(retryTimer.current);
       wsRef.current?.close();
     };
   }, [connect]);

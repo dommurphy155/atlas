@@ -189,7 +189,14 @@ def new_session(body: NewSession, request: Request) -> dict:
         cap = 8
     if active >= cap:
         raise HTTPException(429, "session limit reached")
-    return {"session": store.create_session(body.agent, body.title,
+    try:
+        default_agent = store.get_settings().get("chat_default_agent", "")
+    except Exception:  # noqa: BLE001
+        default_agent = ""
+    agent = body.agent or default_agent
+    if not agent:
+        raise HTTPException(400, "no agent selected")
+    return {"session": store.create_session(agent, body.title,
                                             body.model, body.cwd)}
 
 
@@ -320,7 +327,11 @@ async def new_terminal(body: NewTerminal, request: Request) -> dict:
         require_reauth_flag = True
     if require_reauth_flag and not require_reauth_strict(request, body.password):
         raise HTTPException(403, "password confirmation required")
-    res = term_svc.create(cwd=body.cwd, shell=body.shell,
+    try:
+        default_shell = store.get_settings().get("terminal_shell", "")
+    except Exception:  # noqa: BLE001
+        default_shell = ""
+    res = term_svc.create(cwd=body.cwd, shell=body.shell or default_shell,
                           owner=request.cookies.get(SESSION_COOKIE, ""))
     if not res.get("ok"):
         raise HTTPException(400, res.get("error", "terminal failed"))

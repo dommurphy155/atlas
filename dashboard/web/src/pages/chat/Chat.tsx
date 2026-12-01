@@ -72,6 +72,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   } | null>(null);
 
   const termSinks = useRef<Map<string, (d: string) => void>>(new Map());
+  const seenNotifications = useRef<Set<string>>(new Set());
   const slotRef = useRef<{ a: Slot; b: Slot }>({
     a: emptySlot(),
     b: emptySlot(),
@@ -97,14 +98,15 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       return;
     }
     if (f.t === "notification") {
-      // A replayed frame must not inflate the unread count.
-      let isNew = false;
-      setNotifications((prev) => {
-        if (prev.some((n) => n.id === f.id)) return prev;
-        isNew = true;
-        return [f as any, ...prev];
-      });
-      if (isNew) setUnread((n) => n + 1);
+      // A replayed frame must not inflate the unread count. The seen-ids set
+      // is the authority: reading a flag set inside a setState updater does
+      // not work, because React runs the updater after this handler returns.
+      if (seenNotifications.current.has(f.id)) return;
+      seenNotifications.current.add(f.id);
+      setNotifications((prev) =>
+        prev.some((n) => n.id === f.id) ? prev : [f as any, ...prev],
+      );
+      setUnread((n) => n + 1);
       return;
     }
     if (f.t === "resync") {
@@ -269,6 +271,9 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     (async () => {
       try {
         const n = await api.chatNotifications();
+        (n.notifications || []).forEach((x: Notification) =>
+          seenNotifications.current.add(x.id),
+        );
         setNotifications(n.notifications || []);
         setUnread(n.unread || 0);
       } catch {
@@ -547,7 +552,13 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       setSplit(false);
       setSplitId("");
     }
-    if (activeTab === id) setActiveTab("");
+    if (activeTab === id) {
+      setActiveTab("");
+      if (slotRef.current.a.sid === id) setSlotA(emptySlot());
+      if (slotRef.current.b.sid === id) {
+        setSlotB(emptySlot());
+      }
+    }
   }
 
   function closeTab(id: string) {
@@ -723,6 +734,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     }
     return (
       <Conversation
+        key={s.id}
         session={{ ...s, status: data.busy ? "active" : s.status }}
         agents={agents}
         messages={data.messages}

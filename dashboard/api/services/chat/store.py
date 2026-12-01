@@ -328,6 +328,33 @@ _SETTING_DEFAULTS = {
 }
 
 
+def prune(keep_days: Optional[int] = None) -> int:
+    """Delete sessions older than the retention window. Returns rows removed.
+
+    The retention setting existed with no consumer, so old conversations
+    accumulated forever.
+    """
+    days = keep_days
+    if days is None:
+        try:
+            days = int(get_settings().get("chat_session_retention_days", "30"))
+        except (TypeError, ValueError):
+            days = 30
+    if days <= 0:
+        return 0
+    cutoff = _now() - days * 86400
+    removed = 0
+    with db.write_lock() as conn:
+        rows = conn.execute(
+            "SELECT id FROM chat_session WHERE updated_at < ?", (cutoff,)).fetchall()
+        for r in rows:
+            conn.execute("DELETE FROM chat_message WHERE session_id=?", (r["id"],))
+            conn.execute("DELETE FROM chat_event WHERE session_id=?", (r["id"],))
+            conn.execute("DELETE FROM chat_session WHERE id=?", (r["id"],))
+            removed += 1
+    return removed
+
+
 def get_settings() -> Dict[str, str]:
     out = dict(_SETTING_DEFAULTS)
     with db.connect() as conn:

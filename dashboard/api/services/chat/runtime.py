@@ -176,10 +176,10 @@ class Session:
                         pass
             elif not reused:
                 await self._write_user(turn.prompt)
-            # The turn is now streaming. Clear the admission flag: the process
-            # staying alive is not a turn being in flight, and holding the flag
-            # would reject the next send with a false 409.
-            self.busy = False
+            # NOTE: busy stays True for the whole turn. It means "a turn is in
+            # flight", not "a process is alive" — the process outliving the turn
+            # is normal for a persistent provider. Clearing it here let a second
+            # send claim the session and interleave into the same stdin.
             while True:
                 budget = FIRST_BYTE_TIMEOUT if not got_any else IDLE_TIMEOUT
                 try:

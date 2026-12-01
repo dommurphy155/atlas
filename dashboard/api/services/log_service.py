@@ -203,6 +203,12 @@ class LogTail:
         rid = parsed.get("id")
         if not rid:
             return
+        # _records is bounded but _by_id is not: without this the index grows
+        # for the lifetime of the process. Drop ids whose record has already
+        # been evicted so the two stay the same size.
+        if len(self._by_id) > len(self._records) + 1024:
+            live = {r["id"] for r in self._records}
+            self._by_id = {k: v for k, v in self._by_id.items() if k in live}
         rec = self._by_id.get(rid)
         if rec is None:
             rec = RequestRecord(

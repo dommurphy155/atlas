@@ -251,6 +251,10 @@ def _startup() -> None:
         from .services.chat import runtime as _chat_runtime
         _reconciled = _chat_store.reconcile_active(
             exclude=set(_chat_runtime.running_ids()))
+        _pruned = _chat_store.prune()
+        if _pruned:
+            import logging
+            logging.info("pruned %d expired chat session(s)", _pruned)
         if _reconciled:
             import logging
             logging.warning("reconciled %d orphaned active chat session(s)",

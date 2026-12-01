@@ -65,10 +65,13 @@ def series(hours: int = 6, bucket: int = 300) -> List[Dict[str, Any]]:
                 out.append({k: (round(v / n, 2) if isinstance(v, float) else v)
                             for k, v in acc.items()})
             cur_bucket = b
-            acc = {"ts": b * bucket, "active_reqs": 0, "healthy_keys": 0,
+            # avg_* and error_rate are rates: summing them across a bucket
+            # reports a total that grows with sample count. active_reqs is an
+            # instantaneous gauge, so it is the one that averages.
+            acc = {"ts": b * bucket, "active_reqs": 0.0, "healthy_keys": 0,
                    "avg_latency_ms": 0.0, "error_rate": 0.0, "samples": 0}
             n = 0
-        acc["active_reqs"] += r["active_reqs"] or 0
+        acc["active_reqs"] += r["active_reqs"] or 0.0
         acc["healthy_keys"] += r["healthy_keys"] or 0
         acc["avg_latency_ms"] += r["avg_latency_ms"] or 0.0
         acc["error_rate"] += r["error_rate"] or 0.0
