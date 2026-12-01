@@ -149,13 +149,27 @@ def sessions(request: Request, agent: str = "", limit: int = 200) -> dict:
                 # Serve the stale rows now, refresh behind the caller's back.
                 threading.Thread(target=disc_cache.refresh,
                                  args=(a, limit, _scan), daemon=True).start()
+    # Activity across every source: an owned row carries the timestamp of its
+    # newest stored message (a CLI turn included, once adopted), and a
+    # discovered row carries its transcript's own last-record time. Merge by
+    # real activity, newest first, so a session used anywhere rises to the top.
+    activity: dict = {}
+    for s in owned:
+        activity[(s["agent"], s["id"])] = store.last_activity(s["id"]) or s.get(
+            "updated_at", 0)
+    for d in discovered:
+        activity[(d["agent"], d["id"])] = d.get("updated_at", 0)
     seen = {(s["agent"], s["id"]) for s in owned}
     merged = list(owned)
     for d in discovered:
         if (d["agent"], d["id"]) not in seen:
             merged.append(d)
             seen.add((d["agent"], d["id"]))
-    merged.sort(key=lambda s: s.get("updated_at", 0), reverse=True)
+    for s in merged:
+        s["activity_at"] = activity.get((s["agent"], s["id"]),
+                                        s.get("updated_at", 0))
+    merged.sort(key=lambda s: (s.get("activity_at") or 0, s.get("id") or ""),
+                reverse=True)
     return {"sessions": merged, "discovered": len(discovered),
             "owned": len(owned), "discovery_error": discovery_error,
             "stale": stale, "busy": agent_svc.busy_ids()}

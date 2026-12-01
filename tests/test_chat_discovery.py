@@ -108,11 +108,13 @@ def test_discovers_claude_sessions_newest_first(fake_home: Path):
 
     sessions = discovery.discover("claude")
 
+    # Ordered by the transcript's own last-record time, not the file mtime:
+    # a session used from the CLI must sort by when it actually last moved.
     assert [s["id"] for s in sessions] == ["session-new", "session-old", "session-empty"]
     assert [s["updated_at"] for s in sessions] == [
-        1_760_000_000,
-        1_700_000_000,
-        1_650_000_000,
+        1_770_026_409,  # 2026-02-02T10:00:09Z
+        1_767_261_605,  # 2026-01-01T10:00:05Z
+        1_650_000_000,  # empty transcript: no records, so the mtime stands in
     ]
 
     first = sessions[0]
@@ -288,7 +290,7 @@ def test_codex_session_shape(fake_home: Path):
     assert sessions[0]["id"] == "cx1"
     assert sessions[0]["title"] == "build the thing"
     assert sessions[0]["cwd"] == "/root/proj"
-    assert sessions[0]["updated_at"] == 1_750_000_000
+    assert sessions[0]["updated_at"] == 1_786_378_707
 
     history = discovery.read_history("codex", "cx1")
     assert [m["role"] for m in history] == ["user", "assistant"]
@@ -323,7 +325,8 @@ def test_hermes_session_shape(fake_home: Path):
     assert sessions[0]["id"] == "hm1"
     assert sessions[0]["title"] == "Who are you"
     assert sessions[0]["cwd"] == "/root/atlas"
-    assert sessions[0]["updated_at"] == 1_740_000_000
+    # The dump carries its own timestamp; that is the real activity time.
+    assert sessions[0]["updated_at"] == 1_791_931_876
 
     history = discovery.read_history("hermes", "hm1")
     assert [(m["role"], m["content"]) for m in history] == [

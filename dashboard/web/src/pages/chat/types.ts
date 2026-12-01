@@ -16,6 +16,7 @@ export type Session = {
   agent_ref: string;
   created_at: number;
   updated_at: number;
+  activity_at?: number; // newest message/activity across every source
   display?: string; // agent display name, filled in by the UI
   // Set for sessions discovered from an existing harness's local storage
   // (read-only history) rather than created in Atlas.

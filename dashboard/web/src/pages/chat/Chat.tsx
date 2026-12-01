@@ -281,7 +281,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     agents.find((a) => a.name === agent)?.display || agent;
 
   const loadSessions = useCallback(
-    async (agent: string) => {
+    async (agent: string, quiet = false) => {
       if (!agent) return;
       try {
         const r = await api.chatSessions(agent);
@@ -292,7 +292,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           })),
         );
       } catch {
-        setSessions([]);
+        if (!quiet) setSessions([]);
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
     },
@@ -301,6 +301,11 @@ export default function Chat({ go }: { go: (p: string) => void }) {
 
   useEffect(() => {
     loadSessions(activeAgent);
+    // Keep the list live: a session used from the CLI (or another tab) has no
+    // WebSocket presence here, so the only way it rises to the top is a rescan.
+    // The backend serves discovery from an 8s cache, so this is cheap.
+    const t = setInterval(() => loadSessions(activeAgent, true), 10000);
+    return () => clearInterval(t);
   }, [activeAgent, loadSessions]);
 
   // Warm the transcripts for the visible list so the first click is instant.

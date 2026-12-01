@@ -102,7 +102,7 @@ export default function SessionSidebar({
                     <>{statusLabel(s.status)} · read-only</>
                   ) : (
                     <>
-                      {statusLabel(s.status)} · {relTime(s.updated_at)}
+                      {statusLabel(s.status)} · {relTime(s.activity_at || s.updated_at)}
                     </>
                   )}
                 </div>

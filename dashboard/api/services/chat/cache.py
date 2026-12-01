@@ -12,8 +12,10 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-# How long a scan result is served without re-scanning.
-TTL_SECONDS = 20.0
+# How long a scan result is served without re-scanning. Short enough that a
+# session used from the CLI surfaces in the dashboard promptly, long enough that
+# switching agents does not re-scan three transcript stores.
+TTL_SECONDS = 8.0
 
 _lock = threading.Lock()
 _cache: Dict[str, Tuple[float, List[Dict[str, Any]], str]] = {}

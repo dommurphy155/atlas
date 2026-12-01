@@ -262,6 +262,9 @@ class Session:
             if assistant:
                 store.add_message(self.id, "assistant", assistant)
             store.dedupe_messages(self.id)
+            # add_message already moved updated_at; make sure a turn that
+            # produced no text still counts as activity.
+            store.touch(self.id)
             store.update_session(self.id, status=status, agent_ref=ref_seen,
                                  turn_id="")
             hub.publish_event({"t": "status", "sid": self.id, "status": status,

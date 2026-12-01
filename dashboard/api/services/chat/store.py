@@ -118,6 +118,29 @@ def list_sessions(agent: Optional[str] = None) -> List[Dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def touch(sid: str, ts: Optional[int] = None) -> None:
+    """Record activity at an explicit time.
+
+    ``updated_at`` otherwise moves for any change (a rename, a status flip), so
+    it cannot be used to order by real conversation activity. This sets both,
+    with the caller's timestamp when the activity happened elsewhere (a CLI
+    turn), so the row sorts by when the conversation actually last moved.
+    """
+    stamp = int(ts) if ts else _now()
+    with db.connect() as conn:
+        conn.execute("UPDATE chat_session SET updated_at=? WHERE id=?",
+                     (stamp, sid))
+
+
+def last_activity(sid: str) -> int:
+    """Timestamp of the newest stored message, 0 when there are none."""
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(MAX(ts), 0) AS n FROM chat_message "
+            "WHERE session_id=?", (sid,)).fetchone()
+    return int(row["n"])
+
+
 def update_session(sid: str, **fields: Any) -> None:
     if not fields:
         return
@@ -141,10 +164,14 @@ def delete_session(sid: str) -> None:
 def add_message(session_id: str, role: str, content: str) -> Dict[str, Any]:
     mid = _uid()
     ts = _now()
-    with db.connect() as conn:
+    with db.write_lock() as conn:
         conn.execute(
             "INSERT INTO chat_message (id,session_id,role,content,ts) "
             "VALUES (?,?,?,?,?)", (mid, session_id, role, content, ts))
+        # Keep the session's activity clock on the newest message, so ordering
+        # reflects real conversation activity rather than the last rename.
+        conn.execute("UPDATE chat_session SET updated_at=? WHERE id=?",
+                     (ts, session_id))
     return {"id": mid, "session_id": session_id, "role": role,
             "content": content, "ts": ts}
 

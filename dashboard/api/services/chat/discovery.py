@@ -33,13 +33,16 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from collections import deque
+from typing import Any, Deque, Dict, Iterable, List, Optional, Tuple
 
 DEFAULT_LIMIT = 200
 TITLE_MAX = 60
 # Metadata (title/cwd) lives near the top of a transcript; stop scanning after
 # this many lines so listing a large store stays cheap.
 _META_LINE_BUDGET = 400
+# How many trailing lines to read for the newest activity timestamp.
+_TAIL_LINES = 40
 # Hermes embeds the workspace in the first user turn as "[Workspace::v1: /cwd]".
 _WORKSPACE_PREFIX = "[Workspace::v1:"
 _CONVERSATION_ROLES = ("user", "assistant")
@@ -128,6 +131,41 @@ def _mtime(path: Path) -> int:
     try:
         return int(os.stat(path).st_mtime)
     except OSError:
+        return 0
+
+
+def _tail_lines(lines: Iterable[str], count: int) -> List[str]:
+    """Last ``count`` lines without loading the whole transcript."""
+    buf: Deque[str] = deque(maxlen=count)
+    for line in lines:
+        buf.append(line)
+    return list(buf)
+
+
+def _parse_ts(value: Any) -> int:
+    """Best-effort ISO-8601 or epoch parse to whole seconds.
+
+    Transcripts record their own timestamps; the file mtime only moves when the
+    file is written, which is the same event but not the same clock (and is
+    wrong for a session replayed from a copy). Prefer the record's timestamp.
+    """
+    if isinstance(value, (int, float)) and value > 0:
+        return int(value)
+    if not isinstance(value, str) or not value:
+        return 0
+    text = value.strip()
+    try:
+        return int(float(text))
+    except ValueError:
+        pass
+    try:
+        import datetime as _dt
+        iso = text.replace("Z", "+00:00")
+        dt = _dt.datetime.fromisoformat(iso)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_dt.timezone.utc)
+        return int(dt.timestamp())
+    except ValueError:
         return 0
 
 
@@ -243,13 +281,21 @@ def _claude_meta(path: Path, slug: str) -> Dict[str, Any]:
     """
     title = ""
     cwd = ""
+    last_ts = 0
+    # The head carries title/cwd; the tail carries the newest activity. A long
+    # transcript cannot be fully scanned on every listing, so the head stops
+    # early and the tail is read separately for the real last-record time.
+    lines = _read_lines(path)
     try:
-        for index, line in enumerate(_read_lines(path)):
+        for index, line in enumerate(lines):
             if index > _META_LINE_BUDGET:
                 break
             record = _loads(line)
             if not record:
                 continue
+            stamp = _parse_ts(record.get("timestamp"))
+            if stamp > last_ts:
+                last_ts = stamp
             if not cwd:
                 value = record.get("cwd")
                 if isinstance(value, str) and value:
@@ -266,11 +312,19 @@ def _claude_meta(path: Path, slug: str) -> Dict[str, Any]:
                 title = _truncate(text)
             if title and cwd:
                 break
+        # Newest activity lives at the end of the file.
+        for line in _tail_lines(lines, _TAIL_LINES):
+            record = _loads(line)
+            if not record:
+                continue
+            stamp = _parse_ts(record.get("timestamp"))
+            if stamp > last_ts:
+                last_ts = stamp
     except OSError:
         return None
     if not title:
         title = cwd or _slug_to_path(slug) or slug
-    return {"title": title, "cwd": cwd or _slug_to_path(slug)}
+    return {"title": title, "cwd": cwd or _slug_to_path(slug), "ts": last_ts}
 
 
 def _discover_claude() -> List[Dict[str, Any]]:
@@ -290,7 +344,7 @@ def _discover_claude() -> List[Dict[str, Any]]:
                 title=meta["title"],
                 project=meta["cwd"],
                 cwd=meta["cwd"],
-                updated_at=_mtime(path),
+                updated_at=meta.get("ts") or _mtime(path),
                 resumable=bool(path.stem),
             )
         )
@@ -392,13 +446,18 @@ def _codex_meta(path: Path) -> Dict[str, Any]:
     sid = ""
     cwd = ""
     title = ""
+    last_ts = 0
+    lines = _read_lines(path)
     try:
-        for index, line in enumerate(_read_lines(path)):
+        for index, line in enumerate(lines):
             if index > _META_LINE_BUDGET:
                 break
             record = _loads(line)
             if not record:
                 continue
+            stamp = _parse_ts(record.get("timestamp"))
+            if stamp > last_ts:
+                last_ts = stamp
             payload = record.get("payload")
             if not isinstance(payload, dict):
                 continue
@@ -420,9 +479,16 @@ def _codex_meta(path: Path) -> Dict[str, Any]:
                 text = payload.get("message")
                 if isinstance(text, str) and _is_real_prompt(text.strip()):
                     title = _truncate(text)
+        for line in _tail_lines(lines, _TAIL_LINES):
+            record = _loads(line)
+            if not record:
+                continue
+            stamp = _parse_ts(record.get("timestamp"))
+            if stamp > last_ts:
+                last_ts = stamp
     except OSError:
         return None
-    return {"id": sid or path.stem, "cwd": cwd, "title": title}
+    return {"id": sid or path.stem, "cwd": cwd, "title": title, "ts": last_ts}
 
 
 def _discover_codex() -> List[Dict[str, Any]]:
@@ -444,7 +510,7 @@ def _discover_codex() -> List[Dict[str, Any]]:
                 title=title,
                 project=meta["cwd"],
                 cwd=meta["cwd"],
-                updated_at=_mtime(path),
+                updated_at=meta.get("ts") or _mtime(path),
                 resumable=bool(sid),
             )
         )
@@ -565,6 +631,7 @@ def _hermes_meta(path: Path) -> Optional[Dict[str, Any]]:
     sid = sid if isinstance(sid, str) and sid else path.stem
     title = ""
     cwd = ""
+    ts = _parse_ts(data.get("timestamp"))
     for message in _hermes_messages(data):
         if message.get("role") != "user":
             continue
@@ -576,7 +643,7 @@ def _hermes_meta(path: Path) -> Optional[Dict[str, Any]]:
         if text:
             title = _truncate(text)
             break
-    return {"id": sid, "cwd": cwd, "title": title}
+    return {"id": sid, "cwd": cwd, "title": title, "ts": ts}
 
 
 def _discover_hermes() -> List[Dict[str, Any]]:
@@ -591,7 +658,7 @@ def _discover_hermes() -> List[Dict[str, Any]]:
         sid = meta["id"]
         # The same session is re-dumped on every retry; keep the latest file.
         previous = newest.get(sid)
-        updated = _mtime(path)
+        updated = meta.get("ts") or _mtime(path)
         if previous is not None and previous["updated_at"] >= updated:
             continue
         newest[sid] = _session(
