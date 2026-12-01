@@ -116,6 +116,16 @@ body {
   text-rendering: optimizeLegibility;
 }
 
+/* Form controls do not inherit type by default, which leaves buttons in the
+   browser's UI font while the rest of the app is Inter. Make every control
+   inherit the surrounding type so the instrument reads as one surface. */
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
 ::selection {
   background: var(--accent-wash);
   color: var(--text);

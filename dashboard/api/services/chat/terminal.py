@@ -31,6 +31,12 @@ class Terminal:
         self._reader: Optional[threading.Thread] = None
 
     def start_reader(self, loop: asyncio.AbstractEventLoop) -> None:
+        # A reader with no loop cannot publish anything; fail closed instead of
+        # letting the thread crash on a None loop.
+        if loop is None:
+            self.alive = False
+            return
+
         def _pump() -> None:
             while self.alive:
                 chunk = self.platform.read(self.handle)
@@ -116,11 +122,9 @@ def create(cwd: str = "", shell: str = "", owner: str = "") -> Dict[str, Any]:
         term = Terminal(tid, chosen, cwd, handle, plat)
         term.owner = owner
         _terminals[tid] = term
-        started = False
     try:
         loop = asyncio.get_running_loop()
         term.start_reader(loop)
-        started = True
     except RuntimeError:
         # No running loop (shouldn't happen in an async endpoint) — the terminal
         # exists but won't stream until subscribed via a later call.
@@ -130,18 +134,17 @@ def create(cwd: str = "", shell: str = "", owner: str = "") -> Dict[str, Any]:
         # is listed, but nothing drains it yet. Attach a loop on first use
         # rather than leaking a shell the user can never see.
         try:
-            term.start_reader(asyncio.run_coroutine_threadsafe(
-                _noop(), _background_loop()).result(5))
+            # ``run_coroutine_threadsafe(...).result()`` returns the *coroutine
+            # result* (None), not the loop — passing it here used to hand the
+            # reader thread a null loop as soon as a sync caller created a
+            # terminal. Pass the loop itself.
+            term.start_reader(_background_loop())
         except Exception:  # noqa: BLE001
             with _lock:
                 _terminals.pop(tid, None)
             term.kill()
             return {"ok": False, "error": "terminal could not start streaming"}
     return {"ok": True, "id": tid, "shell": chosen}
-
-
-async def _noop() -> None:
-    return None
 
 
 _BG_LOOP: Optional[asyncio.AbstractEventLoop] = None

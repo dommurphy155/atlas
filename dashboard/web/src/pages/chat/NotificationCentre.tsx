@@ -1,4 +1,4 @@
-import { ArrowRight, CheckCircle2, Info, XCircle } from "lucide-react";
+import { CheckCircle2, Info, XCircle, BellOff } from "lucide-react";
 import { Notification, relTime } from "./types";
 
 // Floating notification panel — matches the reference: heading + mark-all-read,
@@ -11,7 +11,6 @@ export default function NotificationCentre({
   onRead,
   onReadAll,
   onOpenSession,
-  onViewAll,
 }: {
   open: boolean;
   notifications: Notification[];
@@ -19,7 +18,6 @@ export default function NotificationCentre({
   onRead: (ids: string[] | null) => void;
   onReadAll: () => void;
   onOpenSession: (agent: string, sessionId: string) => void;
-  onViewAll: () => void;
 }) {
   if (!open) return null;
 
@@ -41,13 +39,19 @@ export default function NotificationCentre({
         </div>
         <div className="chat-notif-list">
           {notifications.length === 0 && (
-            <div className="chat-empty-sm">No notifications.</div>
+            <div className="chat-notif-empty">
+              <BellOff size={20} />
+              <span>You're all caught up.</span>
+            </div>
           )}
           {notifications.map((n) => (
             <div key={n.id} className={`chat-notif ${n.read ? "read" : ""}`}>
               <div className="chat-notif-ic">{icon(n.kind)}</div>
               <div className="chat-notif-main">
-                <div className="chat-notif-title">{n.title}</div>
+                <div className="chat-notif-title">
+                  {!n.read && <span className="chat-notif-dot" />}
+                  {n.title}
+                </div>
                 <div className="chat-notif-body">{n.body || "—"}</div>
                 <div className="chat-notif-meta">
                   <span>{relTime(n.ts)}</span>
@@ -59,16 +63,13 @@ export default function NotificationCentre({
                       onClose();
                     }}
                   >
-                    View
+                    Open
                   </button>
                 </div>
               </div>
             </div>
           ))}
         </div>
-        <button className="chat-notif-foot" onClick={onViewAll}>
-          View all notifications <ArrowRight size={13} />
-        </button>
       </div>
     </>
   );

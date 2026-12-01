@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { Bell, MessageSquare, Maximize2 } from "lucide-react";
 import { api } from "../../lib/api";
+import { useToast } from "../../components/Toast";
 import AgentPicker from "./AgentPicker";
 import TabBar from "./TabBar";
 import SessionSidebar from "./SessionSidebar";
@@ -45,6 +46,7 @@ const emptySlot = (): Slot => ({
 });
 
 export default function Chat({ go }: { go: (p: string) => void }) {
+  const toast = useToast();
   const [agents, setAgents] = useState<Agent[]>([]);
   const [activeAgent, setActiveAgent] = useState("");
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -216,7 +218,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const { send, subscribe } = useChatSocket(apply);
+  const { send, subscribe, unsubscribe } = useChatSocket(apply);
 
   async function reload(sid: string, key: "a" | "b", atSeq?: number) {
     try {
@@ -250,8 +252,16 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     (async () => {
       try {
         const a = await api.chatAgents();
-        setAgents(a.agents || []);
-        if (a.agents?.length) setActiveAgent(a.agents[0].name);
+        const list: Agent[] = a.agents || [];
+        setAgents(list);
+        // Land on an agent that will actually work: routed first, then
+        // installed, then whatever exists. Otherwise the first chip is often
+        // a red dot with no explanation.
+        const preferred =
+          list.find((x) => x.configured) ||
+          list.find((x) => x.installed) ||
+          list[0];
+        if (preferred) setActiveAgent(preferred.name);
       } catch (e) {
         console.error("chat agents load failed", e);
       }
@@ -306,7 +316,13 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   }
 
   async function fetchTranscript(s: Session) {
-    const r = await api.chatSession(s.id, s.history ? s.agent : "");
+    // Discovered transcripts live on disk, not in Atlas's DB, so the backend
+    // needs the agent name to find them. `source` is what the list carries;
+    // `history` only appears on a detail response.
+    const r = await api.chatSession(
+      s.id,
+      s.history || s.source === "history" ? s.agent : "",
+    );
     const data = {
       messages: (r.messages || []) as Message[],
       events: (r.events || []) as ChatEvent[],
@@ -324,7 +340,8 @@ export default function Chat({ go }: { go: (p: string) => void }) {
 
   async function loadInto(s: Session, slot: "a" | "b") {
     const set = slot === "a" ? setSlotA : setSlotB;
-    // Paint the cached transcript immediately, then refresh in place.
+    // Paint the cached transcript immediately, then refresh in place — one
+    // request, never the duplicate the old prefetch-then-fetch path made.
     const cached = transcriptCache.get(s.id);
     set({
       ...emptySlot(),
@@ -334,13 +351,9 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       events: cached?.events ?? [],
     });
     subscribe(s.id, 0);
-    if (cached) prefetch(s);
-    else loading.add(s.id);
+    loading.add(s.id);
     try {
-      const data = cached ? await fetchTranscript(s) : await (async () => {
-        const d = await fetchTranscript(s);
-        return d;
-      })();
+      const data = await fetchTranscript(s);
       set((prev) =>
         prev.sid === s.id
           ? { ...prev, messages: data.messages, events: data.events }
@@ -391,7 +404,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       await loadInto(s, "a");
     } catch (e: any) {
       setPrompt(null);
-      alert(`Could not create session: ${e.message || e}`);
+      toast(`Could not create session: ${e.message || e}`, "bad");
     } finally {
       setBusy(false);
     }
@@ -422,13 +435,63 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       activity: "Thinking…",
       busy: true,
     }));
+    const titleFromPrompt = (prompt: string) =>
+      prompt.replace(/\s+/g, " ").trim().slice(0, 48) || "New session";
+
     try {
       const r = await api.chatSend(sid, text);
+
+      // A session created from the default title should adopt its first
+      // prompt as a name, so the sidebar reads like a conversation list
+      // instead of "claude session" repeated twenty times. Discovered rows
+      // are not ours to rename, so only owned sessions get this treatment.
+      const owned = sessions.find((x) => x.id === sid);
+      if (owned && owned.source !== "history") {
+        const isDefault =
+          !owned.title || owned.title === `${owned.agent} session`;
+        if (isDefault) {
+          const title = titleFromPrompt(text);
+          setSessions((prev) =>
+            prev.map((x) => (x.id === sid ? { ...x, title } : x)),
+          );
+          setTabs((prev) =>
+            prev.map((x) => (x.id === sid ? { ...x, label: title } : x)),
+          );
+          api.chatRename(sid, title).catch(() => {});
+        }
+      }
+
       if (r?.adopted && r.session_id && r.session_id !== sid) {
-        // The backend adopted this history row; follow it to the owned id.
-        const s = sessions.find((x) => x.id === r.session_id);
-        if (s) {
-          ensureTab(s);
+        // The backend adopted this history row; follow it to the owned id so
+        // live status frames land on a session the UI is actually showing.
+        const detail = await api.chatSession(r.session_id).catch(() => null);
+        const adopted = detail?.session;
+        if (adopted) {
+          const title = titleFromPrompt(text);
+          const isDefault =
+            !adopted.title || adopted.title === `${adopted.agent} session`;
+          if (isDefault) api.chatRename(adopted.id, title).catch(() => {});
+          const s: Session = {
+            ...adopted,
+            title: isDefault ? title : adopted.title,
+            display: displayOf(adopted.agent),
+          };
+          // The discovered row and its tab are the same conversation: replace
+          // them with the owned row instead of leaving both in the list.
+          setSessions((prev) => [
+            s,
+            ...prev.filter((x) => x.id !== s.id && x.id !== sid),
+          ]);
+          setTabs((prev) => [
+            ...prev.filter((t) => t.id !== sid && t.id !== s.id),
+            {
+              kind: "agent",
+              id: s.id,
+              agent: s.agent,
+              label: s.title || `${s.agent}-${tabSeq++}`,
+              status: s.status,
+            },
+          ]);
           setActiveTab(s.id);
           await loadInto(s, slot);
         } else {
@@ -446,7 +509,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       setSessions((prev) =>
         prev.map((s) => (s.id === sid ? { ...s, status: "failed" } : s)),
       );
-      alert(`Send failed: ${e.message || e}`);
+      toast(`Send failed: ${e.message || e}`, "bad");
     }
   }
 
@@ -469,34 +532,44 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       ]);
       setActiveTab(id);
     } catch (e: any) {
-      alert(`Terminal failed: ${e.message || e}`);
+      toast(`Terminal failed: ${e.message || e}`, "bad");
     }
   }
 
-  function closeTab(id: string) {
-    const t = tabs.find((x) => x.id === id);
+  function removeTabLocal(id: string) {
     setTabs((prev) => prev.filter((x) => x.id !== id));
     if (split && splitId === id) {
       setSplit(false);
       setSplitId("");
     }
-    if (t?.kind === "terminal") {
-      termSinks.current.delete(id);
-      void (async () => {
-        const pw = await ask({
-          title: "Close terminal",
-          label: "Confirm with your dashboard password",
-          secret: true,
-          confirm: "Close terminal",
-        });
-        try {
-          await api.chatDeleteTerminal(id, pw);
-        } catch {
-          /* already gone */
-        }
-      })();
-    }
     if (activeTab === id) setActiveTab("");
+  }
+
+  function closeTab(id: string) {
+    const t = tabs.find((x) => x.id === id);
+    if (t?.kind !== "terminal") {
+      removeTabLocal(id);
+      return;
+    }
+    // A terminal is a real PTY. Confirm first and only drop the tab once the
+    // shell is actually gone — closing the tab first and then cancelling the
+    // password prompt used to leave an invisible shell running until the cap.
+    void (async () => {
+      const pw = await ask({
+        title: "Close terminal",
+        label: "Confirm with your dashboard password",
+        secret: true,
+        confirm: "Close terminal",
+      });
+      if (!pw) return;
+      try {
+        await api.chatDeleteTerminal(id, pw);
+        termSinks.current.delete(id);
+        removeTabLocal(id);
+      } catch (e: any) {
+        toast(`Could not close terminal: ${e.message || e}`, "bad");
+      }
+    })();
   }
 
   async function toggleSplit(id: string) {
@@ -509,7 +582,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     const target = sessions.find((s) => s.id === id);
     const left = other ? sessions.find((s) => s.id === other.id) : null;
     if (!other || !target || !left) {
-      alert("Open a second agent tab to split.");
+      toast("Open a second agent tab to split the view.", "warn");
       return;
     }
     setSplit(true);
@@ -548,15 +621,34 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       setSessions((prev) => prev.filter((x) => x.id !== s.id));
       setTabs((prev) => prev.filter((x) => x.id !== s.id));
     } catch (e: any) {
-      alert(`Delete failed: ${e.message || e}`);
+      toast(`Delete failed: ${e.message || e}`, "bad");
     }
   }
 
   function openFromNotification(agent: string, sessionId: string) {
     setActiveAgent(agent);
     const s = sessions.find((x) => x.id === sessionId);
-    if (s) selectSession(s);
-    else loadSessions(agent);
+    if (s) {
+      selectSession(s);
+      return;
+    }
+    // The notification may point at another agent, so the current list does
+    // not contain it. Load that agent's sessions and open the target instead
+    // of merely switching the picker and dropping the deep link.
+    void (async () => {
+      try {
+        const r = await api.chatSessions(agent);
+        const list: Session[] = (r.sessions || []).map((x: Session) => ({
+          ...x,
+          display: displayOf(x.agent),
+        }));
+        setSessions(list);
+        const target = list.find((x) => x.id === sessionId);
+        if (target) await selectSession(target);
+      } catch {
+        /* the picker still switched; nothing else to do */
+      }
+    })();
   }
 
   const registerOutput = useCallback((tid: string, fn: (d: string) => void) => {
@@ -589,29 +681,45 @@ export default function Chat({ go }: { go: (p: string) => void }) {
             tid={t.id}
             send={send}
             subscribe={subscribe}
+            unsubscribe={unsubscribe}
             registerOutput={registerOutput}
           />
         </div>
       );
     }
     if (!s) {
+      const available = agents.filter((a) => a.installed);
       return (
         <div className="chat-placeholder">
-          <MessageSquare size={38} />
-          <p>Select a session or open a terminal to begin.</p>
-          <button
-            className="btn btn-primary"
-            onClick={() => newSession()}
-            disabled={busy || !activeAgent}
-          >
-            + New Session
-          </button>
+          <div className="chat-placeholder-ic">
+            <MessageSquare size={26} />
+          </div>
+          {available.length ? (
+            <>
+              <p>Pick a conversation on the left, or start a new one.</p>
+              <button
+                className="btn btn-primary"
+                onClick={() => newSession()}
+                disabled={busy || !activeAgent}
+              >
+                New session
+              </button>
+            </>
+          ) : (
+            <>
+              <p>No agents are installed yet. Connect one to start chatting.</p>
+              <button className="btn btn-primary" onClick={() => go("harnesses")}>
+                Set up an integration
+              </button>
+            </>
+          )}
         </div>
       );
     }
     return (
       <Conversation
         session={{ ...s, status: data.busy ? "active" : s.status }}
+        agents={agents}
         messages={data.messages}
         events={data.events}
         streaming={data.streaming}
@@ -623,37 +731,12 @@ export default function Chat({ go }: { go: (p: string) => void }) {
         }}
         onSend={(txt) => sendInto(txt, slot)}
         onCancel={() => api.chatCancel(s.id).catch(() => {})}
-        onOpenTab={() => {
-          ensureTab(s);
-          setActiveTab(s.id);
-        }}
-        onMenu={async () => {
-          const action = await ask({
-            title: `Session: ${s.title}`,
-            placeholder: "rename / delete / cancel",
-            confirm: "Apply",
-          });
-          if (action === "rename") renameSession(s);
-          else if (action === "delete") deleteSession(s);
-          else if (action === "cancel") api.chatCancel(s.id).catch(() => {});
+        onRename={() => renameSession(s)}
+        onDelete={() => deleteSession(s)}
+        onSwitchAgent={(name) => {
+          if (name && name !== s.agent) newSession(name);
         }}
         onQuickTerminal={newTerminalTab}
-        onSwitchAgent={async () => {
-          const others = agents
-            .filter((a) => a.name !== s.agent)
-            .map((a) => a.name);
-          const pick = await ask({
-            title: `Switch to agent (${others.join(" / ")})`,
-            confirm: "Switch",
-          });
-          if (pick && others.includes(pick)) newSession(pick);
-        }}
-        onViewSessions={() => setQuery("")}
-        onCheckStatus={() =>
-          alert(
-            `Agent: ${s.agent}\nSession: ${s.id}\nStatus: ${s.status}\nModel: ${s.model || "default"}`,
-          )
-        }
       />
     );
   }
@@ -667,8 +750,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
         <div>
           <h1 className="chat-h1">Chat</h1>
           <div className="chat-sub">
-            Chat with your AI agents — Claude Code, Codex, Hermes and more, all
-            in one place.
+            Claude Code, Codex, Hermes and real terminals — one workspace.
           </div>
         </div>
         <div className="chat-pagehead-right">
@@ -697,10 +779,6 @@ export default function Chat({ go }: { go: (p: string) => void }) {
               setNotifications((prev) => prev.map((x) => ({ ...x, read: 1 })));
             }}
             onOpenSession={openFromNotification}
-            onViewAll={() => {
-              setNotifOpen(false);
-              setQuery("");
-            }}
           />
           <button
             className="chat-ctl"
@@ -735,7 +813,6 @@ export default function Chat({ go }: { go: (p: string) => void }) {
         onSplit={toggleSplit}
         onClose={closeTab}
         onNewTab={newTerminalTab}
-        onExpand={() => setExpanded((v) => !v)}
       />
 
       <div className={`chat-body ${split ? "is-split" : ""}`}>
@@ -749,7 +826,6 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           onNew={() => newSession()}
           onRename={renameSession}
           onDelete={deleteSession}
-          onViewAll={() => setQuery("")}
         />
         <div className="chat-main">
           <div className="chat-pane">{renderPane("a")}</div>

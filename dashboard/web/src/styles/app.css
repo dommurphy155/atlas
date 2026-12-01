@@ -1003,7 +1003,7 @@ input[type="checkbox"] {
 .chat-page {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   flex: 1;
   min-height: 0;
 }
@@ -1020,12 +1020,14 @@ input[type="checkbox"] {
 .chat-pagehead {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
+  min-width: 0;
 }
 .chat-pageicon {
-  width: 46px;
-  height: 46px;
-  border-radius: var(--r-3);
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border-radius: var(--r-2);
   display: grid;
   place-items: center;
   background: var(--surface-2);
@@ -1040,8 +1042,11 @@ input[type="checkbox"] {
 }
 .chat-sub {
   color: var(--text-3);
-  font-size: var(--t-base);
-  margin-top: 3px;
+  font-size: var(--t-sm);
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .chat-pagehead-right {
   margin-left: auto;
@@ -1120,7 +1125,6 @@ input[type="checkbox"] {
   border-color: var(--accent-line);
   color: var(--text);
   background: var(--accent-wash);
-  box-shadow: inset 0 0 0 1px var(--accent-line);
 }
 .chat-agent-name {
   font-weight: 600;
@@ -1277,17 +1281,23 @@ input[type="checkbox"] {
 }
 
 /* Body: sessions | main */
+/* One workspace surface, not three floating cards. The sidebar and each
+   conversation pane are divisions inside it, separated by hairlines. */
 .chat-body {
   display: grid;
-  grid-template-columns: 280px 1fr;
-  gap: 12px;
+  grid-template-columns: 272px 1fr;
+  gap: 0;
   flex: 1;
   min-height: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  overflow: hidden;
 }
 .chat-body.is-split .chat-main {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 12px;
+  gap: 0;
 }
 .chat-main {
   display: flex;
@@ -1308,9 +1318,10 @@ input[type="checkbox"] {
 
 /* Sessions */
 .chat-sessions {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r-3);
+  background: transparent;
+  border: none;
+  border-right: 1px solid var(--border-soft);
+  border-radius: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1389,9 +1400,9 @@ input[type="checkbox"] {
   outline-offset: -2px;
 }
 .chat-session.on {
-  background: var(--accent-wash);
+  background: var(--surface-2);
   color: var(--text);
-  border-color: var(--accent-line);
+  border-color: transparent;
 }
 .chat-session.on::before {
   content: "";
@@ -1527,9 +1538,9 @@ input[type="checkbox"] {
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r-3);
+  background: transparent;
+  border: none;
+  border-radius: 0;
   overflow: hidden;
 }
 .chat-conv-head {
@@ -1636,6 +1647,15 @@ input[type="checkbox"] {
   background: var(--accent-wash);
   border-color: var(--accent-line);
 }
+/* Assistant replies are prose, not a chat bubble: the avatar anchors them and
+   the text sits on the surface. This is calmer and reads like a document. */
+.chat-msg.assistant .chat-bubble {
+  background: transparent;
+  border-color: transparent;
+  border-radius: 0;
+  padding: 2px 0 0;
+  max-width: 100%;
+}
 .chat-prose .chat-line,
 .chat-prose .chat-li {
   white-space: pre-wrap;
@@ -1670,7 +1690,7 @@ input[type="checkbox"] {
   font-size: var(--t-sm);
   overflow-x: auto;
   white-space: pre;
-  color: #cfd6dd;
+  color: var(--text-2);
 }
 .chat-code-lang {
   position: absolute;
@@ -1923,8 +1943,27 @@ input[type="checkbox"] {
   min-width: 0;
 }
 .chat-notif-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: var(--t-base);
   font-weight: 600;
+}
+.chat-notif-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  flex: none;
+}
+.chat-notif-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 16px;
+  color: var(--text-3);
+  font-size: var(--t-sm);
 }
 .chat-notif-body {
   font-size: var(--t-sm);
@@ -1986,14 +2025,25 @@ input[type="checkbox"] {
   justify-content: center;
   gap: 12px;
   color: var(--text-3);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r-3);
+  background: transparent;
+  border: none;
+  border-radius: 0;
   text-align: center;
   padding: 24px;
 }
 .chat-placeholder p {
   font-size: var(--t-base);
+  max-width: 320px;
+}
+.chat-placeholder-ic {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-3);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-2);
 }
 
 .nav-beta {
@@ -2036,10 +2086,12 @@ input[type="checkbox"] {
   }
   .chat-body {
     grid-template-columns: 1fr;
-    grid-template-rows: minmax(150px, 28vh) minmax(420px, 1fr);
+    grid-template-rows: minmax(128px, 24vh) minmax(420px, 1fr);
   }
   .chat-sessions {
     max-height: none;
+    border-right: none;
+    border-bottom: 1px solid var(--border-soft);
   }
   .chat-quick button span {
     display: none;
@@ -2060,7 +2112,17 @@ input[type="checkbox"] {
 }
 
 /* Discovered-history session tag */
-.chat-hist-tag { font-size: var(--t-2xs); color: var(--text-3); font-style: italic; }
+.chat-hist-tag {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  font-size: var(--t-2xs);
+  color: var(--text-3);
+  font-style: italic;
+}
 .chat-hist-tag::before { content: "↺ "; }
 
 /* ---------------------------------------------------------------------------
@@ -2227,4 +2289,111 @@ input[type="checkbox"] {
   color: var(--text);
   border-color: var(--border);
   background: var(--surface-2);
+}
+
+/* Chat menus — session options and agent switching. A real popover, not a
+   text prompt that asks the user to type an action name. */
+.chat-menu-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.chat-menu-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+}
+.chat-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 81;
+  min-width: 210px;
+  max-width: 280px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  box-shadow: var(--shadow-pop);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.chat-menu.up {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+.chat-quick .chat-menu {
+  left: 0;
+  right: auto;
+}
+.chat-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  background: none;
+  border: none;
+  border-radius: var(--r-1);
+  color: var(--text-2);
+  font-size: var(--t-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.chat-menu-item:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.chat-menu-item:focus-visible {
+  background: var(--surface-3);
+  color: var(--text);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.chat-menu-item.danger {
+  color: var(--bad);
+}
+.chat-menu-item.danger:hover,
+.chat-menu-item.danger:focus-visible {
+  background: var(--bad-wash);
+  color: var(--bad);
+}
+.chat-menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+  background: none;
+}
+.chat-menu-hint {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: var(--t-2xs);
+  white-space: nowrap;
+}
+.chat-menu-empty {
+  padding: 8px 9px;
+  color: var(--text-3);
+  font-size: var(--t-sm);
+}
+
+/* Touch devices have no hover, so row actions and tab close buttons must be
+   visible without one. */
+@media (hover: none) {
+  .chat-session-actions,
+  .chat-tab-x {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 640px) {
+  .chat-pageicon,
+  .chat-sub {
+    display: none;
+  }
+  .chat-pagehead {
+    gap: 8px;
+  }
+  .chat-notif-pop {
+    right: 0;
+    width: calc(100vw - 24px);
+  }
 }

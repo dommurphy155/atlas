@@ -2,17 +2,15 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
-  ExternalLink,
   MoreHorizontal,
   Send,
   SquareTerminal,
   ArrowLeftRight,
-  ListChecks,
-  Activity,
 } from "lucide-react";
-import { Message, Session, ChatEvent, statusColor, statusLabel } from "./types";
+import { Agent, Message, Session, ChatEvent, statusColor, statusLabel } from "./types";
 import AgentIcon from "./AgentIcon";
 import ActivityRow from "./ActivityRow";
+import Menu from "./Menu";
 
 // Minimal, safe markdown-ish renderer: splits fenced code blocks out and
 // renders prose as pre-wrapped text. No HTML injection — everything is React
@@ -126,6 +124,7 @@ function ToolStack({ events }: { events: ChatEvent[] }) {
 
 export default function Conversation({
   session,
+  agents,
   messages,
   events,
   streaming,
@@ -134,14 +133,13 @@ export default function Conversation({
   onShowMore,
   onSend,
   onCancel,
-  onOpenTab,
-  onMenu,
+  onRename,
+  onDelete,
   onQuickTerminal,
   onSwitchAgent,
-  onViewSessions,
-  onCheckStatus,
 }: {
   session: Session;
+  agents: Agent[];
   messages: Message[];
   events: ChatEvent[];
   streaming: string;
@@ -150,14 +148,14 @@ export default function Conversation({
   onShowMore: () => void;
   onSend: (text: string) => void;
   onCancel: () => void;
-  onOpenTab: () => void;
-  onMenu: () => void;
+  onRename: () => void;
+  onDelete: () => void;
   onQuickTerminal: () => void;
-  onSwitchAgent: () => void;
-  onViewSessions: () => void;
-  onCheckStatus: () => void;
+  onSwitchAgent: (agent: string) => void;
 }) {
   const [draft, setDraft] = useState("");
+  const [sessionMenu, setSessionMenu] = useState(false);
+  const [agentMenu, setAgentMenu] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const ta = useRef<HTMLTextAreaElement>(null);
   const stick = useRef(true);
@@ -183,12 +181,16 @@ export default function Conversation({
 
   function submit() {
     const t = draft.trim();
-    if (!t) return;
+    if (!t || readOnly) return;
     setDraft("");
     onSend(t);
   }
 
   const busy = session.status === "active";
+  // A discovered transcript that cannot be resumed is display-only. Those
+  // that can be resumed are adopted by the backend on first send.
+  const readOnly = session.resumable === false;
+  const otherAgents = agents.filter((a) => a.name !== session.agent);
   // Only the trailing window is rendered; older turns load on demand.
   const hidden = Math.max(0, messages.length - shown);
   const visible = hidden > 0 ? messages.slice(hidden) : messages;
@@ -255,16 +257,30 @@ export default function Conversation({
           </div>
         </div>
         <div className="chat-conv-actions">
-          <button className="chat-hbtn" onClick={onOpenTab}>
-            <ExternalLink size={13} /> Open in New Tab
-          </button>
-          <button
-            className="chat-hbtn chat-hbtn-ic"
-            onClick={onMenu}
-            aria-label="Options"
-          >
-            <MoreHorizontal size={16} />
-          </button>
+          <div className="chat-menu-wrap">
+            <button
+              className="chat-hbtn chat-hbtn-ic"
+              onClick={() => setSessionMenu((v) => !v)}
+              aria-label="Session options"
+              aria-haspopup="menu"
+              aria-expanded={sessionMenu}
+            >
+              <MoreHorizontal size={16} />
+            </button>
+            <Menu
+              open={sessionMenu}
+              onClose={() => setSessionMenu(false)}
+              items={[
+                { label: "Rename session", onClick: onRename },
+                {
+                  label: "Stop current turn",
+                  onClick: onCancel,
+                  disabled: !busy,
+                },
+                { label: "Delete session", onClick: onDelete, danger: true },
+              ]}
+            />
+          </div>
         </div>
       </div>
 
@@ -276,7 +292,9 @@ export default function Conversation({
         onScroll={onScroll}
       >
         {messages.length === 0 && !streaming && events.length === 0 && (
-          <div className="chat-empty">Send a message to begin.</div>
+          <div className="chat-empty">
+            Message {session.display || session.agent} to begin.
+          </div>
         )}
         {hidden > 0 && (
           <button className="chat-more" onClick={onShowMore}>
@@ -314,28 +332,61 @@ export default function Conversation({
               }
             }}
             placeholder={
-              session.history
-                ? "Read-only history — start a new session to reply"
-                : "Type your message…"
+              readOnly
+                ? "This transcript can't be continued"
+                : session.source === "history"
+                  ? "Continue this conversation…"
+                  : "Type your message…"
             }
             aria-label="Message"
             rows={1}
-            disabled={busy}
+            disabled={busy || readOnly}
           />
           <div className="chat-composer-bar">
             <div className="chat-quick">
-              <button onClick={onQuickTerminal} title="Open new terminal">
-                <SquareTerminal size={14} /> <span>Open new terminal</span>
+              <button
+                onClick={onQuickTerminal}
+                title="Open a new terminal"
+                aria-label="Open a new terminal"
+              >
+                <SquareTerminal size={14} /> <span>Terminal</span>
               </button>
-              <button onClick={onSwitchAgent} title="Switch agent">
-                <ArrowLeftRight size={14} /> <span>Switch agent</span>
-              </button>
-              <button onClick={onViewSessions} title="View sessions">
-                <ListChecks size={14} /> <span>View sessions</span>
-              </button>
-              <button onClick={onCheckStatus} title="Check status">
-                <Activity size={14} /> <span>Check status</span>
-              </button>
+              <div className="chat-menu-wrap">
+                <button
+                  onClick={() => setAgentMenu((v) => !v)}
+                  title="Start a new session with another agent"
+                  aria-label="Start a new session with another agent"
+                  aria-haspopup="menu"
+                  aria-expanded={agentMenu}
+                >
+                  <ArrowLeftRight size={14} /> <span>New agent</span>
+                </button>
+                <Menu
+                  open={agentMenu}
+                  onClose={() => setAgentMenu(false)}
+                  placement="up"
+                  items={
+                    otherAgents.length
+                      ? otherAgents.map((a) => ({
+                          label: a.display,
+                          hint: a.configured
+                            ? "routed"
+                            : a.installed
+                              ? "not configured"
+                              : "not installed",
+                          disabled: !a.installed,
+                          onClick: () => onSwitchAgent(a.name),
+                        }))
+                      : [
+                          {
+                            label: "No other agents installed",
+                            disabled: true,
+                            onClick: () => {},
+                          },
+                        ]
+                  }
+                />
+              </div>
             </div>
             <div className="chat-composer-right">
               <span className="chat-composer-agent">
@@ -354,8 +405,8 @@ export default function Conversation({
                 <button
                   className="chat-send"
                   onClick={submit}
-                  disabled={!draft.trim()}
-                  title="Send"
+                  disabled={!draft.trim() || readOnly}
+                  title={readOnly ? "This transcript is read-only" : "Send"}
                 >
                   <Send size={16} />
                 </button>

@@ -10,12 +10,14 @@ export default function TerminalPane({
   tid,
   send,
   subscribe,
+  unsubscribe,
   registerOutput,
 }: {
   tid: string;
   send: (f: Frame) => void;
   subscribe: (sid: string) => void;
-  registerOutput: (tid: string, fn: (data: string) => void) => void;
+  unsubscribe: (sid: string) => void;
+  registerOutput: (tid: string, fn: (data: string) => void) => () => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
@@ -24,6 +26,8 @@ export default function TerminalPane({
     if (!hostRef.current) return;
     const term = new XTerm({
       cursorBlink: true,
+      cursorStyle: "bar",
+      scrollback: 5000,
       fontFamily: "JetBrains Mono, ui-monospace, monospace",
       fontSize: 13,
       theme: {
@@ -43,8 +47,10 @@ export default function TerminalPane({
     }
     termRef.current = term;
 
-    // Server output → terminal.
-    registerOutput(tid, (data) => term.write(data));
+    // Server output → terminal. The returned unsubscribe removes the sink, so
+    // a pane that unmounts (tab switch, session switch) can never have bytes
+    // written into a disposed xterm instance.
+    const off = registerOutput(tid, (data) => term.write(data));
 
     // Subscribing replays the ring-buffer snapshot.
     subscribe(tid);
@@ -70,9 +76,11 @@ export default function TerminalPane({
       ro.disconnect();
       onData.dispose();
       onResize.dispose();
+      off();
+      unsubscribe(tid);
       term.dispose();
     };
-  }, [tid, send, subscribe, registerOutput]);
+  }, [tid, send, subscribe, unsubscribe, registerOutput]);
 
   return <div className="chat-term-host" ref={hostRef} />;
 }

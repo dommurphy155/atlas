@@ -17,6 +17,11 @@ export default function AgentPicker({
   return (
     <div className="chat-agents">
       {agents.map((a) => {
+        const state = a.configured
+          ? "Routed to Atlas"
+          : a.installed
+            ? "Installed — not yet configured for Atlas"
+            : "Not installed";
         const dot = a.configured
           ? "var(--ok)"
           : a.installed
@@ -27,13 +32,9 @@ export default function AgentPicker({
             key={a.name}
             className={`chat-agent-chip ${active === a.name ? "on" : ""}`}
             onClick={() => onSelect(a.name)}
-            title={
-              a.configured
-                ? "Routed to Atlas"
-                : a.installed
-                  ? "Installed — not yet configured for Atlas"
-                  : "Not installed"
-            }
+            aria-pressed={active === a.name}
+            aria-label={`${a.display} — ${state}`}
+            title={state}
           >
             <AgentIcon agent={a.name} size={17} />
             <span className="chat-agent-name">{a.display}</span>
@@ -47,7 +48,7 @@ export default function AgentPicker({
         onClick={onAdd}
       >
         <Plus size={15} />
-        <span>Add Agent</span>
+        <span>Add agent</span>
       </button>
     </div>
   );

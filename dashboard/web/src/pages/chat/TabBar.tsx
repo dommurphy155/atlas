@@ -1,5 +1,5 @@
-import { Columns2, Maximize2, X, Plus } from "lucide-react";
-import { Tab, statusColor } from "./types";
+import { Columns2, X, Plus } from "lucide-react";
+import { Tab, statusColor, statusLabel } from "./types";
 import AgentIcon from "./AgentIcon";
 
 // Workspace tab bar — agent/terminal tabs with icons, status dots, close,
@@ -13,7 +13,6 @@ export default function TabBar({
   onSplit,
   onClose,
   onNewTab,
-  onExpand,
 }: {
   tabs: Tab[];
   activeId: string;
@@ -23,7 +22,6 @@ export default function TabBar({
   onSplit: (id: string) => void;
   onClose: (id: string) => void;
   onNewTab: () => void;
-  onExpand: () => void;
 }) {
   return (
     <div className="chat-tabbar">
@@ -55,6 +53,8 @@ export default function TabBar({
               <span className="chat-tab-label">{t.label}</span>
               <span
                 className="chat-dot"
+                title={statusLabel(t.status || "")}
+                aria-label={statusLabel(t.status || "")}
                 style={{ background: statusColor(t.status || "") }}
               />
               <button
@@ -75,7 +75,7 @@ export default function TabBar({
           onClick={onNewTab}
           title="New terminal tab"
         >
-          <Plus size={13} /> New Tab
+          <Plus size={13} /> Terminal
         </button>
       </div>
       <div className="chat-tabbar-ctl">
@@ -86,9 +86,6 @@ export default function TabBar({
           disabled={!activeId}
         >
           <Columns2 size={14} /> Split View
-        </button>
-        <button className="chat-ctl" onClick={onExpand} title="Expand">
-          <Maximize2 size={14} />
         </button>
       </div>
     </div>

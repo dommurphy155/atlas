@@ -1,4 +1,4 @@
-import { ArrowRight, CheckCircle2, XCircle, Plus } from "lucide-react";
+import { CheckCircle2, XCircle, Plus, Pencil } from "lucide-react";
 import { Session, statusColor, statusLabel, relTime } from "./types";
 import AgentIcon from "./AgentIcon";
 
@@ -22,7 +22,6 @@ export default function SessionSidebar({
   onNew,
   onRename,
   onDelete,
-  onViewAll,
 }: {
   sessions: Session[];
   activeId: string;
@@ -33,7 +32,6 @@ export default function SessionSidebar({
   onNew: () => void;
   onRename: (s: Session) => void;
   onDelete: (s: Session) => void;
-  onViewAll: () => void;
 }) {
   const shown = query
     ? sessions.filter((s) =>
@@ -52,6 +50,7 @@ export default function SessionSidebar({
       <input
         className="chat-session-search"
         placeholder="Search sessions…"
+        aria-label="Search sessions"
         value={query}
         onChange={(e) => onQuery(e.target.value)}
       />
@@ -99,6 +98,8 @@ export default function SessionSidebar({
                     >
                       history{s.project ? ` · ${s.project}` : ""}
                     </span>
+                  ) : s.resumable === false ? (
+                    <>{statusLabel(s.status)} · read-only</>
                   ) : (
                     <>
                       {statusLabel(s.status)} · {relTime(s.updated_at)}
@@ -118,15 +119,17 @@ export default function SessionSidebar({
               <div className="chat-session-actions">
                 <button
                   aria-label="Rename"
+                  title="Rename"
                   onClick={(e) => {
                     e.stopPropagation();
                     onRename(s);
                   }}
                 >
-                  ✎
+                  <Pencil size={12} />
                 </button>
                 <button
                   aria-label="Delete"
+                  title="Delete"
                   onClick={(e) => {
                     e.stopPropagation();
                     onDelete(s);
@@ -139,9 +142,6 @@ export default function SessionSidebar({
           );
         })}
       </div>
-      <button className="chat-sessions-foot" onClick={onViewAll}>
-        View all sessions <ArrowRight size={13} />
-      </button>
     </aside>
   );
 }

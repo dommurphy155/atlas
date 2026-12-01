@@ -10,8 +10,13 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
-APP_HOST = os.environ.get("DASHBOARD_HOST", "127.0.0.1")  # Localhost only — nginx proxies
+# The dashboard is a local admin surface. It always binds to loopback — a
+# wildcard or LAN bind would expose an RCE-capable console (chat agents and
+# real terminals) to the network. nginx on the same host proxies to it.
+APP_HOST = "127.0.0.1"
 APP_PORT = int(os.environ.get("DASHBOARD_PORT", "8080"))
+# Canonical address the UI and CLI should print/use.
+APP_URL = f"http://{APP_HOST}:{APP_PORT}"
 
 # Public TLS listener (reverse proxy / TLS termination target).
 PUBLIC_HOST = os.environ.get("DASHBOARD_PUBLIC_HOST", "0.0.0.0")
