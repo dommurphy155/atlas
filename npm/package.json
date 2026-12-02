@@ -1,6 +1,6 @@
 {
   "name": "atlas-proxy",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Atlas — 1 proxy. All harness. One connection between your AI coding agents and the models you want to use.",
   "license": "MIT",
   "author": "Dom Murphy <dommurphy155@outlook.com>",
