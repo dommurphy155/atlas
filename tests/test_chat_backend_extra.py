@@ -34,6 +34,11 @@ from dashboard.api.services.chat import events as ev  # noqa: E402
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+# The TestClient's socket peer is the literal "testclient", and sessions are
+# pinned to the IP they were minted for.
+CLIENT_IP = "testclient"
+
+
 @pytest.fixture()
 def store_env(tmp_path, monkeypatch):
     """Isolated SQLite DB for the chat tables.
@@ -51,42 +56,48 @@ def store_env(tmp_path, monkeypatch):
     return store
 
 
+def _signed_in(password: str, step_up: bool):
+    """A TestClient holding a real session minted by the server.
+
+    The CSRF value is the one bound to the session row: a self-consistent
+    cookie/header pair is no longer enough, so a fixture cannot invent one.
+    """
+    from fastapi.testclient import TestClient
+    from dashboard.api import security
+    from dashboard.api import db as _db
+    from dashboard.api.main import app
+
+    security.create_admin("admin", password)
+    # Sessions are IP-pinned and the TestClient's socket peer is the literal
+    # "testclient", so mint for the address the caller will actually present.
+    sid = security.create_session(CLIENT_IP, "pytest")
+    with _db.connect() as conn:
+        csrf = conn.execute(
+            "SELECT csrf_token FROM sessions WHERE id = ?",
+            (security._hash_token(sid),),
+        ).fetchone()["csrf_token"]
+        if step_up:
+            # A real sign-in stamps the step-up window; the session here is
+            # minted directly, so stamp it in its place.
+            conn.execute("UPDATE sessions SET reauth_at = ? WHERE id = ?",
+                         (_db.now(), security._hash_token(sid)))
+    client = TestClient(app)
+    client.cookies.set("atlas_session", sid)
+    client.cookies.set("atlas_csrf", csrf)
+    client.headers["x-csrf-token"] = csrf
+    return client
+
+
 @pytest.fixture()
 def fresh(store_env, monkeypatch):
     """A client whose session has never proved the password (no step-up)."""
-    from fastapi.testclient import TestClient
-    from dashboard.api import security
-    from dashboard.api.main import app
-
-    security.create_admin("admin", "pw-Extra-Test123!")
-    sid = security.create_session("127.0.0.1", "pytest")
-    client = TestClient(app)
-    client.cookies.set("atlas_session", sid)
-    client.cookies.set("atlas_csrf", "csrf-token")
-    client.headers["x-csrf-token"] = "csrf-token"
-    return client
+    return _signed_in("pw-Extra-Test123!", step_up=False)
 
 
 @pytest.fixture()
 def authed(store_env, monkeypatch):
-    """TestClient with a valid session cookie + CSRF pair."""
-    from fastapi.testclient import TestClient
-    from dashboard.api import security
-    from dashboard.api.main import app
-
-    security.create_admin("admin", "pw-Extra-Test123!")
-    sid = security.create_session("127.0.0.1", "pytest")
-    client = TestClient(app)
-    client.cookies.set("atlas_session", sid)
-    client.cookies.set("atlas_csrf", "csrf-token")
-    client.headers["x-csrf-token"] = "csrf-token"
-    # A real sign-in stamps the step-up window; this fixture mints the session
-    # directly, so stamp it here.
-    from dashboard.api import db as _db
-    with _db.connect() as conn:
-        conn.execute("UPDATE sessions SET reauth_at = ? WHERE id = ?",
-                     (_db.now(), sid))
-    return client
+    """TestClient with a valid session cookie + CSRF pair, inside the window."""
+    return _signed_in("pw-Extra-Test123!", step_up=True)
 
 
 # ---------------------------------------------------------------------------
@@ -647,11 +658,13 @@ class TestRouteAuthGuards:
         r = authed.post("/api/system/backup", json={"label": "t"})
         assert r.status_code == 200, r.text
 
-    def test_destructive_action_stays_strict_after_signin(self, authed, store_env):
-        """Deleting a session always demands the password, even in the window."""
+    def test_delete_session_needs_no_password_in_the_window(self, authed, store_env):
+        """Deleting a chat session is destructive but not step-up: the signed-in
+        session is the proof, so the window is enough and no password is asked."""
         s = store_env.create_session("claude")
         r = authed.request("DELETE", f"/api/chat/sessions/{s['id']}", json={})
-        assert r.status_code == 403
+        assert r.status_code == 200, r.text
+        assert store_env.get_session(s["id"]) is None
 
     def test_terminal_requires_password(self, fresh):
         r = fresh.post("/api/chat/terminals", json={"cwd": "/tmp"})

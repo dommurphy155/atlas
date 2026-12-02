@@ -340,8 +340,12 @@ if WEB_DIST.exists() and (WEB_DIST / "index.html").exists():
         # API paths fall through to 404 handler (not SPA)
         if full_path.startswith("api/"):
             return _error_response(404)
-        target = WEB_DIST / full_path
-        if full_path and target.is_file():
+        target = (WEB_DIST / full_path).resolve()
+        if (
+            full_path
+            and target.is_file()
+            and target.is_relative_to(WEB_DIST.resolve())
+        ):
             return FileResponse(str(target))
         return FileResponse(str(WEB_DIST / "index.html"))
 

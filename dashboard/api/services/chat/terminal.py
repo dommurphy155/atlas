@@ -183,9 +183,14 @@ def kill(tid: str) -> bool:
     return False
 
 
-def list_terminals() -> list[Dict[str, Any]]:
+def list_terminals(owner: str = "") -> list[Dict[str, Any]]:
+    """List PTYs. With ``owner``, only that session's terminals are returned —
+    the id/shell/cwd of a shell someone else opened is not the caller's to see.
+    """
     with _lock:
         terms = list(_terminals.values())
+    if owner:
+        terms = [t for t in terms if t.owner == owner]
     return [{"id": t.id, "shell": t.shell, "cwd": t.cwd, "alive": t.alive}
             for t in terms]
 

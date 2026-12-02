@@ -9,95 +9,13 @@ import {
 } from "lucide-react";
 import { Agent, Message, Session, ChatEvent, statusColor, statusLabel } from "./types";
 import AgentIcon from "./AgentIcon";
-import ActivityRow from "./ActivityRow";
+import Composer from "./Composer";
+import ActivityRow, { ErrorRow, Call } from "./ActivityRow";
+import Markdown from "./Markdown";
 import Menu from "./Menu";
+import { buildTrail } from "./trail";
 
-// Minimal, safe markdown-ish renderer: splits fenced code blocks out and
-// renders prose as pre-wrapped text. No HTML injection — everything is React
-// text nodes, so strict CSP is preserved and agent output can't XSS.
-function Rendered({ text }: { text: string }) {
-  const blocks = text.split(/```/);
-  return (
-    <>
-      {blocks.map((b, i) => {
-        if (i % 2 === 1) {
-          // code block (strip a leading language line)
-          const nl = b.indexOf("\n");
-          const lang = nl > 0 ? b.slice(0, nl).trim() : "";
-          const code = nl > 0 ? b.slice(nl + 1) : b;
-          return (
-            <pre key={i} className="chat-code">
-              {lang && <span className="chat-code-lang">{lang}</span>}
-              <code>{code}</code>
-            </pre>
-          );
-        }
-        return (
-          <div key={i} className="chat-prose">
-            {b.split("\n").map((line, j) => {
-              const h = line.match(/^(#{1,3})\s+(.*)$/);
-              if (h)
-                return (
-                  <div key={j} className={`chat-h chat-h${h[1].length}`}>
-                    {h[2]}
-                  </div>
-                );
-              const bullet = line.match(/^\s*[-*]\s+(.*)$/);
-              if (bullet)
-                return (
-                  <div key={j} className="chat-li">
-                    • {bullet[1]}
-                  </div>
-                );
-              if (!line.trim()) return <div key={j} className="chat-gap" />;
-              return (
-                <div key={j} className="chat-line">
-                  {line}
-                </div>
-              );
-            })}
-          </div>
-        );
-      })}
-    </>
-  );
-}
-
-type Trail =
-  | { type: "msg"; msg: Message }
-  | { type: "ev"; ev: ChatEvent };
-
-// Collapse a run of adjacent activity rows into one expandable stack, so a
-// burst of tool calls reads as a single "3 actions" row instead of a wall.
-type Group =
-  | { kind: "single"; key: string; item: Trail }
-  | { kind: "stack"; key: string; events: ChatEvent[] };
-
-function groupTrail(trail: Trail[]): Group[] {
-  const out: Group[] = [];
-  let run: ChatEvent[] = [];
-  const flush = () => {
-    if (!run.length) return;
-    if (run.length === 1) {
-      out.push({ kind: "single", key: run[0].id, item: { type: "ev", ev: run[0] } });
-    } else {
-      out.push({ kind: "stack", key: `s-${run[0].id}`, events: run });
-    }
-    run = [];
-  };
-  for (const item of trail) {
-    if (item.type === "ev") {
-      run.push(item.ev);
-    } else {
-      flush();
-      out.push({ kind: "single", key: item.msg.id, item });
-    }
-  }
-  flush();
-  return out;
-}
-
-function ToolStack({ events }: { events: ChatEvent[] }) {
+function ToolStack({ calls }: { calls: Call[] }) {
   const [open, setOpen] = useState(false);
   return (
     <div className={`chat-stack ${open ? "open" : ""}`}>
@@ -108,13 +26,13 @@ function ToolStack({ events }: { events: ChatEvent[] }) {
       >
         {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
         <span className="chat-stack-label">
-          {events.length} tool {events.length === 1 ? "call" : "calls"}
+          {calls.length} tool {calls.length === 1 ? "call" : "calls"}
         </span>
       </button>
       {open && (
         <div className="chat-stack-body">
-          {events.map((ev) => (
-            <ActivityRow key={ev.id} ev={ev} />
+          {calls.map((c) => (
+            <ActivityRow key={c.id} call={c} />
           ))}
         </div>
       )}
@@ -196,49 +114,48 @@ export default function Conversation({
   // Only the trailing window is rendered; older turns load on demand.
   const hidden = Math.max(0, messages.length - shown);
   const visible = hidden > 0 ? messages.slice(hidden) : messages;
-  const firstTs = visible.length ? visible[0].ts : 0;
-  // Activity rows render in stream order alongside the prose they belong to.
-  const trail: (
-    { type: "msg"; msg: Message } | { type: "ev"; ev: ChatEvent }
-  )[] = [
-    ...visible.map((msg) => ({ type: "msg" as const, msg })),
-    ...events
-      .filter((e) => e.kind !== "raw" && (e.ts || 0) >= firstTs)
-      .map((ev) => ({ type: "ev" as const, ev })),
-  ].sort((a, b) => {
-    const ta = a.type === "msg" ? a.msg.ts : a.ev.ts || 0;
-    const tb = b.type === "msg" ? b.msg.ts : b.ev.ts || 0;
-    return ta - tb;
-  });
-
-  const renderItem = (item: Trail) =>
-    item.type === "msg" ? (
-      <div key={item.msg.id} className={`chat-msg ${item.msg.role}`}>
-        {item.msg.role === "assistant" && (
-          <div className="chat-avatar">
-            <AgentIcon agent={session.agent} size={16} />
-          </div>
-        )}
-        <div className="chat-bubble">
-          <Rendered text={item.msg.content} />
-        </div>
-      </div>
-    ) : (
-      <ActivityRow key={item.ev.id} ev={item.ev} />
-    );
+  const firstTs = visible.length ? visible[0].ts || 0 : 0;
+  // Messages and activity in one stream, tool calls already folded with their
+  // results, so a call reads once and a finished call never says "running".
+  const items = useMemo(
+    () =>
+      buildTrail(
+        visible,
+        events.filter((e) => (e.ts || 0) >= firstTs),
+      ),
+    [visible.length, events.length, streaming, firstTs],
+  );
 
   const rendered = useMemo(
     () =>
-      groupTrail(trail).map((group) =>
-        group.kind === "single" ? (
-          <div key={group.key}>{renderItem(group.item)}</div>
-        ) : (
-          <ToolStack key={group.key} events={group.events} />
-        ),
-      ),
-    // trail is rebuilt every render; key on its contents so a keystroke that
-    // only changes the draft does not re-render every row.
-    [trail.length, streaming],
+      items.map((it) => {
+        if (it.kind === "msg")
+          return (
+            <div key={it.key} className={`chat-msg ${it.msg.role}`}>
+              {it.msg.role === "assistant" && (
+                <div className="chat-avatar">
+                  <AgentIcon agent={session.agent} size={16} />
+                </div>
+              )}
+              <div className="chat-bubble">
+                <Markdown text={it.msg.content} />
+              </div>
+            </div>
+          );
+        if (it.kind === "stack") return <ToolStack key={it.key} calls={it.calls} />;
+        if (it.kind === "error")
+          return (
+            <div key={it.key}>
+              <ErrorRow ev={it.ev} />
+            </div>
+          );
+        return (
+          <div key={it.key}>
+            <ActivityRow call={it.call} />
+          </div>
+        );
+      }),
+    [items, session.agent],
   );
   return (
     <div className="chat-conv">
@@ -311,7 +228,7 @@ export default function Conversation({
               <AgentIcon agent={session.agent} size={16} />
             </div>
             <div className="chat-bubble">
-              <Rendered text={streaming} />
+              <Markdown text={streaming} />
             </div>
           </div>
         )}
@@ -324,26 +241,19 @@ export default function Conversation({
 
       <div className="chat-composer">
         <div className="chat-composer-box">
-          <textarea
-            ref={ta}
+          <Composer
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                submit();
-              }
-            }}
+            onChange={setDraft}
+            onSend={submit}
+            busy={busy || readOnly}
+            inputRef={ta}
             placeholder={
               readOnly
                 ? "This transcript can't be continued"
                 : session.source === "history"
                   ? "Continue this conversation…"
-                  : "Type your message…"
+                  : "Type your message…  / for agents, skills, plugins"
             }
-            aria-label="Message"
-            rows={1}
-            disabled={busy || readOnly}
           />
           <div className="chat-composer-bar">
             <div className="chat-quick">

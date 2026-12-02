@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
+import { usePolling } from "../lib/usePolling";
 import {
   Card,
   PageHead,
@@ -59,11 +60,7 @@ export default function Keypool() {
       setErr(e.message);
     }
   }
-  useEffect(() => {
-    load();
-    const t = setInterval(load, 6000);
-    return () => clearInterval(t);
-  }, [page]);
+  usePolling(load, 6000);
 
   const rows = useMemo(() => {
     let ks: K[] = d?.keys || [];

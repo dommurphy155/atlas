@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { usePolling } from "../lib/usePolling";
 import {
   Card,
   PageHead,
@@ -65,11 +66,10 @@ export default function System() {
     }
   }
   useEffect(() => {
-    load();
     loadMore();
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
   }, []);
+
+  usePolling(load, 5000);
 
   async function run() {
     if (!modal) return;

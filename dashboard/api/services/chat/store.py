@@ -73,6 +73,11 @@ def init_chat_tables() -> None:
         if "turn_id" not in cols:
             conn.execute("ALTER TABLE chat_session ADD COLUMN turn_id TEXT "
                          "NOT NULL DEFAULT ''")
+        # Per-row ownership: sessions are stamped with the creating session
+        # cookie so one admin session cannot read/rename another's transcript.
+        if "owner" not in cols:
+            conn.execute("ALTER TABLE chat_session ADD COLUMN owner TEXT "
+                         "NOT NULL DEFAULT ''")
 
 
 def _uid() -> str:
@@ -87,28 +92,52 @@ def _now() -> int:
 # Sessions
 # ---------------------------------------------------------------------------
 def create_session(agent: str, title: str = "", model: str = "",
-                   cwd: str = "") -> Dict[str, Any]:
+                   cwd: str = "", owner: str = "") -> Dict[str, Any]:
     sid = _uid()
     ts = _now()
     with db.connect() as conn:
         conn.execute(
             "INSERT INTO chat_session (id,agent,title,model,cwd,status,"
-            "agent_ref,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            "agent_ref,created_at,updated_at,owner) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (sid, agent, title or f"{agent} session", model, cwd, "idle",
-             "", ts, ts),
+             "", ts, ts, owner),
         )
     return get_session(sid)  # type: ignore[return-value]
 
 
-def get_session(sid: str) -> Optional[Dict[str, Any]]:
+def get_session(sid: str, owner: str = "") -> Optional[Dict[str, Any]]:
+    """Read one session. When ``owner`` is given, foreign rows are invisible.
+
+    An empty owner keeps the unscoped read for internal callers (discovery,
+    the agent runtime) that already hold a session id.
+    """
     with db.connect() as conn:
-        row = conn.execute("SELECT * FROM chat_session WHERE id=?", (sid,)).fetchone()
+        if owner:
+            row = conn.execute("SELECT * FROM chat_session WHERE id=? AND owner=?",
+                               (sid, owner)).fetchone()
+        else:
+            row = conn.execute("SELECT * FROM chat_session WHERE id=?", (sid,)).fetchone()
     return dict(row) if row else None
 
 
-def list_sessions(agent: Optional[str] = None) -> List[Dict[str, Any]]:
+def owned_by(sid: str, owner: str) -> bool:
+    """True when ``owner`` created that session. Fail closed on empty owner."""
+    if not sid or not owner:
+        return False
     with db.connect() as conn:
-        if agent:
+        row = conn.execute("SELECT 1 FROM chat_session WHERE id=? AND owner=?",
+                           (sid, owner)).fetchone()
+    return row is not None
+
+
+def list_sessions(agent: Optional[str] = None,
+                  owner: str = "") -> List[Dict[str, Any]]:
+    with db.connect() as conn:
+        if owner:
+            rows = conn.execute(
+                "SELECT * FROM chat_session WHERE owner=? ORDER BY updated_at DESC",
+                (owner,)).fetchall()
+        elif agent:
             rows = conn.execute(
                 "SELECT * FROM chat_session WHERE agent=? ORDER BY updated_at DESC",
                 (agent,)).fetchall()
@@ -324,6 +353,10 @@ _SETTING_DEFAULTS = {
     "chat_session_retention_days": "30",
     "terminal_shell": "",
     "terminal_require_reauth": "true",
+    # How much rope agents get: full | workspace | readonly. Product default is
+    # full — an agent that cannot act is worse than no agent — but an operator
+    # can tighten it without a code change.
+    "chat_permission_mode": "full",
     "notifications_enabled": "true",
 }
 

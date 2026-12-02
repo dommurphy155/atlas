@@ -65,10 +65,20 @@ def csrf_token_for(request: Request) -> str:
 
 
 def require_session(request: Request) -> dict:
-    """Validate the session cookie. Called directly by route handlers."""
+    """Validate the session cookie. Called directly by route handlers.
+
+    The session must also belong to the device that created it. A session token
+    lifted from the database (or from a backup, log, or XSS-adjacent leak) is
+    useless from anywhere else, because the IP the session was minted for has to
+    match the caller. ``X-Forwarded-For`` is deliberately ignored: the proxy is
+    local and the header is client-controlled.
+    """
     sid = request.cookies.get(SESSION_COOKIE)
     sess = security.get_valid_session(sid)
     if not sess:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    if not security.session_ip_matches(sess, client_ip(request)):
+        security.audit("session_ip_mismatch", "", client_ip(request))
         raise HTTPException(status_code=401, detail="Authentication required")
     return sess
 
@@ -76,19 +86,27 @@ def require_session(request: Request) -> dict:
 def require_csrf(request: Request) -> None:
     """Double-submit CSRF check for mutating requests.
 
-    Both values must be non-empty and compare equal. The comparison is on
-    ``str``; a non-ASCII header would raise inside compare_digest, so encode
-    explicitly and treat any failure as a rejection rather than a 500.
+    The cookie and header must be non-empty, identical, AND the value must be a
+    token this server minted for this session. Plain "both values match" is not
+    a defence: an attacker who can set a cookie (a sibling subdomain, a
+    mis-set SameSite, any cookie-write primitive) can set both halves to a
+    value of their choosing and walk straight through. Binding the value to the
+    server-side session row means a forged pair is rejected even when the two
+    halves agree.
     """
     cookie = request.cookies.get(CSRF_COOKIE, "")
     header = request.headers.get(CSRF_HEADER, "")
     if not cookie or not header:
         raise HTTPException(status_code=403, detail="Invalid CSRF token")
     try:
-        ok = hmac.compare_digest(cookie.encode("utf-8"), header.encode("utf-8"))
+        matches = hmac.compare_digest(cookie.encode("utf-8"), header.encode("utf-8"))
     except (UnicodeEncodeError, AttributeError):
-        ok = False
-    if not ok:
+        matches = False
+    if not matches:
+        raise HTTPException(status_code=403, detail="Invalid CSRF token")
+    # The value must be the one issued to THIS session, not merely self-consistent.
+    sid = request.cookies.get(SESSION_COOKIE, "")
+    if not security.csrf_valid(sid, cookie):
         raise HTTPException(status_code=403, detail="Invalid CSRF token")
 
 
@@ -156,8 +174,9 @@ def _stamp_reauth(request: Request) -> None:
         return
     from . import db
     with db.connect() as conn:
+        # Ids are stored as digests, so the lookup has to hash the cookie too.
         conn.execute("UPDATE sessions SET reauth_at = ? WHERE id = ?",
-                     (db.now(), sid))
+                     (db.now(), security._hash_token(sid)))
 
 
 def _reauth_recent(request: Request) -> bool:
@@ -167,7 +186,7 @@ def _reauth_recent(request: Request) -> bool:
     from . import db
     with db.connect() as conn:
         row = conn.execute("SELECT reauth_at FROM sessions WHERE id = ?",
-                           (sid,)).fetchone()
+                           (security._hash_token(sid),)).fetchone()
     if not row or not row["reauth_at"]:
         return False
     return (db.now() - row["reauth_at"]) <= REAUTH_WINDOW_SECONDS

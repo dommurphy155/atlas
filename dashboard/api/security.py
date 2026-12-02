@@ -329,8 +329,15 @@ def _verify_recovery_code(conn, code: str) -> bool:
 # Sessions
 # ---------------------------------------------------------------------------
 def create_session(ip: str = "", ua: str = "") -> str:
-    """Create session, enforcing concurrency limit (revoke oldest if needed)."""
+    """Create session, enforcing concurrency limit (revoke oldest if needed).
+
+    The raw token is returned to the caller and stored only as a SHA-256 digest.
+    A database leak therefore does not yield usable session cookies: an attacker
+    with the file gets hashes, not credentials, and cannot replay them.
+    """
     sid = secrets.token_urlsafe(32)
+    digest = _hash_token(sid)
+    csrf = secrets.token_urlsafe(32)
     ts = db.now()
     with db.connect() as conn:
         # Enforce max concurrent sessions
@@ -347,11 +354,51 @@ def create_session(ip: str = "", ua: str = "") -> str:
                 (ts, to_revoke),
             )
         conn.execute(
-            "INSERT INTO sessions (id, created_at, last_seen, expires_at, ip, user_agent, revoked) "
-            "VALUES (?,?,?,?,?,?,0)",
-            (sid, ts, ts, ts + SESSION_ABSOLUTE_SECONDS, ip, ua[:300]),
+            "INSERT INTO sessions (id, created_at, last_seen, expires_at, ip, user_agent, revoked, csrf_token) "
+            "VALUES (?,?,?,?,?,?,0,?)",
+            (digest, ts, ts, ts + SESSION_ABSOLUTE_SECONDS, ip, ua[:300], csrf),
         )
     return sid
+
+
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def csrf_valid(sid: str, token: str) -> bool:
+    """True only if ``token`` is the CSRF value issued to session ``sid``.
+
+    Without this a matching cookie/header pair is self-consistent and therefore
+    forgeable; binding to the session row makes a forged pair useless.
+    """
+    if not sid or not token:
+        return False
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT csrf_token FROM sessions WHERE id = ? AND revoked = 0",
+            (_hash_token(sid),),
+        ).fetchone()
+    if not row or not row["csrf_token"]:
+        return False
+    try:
+        return hmac.compare_digest(str(row["csrf_token"]).encode("utf-8"),
+                                   token.encode("utf-8"))
+    except (UnicodeEncodeError, AttributeError):
+        return False
+
+
+def session_ip_matches(sess: dict, caller_ip: str) -> bool:
+    """True when the caller's IP is the one this session was minted for.
+
+    Sessions are IP-pinned so a token read out of the database cannot be
+    replayed from another host. A genuine client whose IP changes (mobile
+    network handoff, ISP reassignment) fails closed and simply logs in again.
+    """
+    bound = (sess.get("ip") or "").strip()
+    if not bound or not caller_ip:
+        # Rows with no recorded IP predate pinning; do not lock those out.
+        return True
+    return bound == caller_ip
 
 
 def get_valid_session(sid: str) -> Optional[dict]:
@@ -360,27 +407,29 @@ def get_valid_session(sid: str) -> Optional[dict]:
     ts = db.now()
     with db.connect() as conn:
         row = conn.execute(
-            "SELECT * FROM sessions WHERE id = ? AND revoked = 0", (sid,)
+            "SELECT * FROM sessions WHERE id = ? AND revoked = 0", (_hash_token(sid),)
         ).fetchone()
         if not row:
             return None
         if row["expires_at"] < ts or (ts - row["last_seen"]) > SESSION_IDLE_SECONDS:
-            conn.execute("UPDATE sessions SET revoked = 1 WHERE id = ?", (sid,))
+            conn.execute("UPDATE sessions SET revoked = 1 WHERE id = ?", (_hash_token(sid),))
             return None
-        conn.execute("UPDATE sessions SET last_seen = ? WHERE id = ?", (ts, sid))
+        conn.execute("UPDATE sessions SET last_seen = ? WHERE id = ?",
+                     (ts, _hash_token(sid)))
     return dict(row)
 
 
 def revoke_session(sid: str) -> None:
     with db.connect() as conn:
-        conn.execute("UPDATE sessions SET revoked = 1 WHERE id = ?", (sid,))
+        conn.execute("UPDATE sessions SET revoked = 1 WHERE id = ?", (_hash_token(sid),))
 
 
 def revoke_all_sessions(except_sid: str = "") -> int:
     with db.connect() as conn:
         if except_sid:
             cur = conn.execute(
-                "UPDATE sessions SET revoked = 1 WHERE id != ? AND revoked = 0", (except_sid,)
+                "UPDATE sessions SET revoked = 1 WHERE id != ? AND revoked = 0",
+                (_hash_token(except_sid),),
             )
         else:
             cur = conn.execute("UPDATE sessions SET revoked = 1 WHERE revoked = 0")

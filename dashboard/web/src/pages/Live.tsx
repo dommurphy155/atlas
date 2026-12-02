@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { usePolling } from "../lib/usePolling";
 import { Card, PageHead, Badge, Empty, KV, fmt, secs, clock } from "../components/ui";
 
 export default function Live() {
@@ -20,11 +21,7 @@ export default function Live() {
       setErr(e.message);
     }
   }
-  useEffect(() => {
-    load();
-    const t = setInterval(load, 3000);
-    return () => clearInterval(t);
-  }, []);
+  usePolling(load, 3000);
 
   if (err)
     return (

@@ -42,6 +42,18 @@ def redact(text: str) -> str:
     return out
 
 
+# Upstream error bodies are the one place real prompt content lands in the log.
+# The UI only ever needs the shape of the failure, so keep the error type and
+# message and drop the rest — provider raw fields have carried full prompts.
+_ERROR_KEEP = re.compile(r'"type"\s*:\s*"[^"]*"|"message"\s*:\s*"[^"]*"')
+
+
+def summarize_error_body(body: str, limit: int = 300) -> str:
+    """Reduce an upstream error body to its type/message, discarding the rest."""
+    kept = " ".join(m.group(0) for m in _ERROR_KEEP.finditer(body))
+    return redact(kept or "«body omitted»")[:limit]
+
+
 # ---------------------------------------------------------------------------
 # Line parsing
 # ---------------------------------------------------------------------------
@@ -109,7 +121,7 @@ def parse_line(line: str) -> Optional[Dict[str, Any]]:
             "ts": _wallclock(_secs(m.group(1), m.group(2), m.group(3))),
             "id": m.group(4),
             "status": int(m.group(5)),
-            "detail": redact(m.group(6))[:400],
+            "detail": summarize_error_body(m.group(6)),
         }
 
     m = RE_WARNREQ.match(line)

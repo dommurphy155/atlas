@@ -11,91 +11,93 @@ import {
 } from "lucide-react";
 import { ChatEvent } from "./types";
 
-// One collapsed activity row: what the agent is doing, without the wall of
-// output. Expanding shows the arguments, output, and status.
-export default function ActivityRow({ ev }: { ev: ChatEvent }) {
+/* One activity row. A tool call and its result are one thing, not two: the
+   caller merges them (see ./trail.ts) and hands over a single Call. A call that
+   has not come back yet reads "running"; one that came back reads its status,
+   so a finished call never claims it is still going. */
+export type Call = {
+  id: string;
+  name: string;
+  arg?: string;
+  status: "running" | "ok" | "failed";
+  output?: string;
+};
+
+export default function ActivityRow({ call }: { call: Call }) {
   const [open, setOpen] = useState(false);
+  const running = call.status === "running";
+  const failed = call.status === "failed";
 
-  if (ev.kind === "tool_use") {
-    const label = toolLabel(ev.name || "tool");
-    return (
-      <div className={`chat-act ${open ? "open" : ""}`}>
-        <button
-          className="chat-act-head"
-          onClick={() => setOpen((v) => !v)}
-          aria-expanded={open}
-        >
-          {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-          <span className="chat-act-ic">{iconFor(ev.name || "")}</span>
-          <span className="chat-act-label">{label}</span>
-          {ev.arg && <span className="chat-act-arg mono">{ev.arg}</span>}
-          <span className="chat-dot" style={{ background: "var(--info)" }} />
-        </button>
-        {open && (
-          <div className="chat-act-body">
-            {ev.arg && (
-              <div className="chat-act-row">
-                <span className="chat-act-k">argument</span>
-                <pre className="chat-act-v mono">{ev.arg}</pre>
-              </div>
-            )}
+  return (
+    <div className={`chat-act ${open ? "open" : ""} ${failed ? "bad" : ""} ${running ? "run" : ""}`}>
+      <button
+        className="chat-act-head"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+      >
+        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        <span className="chat-act-ic">
+          {running ? iconFor(call.name) : failed ? <X size={13} /> : <Check size={13} />}
+        </span>
+        <span className="chat-act-label">{toolLabel(call.name)}</span>
+        {call.arg && <span className="chat-act-arg mono">{call.arg}</span>}
+        <span
+          className="chat-dot"
+          style={{
+            background: running
+              ? "var(--info)"
+              : failed
+                ? "var(--bad)"
+                : "var(--ok)",
+          }}
+        />
+      </button>
+      {open && (call.arg || call.output) && (
+        <div className="chat-act-body">
+          {call.arg && (
             <div className="chat-act-row">
-              <span className="chat-act-k">status</span>
-              <span className="chat-act-v">running…</span>
+              <span className="chat-act-k">argument</span>
+              <pre className="chat-act-v mono">{call.arg}</pre>
             </div>
+          )}
+          <div className="chat-act-row">
+            <span className="chat-act-k">status</span>
+            <span
+              className="chat-act-v"
+              style={{ color: running ? "var(--info)" : failed ? "var(--bad)" : "var(--ok)" }}
+            >
+              {running ? "running…" : failed ? "failed" : "completed"}
+            </span>
           </div>
-        )}
-      </div>
-    );
-  }
-
-  if (ev.kind === "tool_result") {
-    const failed = ev.status === "error";
-    return (
-      <div className={`chat-act ${open ? "open" : ""} ${failed ? "bad" : ""}`}>
-        <button
-          className="chat-act-head"
-          onClick={() => setOpen((v) => !v)}
-          aria-expanded={open}
-        >
-          {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-          <span className="chat-act-ic">
-            {failed ? <X size={13} /> : <Check size={13} />}
-          </span>
-          <span className="chat-act-label">
-            {ev.name ? toolLabel(ev.name) : "Result"}
-          </span>
-          <span className="chat-act-arg">
-            {failed ? "failed" : "completed"}
-          </span>
-        </button>
-        {open && ev.meta && (
-          <div className="chat-act-body">
-            <pre className="chat-act-v mono">{ev.meta}</pre>
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  if (ev.kind === "error" || (ev.kind === "done" && ev.status === "failed")) {
-    const text = ev.text || ev.meta || "";
-    return (
-      <div className="chat-act bad">
-        <div className="chat-act-head static">
-          <X size={13} />
-          <span className="chat-act-label">Turn failed</span>
+          {call.output && (
+            <div className="chat-act-row">
+              <span className="chat-act-k">output</span>
+              <pre className="chat-act-v mono">{call.output}</pre>
+            </div>
+          )}
         </div>
-        {text && (
-          <div className="chat-act-body">
-            <pre className="chat-act-v mono">{text}</pre>
-          </div>
-        )}
-      </div>
-    );
-  }
+      )}
+    </div>
+  );
+}
 
-  return null;
+/* A turn that failed outright is not a tool call and must never be folded into
+   a stack of them — it stands on its own. */
+export function ErrorRow({ ev }: { ev: ChatEvent }) {
+  const text = ev.text || ev.meta || "";
+  return (
+    <div className="chat-act bad">
+      <div className="chat-act-head static">
+        <X size={13} />
+        <span className="chat-act-label">Turn failed</span>
+      </div>
+      {text && (
+        <div className="chat-act-body">
+          <pre className="chat-act-v mono">{text}</pre>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function iconFor(name: string) {
@@ -111,8 +113,7 @@ function iconFor(name: string) {
 function toolLabel(name: string): string {
   const n = name.toLowerCase();
   if (n === "read") return "Reading file";
-  if (n === "glob" || n === "grep" || n.includes("search"))
-    return "Searching code";
+  if (n === "glob" || n === "grep" || n.includes("search")) return "Searching code";
   if (n === "bash") return "Executing command";
   if (n.includes("edit")) return "Editing file";
   if (n.includes("write")) return "Writing file";

@@ -64,13 +64,17 @@ class Session:
         argv = adapter.argv(turn)
         if argv is None:
             return None
+        # Never spawn in a directory the unit made read-only: an agent that
+        # cannot write reports EROFS on every tool call. The workspace is the
+        # one tree the unit declares writable.
+        cwd = turn.cwd or providers.agent_workspace()
         self.proc = await asyncio.create_subprocess_exec(
             *argv,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             env=providers.child_env(),
-            cwd=turn.cwd or None,
+            cwd=cwd,
         )
         return argv
 

@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { Modal } from "../../components/ui";
 
 // One in-app prompt, replacing window.prompt/alert for the chat workspace so
-// re-auth and naming stay inside the product's own visual language.
+// naming and confirmation stay inside the product's own visual language.
+// `confirmOnly` is a yes/no gate: no field, just the question and two buttons.
 export default function PromptModal({
   title,
   label,
   placeholder,
   secret,
+  confirmOnly,
   confirmLabel = "Confirm",
   onSubmit,
   onCancel,
@@ -16,6 +18,7 @@ export default function PromptModal({
   label?: string;
   placeholder?: string;
   secret?: boolean;
+  confirmOnly?: boolean;
   confirmLabel?: string;
   onSubmit: (value: string) => void;
   onCancel: () => void;
@@ -43,30 +46,36 @@ export default function PromptModal({
           </button>
           <button
             className="btn btn-primary"
-            disabled={!value.trim()}
-            onClick={() => settle(onSubmit, value)}
+            disabled={!confirmOnly && !value.trim()}
+            onClick={() => settle(onSubmit, confirmOnly ? "yes" : value)}
           >
             {confirmLabel}
           </button>
         </>
       }
     >
-      <div className="field">
-        {label && <label htmlFor="chat-prompt-input">{label}</label>}
-        <input
-          id="chat-prompt-input"
-          ref={ref}
-          className="input"
-          type={secret ? "password" : "text"}
-          value={value}
-          placeholder={placeholder}
-          autoComplete={secret ? "current-password" : "off"}
-          onChange={(e) => setValue(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && value.trim()) settle(onSubmit, value);
-          }}
-        />
-      </div>
+      {confirmOnly ? (
+        <div style={{ fontSize: 13, color: "var(--text-2)", lineHeight: 1.5 }}>
+          {label}
+        </div>
+      ) : (
+        <div className="field">
+          {label && <label htmlFor="chat-prompt-input">{label}</label>}
+          <input
+            id="chat-prompt-input"
+            ref={ref}
+            className="input"
+            type={secret ? "password" : "text"}
+            value={value}
+            placeholder={placeholder}
+            autoComplete={secret ? "current-password" : "off"}
+            onChange={(e) => setValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && value.trim()) settle(onSubmit, value);
+            }}
+          />
+        </div>
+      )}
     </Modal>
   );
 }

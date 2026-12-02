@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { usePolling } from "../lib/usePolling";
 import { Card, PageHead, Empty, clock } from "../components/ui";
 
 const TONE: Record<string, string> = {
@@ -27,10 +28,9 @@ export default function Logs() {
   }
   useEffect(() => {
     load();
-    if (!live) return;
-    const t = setInterval(load, 2000);
-    return () => clearInterval(t);
   }, [live, level, q]);
+
+  usePolling(load, live ? 2000 : 0);
 
   useEffect(() => {
     if (live && box.current) box.current.scrollTop = box.current.scrollHeight;

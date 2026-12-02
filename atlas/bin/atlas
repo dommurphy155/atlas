@@ -654,10 +654,15 @@ def _do_import_keys(candidates_raw: list[str], dry_run: bool, label: str) -> int
         return 0
 
     # Ensure trailing newline exists, then append. Preserve comments/blank lines
-    # in the existing file; never rewrite it.
+    # in the existing file; never rewrite it. Force 0600 — the file holds live
+    # API keys and the default umask would leave them world-readable.
     suffix = "" if (raw_lines and raw_lines[-1] == "") else "\n"
-    with key_file.open("a", encoding="utf-8") as fh:
-        fh.write(suffix + "\n".join(new_keys) + "\n")
+    fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write(suffix + "\n".join(new_keys) + "\n")
+    finally:
+        os.chmod(key_file, 0o600)
     CONSOLE.print(green(f"  ✓ appended {len(new_keys)} key(s) to {key_file.name}"))
     return 0
 

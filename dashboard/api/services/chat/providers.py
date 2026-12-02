@@ -22,13 +22,32 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
-# Binaries installed to ~/.local/bin may not be on this process's PATH.
-_EXTRA_PATHS = [os.path.expanduser("~/.local/bin")]
+def _extra_paths() -> List[str]:
+    """Per-user binary directories worth searching, per platform.
+
+    ``~/.local/bin`` is a Linux convention; macOS Homebrew and Windows npm
+    global installs put CLIs elsewhere. Missing a directory only costs a slower
+    lookup, so this stays a best-effort list rather than a config surface.
+    """
+    home = os.path.expanduser("~")
+    paths = [os.path.join(home, ".local", "bin")]
+    if sys.platform == "darwin":
+        paths += ["/opt/homebrew/bin", "/usr/local/bin"]
+    elif os.name == "nt":
+        appdata = os.environ.get("APPDATA", "")
+        if appdata:
+            paths.append(os.path.join(appdata, "npm"))
+    return paths
+
+
+# Binaries installed to a per-user prefix may not be on this process's PATH.
+_EXTRA_PATHS = _extra_paths()
 
 # Environment variables that must never reach an agent process: Atlas's own
 # secrets, and the provider credentials the dashboard itself authenticates with.
@@ -58,6 +77,59 @@ def which(name: str) -> Optional[str]:
     return None
 
 
+def is_root() -> bool:
+    """True when the dashboard runs with administrator/root privileges.
+
+    Cross-platform on purpose: this ships to Windows, macOS and Linux, and
+    ``os.geteuid`` does not exist on Windows. Only used to decide whether an
+    agent CLI needs its root escape hatch — never for authorisation.
+    """
+    if hasattr(os, "geteuid"):
+        return os.geteuid() == 0
+    try:
+        import ctypes
+
+        windll = getattr(ctypes, "windll", None)
+        if windll is None:
+            return False
+        return bool(windll.shell32.IsUserAnAdmin())
+    except Exception:  # noqa: BLE001 — non-Windows or no shell32
+        return False
+
+
+def agent_workspace() -> str:
+    """Where an agent starts, and the one tree it can always write to.
+
+    The dashboard runs under systemd hardening (``ProtectHome=read-only``), and
+    every agent child inherits that — so an agent whose cwd is a read-only path
+    fails every write with EROFS. Point this at a directory the unit declares
+    writable and agents work; point it at ``/`` only if you have deliberately
+    relaxed the unit.
+
+    Override with ``ATLAS_AGENT_WORKSPACE``; defaults to ``~/agent-workspace``.
+    """
+    env = os.environ.get("ATLAS_AGENT_WORKSPACE", "").strip()
+    if env:
+        return os.path.expanduser(env)
+    return os.path.join(os.path.expanduser("~"), "agent-workspace")
+
+
+def permission_mode() -> str:
+    """How much rope agents get: ``full`` | ``workspace`` | ``readonly``.
+
+    A product default, not a constant: an operator can tighten it in settings
+    without a code change. ``full`` is the shipped default because an agent that
+    cannot act is worse than no agent.
+    """
+    try:
+        from . import store
+
+        mode = (store.get_settings().get("chat_permission_mode") or "full").lower()
+    except Exception:  # noqa: BLE001 — settings unavailable at import time
+        mode = "full"
+    return mode if mode in ("full", "workspace", "readonly") else "full"
+
+
 def child_env() -> Dict[str, str]:
     """Environment for agent processes.
 
@@ -75,6 +147,13 @@ def child_env() -> Dict[str, str]:
     env["PATH"] = path
     env["TERM"] = "xterm-256color"
     env["CODEX_NON_INTERACTIVE"] = "1"
+    # Claude refuses --dangerously-skip-permissions as root/sudo. IS_SANDBOX is
+    # its documented escape hatch for a box you already control. Set it ONLY
+    # when actually privileged: on a normal Windows/macOS/Linux user account the
+    # flag is accepted on its own, and blanket-setting this would tell every
+    # agent on every machine that it is in a sandbox when it is not.
+    if is_root():
+        env["IS_SANDBOX"] = "1"
     # Atlas's own secrets must never be readable from inside an agent turn.
     # OPENAI_API_KEY survives because Codex's custom-provider config uses
     # env_key=OPENAI_API_KEY to locate its (dummy) key; Atlas's real upstream
@@ -207,6 +286,13 @@ class ClaudeAdapter(Adapter):
         cmd = [exe, "-p", "--input-format", "stream-json",
                "--output-format", "stream-json", "--verbose",
                "--include-partial-messages", "--replay-user-messages"]
+        # Without a permission flag the CLI answers every tool call with a
+        # prompt nobody is there to approve, so the agent looks read-only.
+        mode = permission_mode()
+        if mode == "full":
+            cmd.append("--dangerously-skip-permissions")
+        elif mode == "workspace":
+            cmd += ["--permission-mode", "acceptEdits"]
         if turn.ref:
             cmd += ["--resume", turn.ref]
         elif turn.session_id:
@@ -315,6 +401,12 @@ class CodexAdapter(Adapter):
         else:
             cmd = [exe, "exec", turn.prompt]
         cmd += ["--json", "--skip-git-repo-check"]
+        # Full access, no approvals: the operator wants agents that act.
+        mode = permission_mode()
+        if mode == "full":
+            cmd.append("--dangerously-bypass-approvals-and-sandbox")
+        elif mode == "workspace":
+            cmd += ["--sandbox", "workspace-write"]
         if turn.model:
             cmd += ["-m", turn.model]
         return cmd
@@ -389,6 +481,12 @@ class HermesAdapter(Adapter):
         # gateway build), so a resumed session never lands in the wrong cwd.
         cmd = [exe, "chat", "-q", turn.prompt, "--format", "stream-json",
                "--quiet", "--in", turn.cwd or os.path.expanduser("~")]
+        # No approval prompts: the agent runs to completion on its own.
+        mode = permission_mode()
+        if mode == "full":
+            cmd.append("--yolo")
+        elif mode == "readonly":
+            cmd.append("--safe-mode")
         if turn.ref:
             cmd += ["--resume", turn.ref]
         if turn.model:

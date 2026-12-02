@@ -23,8 +23,13 @@ export function useChatSocket(onFrame: Handler) {
     const url = `${proto}//${window.location.host}${BASE}/api/chat/ws`;
     const ws = new WebSocket(url);
     wsRef.current = ws;
+    // Per-socket identity: StrictMode's double-mount and any reconnect leave the
+    // previous socket's onclose able to schedule a second chain. Every handler
+    // ignores events from a socket that is no longer the current one.
+    const isCurrent = () => wsRef.current === ws;
 
     ws.onmessage = (e) => {
+      if (!isCurrent()) return;
       let frame: Frame;
       try {
         frame = JSON.parse(e.data);
@@ -45,8 +50,14 @@ export function useChatSocket(onFrame: Handler) {
         ws.send(JSON.stringify({ t: "subscribe", sid, after }));
       });
     };
-    ws.onclose = () => {
-      if (closedByUs.current) return;
+    ws.onclose = (ev) => {
+      if (closedByUs.current || !isCurrent()) return;
+      // An auth-failure close will never re-authorise on retry — route back
+      // through /auth/status instead of hammering a dead session every 15s.
+      if (ev.code === 1008 || ev.code === 4401) {
+        window.location.reload();
+        return;
+      }
       const delay = Math.min(1000 * 2 ** retry.current, 15000);
       retry.current += 1;
       // Track the timer: a pending reconnect used to outlive unmount and open
@@ -54,7 +65,7 @@ export function useChatSocket(onFrame: Handler) {
       const t = setTimeout(connect, delay);
       retryTimer.current = t;
     };
-    ws.onerror = () => ws.close();
+    ws.onerror = () => { if (isCurrent()) ws.close(); };
   }, []);
 
   useEffect(() => {

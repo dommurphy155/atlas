@@ -76,6 +76,7 @@ sys.exit(0 if ok else 1)
   else
     echo "ERR: venv not found — run install first" >&2; exit 1
   fi
+  exit 0
 fi
 
 # ---- --uninstall: stop proxy and remove runtime config

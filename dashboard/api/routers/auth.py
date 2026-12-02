@@ -7,6 +7,7 @@ from fastapi import APIRouter, Request, Response, HTTPException
 from pydantic import BaseModel
 
 from .. import security
+from .. import db
 from ..config import (
     PUBLIC_TLS, RATE_LIMIT_LOGIN, SESSION_ABSOLUTE_SECONDS, SESSION_COOKIE,
 )
@@ -155,7 +156,6 @@ def login(body: LoginBody, request: Request, response: Response) -> dict:
 
     # Upgrade hash if params changed
     if new_hash:
-        from .. import db
         with db.connect() as conn:
             conn.execute(
                 "UPDATE admin SET password_hash = ? WHERE id = 1", (new_hash,)
@@ -166,13 +166,17 @@ def login(body: LoginBody, request: Request, response: Response) -> dict:
     if old:
         security.revoke_session(old)
     sid = security.create_session(ip, request.headers.get("user-agent", ""))
-    csrf = secrets.token_urlsafe(24)
-    # Signing in proves the password now, so ordinary step-up actions inside
-    # the window do not ask for it again.
-    from .. import db
+    # The CSRF value is minted inside create_session and bound to the session
+    # row; reading it back keeps cookie, header, and stored value identical.
+    # MINTING A NEW ONE HERE would break every mutating request.
     with db.connect() as conn:
+        row = conn.execute("SELECT csrf_token FROM sessions WHERE id = ?",
+                           (security._hash_token(sid),)).fetchone()
+        csrf = row["csrf_token"]
+        # Signing in proves the password now, so ordinary step-up actions inside
+        # the window do not ask for it again.
         conn.execute("UPDATE sessions SET reauth_at = ? WHERE id = ?",
-                     (db.now(), sid))
+                     (db.now(), security._hash_token(sid)))
     _set_cookies(response, sid, csrf)
     security.audit("login_success", admin["username"], ip)
     return {"ok": True, "csrf_token": csrf}

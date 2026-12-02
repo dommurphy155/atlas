@@ -22,6 +22,8 @@ from ..deps import require_session, require_csrf, require_reauth, require_reauth
 from ..services.chat import store
 from ..services.chat import runtime as agent_svc
 from ..services.chat import terminal as term_svc
+from ..services.chat import providers
+from ..services.chat.platform import get_platform
 from ..services.chat.events import hub, Client
 from ..services import harness_service
 from .. import security
@@ -105,13 +107,77 @@ def agents(request: Request) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Slash commands — what "/" can offer in the composer
+# ---------------------------------------------------------------------------
+def _skill_names() -> list:
+    """Skill directory names, one level deep, sorted. Read straight off disk:
+    a skill is a directory with a SKILL.md, nothing more."""
+    out = []
+    for root in (os.path.expanduser("~/.hermes/skills"),):
+        for dirpath, dirnames, filenames in os.walk(root):
+            if "SKILL.md" in filenames:
+                out.append(os.path.basename(dirpath))
+            # Only descend a couple of levels; skills are shallow by convention.
+            if dirpath.count(os.sep) - root.count(os.sep) >= 2:
+                dirnames[:] = []
+    return sorted(set(out))
+
+
+def _plugin_names() -> list:
+    root = os.path.expanduser("~/.hermes/plugins")
+    try:
+        return sorted(d for d in os.listdir(root)
+                      if os.path.isdir(os.path.join(root, d)))
+    except OSError:
+        return []
+
+
+@router.get("/commands")
+def commands(request: Request) -> dict:
+    """Everything the composer's "/" menu can insert.
+
+    Agents come from the harness registry (only installed ones are offered —
+    a command that cannot run is worse than no command). Skills and plugins are
+    read from the profile directory, so a newly dropped-in skill appears on the
+    next keystroke without a restart.
+    """
+    require_session(request)
+    # Only installed agents are offered: a command that cannot run is worse
+    # than no command at all. Same cheap presence check the /agents picker uses
+    # — no `--version` probing, which can block for tens of seconds.
+    import shutil
+    from pathlib import Path
+
+    agents = []
+    try:
+        for name in harness_service.list_harnesses():
+            adapter = harness_service._adapter(name)
+            installed = False
+            for exe in getattr(adapter, "executables", lambda: [name])():
+                if shutil.which(exe) or (Path.home() / ".local" / "bin" / exe).exists():
+                    installed = True
+                    break
+            if installed:
+                agents.append({"name": name,
+                               "display": getattr(adapter, "display", name)})
+    except Exception:  # noqa: BLE001
+        agents = []
+    return {
+        "agents": agents,
+        "skills": _skill_names(),
+        "plugins": _plugin_names(),
+    }
+
+
+# ---------------------------------------------------------------------------
 # Sessions
 # ---------------------------------------------------------------------------
 @router.get("/sessions")
 def sessions(request: Request, agent: str = "", limit: int = 200) -> dict:
     require_session(request)
     rate_limit(request, 120, window=60)
-    owned = store.list_sessions(agent or None)
+    owned = store.list_sessions(agent or None,
+                                owner=request.cookies.get(SESSION_COOKIE, ""))
     # Discover existing local harness sessions (read-only) and merge, deduped by
     # (agent, id). Owned sessions take precedence. Discovery runs off the event
     # loop because scanning a real home directory takes seconds; failures are
@@ -196,14 +262,20 @@ def new_session(body: NewSession, request: Request) -> dict:
     agent = body.agent or default_agent
     if not agent:
         raise HTTPException(400, "no agent selected")
-    return {"session": store.create_session(agent, body.title,
-                                            body.model, body.cwd)}
+    # An empty cwd used to spawn the agent wherever the API process happens to
+    # sit. Default to the agent workspace: a tree the systemd unit declares
+    # writable, so agents can actually write files instead of hitting EROFS.
+    cwd = body.cwd or providers.agent_workspace()
+    return {"session": store.create_session(agent, body.title, body.model,
+                                            cwd,
+                                            owner=request.cookies.get(SESSION_COOKIE, ""))}
 
 
 @router.get("/sessions/{sid}")
 def get_session(sid: str, request: Request, agent: str = "") -> dict:
     require_session(request)
-    sess = store.get_session(sid)
+    sess = store.get_session(sid,
+                             owner=request.cookies.get(SESSION_COOKIE, ""))
     if sess:
         return {"session": sess, "messages": store.list_messages(sid),
                 "events": store.list_events(sid)}
@@ -296,7 +368,9 @@ async def delete_session(sid: str, request: Request,
     require_session(request)
     require_csrf(request)
     password = (body.password if body else "") or ""
-    if not require_reauth_strict(request, password):
+    # A signed-in administrator is not re-prompted: the session is the proof.
+    # The password is still accepted for callers that have it.
+    if not require_reauth(request, password, allow_window=True):
         raise HTTPException(403, "password confirmation required")
     # Stop any in-flight agent turn before removing the session.
     await agent_svc.cancel(sid)
@@ -321,11 +395,14 @@ async def new_terminal(body: NewTerminal, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     try:
+        # Fail closed: an unreadable settings row must not silently open a root
+        # shell. The flag defaults to True and only an explicit "false" disables.
         require_reauth_flag = store.get_settings().get("terminal_require_reauth",
-                                                       "true") == "true"
-    except Exception:
+                                                       "true") != "false"
+    except Exception:  # noqa: BLE001
         require_reauth_flag = True
-    if require_reauth_flag and not require_reauth_strict(request, body.password):
+    if require_reauth_flag and not require_reauth(request, body.password,
+                                                  allow_window=True):
         raise HTTPException(403, "password confirmation required")
     try:
         default_shell = store.get_settings().get("terminal_shell", "")
@@ -341,7 +418,8 @@ async def new_terminal(body: NewTerminal, request: Request) -> dict:
 @router.get("/terminals")
 def list_terminals(request: Request) -> dict:
     require_session(request)
-    return {"terminals": term_svc.list_terminals()}
+    return {"terminals": term_svc.list_terminals(
+        owner=request.cookies.get(SESSION_COOKIE, ""))}
 
 
 @router.delete("/terminals/{tid}")
@@ -350,8 +428,11 @@ async def delete_terminal(tid: str, request: Request,
     require_session(request)
     require_csrf(request)
     password = (body.password if body else "") or ""
-    if not require_reauth_strict(request, password):
+    # Closing a terminal is not a step-up operation: the session is the proof.
+    if not require_reauth(request, password, allow_window=True):
         raise HTTPException(403, "password confirmation required")
+    if not term_svc.owned_by(tid, request.cookies.get(SESSION_COOKIE, "")):
+        raise HTTPException(404, "unknown terminal")
     return {"ok": term_svc.kill(tid)}
 
 
@@ -395,7 +476,22 @@ def set_settings(body: SettingsUpdate, request: Request) -> dict:
         # inferred from a recent sign-in.
         if not require_reauth_strict(request, body.password):
             raise HTTPException(403, "password confirmation required")
+    # The shell is executed as root via Popen([shell]); only allow-list the
+    # platform's own candidates and demand re-auth for any terminal setting.
+    if "terminal_shell" in body.values:
+        if not require_reauth_strict(request, body.password):
+            raise HTTPException(403, "password confirmation required")
+        allowed = {os.path.basename(c) for c in get_platform().shell_candidates() if c}
+        if os.path.basename(body.values["terminal_shell"]) not in allowed:
+            raise HTTPException(400, "unsupported shell")
     values = {k: str(v) for k, v in body.values.items()}
+    # Reject a nonsense permission mode rather than silently falling back: an
+    # operator who types "readonly" must not get full root.
+    if "chat_permission_mode" in values:
+        mode = values["chat_permission_mode"].strip().lower()
+        if mode not in ("full", "workspace", "readonly"):
+            raise HTTPException(400, "unsupported permission mode")
+        values["chat_permission_mode"] = mode
     return {"settings": store.set_settings(values)}
 
 
@@ -442,7 +538,7 @@ def _may_subscribe(stream: str, owner: str) -> bool:
         return False
     if term_svc.exists(stream):
         return term_svc.owned_by(stream, owner)
-    return bool(store.get_session(stream))
+    return store.owned_by(stream, owner)
 
 
 @router.websocket("/ws")

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { usePolling } from "../lib/usePolling";
 import { Card, Strip, StatusBar, Badge, Empty, KV, Bar, Spark, PageHead, fmt, secs, ago, clock } from "../components/ui";
 import { useToast } from "../components/Toast";
 
@@ -19,11 +20,7 @@ export default function Overview({ go }: { go: (p: string) => void }) {
     // Non-fatal: a harness read failure must not blank the overview.
     api.harnesses().then(setHs).catch(() => setHs(null));
   }
-  useEffect(() => {
-    load();
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
-  }, []);
+  usePolling(load, 5000);
 
   if (err)
     return (

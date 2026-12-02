@@ -39,21 +39,58 @@ export default function TerminalPane({
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
-    term.open(hostRef.current);
-    try {
-      fit.fit();
-    } catch {
-      /* container not sized yet */
-    }
+
+    // xterm throws "Cannot read properties of undefined (reading 'dimensions')"
+    // from its viewport when it is opened into a host with no layout, or written
+    // to before its first render. A pane inside a hidden tab (display:none) is
+    // exactly that. So: nothing touches the terminal until the host is visible,
+    // and bytes that arrive early are buffered here and flushed on open.
+    let opened = false;
+    let off: (() => void) | null = null;
+    const pending: string[] = [];
+
+    const write = (data: string) => {
+      if (!opened) {
+        pending.push(data);
+        return;
+      }
+      try {
+        term.write(data);
+      } catch {
+        /* renderer not ready; the next chunk will catch up */
+      }
+    };
+
+    const open = () => {
+      const el = hostRef.current;
+      if (!el || !el.clientWidth || !el.clientHeight) return false;
+      try {
+        term.open(el);
+        opened = true;
+      } catch {
+        return false; // still no layout; the observer will call us again
+      }
+      // Attach the byte pipe only now: a write before open is what kills the
+      // viewport, and subscribing replays the server's ring buffer anyway.
+      off = registerOutput(tid, write);
+      subscribe(tid);
+      if (pending.length) {
+        const queued = pending.splice(0).join("");
+        if (queued) write(queued);
+      }
+      return true;
+    };
+
+    const fitNow = () => {
+      if (!opened && !open()) return;
+      try {
+        fit.fit();
+      } catch {
+        /* container not sized yet */
+      }
+    };
+    fitNow();
     termRef.current = term;
-
-    // Server output → terminal. The returned unsubscribe removes the sink, so
-    // a pane that unmounts (tab switch, session switch) can never have bytes
-    // written into a disposed xterm instance.
-    const off = registerOutput(tid, (data) => term.write(data));
-
-    // Subscribing replays the ring-buffer snapshot.
-    subscribe(tid);
 
     // Terminal input → server.
     const onData = term.onData((d) =>
@@ -64,11 +101,7 @@ export default function TerminalPane({
     );
 
     const ro = new ResizeObserver(() => {
-      try {
-        fit.fit();
-      } catch {
-        /* ignore */
-      }
+      fitNow();
     });
     ro.observe(hostRef.current);
 
@@ -76,7 +109,7 @@ export default function TerminalPane({
       ro.disconnect();
       onData.dispose();
       onResize.dispose();
-      off();
+      if (off) off();
       unsubscribe(tid);
       term.dispose();
     };

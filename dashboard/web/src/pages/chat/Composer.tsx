@@ -1,0 +1,162 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../../lib/api";
+import AgentIcon from "./AgentIcon";
+
+type Commands = {
+  agents: { name: string; display: string }[];
+  skills: string[];
+  plugins: string[];
+};
+
+type Item = { kind: "agent" | "skill" | "plugin"; name: string; label: string };
+
+// Composer with a "/" menu. Typing "/" at the start of an empty composer opens
+// it; the list is filtered as you type, arrow keys move, Enter inserts, Escape
+// closes. Insertion is text, not a send: you still choose what to do with it.
+export default function Composer({
+  value,
+  onChange,
+  onSend,
+  busy,
+  placeholder,
+  inputRef,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  onSend: () => void;
+  busy: boolean;
+  placeholder: string;
+  inputRef: React.MutableRefObject<HTMLTextAreaElement | null>;
+}) {
+  const [cmds, setCmds] = useState<Commands | null>(null);
+  const [open, setOpen] = useState(false);
+  const [sel, setSel] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  // Loaded once per mount; cheap, and the endpoint reads straight off disk.
+  useEffect(() => {
+    let live = true;
+    api
+      .chatCommands()
+      .then((c) => live && setCmds(c))
+      .catch(() => live && setCmds({ agents: [], skills: [], plugins: [] }));
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const items = useMemo<Item[]>(() => {
+    if (!cmds) return [];
+    const all: Item[] = [
+      ...cmds.agents.map((a) => ({
+        kind: "agent" as const,
+        name: a.name,
+        label: a.display,
+      })),
+      ...cmds.skills.map((s) => ({ kind: "skill" as const, name: s, label: s })),
+      ...cmds.plugins.map((p) => ({ kind: "plugin" as const, name: p, label: p })),
+    ];
+    return all;
+  }, [cmds]);
+
+  // The query is whatever follows the leading "/".
+  const query = open && value.startsWith("/") ? value.slice(1).toLowerCase() : null;
+  const shown = useMemo(() => {
+    if (query === null) return [];
+    const q = query.trim();
+    if (!q) return items;
+    return items.filter(
+      (i) =>
+        i.name.toLowerCase().includes(q) || i.label.toLowerCase().includes(q),
+    );
+  }, [query, items]);
+
+  useEffect(() => {
+    setSel(0);
+  }, [query]);
+
+  useEffect(() => {
+    if (!open) return;
+    const el = listRef.current?.querySelector<HTMLElement>(`[data-i="${sel}"]`);
+    el?.scrollIntoView({ block: "nearest" });
+  }, [sel, open]);
+
+  function insert(it: Item) {
+    const token = `/${it.name} `;
+    onChange(token);
+    setOpen(false);
+    inputRef.current?.focus();
+  }
+
+  function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (open && shown.length) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSel((s) => (s + 1) % shown.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSel((s) => (s - 1 + shown.length) % shown.length);
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        insert(shown[sel] || shown[0]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setOpen(false);
+        return;
+      }
+    }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      if (!busy) onSend();
+    }
+  }
+
+  return (
+    <div className="chat-composer-wrap">
+      {open && shown.length > 0 && (
+        <div className="slash-menu" ref={listRef} role="listbox">
+          {shown.map((it, i) => (
+            <button
+              key={`${it.kind}-${it.name}`}
+              data-i={i}
+              role="option"
+              aria-selected={i === sel}
+              className={`slash-item ${i === sel ? "on" : ""}`}
+              onMouseEnter={() => setSel(i)}
+              onClick={() => insert(it)}
+            >
+              {it.kind === "agent" ? (
+                <AgentIcon agent={it.name} size={13} />
+              ) : (
+                <span className="slash-kind">{it.kind[0].toUpperCase()}</span>
+              )}
+              <span className="slash-label">{it.label}</span>
+              <span className="slash-kind-tag">{it.kind}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <textarea
+        ref={inputRef}
+        className="chat-input"
+        rows={1}
+        value={value}
+        placeholder={placeholder}
+        onChange={(e) => {
+          const v = e.target.value;
+          onChange(v);
+          // "/" opens the menu only at the very start of an empty composer, so
+          // a slash mid-sentence stays a slash.
+          setOpen(v.startsWith("/") && !v.slice(1).includes(" "));
+        }}
+        onKeyDown={onKeyDown}
+      />
+    </div>
+  );
+}

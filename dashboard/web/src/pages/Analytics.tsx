@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { usePolling } from "../lib/usePolling";
 import {
   Card,
   PageHead,
@@ -28,11 +29,7 @@ export default function Analytics() {
       setErr(e.message);
     }
   }
-  useEffect(() => {
-    load();
-    const t = setInterval(load, 15000);
-    return () => clearInterval(t);
-  }, [hours]);
+  usePolling(load, 15000);
 
   if (err)
     return (

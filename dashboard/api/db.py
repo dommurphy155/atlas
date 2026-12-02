@@ -121,6 +121,12 @@ def init_db() -> None:
         except sqlite3.OperationalError:
             conn.execute("ALTER TABLE sessions ADD COLUMN reauth_at "
                          "INTEGER NOT NULL DEFAULT 0")
+        # Migrate: per-session CSRF token, so a matching cookie/header pair is
+        # not enough — the value must be one this server issued to that session.
+        try:
+            conn.execute("SELECT csrf_token FROM sessions LIMIT 1")
+        except sqlite3.OperationalError:
+            conn.execute("ALTER TABLE sessions ADD COLUMN csrf_token TEXT")
 
     # Lock down the DB file and its directory every boot: SQLite creates 0644,
     # which would expose the admin hash and session tokens to local accounts.

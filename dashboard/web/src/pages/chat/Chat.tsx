@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { Bell, MessageSquare, Maximize2 } from "lucide-react";
 import { api } from "../../lib/api";
+import { usePolling } from "../../lib/usePolling";
 import { useToast } from "../../components/Toast";
 import AgentPicker from "./AgentPicker";
 import TabBar from "./TabBar";
@@ -45,15 +46,43 @@ const emptySlot = (): Slot => ({
   shown: PAGE,
 });
 
+/* The workspace is the tabs, the open session and the split. A reload keeps
+   them: a refresh lands you back on the same conversation in the same pane,
+   not on an empty page that reads as "it forgot where I was". Transcripts are
+   re-fetched from the DB on mount, so only ids are kept — never message
+   bodies, which would go stale the moment the agent answers. */
+type ChatState = { tabs: Tab[]; activeTab: string; split: boolean; splitId: string };
+const CHAT_KEY = "atlas.chat.v1";
+
+function readChatState(): ChatState {
+  const fallback: ChatState = { tabs: [], activeTab: "", split: false, splitId: "" };
+  try {
+    const raw = sessionStorage.getItem(CHAT_KEY);
+    if (!raw) return fallback;
+    const s = JSON.parse(raw) as ChatState;
+    if (!Array.isArray(s.tabs)) return fallback;
+    const tabs = s.tabs.filter((t) => t && (t.kind === "agent" || t.kind === "terminal"));
+    return {
+      tabs,
+      activeTab: tabs.some((t) => t.id === s.activeTab) ? s.activeTab : tabs[0]?.id || "",
+      split: !!s.split && !!s.splitId && s.splitId !== s.activeTab,
+      splitId: s.splitId || "",
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 export default function Chat({ go }: { go: (p: string) => void }) {
   const toast = useToast();
+  const boot = useRef(readChatState()).current;
   const [agents, setAgents] = useState<Agent[]>([]);
   const [activeAgent, setActiveAgent] = useState("");
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [tabs, setTabs] = useState<Tab[]>([]);
-  const [activeTab, setActiveTab] = useState("");
-  const [split, setSplit] = useState(false);
-  const [splitId, setSplitId] = useState("");
+  const [tabs, setTabs] = useState<Tab[]>(boot.tabs);
+  const [activeTab, setActiveTab] = useState(boot.activeTab);
+  const [split, setSplit] = useState(boot.split);
+  const [splitId, setSplitId] = useState(boot.splitId);
   const [expanded, setExpanded] = useState(false);
   const [slotA, setSlotA] = useState<Slot>(emptySlot);
   const [slotB, setSlotB] = useState<Slot>(emptySlot);
@@ -67,6 +96,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     label?: string;
     placeholder?: string;
     secret?: boolean;
+    confirmOnly?: boolean;
     confirm?: string;
     resolve: (v: string) => void;
   } | null>(null);
@@ -306,12 +336,44 @@ export default function Chat({ go }: { go: (p: string) => void }) {
 
   useEffect(() => {
     loadSessions(activeAgent);
-    // Keep the list live: a session used from the CLI (or another tab) has no
-    // WebSocket presence here, so the only way it rises to the top is a rescan.
-    // The backend serves discovery from an 8s cache, so this is cheap.
-    const t = setInterval(() => loadSessions(activeAgent, true), 10000);
-    return () => clearInterval(t);
   }, [activeAgent, loadSessions]);
+
+  /* Keep the workspace across a reload. Ids only — the transcript itself is
+     re-fetched, so a stale body can never be shown as if it were current. */
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(
+        CHAT_KEY,
+        JSON.stringify({ tabs, activeTab, split, splitId } satisfies ChatState),
+      );
+    } catch {
+      /* a blocked store costs persistence, not the session */
+    }
+  }, [tabs, activeTab, split, splitId]);
+
+  /* A reload restores the tabs but not the panes: reopen whatever was on
+     screen, in the right slot, once the session list has arrived. */
+  const restored = useRef(false);
+  useEffect(() => {
+    if (restored.current || !sessions.length) return;
+    restored.current = true;
+    const open = (id: string, slot: "a" | "b") => {
+      const s = sessions.find((x) => x.id === id);
+      if (s) void loadInto(s, slot);
+    };
+    if (split && splitId) {
+      open(splitId, "b");
+      open(activeTab, "a");
+    } else if (activeTab) {
+      open(activeTab, "a");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessions.length, split, splitId, activeTab]);
+
+  // Keep the list live: a session used from the CLI (or another tab) has no
+  // WebSocket presence here, so the only way it rises to the top is a rescan.
+  // The backend serves discovery from an 8s cache, so this is cheap.
+  usePolling(() => loadSessions(activeAgent, true), 10000);
 
   // Warm the transcripts for the visible list so the first click is instant.
   useEffect(() => {
@@ -390,12 +452,9 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     });
   }
 
+  /* Clicking a session always targets the left (active) pane. The right pane is
+     chosen by the split control, not by whichever row you happen to click. */
   async function selectSession(s: Session) {
-    if (split && slotRef.current.b.sid && s.id !== slotRef.current.b.sid) {
-      await loadInto(s, "b");
-      setSplitId(s.id);
-      return;
-    }
     ensureTab(s);
     setActiveTab(s.id);
     await loadInto(s, "a");
@@ -404,15 +463,41 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   async function newSession(agentOverride?: string) {
     const agent = agentOverride || activeAgent;
     if (!agent) return;
+    // Paint first, load behind. The tab and its spinner are on screen in the
+    // same frame as the click; a slow agent CLI must never feel like a freeze.
+    const localId = `pending-${Date.now()}`;
+    const label = `New ${displayOf(agent)} session`;
+    setTabs((prev) => [
+      { kind: "agent", id: localId, agent, label, status: "active" },
+      ...prev,
+    ]);
+    setActiveTab(localId);
+    setSlotA({ ...emptySlot(), sid: localId, busy: true, activity: "Starting…" });
     setBusy(true);
     try {
       const r = await api.chatNewSession(agent);
       const s: Session = { ...r.session, display: displayOf(agent) };
       setSessions((prev) => [s, ...prev]);
-      ensureTab(s);
+      // Swap the placeholder tab for the real session, keeping its position.
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === localId
+            ? {
+                kind: "agent",
+                id: s.id,
+                agent: s.agent,
+                label: s.title || `${s.agent}-${tabSeq++}`,
+                status: s.status,
+              }
+            : t,
+        ),
+      );
       setActiveTab(s.id);
       await loadInto(s, "a");
     } catch (e: any) {
+      setTabs((prev) => prev.filter((t) => t.id !== localId));
+      setSlotA(emptySlot());
+      setActiveTab("");
       setPrompt(null);
       toast(`Could not create session: ${e.message || e}`, "bad");
     } finally {
@@ -524,15 +609,10 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   }
 
   async function newTerminalTab() {
-    const password = await ask({
-      title: "Open a terminal",
-      label: "Confirm with your dashboard password",
-      secret: true,
-      confirm: "Open terminal",
-    });
-    if (!password) return;
+    // No password: signing in is the only gate. A terminal is not a step-up
+    // operation, and re-asking for the password on every open was pure friction.
     try {
-      const r = await api.chatNewTerminal("", "", password);
+      const r = await api.chatNewTerminal("", "", "");
       const id = r.id || r.tid;
       if (!id) throw new Error("no terminal id returned");
       const label = `Terminal-${tabSeq++}`;
@@ -567,19 +647,11 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       removeTabLocal(id);
       return;
     }
-    // A terminal is a real PTY. Confirm first and only drop the tab once the
-    // shell is actually gone — closing the tab first and then cancelling the
-    // password prompt used to leave an invisible shell running until the cap.
+    // A terminal is a real PTY, but closing one is not a step-up operation:
+    // the session is the proof. No password prompt.
     void (async () => {
-      const pw = await ask({
-        title: "Close terminal",
-        label: "Confirm with your dashboard password",
-        secret: true,
-        confirm: "Close terminal",
-      });
-      if (!pw) return;
       try {
-        await api.chatDeleteTerminal(id, pw);
+        await api.chatDeleteTerminal(id, "");
         termSinks.current.delete(id);
         removeTabLocal(id);
       } catch (e: any) {
@@ -588,25 +660,37 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     })();
   }
 
+  /* Split is two panes over two tabs: the left pane is the tab you are on, the
+     right pane is any other agent tab. Both are loaded explicitly — no
+     selectSession side effects, no shared slotRef guessing which pane is which.
+     That indirection is what made split feel random. */
   async function toggleSplit(id: string) {
     if (split) {
       setSplit(false);
       setSplitId("");
+      setSlotB(emptySlot());
       return;
     }
+    if (!id) {
+      toast("Pick a tab first.", "warn");
+      return;
+    }
+    const left = sessions.find((s) => s.id === id);
     const other = tabs.find((t) => t.kind === "agent" && t.id !== id);
-    const target = sessions.find((s) => s.id === id);
-    const left = other ? sessions.find((s) => s.id === other.id) : null;
-    if (!other || !target || !left) {
+    const right = other ? sessions.find((s) => s.id === other.id) : null;
+    if (!left) {
+      toast("That tab has no session yet.", "warn");
+      return;
+    }
+    if (!right) {
       toast("Open a second agent tab to split the view.", "warn");
       return;
     }
-    setSplit(true);
-    setSplitId(id);
-    // Await the left pane: it mutates the same slotRef the right pane reads.
-    await selectSession(left);
     setActiveTab(left.id);
-    await loadInto(target, "b");
+    setSplitId(right.id);
+    setSplit(true);
+    await loadInto(left, "a");
+    await loadInto(right, "b");
   }
 
   async function renameSession(s: Session) {
@@ -626,14 +710,17 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   }
 
   async function deleteSession(s: Session) {
-    const pw = await ask({
+    // Deleting a session is destructive but not a step-up operation: the
+    // signed-in session is the proof. Confirm intent, never the password.
+    const sure = await ask({
       title: "Delete session",
-      label: "Confirm with your dashboard password",
-      secret: true,
+      label: `“${s.title}” and its messages are gone for good.`,
       confirm: "Delete",
+      confirmOnly: true,
     });
+    if (!sure) return; // cancelled the confirm — keep the session
     try {
-      await api.chatDelete(s.id, pw);
+      await api.chatDelete(s.id, "");
       setSessions((prev) => prev.filter((x) => x.id !== s.id));
       setTabs((prev) => prev.filter((x) => x.id !== s.id));
     } catch (e: any) {
@@ -674,10 +761,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     };
   }, []);
 
-  const activeSession =
-    sessions.find(
-      (s) => s.id === (split && splitId ? slotRef.current.a.sid : activeTab),
-    ) || null;
+  const activeSession = sessions.find((s) => s.id === activeTab) || null;
   const tabObj = tabs.find((t) => t.id === activeTab);
   const splitSession = split ? sessions.find((s) => s.id === splitId) : null;
   const splitTab = split ? tabs.find((t) => t.id === splitId) : null;
@@ -835,7 +919,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       <div className={`chat-body ${split ? "is-split" : ""}`}>
         <SessionSidebar
           sessions={sessions}
-          activeId={slotRef.current.a.sid}
+          activeId={activeTab}
           query={query}
           onQuery={setQuery}
           onSelect={selectSession}
@@ -858,6 +942,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           label={prompt.label}
           placeholder={prompt.placeholder}
           secret={prompt.secret}
+          confirmOnly={prompt.confirmOnly}
           confirmLabel={prompt.confirm}
           onCancel={() => {
             prompt.resolve("");

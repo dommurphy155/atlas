@@ -41,9 +41,12 @@ async function req<T>(path: string, opts: RequestInit = {},
       signal: controller.signal,
     });
 
+    // A 204/empty success has no body and no content-type — it is not an error.
+    if (res.ok && (res.status === 204 || res.status === 205)) return undefined as T;
+    const raw = await res.text();
     // Validate content-type is JSON (defense against unexpected HTML error pages)
     const ct = res.headers.get("content-type") || "";
-    if (!ct.includes("application/json") && res.ok) {
+    if (!ct.includes("application/json") && res.ok && raw) {
       throw new Error("Unexpected response format");
     }
 
@@ -65,7 +68,7 @@ async function req<T>(path: string, opts: RequestInit = {},
       err.status = res.status;
       throw err;
     }
-    return res.json() as Promise<T>;
+    return (raw ? JSON.parse(raw) : undefined) as T;
   } finally {
     clearTimeout(timeout);
   }
@@ -248,6 +251,14 @@ export const api = {
       body: JSON.stringify({ password }),
     }),
   chatNotifications: () => req<any>("/chat/notifications"),
+  // What "/" can offer: installed agents, skills and plugins. Read live from
+  // disk, so a skill dropped in a second ago is already listed.
+  chatCommands: () =>
+    req<{
+      agents: { name: string; display: string }[];
+      skills: string[];
+      plugins: string[];
+    }>("/chat/commands"),
   chatReadNotifications: (ids: string[] | null = null) =>
     req<any>("/chat/notifications/read", {
       method: "POST",
