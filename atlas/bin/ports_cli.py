@@ -182,15 +182,15 @@ def _update_state(new_proxy_port: Optional[int] = None,
 
 
 # ---------------------------------------------------------------------------
-# Service lifecycle
+# Service lifecycle — use the runtime abstraction (systemd-user/tmux/nohup/etc.)
 # ---------------------------------------------------------------------------
-def _atlas_bin() -> str:
-    """Return the atlas CLI command name to use for service lifecycle."""
-    return os.environ.get("ATLAS_BIN_NAME", "atlas")
-
-
-def _run(cmd: list[str], timeout: int = 60) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+def _get_runtime():
+    """Get the active Runtime implementation for this Atlas install."""
+    sys.path.insert(0, str(REPO_ROOT / "atlas" / "bin"))
+    from runtime import get_runtime as _get_runtime_impl  # noqa: WPS433
+    venv_py = REPO_ROOT / ".venv" / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+    service_name = os.environ.get("ATLAS_SERVICE_NAME", "atlas-proxy.service")
+    return _get_runtime_impl(REPO_ROOT, venv_py, service_name)
 
 
 def _proxy_running() -> bool:
@@ -220,15 +220,25 @@ def _dashboard_running() -> bool:
 
 
 def _restart_proxy() -> bool:
-    """Restart the proxy service. Returns True on success."""
-    bin_name = _atlas_bin()
-    for cmd in ([bin_name, "stop"], [bin_name, "start"]):
-        result = _run(cmd, timeout=60)
-        if result.returncode != 0:
-            CONSOLE.print(f"[red]  {' '.join(cmd)} failed (exit {result.returncode})[/red]")
-            if result.stderr:
-                CONSOLE.print(dim(result.stderr.strip()))
-            return False
+    """Restart the proxy service using the configured runtime. Returns True on success."""
+    try:
+        rt = _get_runtime()
+    except Exception as e:
+        CONSOLE.print(f"[red]  Failed to get runtime: {e}[/red]")
+        return False
+
+    ok, msg = rt.stop()
+    if not ok:
+        CONSOLE.print(f"[red]  Proxy stop failed: {msg}[/red]")
+        return False
+
+    time.sleep(1)
+
+    ok, msg = rt.start()
+    if not ok:
+        CONSOLE.print(f"[red]  Proxy start failed: {msg}[/red]")
+        return False
+
     # Verify
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
@@ -240,7 +250,7 @@ def _restart_proxy() -> bool:
 
 def _restart_dashboard() -> bool:
     """Restart the dashboard service. Returns True on success."""
-    # Try systemd first, then atlas dashboard CLI
+    # Try systemd first (dashboard is typically managed by systemd)
     if shutil.which("systemctl"):
         try:
             is_systemd = Path("/proc/1/comm").read_text().strip() == "systemd"
@@ -260,6 +270,8 @@ def _restart_dashboard() -> bool:
                 time.sleep(0.5)
             return False
             # fall through to dashboard CLI if systemd restart reported ok but not healthy
+
+    # Fallback: use atlas dashboard CLI
     bin_name = _atlas_bin()
     for cmd in ([bin_name, "dashboard", "stop"], [bin_name, "dashboard", "start"]):
         result = _run(cmd, timeout=60)
@@ -274,6 +286,15 @@ def _restart_dashboard() -> bool:
             return True
         time.sleep(0.5)
     return False
+
+
+def _atlas_bin() -> str:
+    """Return the atlas CLI command name to use for service lifecycle."""
+    return os.environ.get("ATLAS_BIN_NAME", "atlas")
+
+
+def _run(cmd: list[str], timeout: int = 60) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
 
 # ---------------------------------------------------------------------------
