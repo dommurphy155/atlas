@@ -557,6 +557,25 @@ def cmd_setup(args) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Ports subcommand — manage proxy/dashboard ports and sync harness configs.
+# ---------------------------------------------------------------------------
+def cmd_ports(args) -> int:
+    """Manage Atlas proxy and dashboard ports, and keep harnesses in sync.
+
+    Usage:
+        atlas ports               -> interactive menu
+        atlas ports show          -> display current configuration
+        atlas ports proxy 9000    -> change proxy port
+        atlas ports dashboard 9001 -> change dashboard port
+        atlas ports set 9000 9001 -> change both ports
+        atlas ports reset         -> restore default ports (8788/8080)
+    """
+    sys.path.insert(0, str(REPO_ROOT / "atlas" / "bin"))
+    from ports_cli import dispatch as ports_dispatch  # noqa: WPS433
+    return ports_dispatch(args)
+
+
+# ---------------------------------------------------------------------------
 # Update subcommand — incremental, data-preserving self-update
 # ---------------------------------------------------------------------------
 def cmd_update(args) -> int:
@@ -704,6 +723,7 @@ SUBCOMMANDS = {
     "update":          cmd_update,
     "import-key":      cmd_import_key,
     "import-key-file": cmd_import_key_file,
+    "ports":           cmd_ports,
     "--version":       cmd_version,
     "-v":              cmd_version,
 }
@@ -754,6 +774,14 @@ HELP_TEXT = f"""
   [cyan]atlas[/cyan] dashboard setup-token        Mint a one-time setup token
   [cyan]atlas[/cyan] dashboard change-password    Change admin password
   [cyan]atlas[/cyan] dashboard change-port        Change listen port (updates .env)
+
+[bold]Port Management[/bold]
+  [cyan]atlas[/cyan] ports                  Interactive port configuration menu
+  [cyan]atlas[/cyan] ports show             Display current proxy/dashboard ports
+  [cyan]atlas[/cyan] ports proxy 9000       Change proxy port
+  [cyan]atlas[/cyan] ports dashboard 9001   Change dashboard port
+  [cyan]atlas[/cyan] ports set 9000 9001    Change both ports
+  [cyan]atlas[/cyan] ports reset            Restore default ports (8788/8080)
 
 [bold]Harness Setup[/bold]
   [cyan]atlas[/cyan] setup codex          Point Codex CLI at the Atlas proxy
@@ -840,6 +868,20 @@ examples:
     sp_setup = sub.add_parser("setup", help="Configure a coding harness to use Atlas")
     sp_setup.add_argument("harness", help="Harness to configure (e.g. codex)")
     sp_setup.set_defaults(_atlas_cmd=cmd_setup)
+
+    # ports <proxy|dashboard|set|reset|show> — manage proxy/dashboard ports
+    sp_ports = sub.add_parser("ports", help="Manage proxy and dashboard ports")
+    port_sub = sp_ports.add_subparsers(dest="ports_command")
+    port_sub.add_parser("show", help="Show current port configuration")
+    sp_ports_proxy = port_sub.add_parser("proxy", help="Change proxy port")
+    sp_ports_proxy.add_argument("port", nargs="?", type=int, help="New proxy port")
+    sp_ports_dash = port_sub.add_parser("dashboard", help="Change dashboard port")
+    sp_ports_dash.add_argument("port", nargs="?", type=int, help="New dashboard port")
+    sp_ports_set = port_sub.add_parser("set", help="Change both ports")
+    sp_ports_set.add_argument("proxy_port", type=int, help="New proxy port")
+    sp_ports_set.add_argument("dashboard_port", type=int, help="New dashboard port")
+    port_sub.add_parser("reset", help="Restore default ports (8788/8080)")
+    sp_ports.set_defaults(_atlas_cmd=cmd_ports)
 
     return p
 

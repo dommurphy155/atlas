@@ -33,17 +33,18 @@ from pathlib import Path
 
 from .core import (
     AdapterResult,
-    ATLAS_BASE_URL,
     FileChange,
     HarnessAdapter,
     SetupError,
     _same_base,
+    get_atlas_base_url,
 )
 
 # The literal local credential Hermes sends to Atlas (task requirement).
 ATLAS_LOCAL_KEY = "atlas"
-# OpenAI-compatible base (Codex/Hermes custom-provider convention).
-_OPENAI_BASE = f"{ATLAS_BASE_URL}/v1"
+# OpenAI-compatible base (Codex/Hermes custom-provider convention), resolved at call time.
+def _openai_base() -> str:
+    return f"{get_atlas_base_url()}/v1"
 # Default model Atlas serves for Claude-style clients.
 _DEFAULT_MODEL = "anthropic/claude-sonnet-4"
 
@@ -282,7 +283,7 @@ class HermesAdapter(HarnessAdapter):
                 "model:\n"
                 f"  default: {_DEFAULT_MODEL}\n"
                 "  provider: custom\n"
-                f"  base_url: {_OPENAI_BASE}\n"
+                f"  base_url: {_openai_base()}\n"
                 f"  api_key: {ATLAS_LOCAL_KEY}\n"
             )
             summary.append("  • create model: block (provider=custom → Atlas)")
@@ -313,9 +314,9 @@ class HermesAdapter(HarnessAdapter):
                         changed["provider"] = True
                     continue
                 if key == "base_url":
-                    new_block.append(f"{indent}base_url: {_OPENAI_BASE}{nl}")
+                    new_block.append(f"{indent}base_url: {_openai_base()}{nl}")
                     seen["base_url"] = True
-                    if val.strip() != _OPENAI_BASE:
+                    if val.strip() != _openai_base():
                         changed["base_url"] = True
                     continue
                 if key == "api_key":
@@ -338,7 +339,7 @@ class HermesAdapter(HarnessAdapter):
             new_block.append("  provider: custom\n")
             changed["provider"] = True
         if not seen["base_url"]:
-            new_block.append(f"  base_url: {_OPENAI_BASE}\n")
+            new_block.append(f"  base_url: {_openai_base()}\n")
             changed["base_url"] = True
         if not seen["api_key"]:
             new_block.append(f"  api_key: {ATLAS_LOCAL_KEY}\n")
@@ -358,7 +359,7 @@ class HermesAdapter(HarnessAdapter):
         # change was actually needed.)
         already = (
             self._block_has(new_block, "provider", "custom")
-            and self._block_has(new_block, "base_url", _OPENAI_BASE)
+            and self._block_has(new_block, "base_url", _openai_base())
             and self._block_has(new_block, "api_key", ATLAS_LOCAL_KEY)
             and not any(changed.values())
         )
@@ -381,7 +382,7 @@ class HermesAdapter(HarnessAdapter):
         to the proxy, so they are reported as warnings rather than failures.
         """
         cfg = _config_path(_hermes_home())
-        out = {"points_at_proxy": False, "endpoint": "", "expected": _OPENAI_BASE,
+        out = {"points_at_proxy": False, "endpoint": "", "expected": _openai_base(),
                "warnings": [], "exists": cfg.is_file(), "path": str(cfg),
                "provider": "", "model": ""}
         if not cfg.is_file():
@@ -422,7 +423,7 @@ class HermesAdapter(HarnessAdapter):
                 out["model"] = m.group(1).strip()
 
         out["endpoint"] = base
-        out["points_at_proxy"] = _same_base(base, _OPENAI_BASE)
+        out["points_at_proxy"] = _same_base(base, _openai_base())
         if base and not out["points_at_proxy"]:
             out["warnings"].append(f"base URL is {base}")
         if not base:
@@ -435,7 +436,7 @@ class HermesAdapter(HarnessAdapter):
         try:
             with urllib.request.build_opener(
                 urllib.request.ProxyHandler({})
-            ).open(f"{ATLAS_BASE_URL}/health", timeout=3) as resp:
+            ).open(f"{get_atlas_base_url()}/health", timeout=3) as resp:
                 return True, f"{resp.status} {resp.reason}"
         except Exception as e:
             return False, str(e)
@@ -452,7 +453,7 @@ class HermesAdapter(HarnessAdapter):
             r = subprocess.run([hermes, "config", "get", "model", "--json"],
                                capture_output=True, text=True, timeout=60)
             out = (r.stdout or "") + (r.stderr or "")
-            if _OPENAI_BASE in out and "custom" in out:
+            if _openai_base() in out and "custom" in out:
                 return True, "hermes resolves provider=custom + Atlas base_url"
             return self._verify_static()
         except Exception as e:
@@ -464,7 +465,7 @@ class HermesAdapter(HarnessAdapter):
             text = cfg.read_text(encoding="utf-8")
         except Exception as e:
             return False, f"could not read config.yaml: {e}"
-        ok = (_OPENAI_BASE in text and "provider: custom" in text
+        ok = (_openai_base() in text and "provider: custom" in text
               and f"api_key: {ATLAS_LOCAL_KEY}" in text)
         return (True, "config.yaml has Atlas base_url + literal key") if ok \
             else (False, "config.yaml missing Atlas values")

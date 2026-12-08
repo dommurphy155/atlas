@@ -30,12 +30,12 @@ from pathlib import Path
 
 from .core import (
     AdapterResult,
-    ATLAS_BASE_URL,
     ATLAS_DUMMY_KEY,
     FileChange,
     HarnessAdapter,
     SetupError,
     _same_base,
+    get_atlas_base_url,
 )
 
 # Reserved provider ids that cannot be redefined (CONFIRMED).
@@ -47,8 +47,14 @@ _RESERVED_IDS = {
 # Our provider id — chosen to avoid the reserved set.
 _PROVIDER_ID = "atlas"
 _PROVIDER_DISPLAY = "Atlas Local Proxy"
-# base_url MUST include the /v1 suffix; Codex appends /responses. (CONFIRMED)
-_PROVIDER_BASE_URL = f"{ATLAS_BASE_URL}/v1"
+
+
+def _provider_base_url() -> str:
+    """The OpenAI-compatible base URL for the Atlas proxy, resolved at call time.
+
+    base_url MUST include the /v1 suffix; Codex appends /responses. (CONFIRMED)
+    """
+    return f"{get_atlas_base_url()}/v1"
 
 
 def _codex_home() -> Path:
@@ -76,7 +82,7 @@ def _provider_block(pid: str) -> str:
     return (
         f"[model_providers.{pid}]\n"
         f'name = "{_PROVIDER_DISPLAY}"\n'
-        f'base_url = "{_PROVIDER_BASE_URL}"\n'
+        f'base_url = "{_provider_base_url()}"\n'
         f'wire_api = "responses"\n'
         f"requires_openai_auth = false\n"
     )
@@ -341,7 +347,7 @@ class CodexAdapter(HarnessAdapter):
         summary = [
             f"edit {cfg}",
             f"  • set model_provider = \"{_PROVIDER_ID}\"",
-            f"  • add [model_providers.{_PROVIDER_ID}] → {_PROVIDER_BASE_URL} "
+            f"  • add [model_providers.{_PROVIDER_ID}] → {_provider_base_url()} "
             f"(wire_api=responses, no env_key)",
         ]
         changes = [change]
@@ -392,7 +398,7 @@ class CodexAdapter(HarnessAdapter):
         """
         home = self.codex_home()
         cfg = _config_path(home)
-        out = {"points_at_proxy": False, "endpoint": "", "expected": _PROVIDER_BASE_URL,
+        out = {"points_at_proxy": False, "endpoint": "", "expected": _provider_base_url(),
                "warnings": [], "exists": cfg.is_file(), "path": str(cfg),
                "provider": "", "auth": ""}
         if not cfg.is_file():
@@ -428,7 +434,7 @@ class CodexAdapter(HarnessAdapter):
             return out
 
         out["endpoint"] = base
-        out["points_at_proxy"] = _same_base(base, _PROVIDER_BASE_URL)
+        out["points_at_proxy"] = _same_base(base, _provider_base_url())
         if base and not out["points_at_proxy"]:
             out["warnings"].append(f"base URL is {base}")
         # A missing auth source is a real fault even when the URL is right.
