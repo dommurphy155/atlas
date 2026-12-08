@@ -25,12 +25,12 @@ from pathlib import Path
 
 from .core import (
     AdapterResult,
-    ATLAS_BASE_URL,
     ATLAS_DUMMY_KEY,
     FileChange,
     HarnessAdapter,
     SetupError,
     _same_base,
+    get_atlas_base_url,
 )
 
 # The model Atlas serves for Claude Code by default. Kept as a note only —
@@ -177,7 +177,7 @@ class ClaudeAdapter(HarnessAdapter):
 
         before = dict(env)
         new_env = dict(env)  # immutable-style copy
-        new_env["ANTHROPIC_BASE_URL"] = ATLAS_BASE_URL
+        new_env["ANTHROPIC_BASE_URL"] = get_atlas_base_url()
         new_env["ANTHROPIC_AUTH_TOKEN"] = ATLAS_DUMMY_KEY
 
         # Idempotent: if nothing actually changes, no write needed.
@@ -232,7 +232,7 @@ class ClaudeAdapter(HarnessAdapter):
         proxy accepts Bearer regardless.
         """
         cfg = _settings_path(_claude_config_dir())
-        out = {"points_at_proxy": False, "endpoint": "", "expected": ATLAS_BASE_URL,
+        out = {"points_at_proxy": False, "endpoint": "", "expected": get_atlas_base_url(),
                "warnings": [], "exists": cfg.is_file(), "path": str(cfg)}
         if not cfg.is_file():
             out["warnings"].append("no settings.json yet")
@@ -245,7 +245,7 @@ class ClaudeAdapter(HarnessAdapter):
         env = data.get("env") if isinstance(data.get("env"), dict) else {}
         base = str(env.get("ANTHROPIC_BASE_URL") or "").strip()
         out["endpoint"] = base
-        out["points_at_proxy"] = _same_base(base, ATLAS_BASE_URL)
+        out["points_at_proxy"] = _same_base(base, get_atlas_base_url())
         if base and not out["points_at_proxy"]:
             out["warnings"].append(f"base URL is {base}")
         if not env.get("ANTHROPIC_AUTH_TOKEN"):
@@ -256,7 +256,7 @@ class ClaudeAdapter(HarnessAdapter):
     def check_proxy(self) -> tuple[bool, str]:
         """Probe the Atlas proxy /health endpoint. Never raises."""
         import urllib.request
-        url = f"{ATLAS_BASE_URL}/health"
+        url = f"{get_atlas_base_url()}/health"
         try:
             with urllib.request.build_opener(
                 urllib.request.ProxyHandler({})
@@ -275,7 +275,7 @@ class ClaudeAdapter(HarnessAdapter):
             r = subprocess.run([claude, "auth", "status", "--text"],
                                capture_output=True, text=True, timeout=20)
             out = (r.stdout or "") + (r.stderr or "")
-            if ATLAS_BASE_URL in out:
+            if get_atlas_base_url() in out:
                 return True, "claude auth status shows the Atlas base URL"
             # Fall back to static file check if the probe didn't show it.
             return self._verify_static()
@@ -287,7 +287,7 @@ class ClaudeAdapter(HarnessAdapter):
         try:
             data = json.loads(cfg.read_text(encoding="utf-8"))
             env = data.get("env", {})
-            if env.get("ANTHROPIC_BASE_URL") == ATLAS_BASE_URL and \
+            if env.get("ANTHROPIC_BASE_URL") == get_atlas_base_url() and \
                env.get("ANTHROPIC_AUTH_TOKEN") == ATLAS_DUMMY_KEY:
                 return True, "settings.json has the Atlas base URL + token"
             return False, "settings.json does not contain the Atlas values"

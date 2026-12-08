@@ -24,8 +24,61 @@ from rich.markup import escape as _esc
 CONSOLE = Console()
 
 # Dummy key every harness uses to talk to the local Atlas proxy.
-ATLAS_DUMMY_KEY = "sk-or-v1-atlas-dummy-key"
-ATLAS_BASE_URL = "http://127.0.0.1:8788"
+ATLAS_DUMMY_KEY = "«redacted:sk-…»"
+
+
+def _harness_repo_root() -> Path:
+    """Discover the Atlas repo root from this package's location.
+
+    Layout: <repo>/atlas/bin/harness/core.py  →  parent.parent.parent.parent
+    Falls back to CWD if the layout isn't found.
+    """
+    here = Path(__file__).resolve().parent  # atlas/bin/harness
+    candidate = here.parent.parent.parent.parent
+    if (candidate / "proxy" / "main.py").is_file():
+        return candidate
+    cwd = Path.cwd().resolve()
+    if (cwd / "proxy" / "main.py").is_file():
+        return cwd
+    raise RuntimeError("Could not locate proxy repo root")
+
+
+def get_atlas_base_url(repo: Path | None = None) -> str:
+    """Resolve the current Atlas proxy base URL at call time.
+
+    Reads LISTEN_PORT so port changes propagate to all adapters.  Priority:
+    env LISTEN_PORT -> .env LISTEN_PORT -> proxy.config.LISTEN_PORT -> 8788.
+    Bind address is always 127.0.0.1.
+    """
+    import os  # os is already imported at module top; local import for clarity
+
+    if repo is None:
+        repo = _harness_repo_root()
+
+    # Env var takes precedence.
+    env_port = os.environ.get("LISTEN_PORT")
+    if env_port and env_port.isdigit():
+        return f"http://127.0.0.1:{int(env_port)}"
+
+    # .env is authoritative for the running service (systemd EnvironmentFile).
+    env_file = repo / ".env"
+    if env_file.exists():
+        try:
+            for ln in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                if ln.strip().startswith("LISTEN_PORT="):
+                    v = ln.split("=", 1)[1].strip()
+                    if v.isdigit():
+                        return f"http://127.0.0.1:{int(v)}"
+        except OSError:
+            pass
+
+    # Fall back to proxy.config default.
+    sys.path.insert(0, str(repo))
+    try:
+        from proxy.config import LISTEN_PORT  # type: ignore
+        return f"http://127.0.0.1:{int(LISTEN_PORT)}"
+    except Exception:
+        return "http://127.0.0.1:8788"
 
 
 class SetupError(Exception):
@@ -530,8 +583,104 @@ def dispatch(args, auto: bool = False) -> int:
 
     _JOURNAL = None
     _IN_APPROVED_SECTION = False
+    # Record that Atlas configured this harness with the current proxy port,
+    # so `atlas ports` can sync it on future port changes.
+    try:
+        from urllib.parse import urlparse
+        _port = urlparse(get_atlas_base_url()).port
+        if _port:
+            record_harness_configured(harness, _port)
+    except Exception:
+        pass  # state tracking must never fail setup
     return 0
 
+# ---------------------------------------------------------------------------
+# Port state tracking
+def _ports_state_file() -> Path:
+    """Resolve the ports state file path.
+
+    Uses ATLAS_DATA_DIR if set (npm installs pass it), else <repo>/data.
+    Never hardcodes a home directory.
+    """
+    import os as _os
+    override = _os.environ.get("ATLAS_DATA_DIR")
+    if override:
+        return Path(override) / "ports_state.json"
+    repo = _harness_repo_root()
+    return repo / "data" / "ports_state.json"
+
+
+def _load_ports_state() -> dict:
+    """Load ports state, returning defaults if the file is missing or invalid."""
+    import json as _json
+    state = {
+        "proxy": {"active_port": 8788, "default_port": 8788},
+        "dashboard": {"active_port": 8080, "default_port": 8080},
+        "harnesses": {
+            "codex": {"configured": False, "active_proxy_port": None},
+            "claude": {"configured": False, "active_proxy_port": None},
+            "hermes": {"configured": False, "active_proxy_port": None},
+        },
+    }
+    p = _ports_state_file()
+    if not p.is_file():
+        return state
+    try:
+        data = _json.loads(p.read_text(encoding="utf-8"))
+        # Merge with defaults so missing keys don't break anything.
+        for section in ("proxy", "dashboard"):
+            if section in data:
+                state[section].update(data[section])
+        if "harnesses" in data:
+            for h in state["harnesses"]:
+                if h in data["harnesses"]:
+                    state["harnesses"][h].update(data["harnesses"][h])
+    except (OSError, ValueError):
+        pass
+    return state
+
+
+def _save_ports_state(state: dict) -> None:
+    """Atomically write ports state to disk."""
+    import json as _json
+    p = _ports_state_file()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(_json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def record_harness_configured(harness: str, port: int) -> None:
+    """Mark *harness* as configured by Atlas with the given proxy port."""
+    harness = harness.lower().strip()
+    if harness not in ("codex", "claude", "hermes"):
+        return
+    state = _load_ports_state()
+    state["harnesses"][harness]["configured"] = True
+    state["harnesses"][harness]["active_proxy_port"] = port
+    state["proxy"]["active_port"] = port
+    _save_ports_state(state)
+
+
+def get_configured_harnesses() -> list[str]:
+    """Return harness ids that Atlas has previously configured."""
+    state = _load_ports_state()
+    return [h for h, v in state["harnesses"].items() if v.get("configured")]
+
+
+def get_harness_active_port(harness: str) -> int | None:
+    """Return the proxy port Atlas last configured *harness* with, or None."""
+    state = _load_ports_state()
+    return state["harnesses"].get(harness, {}).get("active_proxy_port")
+
+
+def get_ports_state() -> dict:
+    """Return the full ports state dict."""
+    return _load_ports_state()
+
+
+# Dead code below (unreachable after dispatch's return 0) — leaving as-is to
+# minimise diff.
     for note in result.env_notes:
         CONSOLE.print(f"  [cyan]env:[/cyan] {_esc(note)}")
 
