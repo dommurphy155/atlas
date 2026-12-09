@@ -56,19 +56,24 @@ export default function SessionSidebar({
   onLoadMore?: () => void;
 }) {
   const sentinelRef = useRef<HTMLDivElement>(null);
-  // Infinite scroll: fetch the next batch when the sentinel nears view.
+  const listRef = useRef<HTMLDivElement>(null);
+  const loadMoreRef = useRef(onLoadMore);
+  loadMoreRef.current = onLoadMore;
+  // Infinite scroll: observer rooted at the LIST scroller (not the viewport:
+  // inside clipped ancestors the viewport root can miss the sentinel).
+  // Stable callback via ref so identity churn never disconnects it.
   useEffect(() => {
     const el = sentinelRef.current;
     if (!el || !hasMore) return;
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) onLoadMore?.();
+        if (entries.some((e) => e.isIntersecting)) loadMoreRef.current?.();
       },
-      { rootMargin: "240px" },
+      { root: listRef.current, rootMargin: "320px" },
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [hasMore, onLoadMore]);
+  }, [hasMore, collapsed]);
   const shown = query
     ? sessions.filter((s) =>
         s.title.toLowerCase().includes(query.toLowerCase()),
@@ -113,7 +118,7 @@ export default function SessionSidebar({
         value={query}
         onChange={(e) => onQuery(e.target.value)}
       />
-      <div className="chat-sessions-list">
+      <div className="chat-sessions-list" ref={listRef}>
         {loading && shown.length === 0 && (
           <div aria-label="Loading sessions" role="status">
             {[0, 1, 2].map((i) => (

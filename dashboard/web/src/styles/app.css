@@ -3114,3 +3114,38 @@ html[data-awake="0"] *::after {
   .chat-new-session svg { flex: none; }
   .chat-sessions-search { width: auto; }
 }
+
+/* Sidebar stability (user-confirmed wobble): the rail width is owned by the
+   grid template ONLY - content can never widen it. Long titles/meta
+   truncate inside their cells; the list scrolls vertically, never x. */
+.chat-sessions {
+  contain: inline-size;
+  overflow-x: hidden;
+}
+.chat-sessions-list {
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  scrollbar-gutter: auto;
+}
+.chat-session-main { min-width: 0; }
+.chat-session-body { min-width: 0; flex: 1 1 auto; }
+.chat-session-title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.chat-session-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-body { grid-template-columns: 272px minmax(0, 1fr); }
+@media (max-width: 1100px) {
+  .chat-body { grid-template-columns: 240px minmax(0, 1fr); }
+}
+@media (max-width: 820px) {
+  .chat-body { grid-template-columns: minmax(150px, 44%) minmax(0, 1fr); }
+}

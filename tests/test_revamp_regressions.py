@@ -291,3 +291,25 @@ def test_history_readers_emit_epoch_seconds(tmp_path, monkeypatch):
         assert m["ts"] > 0
     stamps = [m["ts"] for m in msgs]
     assert stamps == sorted(stamps)
+
+
+def test_list_sessions_owner_and_agent_both_filtered(tmp_path, monkeypatch):
+    """Owner+agent must BOTH apply: owner alone leaked every agent's owned
+    sessions into every agent tab (user-confirmed contamination)."""
+    monkeypatch.setenv("DASHBOARD_DATA_DIR", str(tmp_path))
+    from dashboard.api import db
+    from dashboard.api.services.chat import store
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "atlas.db")
+    db.init_db()
+    store.init_chat_tables()
+    store.create_session("claude", owner="own1")
+    store.create_session("codex", owner="own1")
+    store.create_session("hermes", owner="own1")
+    store.create_session("codex", owner="own2")
+
+    got = store.list_sessions(agent="codex", owner="own1")
+    assert [s["agent"] for s in got] == ["codex"]
+    got_all = store.list_sessions(owner="own1")
+    assert {s["agent"] for s in got_all} == {"claude", "codex", "hermes"}
+    assert store.list_sessions(agent="codex", owner="nobody") == []

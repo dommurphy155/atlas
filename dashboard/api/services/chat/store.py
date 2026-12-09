@@ -197,7 +197,14 @@ def owned_by(sid: str, owner: str) -> bool:
 def list_sessions(agent: Optional[str] = None,
                   owner: str = "") -> List[Dict[str, Any]]:
     with db.connect() as conn:
-        if owner:
+        if owner and agent:
+            # BOTH predicates: owner alone leaked every agent's sessions
+            # into every agent tab (user-confirmed contamination).
+            rows = conn.execute(
+                "SELECT * FROM chat_session WHERE owner=? AND agent=? "
+                "ORDER BY updated_at DESC",
+                (owner, agent)).fetchall()
+        elif owner:
             rows = conn.execute(
                 "SELECT * FROM chat_session WHERE owner=? ORDER BY updated_at DESC",
                 (owner,)).fetchall()

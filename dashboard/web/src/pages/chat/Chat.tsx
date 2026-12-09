@@ -437,34 +437,42 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           ...s,
           display: displayOf(s.agent),
         }));
-        setSessionsHasMore(!!r.has_more);
-        sessionsOffset.current = fresh.length;
+        if (isSwitch) {
+          // Agent switch: replace wholesale with THIS agent's first page.
+          setSessionsHasMore(!!r.has_more);
+          sessionsOffset.current = fresh.length;
+        }
+        // Quiet poll (same agent): merge page 1 into the loaded list WITHOUT
+        // shrinking it or resetting the pagination cursor. Previously the
+        // poll replaced 46 loaded rows with page 1 (20) every 10s, which
+        // read as "scrolling to load more does nothing".
         setSessions((prev) => {
-          // A poll fetched before a local create/adopt/rename resolved must
-          // not erase it: keep locally-known rows the response doesn't have
-          // yet (they were created after this request started), and prefer
-          // the fresher row when both exist.
           const freshIds = new Set(fresh.map((x) => x.id));
           const keepMine = isSwitch
             ? []
             : prev.filter(
                 (x) =>
-                  !freshIds.has(x.id) &&
-                  (x.updated_at || 0) * 1000 > startedAt - 30000 &&
-                  Date.now() - lastMutationAt.current < 30000,
+                  x.agent === agent &&
+                  (!freshIds.has(x.id) ||
+                    (x.updated_at || 0) * 1000 > startedAt - 30000),
               );
           const byId = new Map(fresh.map((x) => [x.id, x]));
           for (const mine of keepMine) byId.set(mine.id, mine);
           // Local status patches (from WS frames) win over a stale list row
-          // for a session that is currently busy in a pane.
+          // for a session that is currently busy in a pane. Scoped to THIS
+          // agent's rows only - patching across agents leaked the previous
+          // agent's active sessions into the new list.
           for (const mine of prev) {
+            if (mine.agent !== agent) continue;
             const f = byId.get(mine.id);
             if (f && mine.status === "active" && f.status !== "active")
               byId.set(mine.id, { ...f, status: "active" });
           }
-          return Array.from(byId.values()).sort(
-            (a, b) => (b.activity_at || b.updated_at || 0) - (a.activity_at || a.updated_at || 0),
-          );
+          return Array.from(byId.values())
+            .filter((x) => !x.agent || x.agent === agent)
+            .sort(
+              (a, b) => (b.activity_at || b.updated_at || 0) - (a.activity_at || a.updated_at || 0),
+            );
         });
         if (isSwitch) sessionsForAgent.current = agent;
       } catch {
@@ -496,7 +504,8 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       setSessionsHasMore(!!r.has_more);
       setSessions((prev) => {
         const byId = new Map(prev.map((x) => [x.id, x]));
-        for (const s of fresh) if (!byId.has(s.id)) byId.set(s.id, s);
+        for (const s of fresh)
+          if (s.agent === agent && !byId.has(s.id)) byId.set(s.id, s);
         return Array.from(byId.values()).sort(
           (a, b) => (b.activity_at || b.updated_at || 0) - (a.activity_at || a.updated_at || 0),
         );
