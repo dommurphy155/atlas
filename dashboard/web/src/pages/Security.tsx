@@ -97,7 +97,7 @@ export default function Security() {
               <thead>
                 <tr>
                   <th>Session</th>
-                  <th>IP</th>
+                  <th className="col-hide-sm">IP</th>
                   <th>Last seen</th>
                   <th>State</th>
                 </tr>
@@ -114,7 +114,7 @@ export default function Security() {
                       )}
                     </td>
                     <td
-                      className="mono"
+                      className="mono col-hide-sm"
                       style={{ fontSize: 11, color: "var(--text-3)" }}
                     >
                       {s.ip || "—"}
@@ -229,7 +229,7 @@ export default function Security() {
                     >
                       {a.ip || "—"}
                     </td>
-                    <td style={{ color: "var(--text-3)", fontSize: 11 }}>
+                    <td className="audit-detail" style={{ color: "var(--text-3)", fontSize: 11 }}>
                       {a.detail || ""}
                     </td>
                   </tr>

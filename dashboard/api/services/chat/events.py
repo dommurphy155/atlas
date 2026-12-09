@@ -132,7 +132,6 @@ class EventHub:
         self._rings: Dict[str, _Ring] = {}
         self._byte_rings: Dict[str, ByteRing] = {}
         self._seq: Dict[str, int] = {}
-        self._lock = asyncio.Lock()
         # Guards ``clients``, ``_rings``, ``_seq`` and ``Client.subs``. The hub
         # is written from the loop and read from PTY reader threads, so plain
         # set/dict mutation (which can rehash mid-iteration in another thread)

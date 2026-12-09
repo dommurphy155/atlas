@@ -201,7 +201,7 @@ export default function Harnesses() {
       >
         {items.length ? (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table harness-table">
               <thead>
                 <tr>
                   <th>Harness</th>

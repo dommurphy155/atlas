@@ -6,9 +6,9 @@
  *  NEVER do `stringTs * 1000` - that is the "Invalid Date" bug. */
 export function toEpochSeconds(v: number | string | null | undefined): number {
   if (v == null || v === "") return NaN;
-  if (typeof v === "number") return Number.isFinite(v) && v > 0 ? v : NaN;
+  if (typeof v === "number") return Number.isFinite(v) && v > 0 ? Math.trunc(v) : NaN;
   const t = Date.parse(v);
-  return Number.isNaN(t) ? NaN : t / 1000;
+  return Number.isNaN(t) ? NaN : Math.trunc(t / 1000);
 }
 
 function toDate(v: number | string | null | undefined): Date | null {

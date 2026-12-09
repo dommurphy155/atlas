@@ -142,7 +142,7 @@ export default function Config() {
 
       <Card title="Resolved runtime config" sub="what the proxy actually loaded">
         <div className="table-wrap">
-        <table className="table">
+        <table className="table kv-table">
           <tbody>
             {Object.entries(d.resolved || {}).map(([k, v]) => (
               <tr key={k}>
