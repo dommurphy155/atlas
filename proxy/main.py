@@ -27,13 +27,16 @@ from .config import (
     LISTEN_HOST,
     LISTEN_PORT,
     LOG_LEVEL,
+    MAX_REQUEST_BYTES,
     NV_KEY_FILE,
     PROVIDER,
     SYSTEM_PROMPT_OVERRIDE_FILE,
+    VERSION,
     get_default_model,
     get_force_default_model,
     get_key_file,
     get_key_prefix,
+    is_loopback_bind,
     log,
     reload_system_prompt_override,
 )
@@ -254,7 +257,7 @@ async def _reload_keys_periodically(pool: KeyPool) -> None:
 
 app = FastAPI(
     title="OpenRouter Translation Proxy",
-    version="1.1.0",
+    version=VERSION,
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -269,6 +272,78 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization"],
     expose_headers=["x-request-id"],
 )
+
+# FAIL-CLOSED BIND GUARD (audit fix): a non-loopback bind with no
+# ATLAS_API_TOKEN would hand pooled upstream keys to anyone who can reach
+# the port. Refuse to start in that combination instead of relying on an
+# operator reading a comment. Loopback binds (the default) are unaffected.
+if not is_loopback_bind(LISTEN_HOST) and not ATLAS_API_TOKEN:
+    raise RuntimeError(
+        f"refusing to bind proxy on non-loopback LISTEN_HOST={LISTEN_HOST!r} "
+        "without ATLAS_API_TOKEN: the proxy serves pooled upstream keys and "
+        "would be unauthenticated. Set ATLAS_API_TOKEN or bind 127.0.0.1."
+    )
+
+
+class _BodyTooLarge(Exception):
+    pass
+
+
+@app.middleware("http")
+async def _request_body_cap(request, call_next):
+    """Streamed inbound body cap (mirrors the dashboard middleware).
+
+    Counts real bytes as the handler reads (Content-Length alone is
+    spoofable/absent on chunked requests). Over-cap aborts the read with
+    413 before the handler can buffer unbounded memory. 0 disables.
+    """
+    if MAX_REQUEST_BYTES <= 0 or request.method not in ("POST", "PUT", "PATCH"):
+        return await call_next(request)
+    # Content-Length fast path (reject before reading anything).
+    _cl = request.headers.get("content-length")
+    if _cl:
+        try:
+            if int(_cl) > MAX_REQUEST_BYTES:
+                from fastapi.responses import JSONResponse as _JR0
+                return _JR0(
+                    status_code=413,
+                    content={"error": {"message": "request body too large", "type": "invalid_request_error", "code": 413}},
+                )
+        except ValueError:
+            pass
+    original_receive = request.receive
+    state = {"seen": 0, "overflow": False}
+
+    async def _counting_receive():
+        message = await original_receive()
+        if message["type"] == "http.request":
+            state["seen"] += len(message.get("body") or b"")
+            if state["seen"] > MAX_REQUEST_BYTES:
+                # Flag + raise: Starlette's JSON parser may translate the
+                # raise into a 400 inside the handler; the flag is
+                # re-checked after call_next so the 413 always wins
+                # (mirrors dashboard.api.main body_size_limit).
+                state["overflow"] = True
+                raise _BodyTooLarge()
+        return message
+
+    request._receive = _counting_receive
+    try:
+        resp = await call_next(request)
+    except _BodyTooLarge:
+        from fastapi.responses import JSONResponse as _JR
+        return _JR(
+            status_code=413,
+            content={"error": {"message": "request body too large", "type": "invalid_request_error", "code": 413}},
+        )
+    if state["overflow"]:
+        from fastapi.responses import JSONResponse as _JR2
+        return _JR2(
+            status_code=413,
+            content={"error": {"message": "request body too large", "type": "invalid_request_error", "code": 413}},
+        )
+    return resp
+
 
 # No-op unless ATLAS_API_TOKEN is set: loopback clients (the Hermes plugin, the
 # dashboard, the atlas CLI) always pass, and the default loopback bind means

@@ -34,6 +34,7 @@ const EXCLUDES = [
   "*.log",
   "*.pid",
   "node_modules",
+  ".freebuff",
   "cli_harness_plan",
   "dashboard/chat-workspace/plan",
 ];
@@ -46,7 +47,24 @@ function run(cmd, args, opts = {}) {
   return r.stdout;
 }
 
+function buildFrontend() {
+  const web = path.join(REPO, "dashboard", "web");
+  const distIndex = path.join(web, "dist", "index.html");
+  if (fs.existsSync(distIndex)) return; // already built (CI/dev checkout)
+  const { spawnSync: sp } = require("child_process");
+  const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
+  // Fresh-checkout insurance: never ship a tarball whose dashboard 404s.
+  const inst = sp(npmCmd, ["install"], { cwd: web, stdio: "inherit" });
+  if (inst.status !== 0) throw new Error("dashboard/web npm install failed; refusing to pack without a frontend");
+  const built = sp(npmCmd, ["run", "build"], { cwd: web, stdio: "inherit" });
+  if (built.status !== 0 || !fs.existsSync(distIndex)) {
+    throw new Error("dashboard/web build failed or dist/index.html missing; refusing to pack");
+  }
+  console.log("prebuild: dashboard frontend built");
+}
+
 function main() {
+  buildFrontend();
   fs.mkdirSync(OUT_DIR, { recursive: true });
   if (fs.existsSync(OUT)) fs.unlinkSync(OUT);
 
@@ -67,6 +85,7 @@ function main() {
         "-o",
         OUT,
         "HEAD",
+        "dashboard/web/dist",
         ":(exclude)npm",
         ":(exclude)cli_harness_plan",
         ":(exclude)data",
@@ -83,7 +102,15 @@ function main() {
       ],
       { encoding: "utf8" },
     );
-    if (tar.status === 0) made = true;
+    if (tar.status === 0) {
+      // git archive HEAD cannot include gitignored dashboard/web/dist/.
+      // Verify and fall back to the filesystem tar (which includes it).
+      const { spawnSync: _sp } = require("child_process");
+      const listing = _sp("tar", ["-tzf", OUT], { encoding: "utf8" });
+      const hasDist = listing.status === 0 && listing.stdout.includes("dashboard/web/dist/index.html");
+      if (hasDist) made = true;
+      else console.log("prebuild: git-archive tarball lacks built frontend; using filesystem tar");
+    }
   } catch (_) {
     /* fall through */
   }

@@ -351,6 +351,25 @@ LISTEN_PORT: int = _env_int("LISTEN_PORT", 8788)
 # See proxy/auth_gate.py.
 ATLAS_API_TOKEN: str = _env("ATLAS_API_TOKEN", "")
 
+# Single release version for the proxy surface (FastAPI metadata + / payload).
+# npm/package.json is the publish truth; tests assert these stay in sync.
+VERSION: str = "0.5.0"
+
+
+def is_loopback_bind(host: str) -> bool:
+    """True when LISTEN_HOST binds only the local machine."""
+    h = (host or "").strip().lower()
+    return h in ("127.0.0.1", "::1", "localhost") or h.startswith("127.")
+
+
+# Inbound request-body cap (bytes). Agent payloads with transcripts/tool
+# results can legitimately reach tens of MB, so the default is generous;
+# 0 disables. Enforced as a streamed count (not Content-Length trust),
+# mirroring the dashboard body_size_limit middleware.
+MAX_REQUEST_BYTES: int = _env_int(
+    "ATLAS_MAX_REQUEST_BYTES", _env_int("MAX_REQUEST_BYTES", 64 * 1024 * 1024)
+)
+
 
 # ---------------------------------------------------------------------------
 # Connection pool / timeouts
@@ -623,7 +642,8 @@ __all__ = [
     "get_chat_url", "get_messages_url", "get_models_url",
     "get_default_model", "get_key_file", "get_fallback_key_file", "get_key_prefix",
     # Server
-    "LISTEN_HOST", "LISTEN_PORT",
+    "LISTEN_HOST", "LISTEN_PORT", "VERSION", "is_loopback_bind",
+    "MAX_REQUEST_BYTES",
     # Connection pool / timeouts
     "MAX_CONNECTIONS", "MAX_KEEPALIVE_CONNECTIONS", "KEEPALIVE_EXPIRY",
     "CONNECT_TIMEOUT", "READ_TIMEOUT", "WRITE_TIMEOUT", "POOL_TIMEOUT",

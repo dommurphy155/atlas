@@ -49,7 +49,7 @@ jobs:
           python -m playwright install chromium
         shell: bash
       - name: Python tests (with coverage)
-        run: python -m pytest tests/ -q -rs --cov=proxy --cov=dashboard/api --cov=atlas/bin --cov=setup --cov-report=term-missing:skip-covered -p no:cacheprovider
+        run: python -m pytest tests/ -q -rs --cov=proxy --cov=dashboard/api --cov=atlas/bin --cov=setup --cov-report=term-missing:skip-covered --cov-report=xml --cov-fail-under=45 -p no:cacheprovider
         shell: bash
       - name: Frontend deps + build + unit tests
         working-directory: dashboard/web
@@ -64,3 +64,10 @@ jobs:
         shell: bash
         env:
           ATLAS_PLAYWRIGHT_NO_SANDBOX: "1"
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.os }}
+          path: coverage.xml
+          if-no-files-found: ignore

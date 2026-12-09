@@ -16,6 +16,7 @@ from .config import (
     PAYLOAD_DIR,
     PROVIDER,
     SAVE_PAYLOAD_FILES,
+    VERSION,
     get_chat_url,
     get_default_model,
     get_force_default_model,
@@ -106,7 +107,7 @@ async def root(request: Request) -> dict[str, Any]:
     proxy = get_proxy(request)
     return {
         "service": "OpenRouter Translation Proxy",
-        "version": "1.1.0",
+        "version": VERSION,
         "provider": PROVIDER,
         "default_model": get_default_model(),
         "force_default_model": get_force_default_model(),

@@ -103,6 +103,11 @@ CREATE TABLE IF NOT EXISTS recovery_attempt (
     ip            TEXT NOT NULL,
     ok            INTEGER NOT NULL DEFAULT 0
 );
+-- Single-row TOTP replay guard: last accepted timestep (security.verify_totp).
+CREATE TABLE IF NOT EXISTS totp_step (
+    id            INTEGER PRIMARY KEY CHECK (id = 1),
+    step          INTEGER NOT NULL DEFAULT 0
+);
 """
 
 

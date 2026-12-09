@@ -6,6 +6,7 @@ services, but keeps its own listener/paths so the two processes are decoupled.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -80,7 +81,12 @@ def _resolve_env_file() -> Path:
 ENV_FILE = _resolve_env_file()
 ENV_EXAMPLE = REPO_ROOT / "proxy" / ".env.example"
 BACKUP_DIR = DATA_DIR / "backups"
-VERSION = "0.2.0"
+try:
+    sys.path.insert(0, str(REPO_ROOT))
+    from proxy.config import VERSION as _PXY_VERSION
+    VERSION = _PXY_VERSION
+except Exception:
+    VERSION = "0.5.0"  # synced with npm/package.json (tests assert)
 
 # Trusted hosts (Host header allowlist). Defaults to loopback names derived
 # from the bind address; set DASHBOARD_ALLOWED_HOSTS to a comma-separated

@@ -1,0 +1,29 @@
+# Security policy
+
+Atlas is a single-operator, local-first product. The dashboard binds to
+loopback; the proxy binds to loopback by default. There is one administrator
+account by design — no multi-admin, no organisations.
+
+## Reporting a vulnerability
+
+Open a private security advisory on GitHub, or email the maintainer.
+Please include: affected component, reproduction steps, and impact.
+Do not open a public issue for credential-handling or auth-bypass bugs.
+
+## Threat model (summary)
+
+- **Localhost is the boundary.** The dashboard never binds beyond loopback;
+  same-host nginx may terminate TLS in front of it. The proxy refuses to
+  start on a non-loopback bind without `ATLAS_API_TOKEN`.
+- **A dashboard session is powerful.** Chat spawns real agent CLIs and PTY
+  terminals, so a hijacked session is effectively code execution on the
+  host. Treat the machine and the session cookie accordingly.
+- **Keys never leave the machine.** Upstream API keys are stored in local
+  files (0600), masked in the UI, and never sent anywhere except the
+  configured provider endpoints.
+- **Fail-closed where it matters.** TOTP enrollment requires an encryption
+  key under TLS; the audit chain refuses to start under TLS without its
+  HMAC key; first-admin creation happens only in the local setup wizard.
+
+Full details: `docs/dashboard/THREAT_MODEL.md` (local) and
+`dashboard/api/security.py`.

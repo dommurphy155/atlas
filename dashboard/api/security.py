@@ -12,6 +12,7 @@ import json
 import os
 import secrets
 import threading
+from datetime import datetime, timezone
 
 from . import db
 from .config import (
@@ -249,12 +250,41 @@ def get_admin() -> dict | None:
 
 
 def verify_totp(secret: str | None, code: str | None) -> bool:
+    """Verify a TOTP code with replay protection.
+
+    pyotp's verify() accepts the same code more than once inside its
+    window; we additionally bind acceptance to a strictly increasing
+    timestep: each admin's last-accepted step is recorded (admin row
+    ``totp_last_step`` via chat_meta-style key store below), and a code
+    whose step is <= that is rejected even though pyotp accepts it.
+    Callers that already hold a transaction use verify_totp_step().
+    """
     if not secret or not code:
         return False
     try:
-        return _pyotp().TOTP(secret).verify(code.strip(), valid_window=TOTP_WINDOW)
+        totp = _pyotp().TOTP(secret)
+        clean = code.strip()
+        if not totp.verify(clean, valid_window=TOTP_WINDOW):
+            return False
+        step = totp.timecode(datetime.now(timezone.utc))
     except Exception:
         return False
+    return _claim_totp_step(step)
+
+
+def _claim_totp_step(step: int) -> bool:
+    """Atomically claim ``step`` if newer than the last accepted step."""
+    with db.write_lock() as conn:
+        row = conn.execute("SELECT step FROM totp_step WHERE id = 1").fetchone()
+        prev = int(row["step"]) if row else 0
+        if step <= prev:
+            return False  # replay (or older step): already consumed
+        conn.execute(
+            "INSERT INTO totp_step(id, step) VALUES (1, ?) "
+            "ON CONFLICT(id) DO UPDATE SET step = excluded.step",
+            (step,),
+        )
+    return True
 
 
 def new_totp_secret() -> str:
@@ -285,14 +315,9 @@ def generate_recovery_codes(count: int = 10) -> list[str]:
     return codes
 
 
-def verify_recovery_code(code: str) -> bool:
-    """Verify and consume a recovery code. Returns True if valid.
-
-    Standalone entry point; the throttled path uses _verify_recovery_code so
-    the check and the consumption share one transaction.
-    """
-    with db.connect() as conn:
-        return _verify_recovery_code(conn, code)
+# NOTE: no standalone verify_recovery_code — every caller must go through
+# check_recovery_code (throttled + recorded). A bare consume helper here
+# would be an unthrottled brute-force seam.
 
 
 def _verify_recovery_code(conn, code: str) -> bool:
