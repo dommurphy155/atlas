@@ -394,6 +394,24 @@ class TestPlainFallback:
         # \x07 and \x85 each become a space; tab is preserved.
         assert out == "ok 12:00:00  INFO forged  next  ctl\ttab"
 
+    def test_sanitize_strips_unicode_separators_and_bidi(self):
+        # Parser-differential bypass: U+2028/U+2029 are line breaks to
+        # JSON/log consumers and terminals even though \n checks pass;
+        # bidi controls reorder displayed text. Both must go.
+        hostile = (
+            "ok INFO forged next"
+            "‮gnp‪⁦iso⁩‎L‏R؜A﻿B"
+            "\x0b\x0c\x85end"
+        )
+        out = pl.sanitize_log_text(hostile)
+        for ch in (" ", " ", "‪", "‫", "‬",
+                   "‭", "‮", "⁦", "⁧", "⁨",
+                   "⁩", "‎", "‏", "؜", "﻿",
+                   "\x0b", "\x0c", "\x85"):
+            assert ch not in out, repr(ch)
+        assert "forged" in out and "next" in out  # text kept, breaks gone
+        assert "\n" not in out and "\r" not in out
+
     def test_formatters_neutralize_forged_lines(self):
         # Both sinks: a message carrying escapes + a forged line must
         # come out as one inert line (PrettyFormatter may still wrap it
@@ -420,6 +438,15 @@ class TestPlainFallback:
         assert "injected" in joined
         # No forged second line: exactly the two lifecycle lines.
         assert len(lines) == 2
+
+    def test_trace_unicode_separator_cannot_forge_line(self):
+        # U+2028 in a model name must not split the start line for
+        # consumers that treat it as a break.
+        lines = _run_trace("openai", "m INFO forged‮", 200)
+        assert len(lines) == 2
+        for line in lines:
+            assert " " not in line
+            assert "‮" not in line
 
     def test_colour_disabled_output_matches_colour_output_text(self, monkeypatch):
         # Same lifecycle with palette forced empty must produce identical

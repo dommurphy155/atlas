@@ -56,19 +56,55 @@ def _is_agentic_harness_gate(status: int, body: bytes) -> bool:
 
 
 def _classify_403(body: bytes) -> str:
-    """Body-aware 403 classification.
+    """Structured 403 classification.
 
-    Returns ``"auth"`` only when the body says the credential itself
-    was rejected (invalid/expired key, bad authorization). Everything
-    else — NVIDIA's generic ``Authorization failed`` (model not
-    entitled / endpoint scope), permission denials, harness gates —
-    is ``"permission"``: the key is not proven bad, so it must not be
-    cooled/suspended for it. Callers rotate to the next key on
-    ``"auth"`` only; ``"permission"`` fails the request fast.
+    Returns ``"auth"`` only when the provider's *structured error
+    fields* say the credential itself was rejected. The body is parsed
+    as JSON and only well-known error keys are inspected — top-level
+    ``error.code``/``error.type``/``error.message``, ``detail`` when it
+    is a string/object-with-message, and ``title`` — mirroring the
+    structural gate in ``_classify_sse_frame``. Free text elsewhere in
+    the body (echoed prompt content, tool arguments, examples) is
+    NEVER substring-matched: a permission 403 whose body happens to
+    echo the words "unauthorized" must not suspend healthy keys.
+
+    Everything else — NVIDIA's generic ``Authorization failed`` (model
+    not entitled / endpoint scope), permission denials, harness gates,
+    non-JSON bodies — is ``"permission"``: the key is not proven bad,
+    so it must not be cooled/suspended for it. Callers rotate to the
+    next key on ``"auth"`` only.
     """
     try:
-        text = body.decode("utf-8", errors="ignore").lower()
+        obj = _json.loads(body)
     except Exception:
+        return "permission"
+    if not isinstance(obj, dict):
+        return "permission"
+
+    fields: list[str] = []
+
+    def _take(value: Any) -> None:
+        if isinstance(value, str) and value:
+            fields.append(value)
+
+    err = obj.get("error")
+    if isinstance(err, dict):
+        _take(err.get("code"))
+        _take(err.get("type"))
+        _take(err.get("message"))
+    elif isinstance(err, str):
+        _take(err)
+    detail = obj.get("detail")
+    if isinstance(detail, str):
+        _take(detail)
+    elif isinstance(detail, dict):
+        _take(detail.get("message"))
+        _take(detail.get("code"))
+        _take(detail.get("type"))
+    _take(obj.get("title"))
+
+    hay = " ".join(fields).lower()
+    if not hay:
         return "permission"
     auth_markers = (
         "invalid api key",
@@ -81,7 +117,7 @@ def _classify_403(body: bytes) -> str:
         "revoked",
         "invalid authorization",
     )
-    if any(m in text for m in auth_markers):
+    if any(m in hay for m in auth_markers):
         return "auth"
     return "permission"
 
@@ -1038,7 +1074,7 @@ class ProxyCore:
                         if status == 403:
                             _cls = _classify_403(resp.content)
                             if _cls == "auth":
-                                await self.pool.mark_error(key_idx, status, count=True)
+                                await self.pool.mark_error(key_idx, status, count="auth")
                             else:
                                 log.warning(
                                     "req=%s key_idx=%d status=403 class=%s — "
@@ -1241,7 +1277,7 @@ class ProxyCore:
             data = await upstream.aread()
             if status == 403:
                 if _classify_403(data) == "auth":
-                    await self.pool.mark_error(key_idx, status, count=True)
+                    await self.pool.mark_error(key_idx, status, count="auth")
                 else:
                     log.warning(
                         "req=%s key_idx=%d status=403 class=permission — "
@@ -1768,7 +1804,7 @@ class ProxyCore:
             # failure. Never suspend a key for a validation error.
             if status == 403:
                 if _classify_403(data) == "auth":
-                    await self.pool.mark_error(key_idx, status, count=True)
+                    await self.pool.mark_error(key_idx, status, count="auth")
             elif status not in (400, 404, 422):
                 await self.pool.mark_error(key_idx, status)
             await upstream.aclose()

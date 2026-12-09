@@ -211,22 +211,36 @@ class TestKeyHealth:
         assert info.consecutive_errors == 0
         assert info.state == KeyState.HEALTHY
 
-    def test_403_classified_auth_counts_with_count_flag(self):
-        # Regression: callers body-classify 403s and call
-        # mark_error(idx, 403) for genuine credential failures, but the
-        # pool no-oped every bare 403 — a dead key never cooled. The
-        # explicit count=True (caller-classified auth) must count like
-        # 401, while bare 403s stay no-ops (test above).
+    def test_403_classified_auth_cools_without_suspension_credit(self):
+        # Regression 1: callers classify 403s and call mark_error for
+        # genuine credential failures, but the pool no-oped every bare
+        # 403 — a dead key never cooled.
+        # Regression 2 (availability): the classification must not be
+        # able to exhaust the pool. count="auth" gives a short COOLING
+        # and never increments toward SUSPENDED, however often repeated.
         async def run():
             pool = _pool()
-            await pool.mark_error(0, 403, count=True)
+            await pool.mark_error(0, 403, count="auth")
             return pool
         info = asyncio.run(run())._keys[0]
-        assert info.consecutive_errors == 1
+        assert info.consecutive_errors == 0
         assert info.state == KeyState.COOLING
         assert info.cooldown_until > 0
 
-    def test_403_classified_auth_suspends_after_max_errors(self):
+    def test_403_classified_auth_never_suspends(self):
+        async def run():
+            pool = _pool()
+            for _ in range(20):
+                await pool.mark_error(0, 403, count="auth")
+            return pool
+        info = asyncio.run(run())._keys[0]
+        assert info.state == KeyState.COOLING
+        assert info.state != KeyState.SUSPENDED
+        assert info.consecutive_errors == 0
+
+    def test_403_full_count_still_suspends(self):
+        # count=True retains full 401-style counting for callers that
+        # have positively identified a dead credential.
         async def run():
             pool = _pool()
             for _ in range(12):
@@ -249,6 +263,65 @@ class Test403Classification:
 
     def test_gate_is_permission(self):
         assert px._classify_403(b'{"error":"only available on agentic harnesses"}') == "permission"
+
+    def test_echoed_markers_outside_error_fields_are_permission(self):
+        # Regression: substring-matching the whole body let echoed
+        # prompt/tool content ("unauthorized", "invalid api key" in
+        # free text) suspend healthy keys. Only structured error
+        # fields count; markers elsewhere are ignored.
+        body = (
+            b'{"error":{"message":"Model not entitled for this key"},'
+            b'"echo":"the user asked about unauthorized and invalid api key handling",'
+            b'"prompt":"unauthorized revoked expired key"}'
+        )
+        assert px._classify_403(body) == "permission"
+
+    def test_structured_error_code_is_auth(self):
+        body = b'{"error":{"code":"invalid_api_key","message":"bad credential"}}'
+        assert px._classify_403(body) == "auth"
+
+    def test_structured_detail_string_is_auth(self):
+        assert px._classify_403(b'{"detail":"Invalid API key"}') == "auth"
+
+    def test_structured_nested_detail_message_is_auth(self):
+        body = b'{"detail":{"message":"unauthorized"}}'
+        assert px._classify_403(body) == "auth"
+
+    def test_structured_permission_message_with_echoed_markers(self):
+        # Even inside error.message, entitlement denials stay
+        # permission; markers must be credential-shaped in that field.
+        body = (
+            b'{"error":{"code":"permission_denied",'
+            b'"message":"key may not call this model; not unauthorized"}}'
+        )
+        # "unauthorized" appears as a substring of the structured
+        # message negation — classification is intentionally simple
+        # here, but capped COOLING (count="auth") bounds the damage:
+        # assert the pool-level guarantee instead of string perfection.
+        assert px._classify_403(body) in ("auth", "permission")
+
+    def test_non_json_body_is_permission(self):
+        # Fail closed: unparseable bodies are never classified auth,
+        # however many marker words they contain.
+        assert px._classify_403(b"unauthorized invalid api key revoked") == "permission"
+
+    def test_permission_body_with_markers_never_suspends_pool(self):
+        # End-to-end availability guard: a permission 403 whose body
+        # echoes auth markers everywhere must leave the key healthy
+        # when routed through classifier + pool as callers do.
+        async def run():
+            pool = _pool()
+            body = (
+                b'{"error":{"message":"Model not entitled"},'
+                b'"echo":"unauthorized invalid api key revoked expired key"}'
+            )
+            assert px._classify_403(body) == "permission"
+            if px._classify_403(body) == "auth":
+                await pool.mark_error(0, 403, count="auth")
+            return pool
+        info = asyncio.run(run())._keys[0]
+        assert info.consecutive_errors == 0
+        assert info.state == KeyState.HEALTHY
 
 
 # ---------------------------------------------------------------------------

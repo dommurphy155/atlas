@@ -221,9 +221,19 @@ _ANSI_ANY_RE = re.compile(
     r"|\x1b[@-Z\\-_]"                    # single-char ESC sequences
     r"|\x1b"
 )
-# C0/C1 controls except tab (kept); CR/LF become spaces so an embedded
-# newline cannot forge a second log line.
-_CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# C0/C1 controls except tab (kept), plus the Unicode line/paragraph
+# separators and bidi/format controls that downstream log parsers and
+# terminals treat as line breaks or display-order spoofs even though
+# Python's str.splitlines()/split() mostly agree only on \n/\r:
+#   U+2028 LINE SEPARATOR, U+2029 PARAGRAPH SEPARATOR, U+0085 NEL
+#     (already in the C1 range), U+000B/U+000C (already in C0 range)
+#   U+202A-U+202E bidi embeddings/overrides, U+2066-U+2069 isolates,
+#   U+200E/U+200F LRM/RLM, U+061C ALM, U+FEFF BOM/ZWNBSP
+# CR/LF become spaces so an embedded newline cannot forge a log line.
+_CTRL_RE = re.compile(
+    r"[\x00-\x08\x0b-\x1f\x7f-\x9f"
+    r"؜‎‏  ‪-‮⁦-⁩﻿]"
+)
 
 
 def strip_ansi(text: str) -> str:
@@ -235,7 +245,11 @@ def sanitize_log_text(text: Any) -> str:
     """Make untrusted text safe to embed in a single log line.
 
     Strips every ANSI/OSC/CSI escape sequence and all C0/C1 control
-    characters (tab excepted), and collapses CR/LF to spaces. Applied to
+    characters (tab excepted), collapses CR/LF to spaces, and removes
+    Unicode line separators (U+2028/U+2029), bidi controls
+    (U+202A-U+202E, U+2066-U+2069, U+200E/U+200F, U+061C) and U+FEFF —
+    parsers/terminals that honour those can otherwise be tricked into
+    splitting or reordering a forged line. Applied to
     model/error/phase/note fields and to whole record messages in both
     formatters, so upstream- or client-controlled strings cannot inject
     terminal escapes or forge log entries. prettylog's own colour codes

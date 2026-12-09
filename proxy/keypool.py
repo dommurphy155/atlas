@@ -316,7 +316,18 @@ class KeyPool:
             info.last_status = 200
             info.last_latency_ms = latency_ms
 
-    async def mark_error(self, index: int, status: int, *, count: bool = False) -> None:
+    async def mark_error(
+        self, index: int, status: int, *, count: bool | str = False
+    ) -> None:
+        # count=False (default): only 401 / RETRY_STATUSES / 5xx count.
+        # count=True: full auth counting (cooldown + suspension) — for
+        #   caller-classified credential failures where suspension is
+        #   the intended outcome.
+        # count="auth": short COOLING only; never increments toward
+        #   SUSPENDED. Used for structured-classified 403-auth, whose
+        #   classification (even structured) must not be able to
+        #   exhaust the pool if a provider shape is misread.
+        auth_only = count == "auth"
         async with self._lock:
             info = self._keys[index]
             info.total_requests += 1
@@ -336,15 +347,32 @@ class KeyPool:
             if not count and status not in RETRY_STATUSES and status != 401:
                 # Other 4xx (403 permission/gate, 413, ...) are request
                 # or account-scope problems, not evidence this key is
-                # bad by default. 403 needs body-aware classification:
-                # the caller passes count=True ONLY when it has already
-                # classified the 403 as a credential failure (auth) —
-                # a bare mark_error(idx, 403) stays a no-op so a
-                # permission/gate 403 can never suspend a healthy key.
+                # bad by default. 403 needs structured classification:
+                # the caller passes count="auth" ONLY when it has
+                # already classified the 403 from structured error
+                # fields as a credential failure (auth) — a bare
+                # mark_error(idx, 403) stays a no-op so a
+                # permission/gate 403 can never cool a healthy key.
                 # Previously that call silently no-oped even for the
                 # classified-auth path, so a genuinely dead key never
-                # cooled. The pool counts auth (401, or count=True) and
+                # cooled. The pool counts auth (401, or count) and
                 # retryable/transient statuses toward key health.
+                return
+
+            if auth_only:
+                info.total_errors += 1
+                backoff = min(
+                    COOLDOWN_BASE_SECONDS, COOLDOWN_MAX_SECONDS
+                )
+                info.state = KeyState.COOLING
+                info.cooldown_until = time.monotonic() + backoff
+                log.warning(
+                    "Key idx=%d cooldown %.0fs (status=%s, classified-auth, "
+                    "no suspension credit)",
+                    index,
+                    backoff,
+                    status,
+                )
                 return
 
             info.consecutive_errors += 1
