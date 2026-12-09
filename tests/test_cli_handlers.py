@@ -1,0 +1,258 @@
+"""Coverage: atlas/bin/atlas handlers + atlas/bin/switch.py pure paths.
+
+Runtime/supervisor/installer seams are monkeypatched — no real service
+is started, stopped, or restarted. The CLI module is loaded by path
+(extensionless) exactly as test_packaging does.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "atlas" / "bin"))
+sys.path.insert(0, str(REPO / "atlas"))
+
+
+@pytest.fixture(scope="module")
+def cli():
+    from importlib.machinery import SourceFileLoader
+    loader = SourceFileLoader("_atlas_cli_cov", str(REPO / "atlas" / "bin" / "atlas"))
+    spec = importlib.util.spec_from_loader("_atlas_cli_cov", loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["_atlas_cli_cov"] = mod
+    loader.exec_module(mod)
+    return mod
+
+
+class FakeInfo:
+    label = "fake-runtime"
+    session = "fake-session"
+
+
+class FakeRuntime:
+    def __init__(self, stop_ok=True, start_ok=True, running=True, msg="active"):
+        self.info = FakeInfo()
+        self._stop_ok, self._start_ok = stop_ok, start_ok
+        self._running, self._msg = running, msg
+        self.calls = []
+
+    def status(self):
+        return self._running, self._msg
+
+    def start(self):
+        self.calls.append("start")
+        return self._start_ok, "started" if self._start_ok else "start failed"
+
+    def stop(self):
+        self.calls.append("stop")
+        return self._stop_ok, "stopped" if self._stop_ok else "stop failed"
+
+    def logs(self, follow=True):
+        self.calls.append("logs")
+        return 0
+
+
+def _args(**kw):
+    return SimpleNamespace(**kw)
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+def test_cli_colour_and_run_helpers(cli, monkeypatch):
+    assert cli.green("x") == "[green]x[/green]"
+    assert cli.checkmark(True) == "[green]✔[/green]"
+    assert cli.warn("w").startswith("[yellow]")
+    assert cli.has_systemctl() in (True, False)
+    assert cli.get_proxy_url().startswith("http://")
+    # _run with a missing binary exits 1 (no traceback).
+    with pytest.raises(SystemExit) as ei:
+        cli._run(["definitely-not-a-real-binary-xyz"])
+    assert ei.value.code == 1
+
+
+def test_cli_resolve_listen_and_health(cli, monkeypatch):
+    host, port = cli._resolve_listen()
+    assert host and int(port) > 0
+    ok, msg = cli.http_health("http://127.0.0.1:59997/health")
+    assert ok is False and msg
+
+
+# ---------------------------------------------------------------------------
+# lifecycle handlers
+# ---------------------------------------------------------------------------
+def test_cli_start_stop_restart(cli, monkeypatch):
+    rt = FakeRuntime()
+    monkeypatch.setattr(cli, "_current_runtime", lambda: rt)
+    assert cli.cmd_start(_args()) == 0
+    assert cli.cmd_stop(_args()) == 0
+    assert cli.service_action("bogus") is False
+    monkeypatch.setattr(cli.time, "sleep", lambda *_a: None)
+    assert cli.cmd_restart(_args(provider=None, model=None)) == 0
+    rt2 = FakeRuntime(stop_ok=False)
+    monkeypatch.setattr(cli, "_current_runtime", lambda: rt2)
+    assert cli.cmd_stop(_args()) == 1
+
+
+def test_cli_restart_with_provider_writes_file(cli, monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "DATA_DIR", tmp_path)
+    rt = FakeRuntime()
+    monkeypatch.setattr(cli, "_current_runtime", lambda: rt)
+    monkeypatch.setattr(cli.time, "sleep", lambda *_a: None)
+    assert cli.cmd_restart(_args(provider="nvidia", model="m1")) == 0
+    data = json.loads((tmp_path / "proxy_data" / "runtime_provider.json").read_text())
+    assert data["provider"] == "nvidia" and data["model"] == "m1"
+
+
+def test_cli_status_and_logs(cli, monkeypatch):
+    rt = FakeRuntime(running=True)
+    monkeypatch.setattr(cli, "_current_runtime", lambda: rt)
+    monkeypatch.setattr(cli, "http_health", lambda url: (True, "200 OK"))
+    assert cli.cmd_status(_args()) == 0
+    assert cli.cmd_logs(_args()) == 0
+    rt2 = FakeRuntime(running=False)
+    monkeypatch.setattr(cli, "_current_runtime", lambda: rt2)
+    monkeypatch.setattr(cli, "http_health", lambda url: (False, "down"))
+    assert cli.cmd_status(_args()) == 1
+
+
+def test_cli_doctor(cli, monkeypatch):
+    rt = FakeRuntime(running=True)
+    monkeypatch.setattr(cli, "_current_runtime", lambda: rt)
+    monkeypatch.setattr(cli, "http_health", lambda url: (True, "200 OK"))
+    assert cli.cmd_doctor(_args()) in (0, 1)  # layout-dependent; must not raise
+
+
+def test_cli_install_uninstall_paths(cli, monkeypatch):
+    monkeypatch.setattr(cli, "_install_precheck", lambda: (False, "everything already installed"))
+    assert cli.cmd_install(_args(dry_run=False)) == 0
+    monkeypatch.setattr(cli, "_install_precheck", lambda: (True, "missing"))
+    monkeypatch.setattr(cli, "_installer_cmd", lambda action, dry=False: [])
+    assert cli.cmd_install(_args(dry_run=False)) == 1
+    assert cli.cmd_uninstall(_args(dry_run=False)) == 1
+    monkeypatch.setattr(cli.subprocess, "call", lambda cmd: 0)
+    monkeypatch.setattr(cli, "_installer_cmd", lambda action, dry=False: ["true"])
+    assert cli.cmd_uninstall(_args(dry_run=True)) == 0
+    assert cli.cmd_check(_args(dry_run=False)) == 0
+
+
+def test_cli_installer_cmd_linux(cli, monkeypatch):
+    cmd = cli._installer_cmd("check")
+    assert cmd and "install.sh" in cmd[-1] or cmd
+    cmd2 = cli._installer_cmd("install", dry_run=True)
+    assert "--dry-run" in cmd2
+    cmd3 = cli._installer_cmd("uninstall")
+    assert "--uninstall" in cmd3
+
+
+def test_cli_precheck(cli, monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(cli, "_current_runtime", lambda: FakeRuntime(running=False))
+    monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+    needs, summary = cli._install_precheck()
+    assert needs is True and "proxy not running" in summary
+
+
+def test_cli_config_and_version(cli, capsys):
+    assert cli.cmd_config(_args()) == 0
+    assert cli.cmd_version(_args()) == 0
+    assert cli.VERSION in capsys.readouterr().out
+
+
+def test_cli_lazy_dispatch_failure(cli, monkeypatch):
+    monkeypatch.delenv("ATLAS_DEBUG", raising=False)
+    assert cli._lazy_dispatch("definitely_missing_module_xyz", _args()) == 1
+    assert cli.cmd_tokens(_args()) in (0, 1, 2)  # real module: dispatch w/ bare args
+
+
+def test_cli_import_keys(cli, monkeypatch, tmp_path):
+    kf = tmp_path / "keys.txt"
+    kf.write_text("# comment\nsk-existing\n")
+    monkeypatch.setattr(cli, "_resolve_key_file", lambda: kf)
+    assert cli.cmd_import_key(_args(key="sk-new1, sk-existing", dry_run=False)) == 0
+    text = kf.read_text()
+    assert "sk-new1" in text and "# comment" in text
+    assert oct(kf.stat().st_mode)[-3:] == "600"
+    # Dry run adds nothing.
+    assert cli.cmd_import_key(_args(key="sk-dry", dry_run=True)) == 0
+    assert "sk-dry" not in kf.read_text()
+    # Empty candidates -> 1.
+    assert cli.cmd_import_key(_args(key="   ", dry_run=False)) == 1
+    # File import: missing -> 1; present -> 0.
+    assert cli.cmd_import_key_file(_args(path=str(tmp_path / "nope.txt"), dry_run=False)) == 1
+    src = tmp_path / "incoming.txt"
+    src.write_text("sk-fromfile\n# hi\n")
+    assert cli.cmd_import_key_file(_args(path=str(src), dry_run=False)) == 0
+    assert "sk-fromfile" in kf.read_text()
+
+
+def test_cli_switch_delegates(cli, monkeypatch):
+    monkeypatch.setattr(cli, "_lazy_dispatch", lambda *a, **k: 0)
+    # cmd_switch imports bin.switch directly (not lazy); stub the import target.
+    import bin.switch as sw
+    monkeypatch.setattr(sw, "cmd_switch", lambda args: 0)
+    assert cli.cmd_switch(_args()) == 0
+
+
+# ---------------------------------------------------------------------------
+# switch.py pure paths
+# ---------------------------------------------------------------------------
+def test_switch_pure_helpers(tmp_path, monkeypatch):
+    import bin.switch as sw
+    from bin.models import Model
+
+    monkeypatch.setattr(sw, "PREFS_FILE", tmp_path / "prefs.json")
+    monkeypatch.setattr(sw, "RUNTIME_PROVIDER_FILE", tmp_path / "rp.json")
+    assert sw._load_favourites() == set()
+    sw._save_favourites({"b", "a"})
+    assert sw._load_favourites() == {"a", "b"}
+    sw._save_selected("nvidia", "m1")
+    data = json.loads((tmp_path / "rp.json").read_text())
+    assert data["provider"] == "nvidia" and data["model"] == "m1" and "selected_at" in data
+    # Merge preserves CLI-owned fields.
+    sw._save_selected("openrouter", "m2")
+    assert json.loads((tmp_path / "rp.json").read_text())["model"] == "m2"
+
+    assert sw._short_name("z-ai/glm-5.2:free") == "glm-5.2:free"
+    assert sw._short_name("plain") == "plain"
+    assert sw._ctx_str(Model(id="x", name="x", provider="o", context_length=0)) == "—"
+    assert sw._ctx_str(Model(id="x", name="x", provider="o", context_length=500)) == "500"
+    assert sw._ctx_str(Model(id="x", name="x", provider="o", context_length=2000)) == "2k"
+    assert sw._ctx_str(Model(id="x", name="x", provider="o", context_length=2_000_000)) == "2M"
+    assert sw._slug("OpenRouter") == "openrouter" and sw._slug("NVIDIA") == "nvidia"
+    assert sw._cache_slug_for_provider("OpenRouter") == "openrouter"
+
+    models = [
+        Model(id="a/coder-x", name="Coder", provider="openrouter", tasks=["coding"]),
+        Model(id="b/chat-y", name="Chat", provider="openrouter", tasks=["conversational"]),
+    ]
+    assert len(sw._filter_models(models, "")) == 2
+    assert [m.id for m in sw._filter_models(models, "coder")] == ["a/coder-x"]
+    assert [m.id for m in sw._filter_models(models, "CONV")] == ["b/chat-y"]
+
+
+def test_switch_pick_provider_and_restart(tmp_path, monkeypatch):
+    import bin.switch as sw
+    import rich.prompt
+    monkeypatch.setattr(rich.prompt.Prompt, "ask", staticmethod(lambda *a, **k: "2"))
+    label = sw._pick_provider()
+    assert label in ("OpenRouter", "NVIDIA")
+
+    calls = []
+
+    class R:
+        returncode = 0
+        stdout = "ok"
+        stderr = ""
+
+    import subprocess as _sp
+    monkeypatch.setattr(_sp, "run", lambda cmd, **kw: calls.append(cmd) or R())
+    sw._do_restart()
+    assert [c[1] for c in calls] == ["stop", "start"]

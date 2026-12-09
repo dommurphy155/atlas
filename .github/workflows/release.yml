@@ -37,7 +37,7 @@ jobs:
           ruff check proxy dashboard atlas setup tests
           mypy proxy dashboard/api atlas/bin setup
           python -m venv .venv && .venv/bin/python -m pip install -q -r requirements.txt -r requirements-dev.txt
-          .venv/bin/python -m pytest tests/ -q --cov=proxy --cov=dashboard/api --cov=atlas/bin --cov=setup --cov-fail-under=62 -p no:cacheprovider
+          .venv/bin/python -m pytest tests/ -q --cov=proxy --cov=dashboard/api --cov=atlas/bin --cov=setup --cov-fail-under=64 -p no:cacheprovider
       - name: Build + pack npm tarball (prebuild ships dist + manifest)
         working-directory: npm
         run: |
