@@ -3149,3 +3149,31 @@ html[data-awake="0"] *::after {
 @media (max-width: 820px) {
   .chat-body { grid-template-columns: minmax(150px, 44%) minmax(0, 1fr); }
 }
+/* Short viewports (landscape phones ~390px tall): compact the chat chrome
+   so the conversation keeps a usable height instead of a 36px sliver.
+   (Hunter-confirmed at 844x390: fixed chrome alone exceeded the viewport.) */
+@media (max-height: 500px) {
+  .chat-page { gap: 6px; }
+  .chat-pagehead { padding-top: 2px; }
+  .chat-pageicon { display: none; }
+  .chat-sub { display: none; }
+  .chat-h1 { font-size: var(--t-md); }
+  .chat-agents { overflow-x: auto; flex-wrap: nowrap; padding-bottom: 2px; }
+  .chat-agent-chip { flex: none; padding: 5px 10px; }
+  .chat-tabbar { min-height: 32px; }
+  .chat-conv-head { padding: 8px 12px; }
+  .chat-composer { padding: 6px 10px 8px; }
+  .chat-messages { padding: 10px 14px; }
+  .chat-messages-inner > * + * { margin-top: 10px; }
+}
+@media (max-height: 500px) {
+  /* Landscape phones: the pagehead is pure cost (crumb already names the
+     page) - collapse it so the conversation keeps a usable height. */
+  .chat-pagehead { display: none; }
+  .chat-agents { gap: 6px; }
+  .chat-agent-chip { padding: 4px 9px; font-size: var(--t-xs); }
+  .chat-composer textarea { max-height: 52px; }
+  .chat-composer-bar { padding-top: 2px; }
+  .chat-conv-head { padding: 6px 12px; }
+  .chat-conv-sub { display: none; }
+}
