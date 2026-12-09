@@ -224,8 +224,10 @@ export const api = {
 
   // Chat workspace
   chatAgents: () => req<any>("/chat/agents"),
-  chatSessions: (agent = "") =>
-    req<any>(`/chat/sessions?agent=${encodeURIComponent(agent)}`),
+  chatSessions: (agent = "", limit = 20, offset = 0) =>
+    req<any>(
+      `/chat/sessions?agent=${encodeURIComponent(agent)}&limit=${limit}&offset=${offset}`,
+    ),
   chatSession: (sid: string, agent = "") =>
     req<any>(
       `/chat/sessions/${sid}${agent ? `?agent=${encodeURIComponent(agent)}` : ""}`,

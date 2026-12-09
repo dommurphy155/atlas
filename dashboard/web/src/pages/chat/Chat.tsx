@@ -418,6 +418,11 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   const displayOf = (agent: string) =>
     agents.find((a) => a.name === agent)?.display || agent;
 
+  const PAGE_SIZE = 20;
+  const [sessionsHasMore, setSessionsHasMore] = useState(false);
+  const [sessionsLoadingMore, setSessionsLoadingMore] = useState(false);
+  const sessionsOffset = useRef(0);
+
   const loadSessions = useCallback(
     async (agent: string, quiet = false) => {
       if (!agent) return;
@@ -426,24 +431,28 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       const gen = ++sessionsLoadGen.current;
       if (isSwitch && !quiet) setSessionsLoading(true);
       try {
-        const r = await api.chatSessions(agent);
+        const r = await api.chatSessions(agent, PAGE_SIZE, 0);
         if (sessionsLoadGen.current !== gen) return; // superseded by a newer switch
         const fresh: Session[] = (r.sessions || []).map((s: Session) => ({
           ...s,
           display: displayOf(s.agent),
         }));
+        setSessionsHasMore(!!r.has_more);
+        sessionsOffset.current = fresh.length;
         setSessions((prev) => {
           // A poll fetched before a local create/adopt/rename resolved must
           // not erase it: keep locally-known rows the response doesn't have
           // yet (they were created after this request started), and prefer
           // the fresher row when both exist.
           const freshIds = new Set(fresh.map((x) => x.id));
-          const keepMine = prev.filter(
-            (x) =>
-              !freshIds.has(x.id) &&
-              (x.updated_at || 0) * 1000 > startedAt - 30000 &&
-              Date.now() - lastMutationAt.current < 30000,
-          );
+          const keepMine = isSwitch
+            ? []
+            : prev.filter(
+                (x) =>
+                  !freshIds.has(x.id) &&
+                  (x.updated_at || 0) * 1000 > startedAt - 30000 &&
+                  Date.now() - lastMutationAt.current < 30000,
+              );
           const byId = new Map(fresh.map((x) => [x.id, x]));
           for (const mine of keepMine) byId.set(mine.id, mine);
           // Local status patches (from WS frames) win over a stale list row
@@ -457,9 +466,9 @@ export default function Chat({ go }: { go: (p: string) => void }) {
             (a, b) => (b.activity_at || b.updated_at || 0) - (a.activity_at || a.updated_at || 0),
           );
         });
-        sessionsForAgent.current = agent;
+        if (isSwitch) sessionsForAgent.current = agent;
       } catch {
-        if (!quiet) setSessions([]);
+        if (!quiet && sessionsForAgent.current !== agent) setSessions([]);
       } finally {
         // Only the LATEST load clears loading: a stale quiet poll resolving
         // after a switch used to blank the skeleton mid-switch.
@@ -469,6 +478,36 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     },
     [agents],
   );
+
+  // Infinite scroll: fetch the next batch of older sessions (deduped by id).
+  const loadMoreSessions = useCallback(async () => {
+    const agent = activeAgent;
+    if (!agent || sessionsLoadingMore || !sessionsHasMore) return;
+    const gen = sessionsLoadGen.current;
+    setSessionsLoadingMore(true);
+    try {
+      const r = await api.chatSessions(agent, PAGE_SIZE, sessionsOffset.current);
+      if (sessionsLoadGen.current !== gen) return;
+      const fresh: Session[] = (r.sessions || []).map((s: Session) => ({
+        ...s,
+        display: displayOf(s.agent),
+      }));
+      sessionsOffset.current += fresh.length;
+      setSessionsHasMore(!!r.has_more);
+      setSessions((prev) => {
+        const byId = new Map(prev.map((x) => [x.id, x]));
+        for (const s of fresh) if (!byId.has(s.id)) byId.set(s.id, s);
+        return Array.from(byId.values()).sort(
+          (a, b) => (b.activity_at || b.updated_at || 0) - (a.activity_at || a.updated_at || 0),
+        );
+      });
+    } catch {
+      /* keep what we have; sentinel will retry on next scroll */
+    } finally {
+      setSessionsLoadingMore(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeAgent, sessionsHasMore, sessionsLoadingMore, agents]);
 
   useEffect(() => {
     loadSessions(activeAgent);
@@ -623,7 +662,6 @@ export default function Chat({ go }: { go: (p: string) => void }) {
      always the left pane; with split on, the pane you last clicked into.
      `setFocusedPane` is called on pane click, so row clicks never surprise. */
   async function selectSession(s: Session) {
-    if (isNarrow()) setSessionsCollapsed(true);
     // Guard FIRST: if this session already occupies the other pane, abort
     // entirely - no activeTab/splitId writes. (The evaluator reproduced the
     // old corruption: toast shown, but splitId was still overwritten and
@@ -1250,6 +1288,9 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           collapsed={sessionsCollapsed}
           onToggleCollapse={() => setSessionsCollapsed((v) => !v)}
           loading={sessionsLoading}
+          loadingMore={sessionsLoadingMore}
+          hasMore={sessionsHasMore}
+          onLoadMore={loadMoreSessions}
         />
         <div
           className="chat-main"

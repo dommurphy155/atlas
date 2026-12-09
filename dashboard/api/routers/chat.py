@@ -221,7 +221,8 @@ def commands(request: Request) -> dict:
 # Sessions
 # ---------------------------------------------------------------------------
 @router.get("/sessions")
-def sessions(request: Request, agent: str = "", limit: int = 200) -> dict:
+def sessions(request: Request, agent: str = "", limit: int = 20,
+             offset: int = 0) -> dict:
     require_session(request)
     rate_limit(request, 120, window=60)
     owned = store.list_sessions(agent or None,
@@ -230,7 +231,11 @@ def sessions(request: Request, agent: str = "", limit: int = 200) -> dict:
     # (agent, id). Owned sessions take precedence. Discovery runs off the event
     # loop because scanning a real home directory takes seconds; failures are
     # reported, not hidden.
-    limit = max(1, min(int(limit), 1000))
+    limit = max(1, min(int(limit), 100))
+    offset = max(0, int(offset))
+    # Discovery budget covers this page plus slack for owned-row overlap;
+    # deeper pages request larger windows (cache keyed by window size).
+    disc_limit = min(1000, offset + limit + 60)
     from ..services.chat import cache as disc_cache
 
     def _scan(a: str, lim: int) -> tuple[list, str]:
@@ -245,13 +250,18 @@ def sessions(request: Request, agent: str = "", limit: int = 200) -> dict:
     discovery_error = ""
     stale = False
     for a in agents:
-        hit = disc_cache.get(a, limit)
+        # offset==0 (first paint / agent switch): always scan synchronously.
+        # Bounded discovery makes this ~0.5s worst-case on the reference
+        # machine, and serving a stale wrong-agent-adjacent list is exactly
+        # the "switching does nothing" complaint. Deeper pages + polls keep
+        # instant stale-serving below.
+        hit = None if offset == 0 else disc_cache.get(a, disc_limit)
         if hit is None:
-            # Nothing cached yet: pay for one scan so the first open is correct.
-            # (scan once and store it under the cache lock - a raw dict
-            # write here bypassed the inflight guard other readers rely on.)
-            rows, err = _scan(a, limit)
-            disc_cache.put(a, limit, rows, err)
+            # Nothing cached yet (or first page): pay for one bounded scan so
+            # the first open is correct. Stored under the cache lock - a raw
+            # dict write here bypassed the inflight guard other readers rely on.
+            rows, err = _scan(a, disc_limit)
+            disc_cache.put(a, disc_limit, rows, err)
             discovered.extend(rows)
             if err:
                 discovery_error = err
@@ -264,7 +274,7 @@ def sessions(request: Request, agent: str = "", limit: int = 200) -> dict:
             if is_stale:
                 # Serve the stale rows now, refresh behind the caller's back.
                 threading.Thread(target=disc_cache.refresh,
-                                 args=(a, limit, _scan), daemon=True).start()
+                                 args=(a, disc_limit, _scan), daemon=True).start()
     # Activity across every source: an owned row carries the timestamp of its
     # newest stored message (a CLI turn included, once adopted), and a
     # discovered row carries its transcript's own last-record time. Merge by
@@ -286,8 +296,13 @@ def sessions(request: Request, agent: str = "", limit: int = 200) -> dict:
                                         s.get("updated_at", 0))
     merged.sort(key=lambda s: (s.get("activity_at") or 0, s.get("id") or ""),
                 reverse=True)
-    return {"sessions": merged, "discovered": len(discovered),
-            "owned": len(owned), "discovery_error": discovery_error,
+    total = len(merged)
+    page = merged[offset:offset + limit]
+    return {"sessions": page, "discovered": len(discovered),
+            "owned": len(owned), "total": total,
+            "has_more": offset + limit < total,
+            "offset": offset, "limit": limit,
+            "discovery_error": discovery_error,
             "stale": stale, "busy": agent_svc.busy_ids()}
 
 

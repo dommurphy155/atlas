@@ -1,4 +1,5 @@
-import { CheckCircle2, XCircle, Plus, Pencil } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { CheckCircle2, XCircle, Plus, Pencil, PanelLeft } from "lucide-react";
 import { Session, statusColor, statusLabel, relTime, absTime, shortDate, isoTime } from "./types";
 import AgentIcon from "./AgentIcon";
 
@@ -29,6 +30,9 @@ export default function SessionSidebar({
   collapsed = false,
   onToggleCollapse,
   loading = false,
+  loadingMore = false,
+  hasMore = false,
+  onLoadMore,
 }: {
   sessions: Session[];
   activeId: string;
@@ -47,7 +51,24 @@ export default function SessionSidebar({
   collapsed?: boolean;
   onToggleCollapse?: () => void;
   loading?: boolean;
+  loadingMore?: boolean;
+  hasMore?: boolean;
+  onLoadMore?: () => void;
 }) {
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  // Infinite scroll: fetch the next batch when the sentinel nears view.
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || !hasMore) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) onLoadMore?.();
+      },
+      { rootMargin: "240px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hasMore, onLoadMore]);
   const shown = query
     ? sessions.filter((s) =>
         s.title.toLowerCase().includes(query.toLowerCase()),
@@ -68,15 +89,16 @@ export default function SessionSidebar({
         </div>
       )}
       <div className="chat-sessions-head">
+        <span className="chat-sessions-title">{splitPicker ? "Open right" : "Sessions"}</span>
         <button
           type="button"
-          className="chat-sessions-title-btn"
+          className="chat-sessions-toggle"
           onClick={onToggleCollapse}
           aria-expanded={!collapsed}
-          title={collapsed ? "Show sessions" : "Hide sessions"}
+          aria-label={collapsed ? "Show sessions panel" : "Collapse sessions panel"}
+          title={collapsed ? "Show sessions panel" : "Collapse sessions panel"}
         >
-          <span className="chat-sessions-title">{splitPicker ? "Open right" : "Sessions"}</span>
-          <span aria-hidden="true">{collapsed ? "▾" : "▴"}</span>
+          <PanelLeft size={16} strokeWidth={1.5} aria-hidden="true" />
         </button>
         <button className="chat-new-session" onClick={onNew}>
           <Plus size={13} strokeWidth={1.5} /> New Session
@@ -205,6 +227,12 @@ export default function SessionSidebar({
             </div>
           );
         })}
+        {hasMore && <div ref={sentinelRef} aria-hidden="true" style={{ height: 1 }} />}
+        {loadingMore && (
+          <div className="chat-sessions-more" role="status" aria-label="Loading older sessions">
+            <span className="chat-spin" /> Loading older sessions…
+          </div>
+        )}
       </div>
         </>
       )}

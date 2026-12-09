@@ -327,9 +327,17 @@ def _claude_meta(path: Path, slug: str) -> Dict[str, Any]:
     return {"title": title, "cwd": cwd or _slug_to_path(slug), "ts": last_ts}
 
 
-def _discover_claude() -> List[Dict[str, Any]]:
+def _bounded_claude(budget: int) -> List[Tuple[Path, str]]:
+    files = _claude_files()
+    if not budget or len(files) <= budget:
+        return files
+    keep = {id(p) for p in _newest_files([f for f, _ in files], budget)}
+    return [(f, slug) for f, slug in files if id(f) in keep]
+
+
+def _discover_claude(budget: int = 0) -> List[Dict[str, Any]]:
     sessions: List[Dict[str, Any]] = []
-    for path, slug in _claude_files():
+    for path, slug in _bounded_claude(budget):
         try:
             meta = _claude_meta(path, slug)
         except Exception:  # noqa: BLE001 - one bad file must not kill the list
@@ -491,10 +499,10 @@ def _codex_meta(path: Path) -> Dict[str, Any]:
     return {"id": sid or path.stem, "cwd": cwd, "title": title, "ts": last_ts}
 
 
-def _discover_codex() -> List[Dict[str, Any]]:
+def _discover_codex(budget: int = 0) -> List[Dict[str, Any]]:
     index = _codex_index()
     sessions: List[Dict[str, Any]] = []
-    for path in _codex_files():
+    for path in _newest_files(_codex_files(), budget):
         try:
             meta = _codex_meta(path)
         except Exception:  # noqa: BLE001
@@ -646,9 +654,9 @@ def _hermes_meta(path: Path) -> Optional[Dict[str, Any]]:
     return {"id": sid, "cwd": cwd, "title": title, "ts": ts}
 
 
-def _discover_hermes() -> List[Dict[str, Any]]:
+def _discover_hermes(budget: int = 0) -> List[Dict[str, Any]]:
     newest: Dict[str, Dict[str, Any]] = {}
-    for path in _hermes_files():
+    for path in _newest_files(_hermes_files(), budget):
         try:
             meta = _hermes_meta(path)
         except Exception:  # noqa: BLE001
@@ -723,16 +731,45 @@ _READERS = {
 }
 
 
+def _newest_files(files: List[Path], budget: int) -> List[Path]:
+    """The `budget` most-recently-modified files (cheap stat-only ranking).
+
+    Parsing every transcript head+tail (632 files / 722MB on the reference
+    machine) made agent switching take seconds. mtime order matches
+    activity order closely enough for a first page; deeper pages re-rank.
+    """
+    if budget <= 0 or len(files) <= budget:
+        return files
+    scored = sorted(files, key=lambda f: _mtime(f), reverse=True)
+    return scored[:budget]
+
+
 def discover(agent: str, limit: int = DEFAULT_LIMIT) -> List[Dict[str, Any]]:
-    """Newest-first sessions for ``agent`` (``claude``/``codex``/``hermes``)."""
+    """Newest-first sessions for ``agent`` (``claude``/``codex``/``hermes``).
+
+    Parse work is bounded: files are mtime-ranked first and only the newest
+    `limit + slack` are parsed (slack covers unparseable/newer duplicates).
+    """
     fn = _DISCOVERERS.get((agent or "").lower())
     if fn is None:
         return []
+    name = (agent or "").lower()
+    budget = (limit + 20) if isinstance(limit, int) and limit > 0 else len(_all_files_for(name))
     try:
-        sessions = fn()
+        sessions = fn(budget) if name in ("claude", "codex", "hermes") else fn()
     except OSError:
         return []
     return _ranked(sessions, limit)
+
+
+def _all_files_for(agent: str) -> List[Path]:
+    if agent == "claude":
+        return [f for f, _ in _claude_files()]
+    if agent == "codex":
+        return _codex_files()
+    if agent == "hermes":
+        return _hermes_files()
+    return []
 
 
 def discover_page(agent: str, limit: int = DEFAULT_LIMIT) -> Dict[str, Any]:

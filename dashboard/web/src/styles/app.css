@@ -3070,3 +3070,47 @@ html[data-awake="0"] *::after {
   .chat-sessions-title-btn { min-width: 0; }
   .chat-session-search { font-size: 16px; }
 }
+
+.chat-sessions-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--r-2);
+  color: var(--text-2);
+  background: none;
+  border: none;
+  cursor: pointer;
+  flex: none;
+}
+.chat-sessions-toggle:hover { background: var(--surface-3); color: var(--text); }
+.chat-sessions-more {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 8px;
+  color: var(--text-3);
+  font-size: var(--t-sm);
+}
+/* Collapsed rail at every width: conversation expands to full width.
+   (Selecting a session NEVER auto-collapses - user's explicit requirement;
+   only the toggle controls this.) */
+.chat-body:has(.chat-sessions.collapsed) {
+  grid-template-columns: 44px minmax(0, 1fr);
+}
+.chat-sessions.collapsed .chat-sessions-head { justify-content: center; padding: 8px 2px; }
+.chat-sessions.collapsed .chat-sessions-title,
+.chat-sessions.collapsed .chat-new-session { display: none; }
+@media (max-width: 820px) {
+  .chat-body:has(.chat-sessions.collapsed) {
+    grid-template-columns: 44px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+}
+/* Narrow rail head: New Session stays one line (icon + short label) */
+@media (max-width: 820px) {
+  .chat-new-session { white-space: nowrap; flex: none; }
+  .chat-new-session svg { flex: none; }
+  .chat-sessions-search { width: auto; }
+}
