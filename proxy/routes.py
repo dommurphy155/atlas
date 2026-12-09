@@ -1151,6 +1151,39 @@ async def messages(request: Request) -> Response:
         ):
             openai_data = loads(resp.body)
             anthropic_data = openai_response_to_anthropic(openai_data, rid=rid)
+            # Empty conversion (no text, no thinking, no tool_use) is a
+            # failed turn, not a successful empty message. The proxy
+            # layer already retries empty 200s on the next key; this
+            # guard covers shapes it passes through (e.g. reasoning
+            # promotion edge cases) so clients never see a silent
+            # content:[] success.
+            _blocks = anthropic_data.get("content") or []
+            _usable = any(
+                isinstance(b, dict)
+                and b.get("type") in ("text", "thinking", "tool_use", "redacted_thinking")
+                and (
+                    (b.get("text") or "")
+                    or (b.get("thinking") or "")
+                    or b.get("type") == "tool_use"
+                )
+                for b in _blocks
+            )
+            if not _usable:
+                log.warning(
+                    "req=%s anthropic empty-content response — returning 502",
+                    rid,
+                )
+                return JSONResponse(
+                    status_code=502,
+                    content={
+                        "error": {
+                            "message": "Upstream returned an empty response; retry the turn",
+                            "type": "proxy_error",
+                            "code": 502,
+                        }
+                    },
+                    headers={"x-request-id": rid},
+                )
             new_body = dumps(anthropic_data)
             return Response(
                 content=new_body,

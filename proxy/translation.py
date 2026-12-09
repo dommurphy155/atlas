@@ -17,7 +17,13 @@ from .system_prompt import (
     _inject_system_override_anthropic,
     detect_harness,
 )
-from .config import get_logger, PROVIDER, REASONING_MODE
+from .config import (
+    get_logger,
+    PROVIDER,
+    REASONING_MODE,
+    NVIDIA_SUPPORTED_PARAMS,
+    provider_is_openai_compatible,
+)
 
 log = get_logger(__name__)
 
@@ -182,6 +188,115 @@ _SAFE_FORWARD = frozenset(
         "stop_server_tools_when",
     }
 )
+
+# Keys that must never be forwarded to NVIDIA's hosted endpoint.
+# NVIDIA's strict validator 400s on unknown top-level parameters
+# (``output_config``, top-level ``system``, the OpenRouter ``reasoning``
+# object) instead of ignoring them. ``response_format`` /
+# ``reasoning_effort`` / ``chat_template_kwargs`` are supported and are
+# kept; ``output_config`` is folded into those (see
+# ``_apply_nvidia_compat``) before this set is enforced.
+_NV_NEVER_FORWARD = frozenset(
+    {
+        "output_config",
+        "system",
+        "reasoning",
+        "thinking",
+        "verbosity",
+        "structured_outputs",
+        "modalities",
+        "prediction",
+        "metadata",
+        "provider",
+        "plugins",
+        "transforms",
+        "route",
+        "service_tier",
+        "web_search_options",
+        "cache_control",
+        "max_tool_calls",
+        "stop_server_tools_when",
+        "logit_bias",
+        "top_a",
+        "safeguards",
+        "context_management",
+        "betas",
+        "anthropic_beta",
+        "anthropic_version",
+    }
+)
+
+
+def _nvidia_system_text(system: Any) -> str:
+    """Flatten an Anthropic ``system`` field (str | block list) to text."""
+    if system is None:
+        return ""
+    if isinstance(system, str):
+        return system
+    if isinstance(system, list):
+        parts: List[str] = []
+        for b in system:
+            if isinstance(b, dict):
+                t = b.get("text")
+                if isinstance(t, str) and t:
+                    parts.append(t)
+            elif isinstance(b, str) and b:
+                parts.append(b)
+        return "\n".join(parts)
+    return str(system)
+
+
+def _apply_nvidia_compat(body: Dict[str, Any]) -> Dict[str, Any]:
+    """Fold Anthropic/OpenRouter-only fields into NVIDIA-supported ones.
+
+    - Top-level ``system`` (str or Anthropic block list) becomes a
+      leading ``role:"system"`` message. NVIDIA's chat endpoint has no
+      top-level ``system`` parameter and 400s when it sees one.
+    - ``output_config.format`` (JSON-schema structured output) becomes
+      OpenAI ``response_format=json_schema``; ``output_config.effort``
+      becomes ``reasoning_effort``. The hints pass in
+      ``prepare_chat_body`` already consumes effort for chat bodies,
+      but a bare Anthropic ``output_config`` with no other reasoning
+      hints reaches here unfolded, so handle it directly.
+    - Anything in ``_NV_NEVER_FORWARD`` is dropped. Supported fields
+      (``reasoning_effort``, ``response_format``, ``chat_template_kwargs``,
+      sampling params, tools) are preserved untouched.
+    """
+    system_text = _nvidia_system_text(body.pop("system", None))
+    if system_text.strip():
+        msgs = body.get("messages")
+        if not isinstance(msgs, list):
+            msgs = []
+            body["messages"] = msgs
+        # _inject_system_override_* runs later and consolidates leading
+        # system messages, so prepend is safe here.
+        msgs.insert(0, {"role": "system", "content": system_text})
+
+    oc = body.get("output_config")
+    if isinstance(oc, dict):
+        fmt = oc.get("format")
+        if isinstance(fmt, dict) and "response_format" not in body:
+            body["response_format"] = {"type": "json_schema", "json_schema": fmt}
+        effort = oc.get("effort")
+        if effort and "reasoning_effort" not in body and "reasoning" not in body:
+            e = _normalize_effort(effort)
+            if e and e != "none":
+                body["reasoning_effort"] = e
+
+    for k in list(body.keys()):
+        if k in _NV_NEVER_FORWARD and k != "system":
+            body.pop(k, None)
+    # Enforce the allowlist last: drop any remaining unknown top-level
+    # key NVIDIA would reject. Keep ``_STRIP_AFTER_NORMALIZE`` handling
+    # in _sanitize_body; this is the NVIDIA-only strict pass.
+    for k in list(body.keys()):
+        if k not in NVIDIA_SUPPORTED_PARAMS:
+            body.pop(k, None)
+    return body
+
+
+def _is_nvidia() -> bool:
+    return provider_is_openai_compatible()
 
 
 # ---------------------------------------------------------------------------
@@ -1906,6 +2021,10 @@ def prepare_chat_body(
     # ----- strip dangerous / Responses-only keys -----
     body = _sanitize_body(body, target="openai")
 
+    # ----- NVIDIA strict-compat: fold system/output_config/reasoning -----
+    if _is_nvidia():
+        body = _apply_nvidia_compat(body)
+
     # ----- system prompt override (additive) -----
     if "messages" in body and isinstance(body["messages"], list):
         body["messages"] = _inject_system_override_openai(
@@ -2151,7 +2270,13 @@ def openai_sse_to_anthropic_sse(
         state = {
             "thinking_started": False,
             "tool_blocks": {},
+            "next_index": 1,
         }
+
+    def _alloc() -> int:
+        idx = state.get("next_index", 1)
+        state["next_index"] = idx + 1
+        return idx
 
     choices = sse_chunk.get("choices") or []
     if not choices:
@@ -2174,14 +2299,17 @@ def openai_sse_to_anthropic_sse(
         }))
 
     # --- reasoning / thinking ---
-    reasoning = delta.get("reasoning_content")
+    reasoning = delta.get("reasoning_content") or delta.get("reasoning")
     if isinstance(reasoning, str) and reasoning:
-        # Index 0 is reserved for the text block. Thinking gets its own
-        # block at index 1, opened only once for the lifetime of the stream.
+        # Index 0 is reserved for the text block. Thinking and each tool
+        # call get distinct indexes allocated once per stream (the old
+        # code hard-coded index 1 for both thinking and the first tool
+        # call, corrupting both blocks).
         if not state["thinking_started"]:
+            state["thinking_index"] = _alloc()
             out.append(("content_block_start", {
                 "type": "content_block_start",
-                "index": 1,
+                "index": state["thinking_index"],
                 "content_block": {
                     "type": "thinking",
                     "thinking": "",
@@ -2191,7 +2319,7 @@ def openai_sse_to_anthropic_sse(
 
         out.append(("content_block_delta", {
             "type": "content_block_delta",
-            "index": 1,
+            "index": state["thinking_index"],
             "delta": {
                 "type": "thinking_delta",
                 "thinking": reasoning,
@@ -2206,7 +2334,10 @@ def openai_sse_to_anthropic_sse(
             continue
 
         idx = tc.get("index", 0)
-        anthropic_idx = idx + 1
+        try:
+            idx = int(idx)
+        except Exception:
+            idx = 0
         fn = tc.get("function") or {}
         name = fn.get("name")
         arguments = fn.get("arguments")
@@ -2217,34 +2348,58 @@ def openai_sse_to_anthropic_sse(
 
         block = state["tool_blocks"].get(idx)
 
-        # A tool block is opened once and remains open across all SSE chunks.
-        if name and block is None:
+        # Some upstreams stream argument fragments before the chunk that
+        # carries the tool name. Buffer them instead of dropping them:
+        # without this the arguments are silently lost and the client
+        # sees an empty tool call.
+        if block is None:
             block = {
-                "anthropic_idx": anthropic_idx,
-                "started": True,
+                "anthropic_idx": None,
+                "started": False,
+                "pending_args": "",
+                "pending_id": tc.get("id") or "",
             }
             state["tool_blocks"][idx] = block
+        if tc.get("id"):
+            block["pending_id"] = tc["id"]
+
+        if name and not block["started"]:
+            block["anthropic_idx"] = _alloc()
+            block["started"] = True
+            block["name"] = name
 
             out.append(("content_block_start", {
                 "type": "content_block_start",
-                "index": anthropic_idx,
+                "index": block["anthropic_idx"],
                 "content_block": {
                     "type": "tool_use",
-                    "id": tc.get("id") or "",
+                    "id": block.get("pending_id") or tc.get("id") or "",
                     "name": name,
                     "input": {},
                 },
             }))
+            if block.get("pending_args"):
+                out.append(("content_block_delta", {
+                    "type": "content_block_delta",
+                    "index": block["anthropic_idx"],
+                    "delta": {
+                        "type": "input_json_delta",
+                        "partial_json": block.pop("pending_args"),
+                    },
+                }))
 
-        if arguments and block is not None:
-            out.append(("content_block_delta", {
-                "type": "content_block_delta",
-                "index": block["anthropic_idx"],
-                "delta": {
-                    "type": "input_json_delta",
-                    "partial_json": arguments,
-                },
-            }))
+        if arguments:
+            if block["started"]:
+                out.append(("content_block_delta", {
+                    "type": "content_block_delta",
+                    "index": block["anthropic_idx"],
+                    "delta": {
+                        "type": "input_json_delta",
+                        "partial_json": arguments,
+                    },
+                }))
+            else:
+                block["pending_args"] = block.get("pending_args", "") + str(arguments)
 
     # --- finish ---
     if finish_reason:
@@ -2252,12 +2407,15 @@ def openai_sse_to_anthropic_sse(
         if state["thinking_started"]:
             out.append(("content_block_stop", {
                 "type": "content_block_stop",
-                "index": 1,
+                "index": state.get("thinking_index", 1),
             }))
             state["thinking_started"] = False
 
-        # Close every tool block exactly once.
-        for block in state["tool_blocks"].values():
+        # A tool block whose name never arrived is unusable; drop it
+        # rather than emitting a stop for a block that never started.
+        for block in list(state["tool_blocks"].values()):
+            if not block.get("started"):
+                continue
             out.append(("content_block_stop", {
                 "type": "content_block_stop",
                 "index": block["anthropic_idx"],
