@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import sys
-from typing import List, Optional
+from typing import Any
 
 
 class PtyHandle:
@@ -18,18 +19,18 @@ class PtyHandle:
     def __init__(self, pid: int, kind: str) -> None:
         self.pid = pid
         self.kind = kind  # "posix" | "winpty"
-        self.master_fd: Optional[int] = None     # POSIX
-        self.proc = None                          # subprocess / PtyProcess
+        self.master_fd: int | None = None     # POSIX
+        self.proc: Any = None                          # subprocess / PtyProcess
         self.closed = False
 
 
 class Platform:
     name = "base"
 
-    def shell_candidates(self) -> List[str]:
+    def shell_candidates(self) -> list[str]:
         return []
 
-    def default_shell(self) -> Optional[str]:
+    def default_shell(self) -> str | None:
         for c in self.shell_candidates():
             if shutil.which(c):
                 return c
@@ -50,7 +51,7 @@ class Platform:
     def kill(self, h: PtyHandle) -> None:
         raise NotImplementedError
 
-    def poll(self, h: PtyHandle) -> Optional[int]:
+    def poll(self, h: PtyHandle) -> int | None:
         """Return exit code if the process has exited, else None."""
         raise NotImplementedError
 
@@ -58,13 +59,13 @@ class Platform:
 class PosixPlatform(Platform):
     name = "posix"
 
-    def shell_candidates(self) -> List[str]:
+    def shell_candidates(self) -> list[str]:
         # Resolved absolute paths only (plus bare fallback names that
         # resolve): the route allowlist compares RESOLVED paths, so a
         # candidate that does not exist on this box (e.g. zsh when only
         # bash is installed) can never pass validation and fail at spawn.
         raw = [os.environ.get("SHELL", ""), "bash", "zsh", "sh", "fish"]
-        out: List[str] = []
+        out: list[str] = []
         for c in raw:
             if not c:
                 continue
@@ -82,7 +83,6 @@ class PosixPlatform(Platform):
         import fcntl
         import pty
         import struct
-        import subprocess
         import termios
 
         master, slave = pty.openpty()
@@ -147,6 +147,8 @@ class PosixPlatform(Platform):
         import fcntl
         import struct
         import termios
+        if h.master_fd is None:
+            return
         try:
             fcntl.ioctl(h.master_fd, termios.TIOCSWINSZ,
                         struct.pack("HHHH", rows, cols, 0, 0))  # type: ignore[arg-type]
@@ -170,7 +172,7 @@ class PosixPlatform(Platform):
         # Drop the number: a later read() must never touch a recycled fd.
         h.master_fd = None
 
-    def poll(self, h: PtyHandle) -> Optional[int]:
+    def poll(self, h: PtyHandle) -> int | None:
         if h.proc is None:
             return None
         return h.proc.poll()
@@ -179,7 +181,7 @@ class PosixPlatform(Platform):
 class WindowsPlatform(Platform):
     name = "windows"
 
-    def shell_candidates(self) -> List[str]:
+    def shell_candidates(self) -> list[str]:
         return ["pwsh", "powershell", "cmd"]
 
     def spawn_pty(self, shell: str, cwd: str, cols: int, rows: int) -> PtyHandle:
@@ -223,7 +225,7 @@ class WindowsPlatform(Platform):
         except Exception:  # noqa: BLE001
             pass
 
-    def poll(self, h: PtyHandle) -> Optional[int]:
+    def poll(self, h: PtyHandle) -> int | None:
         try:
             if h.proc and h.proc.isalive():
                 return None

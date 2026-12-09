@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from typing import Any, Dict
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # Config from env (read once at import)
@@ -26,7 +26,7 @@ class JsonFormatter(logging.Formatter):
         import json
         import time
 
-        data: Dict[str, Any] = {
+        data: dict[str, Any] = {
             "ts": time.strftime("%H:%M:%S"),
             "level": record.levelname,
             "msg": record.getMessage(),

@@ -12,14 +12,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from rich.console import Console
-from rich.prompt import Prompt, IntPrompt, Confirm
+from _console import make_console as _make_console  # shared factory (atlas/bin/_console.py)
 from rich.progress import Progress, SpinnerColumn, TextColumn
+from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
 # Type-only import for the _ctx_str helper.
@@ -48,12 +49,10 @@ REPO_ROOT = _find_repo_root()
 # install leaves it unset and uses repo/data). switch.py runs under the same
 # env as the CLI, so honour the identical variable — otherwise the switch
 # writes to a file the proxy never reads (the model-change-doesn't-apply bug).
-import os as _os
-DATA_DIR = Path(_os.environ.get("ATLAS_DATA_DIR") or (REPO_ROOT / "data"))
+
+DATA_DIR = Path(os.environ.get("ATLAS_DATA_DIR") or (REPO_ROOT / "data"))
 RUNTIME_PROVIDER_FILE = DATA_DIR / "proxy_data" / "runtime_provider.json"
 PREFS_FILE = REPO_ROOT / ".atlas_preferences.json"
-
-from _console import make_console as _make_console  # shared factory (atlas/bin/_console.py)
 
 
 CONSOLE = _make_console()
@@ -353,7 +352,7 @@ def cmd_switch(args) -> int:
     # Fetch + show progress
     with Progress(
         SpinnerColumn(),
-        TextColumn(f"[progress.description]{{task.description}}"),
+        TextColumn("[progress.description]{task.description}"),
         transient=True,
         console=CONSOLE,
     ) as progress:
@@ -380,7 +379,7 @@ def cmd_switch(args) -> int:
         if isinstance(result, tuple) and result and result[0] == "__refresh__":
             with Progress(
                 SpinnerColumn(),
-                TextColumn(f"[progress.description]{{task.description}}"),
+                TextColumn("[progress.description]{task.description}"),
                 transient=True,
                 console=CONSOLE,
             ) as progress:
@@ -391,9 +390,11 @@ def cmd_switch(args) -> int:
                 return 1
             CONSOLE.print(f"\n[green]{len(models)} models for {label}[/green]")
             continue
-        chosen = result
+        chosen = result if isinstance(result, str) else None
         break
 
+    if chosen is None:
+        return 0
     # Save selection + restart
     _save_selected(provider_slug, chosen)
     CONSOLE.print(f"\n[green]✓ Selected {chosen}[/green] on [bold]{label}[/bold]")

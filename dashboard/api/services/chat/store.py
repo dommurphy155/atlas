@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from ... import db
 
@@ -171,7 +171,7 @@ def _now() -> int:
 # Sessions
 # ---------------------------------------------------------------------------
 def create_session(agent: str, title: str = "", model: str = "",
-                   cwd: str = "", owner: str = "") -> Dict[str, Any]:
+                   cwd: str = "", owner: str = "") -> dict[str, Any]:
     sid = _uid()
     ts = _now()
     with db.connect() as conn:
@@ -184,7 +184,7 @@ def create_session(agent: str, title: str = "", model: str = "",
     return get_session(sid)  # type: ignore[return-value]
 
 
-def get_session(sid: str, owner: str = "") -> Optional[Dict[str, Any]]:
+def get_session(sid: str, owner: str = "") -> dict[str, Any] | None:
     """Read one session. When ``owner`` is given, foreign rows are invisible.
 
     An empty owner keeps the unscoped read for internal callers (discovery,
@@ -232,8 +232,8 @@ def owned_by(sid: str, owner: str) -> bool:
     return row is not None
 
 
-def list_sessions(agent: Optional[str] = None,
-                  owner: str = "") -> List[Dict[str, Any]]:
+def list_sessions(agent: str | None = None,
+                  owner: str = "") -> list[dict[str, Any]]:
     with db.connect() as conn:
         if owner and agent:
             # BOTH predicates: owner alone leaked every agent's sessions
@@ -261,7 +261,7 @@ def list_sessions(agent: Optional[str] = None,
     return out
 
 
-def touch(sid: str, ts: Optional[int] = None) -> None:
+def touch(sid: str, ts: int | None = None) -> None:
     """Record activity at an explicit time.
 
     ``updated_at`` otherwise moves for any change (a rename, a status flip), so
@@ -316,7 +316,7 @@ def delete_session(sid: str, owner: str = "") -> bool:
 # ---------------------------------------------------------------------------
 # Messages
 # ---------------------------------------------------------------------------
-def add_message(session_id: str, role: str, content: str) -> Dict[str, Any]:
+def add_message(session_id: str, role: str, content: str) -> dict[str, Any]:
     mid = _uid()
     ts = _now()
     with db.write_lock() as conn:
@@ -331,7 +331,7 @@ def add_message(session_id: str, role: str, content: str) -> Dict[str, Any]:
             "content": content, "ts": ts}
 
 
-def list_messages(session_id: str, limit: int = 0) -> List[Dict[str, Any]]:
+def list_messages(session_id: str, limit: int = 0) -> list[dict[str, Any]]:
     """Messages oldest-first. limit>0 returns the most recent `limit` rows
     (still oldest-first) - the transcript endpoint's tail bound."""
     with db.connect() as conn:
@@ -383,7 +383,7 @@ def dedupe_messages(session_id: str) -> int:
 # ---------------------------------------------------------------------------
 def add_event(session_id: str, kind: str, text: str = "", name: str = "",
               status: str = "", meta: str = "", turn_id: str = "",
-              seq: Optional[int] = None) -> Dict[str, Any]:
+              seq: int | None = None) -> dict[str, Any]:
     """Append one event.
 
     ``seq`` is allocated inside the write transaction (``MAX(seq)+1`` under the
@@ -408,7 +408,7 @@ def add_event(session_id: str, kind: str, text: str = "", name: str = "",
 
 
 def list_events(session_id: str, after_seq: int = 0,
-                limit: int = 0) -> List[Dict[str, Any]]:
+                limit: int = 0) -> list[dict[str, Any]]:
     with db.connect() as conn:
         if limit and limit > 0:
             rows = conn.execute(
@@ -428,7 +428,7 @@ def clear_events(session_id: str) -> None:
         conn.execute("DELETE FROM chat_event WHERE session_id=?", (session_id,))
 
 
-def active_sessions() -> List[str]:
+def active_sessions() -> list[str]:
     """Session ids whose last turn never reported a terminal status."""
     with db.connect() as conn:
         rows = conn.execute(
@@ -436,7 +436,7 @@ def active_sessions() -> List[str]:
     return [r["id"] for r in rows]
 
 
-def reconcile_active(exclude: Optional[set] = None) -> int:
+def reconcile_active(exclude: set | None = None) -> int:
     """Flip orphaned ``active`` rows to ``failed``. Returns how many changed.
 
     ``exclude`` holds sessions a live turn is driving in this process: their
@@ -456,7 +456,7 @@ def reconcile_active(exclude: Optional[set] = None) -> int:
 # Notifications
 # ---------------------------------------------------------------------------
 def add_notification(kind: str, title: str, body: str = "", agent: str = "",
-                     session_id: str = "") -> Dict[str, Any]:
+                     session_id: str = "") -> dict[str, Any]:
     nid = _uid()
     ts = _now()
     with db.connect() as conn:
@@ -468,7 +468,7 @@ def add_notification(kind: str, title: str, body: str = "", agent: str = "",
             "title": title, "body": body, "ts": ts, "read": 0}
 
 
-def list_notifications(limit: int = 50) -> List[Dict[str, Any]]:
+def list_notifications(limit: int = 50) -> list[dict[str, Any]]:
     with db.connect() as conn:
         rows = conn.execute(
             "SELECT * FROM chat_notification ORDER BY ts DESC LIMIT ?",
@@ -476,7 +476,7 @@ def list_notifications(limit: int = 50) -> List[Dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
-def mark_notifications_read(ids: Optional[List[str]] = None) -> None:
+def mark_notifications_read(ids: list[str] | None = None) -> None:
     with db.connect() as conn:
         if ids:
             q = ",".join("?" for _ in ids)
@@ -504,7 +504,7 @@ _SETTING_DEFAULTS = {
 }
 
 
-def prune(keep_days: Optional[int] = None) -> int:
+def prune(keep_days: int | None = None) -> int:
     """Delete sessions older than the retention window. Returns rows removed.
 
     The retention setting existed with no consumer, so old conversations
@@ -531,7 +531,7 @@ def prune(keep_days: Optional[int] = None) -> int:
     return removed
 
 
-def replace_discovered(agent: str, rows: List[Dict[str, Any]]) -> None:
+def replace_discovered(agent: str, rows: list[dict[str, Any]]) -> None:
     """Replace the discovered-session index for one agent (bounded refresh)."""
     with db.write_lock() as conn:
         conn.execute("DELETE FROM chat_discovered WHERE agent=?", (agent,))
@@ -547,7 +547,7 @@ def replace_discovered(agent: str, rows: List[Dict[str, Any]]) -> None:
         )
 
 
-def list_discovered(agent: Optional[str] = None) -> List[Dict[str, Any]]:
+def list_discovered(agent: str | None = None) -> list[dict[str, Any]]:
     """Indexed discovered sessions, newest activity first."""
     with db.connect() as conn:
         if agent:
@@ -570,7 +570,7 @@ def max_event_seq(session_id: str) -> int:
     return int(row["n"]) if row else 0
 
 
-def get_settings() -> Dict[str, str]:
+def get_settings() -> dict[str, str]:
     out = dict(_SETTING_DEFAULTS)
     with db.connect() as conn:
         for row in conn.execute("SELECT key,value FROM chat_setting").fetchall():
@@ -578,7 +578,7 @@ def get_settings() -> Dict[str, str]:
     return out
 
 
-def set_settings(updates: Dict[str, str]) -> Dict[str, str]:
+def set_settings(updates: dict[str, str]) -> dict[str, str]:
     with db.connect() as conn:
         for k, v in updates.items():
             conn.execute(

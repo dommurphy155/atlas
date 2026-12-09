@@ -10,11 +10,11 @@ import asyncio
 import os
 import threading
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any
 
 from . import store
 from .events import hub
-from .platform import PtyHandle, Platform, get_platform
+from .platform import Platform, PtyHandle, get_platform
 
 
 class Terminal:
@@ -28,7 +28,7 @@ class Terminal:
         self.alive = True
         self.streaming = False
         self.owner = ""
-        self._reader: Optional[threading.Thread] = None
+        self._reader: threading.Thread | None = None
 
     def start_reader(self, loop: asyncio.AbstractEventLoop) -> None:
         # A reader with no loop cannot publish anything; fail closed instead of
@@ -86,7 +86,7 @@ class Terminal:
 
 
 # Registry
-_terminals: Dict[str, Terminal] = {}
+_terminals: dict[str, Terminal] = {}
 _lock = threading.Lock()
 
 
@@ -115,7 +115,7 @@ def owned_count(owner: str) -> int:
         return sum(1 for t in _terminals.values() if t.owner == owner)
 
 
-def create(cwd: str = "", shell: str = "", owner: str = "") -> Dict[str, Any]:
+def create(cwd: str = "", shell: str = "", owner: str = "") -> dict[str, Any]:
     with _lock:
         _reap_dead_locked()
         cap = _settings_cap()
@@ -174,7 +174,7 @@ def create(cwd: str = "", shell: str = "", owner: str = "") -> Dict[str, Any]:
     return {"ok": True, "id": tid, "shell": chosen}
 
 
-_BG_LOOP: Optional[asyncio.AbstractEventLoop] = None
+_BG_LOOP: asyncio.AbstractEventLoop | None = None
 
 
 def _background_loop() -> asyncio.AbstractEventLoop:
@@ -210,7 +210,7 @@ def kill(tid: str) -> bool:
     return False
 
 
-def list_terminals(owner: str = "") -> list[Dict[str, Any]]:
+def list_terminals(owner: str = "") -> list[dict[str, Any]]:
     """List PTYs. With ``owner``, only that session's terminals are returned —
     the id/shell/cwd of a shell someone else opened is not the caller's to see.
     """

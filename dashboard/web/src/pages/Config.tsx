@@ -1,23 +1,21 @@
 import { useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, errorMessage, type ConfigResult, type EnvResult, type EnvPreview } from "../lib/api";
 import {
   Card,
   PageHead,
-  Empty,
   Modal,
   PasswordField,
-  Badge,
   LoadError,
 } from "../components/ui";
 import { useToast } from "../components/Toast";
 
 export default function Config() {
-  const [d, setD] = useState<any>(null);
-  const [env, setEnv] = useState<any>(null);
+  const [d, setD] = useState<ConfigResult | null>(null);
+  const [env, setEnv] = useState<EnvResult | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [pw, setPw] = useState("");
   const [err, setErr] = useState("");
-  const [preview, setPreview] = useState<any>(null);
+  const [preview, setPreview] = useState<EnvPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
 
@@ -30,8 +28,8 @@ export default function Config() {
       for (const it of e.items || []) v[it.key] = it.value ?? "";
       setValues(v);
       setErr("");
-    } catch (e: any) {
-      setErr(e.message);
+    } catch (e: unknown) {
+      setErr(errorMessage(e));
     }
   }
   useEffect(() => {
@@ -49,8 +47,8 @@ export default function Config() {
         return;
       }
       setPreview(p);
-    } catch (e: any) {
-      toast(e.message, "bad");
+    } catch (e: unknown) {
+      toast(errorMessage(e), "bad");
     } finally {
       setBusy(false);
     }
@@ -64,8 +62,8 @@ export default function Config() {
       setPreview(null);
       setPw("");
       await load();
-    } catch (e: any) {
-      toast(e.message, "bad");
+    } catch (e: unknown) {
+      toast(errorMessage(e), "bad");
     } finally {
       setBusy(false);
     }
@@ -74,7 +72,6 @@ export default function Config() {
   if (err && (!d || !env)) return <LoadError message={err} onRetry={load} />;
   if (!d || !env) return <div className="skeleton" style={{ height: 420 }} />;
 
-  const dirty = (preview?.count ?? 0) > 0;
 
   return (
     <>
@@ -101,7 +98,7 @@ export default function Config() {
         style={{ marginBottom: 12 }}
       >
         <div className="grid grid-2">
-          {(env.items || []).map((it: any) => (
+          {(env.items || []).map((it) => (
             <div className="field" key={it.key}>
               <label htmlFor={`cfg-${it.key}`}>
                 {it.key}
@@ -197,7 +194,7 @@ export default function Config() {
                 </tr>
               </thead>
               <tbody>
-                {preview.changes.map((c: any) => (
+                {preview.changes.map((c) => (
                   <tr key={c.key}>
                     <td className="mono" style={{ fontSize: 11 }}>
                       {c.key}

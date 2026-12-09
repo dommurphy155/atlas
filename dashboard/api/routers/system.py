@@ -1,15 +1,26 @@
 """Overview + system management routes (live proxy state)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Request, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from ..deps import require_session, require_csrf, require_reauth, require_reauth_strict, client_ip, rate_limit
-from ..services import (
-    proxy_client, runtime_service, config_service, key_service,
-    system_service, analytics_service, log_service,
-)
 from .. import security
+from ..deps import (
+    client_ip,
+    rate_limit,
+    require_csrf,
+    require_reauth,
+    require_reauth_strict,
+    require_session,
+)
+from ..services import (
+    analytics_service,
+    config_service,
+    log_service,
+    proxy_client,
+    runtime_service,
+    system_service,
+)
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -122,8 +133,8 @@ def apply_update(body: UpdateBody, request: Request) -> dict:
     if not require_reauth_strict(request, body.password):
         raise HTTPException(403, "Reauthentication failed")
     res = system_service.apply_update()
-    security.audit("atlas_updated", "", client_ip(request),
-                   (res.get("output") or "").strip().splitlines()[-1:] or "")
+    _lines = (res.get("output") or "").strip().splitlines()
+    security.audit("atlas_updated", "", client_ip(request), _lines[-1] if _lines else "")
     if not res.get("ok"):
         raise HTTPException(502, "Update failed. See the dashboard log for details.")
     return res

@@ -32,9 +32,10 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 from collections import deque
-from typing import Any, Deque, Dict, Iterable, List, Optional, Tuple
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
 
 DEFAULT_LIMIT = 200
 TITLE_MAX = 60
@@ -59,7 +60,7 @@ def _home() -> Path:
     return Path.home()
 
 
-def _roots(agent: str) -> List[Path]:
+def _roots(agent: str) -> list[Path]:
     home = _home()
     if agent == "claude":
         return [home / ".claude" / "projects"]
@@ -91,7 +92,7 @@ def _text_of(content: Any) -> str:
         text = content.get("text")
         return text if isinstance(text, str) else ""
     if isinstance(content, (list, tuple)):
-        parts: List[str] = []
+        parts: list[str] = []
         for block in content:
             if isinstance(block, str):
                 parts.append(block)
@@ -107,16 +108,15 @@ def _text_of(content: Any) -> str:
 def _read_lines(path: Path) -> Iterable[str]:
     """Yield decoded lines read-only, tolerant of undecodable bytes."""
     with _open_readonly(path) as fh:
-        for line in fh:
-            yield line
+        yield from fh
 
 
 def _open_readonly(path: Path):
     """Open ``path`` for reading only — never create, truncate or lock it."""
-    return open(path, "r", encoding="utf-8", errors="replace")
+    return open(path, encoding="utf-8", errors="replace")
 
 
-def _loads(line: str) -> Optional[Dict[str, Any]]:
+def _loads(line: str) -> dict[str, Any] | None:
     line = line.strip()
     if not line:
         return None
@@ -134,9 +134,9 @@ def _mtime(path: Path) -> int:
         return 0
 
 
-def _tail_lines(lines: Iterable[str], count: int) -> List[str]:
+def _tail_lines(lines: Iterable[str], count: int) -> list[str]:
     """Last ``count`` lines without loading the whole transcript."""
-    buf: Deque[str] = deque(maxlen=count)
+    buf: deque[str] = deque(maxlen=count)
     for line in lines:
         buf.append(line)
     return list(buf)
@@ -209,7 +209,7 @@ def _session(
     cwd: str,
     updated_at: int,
     resumable: bool,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     return {
         "id": sid,
         "agent": agent,
@@ -224,8 +224,8 @@ def _session(
 
 
 def _ranked(
-    sessions: List[Dict[str, Any]], limit: Optional[int]
-) -> List[Dict[str, Any]]:
+    sessions: list[dict[str, Any]], limit: int | None
+) -> list[dict[str, Any]]:
     ordered = sorted(
         sessions,
         key=lambda s: (s.get("updated_at") or 0, s.get("id") or ""),
@@ -241,14 +241,14 @@ def _ranked(
 # --------------------------------------------------------------------------
 
 
-def _claude_files() -> List[Tuple[Path, str]]:
+def _claude_files() -> list[tuple[Path, str]]:
     """``[(path, project_slug)]`` for every Claude transcript.
 
     Only ``<project-slug>/<session-id>.jsonl`` counts. Claude also writes
     ``<slug>/<session-id>/subagents/agent-*.jsonl`` (child agent transcripts);
     those are not sessions and are deliberately excluded.
     """
-    out: List[Tuple[Path, str]] = []
+    out: list[tuple[Path, str]] = []
     for root in _roots("claude"):
         try:
             project_dirs = [d for d in root.iterdir() if d.is_dir()]
@@ -264,7 +264,7 @@ def _claude_files() -> List[Tuple[Path, str]]:
     return out
 
 
-def _claude_meta(path: Path, slug: str) -> Dict[str, Any]:
+def _claude_meta(path: Path, slug: str) -> dict[str, Any] | None:
     """Scan the head of a Claude transcript for title / cwd.
 
     Record shape::
@@ -327,7 +327,7 @@ def _claude_meta(path: Path, slug: str) -> Dict[str, Any]:
     return {"title": title, "cwd": cwd or _slug_to_path(slug), "ts": last_ts}
 
 
-def _bounded_claude(budget: int) -> List[Tuple[Path, str]]:
+def _bounded_claude(budget: int) -> list[tuple[Path, str]]:
     files = _claude_files()
     if not budget or len(files) <= budget:
         return files
@@ -335,8 +335,8 @@ def _bounded_claude(budget: int) -> List[Tuple[Path, str]]:
     return [(f, slug) for f, slug in files if id(f) in keep]
 
 
-def _discover_claude(budget: int = 0) -> List[Dict[str, Any]]:
-    sessions: List[Dict[str, Any]] = []
+def _discover_claude(budget: int = 0) -> list[dict[str, Any]]:
+    sessions: list[dict[str, Any]] = []
     for path, slug in _bounded_claude(budget):
         try:
             meta = _claude_meta(path, slug)
@@ -359,7 +359,7 @@ def _discover_claude(budget: int = 0) -> List[Dict[str, Any]]:
     return sessions
 
 
-def _read_claude(session_id: str) -> List[Dict[str, Any]]:
+def _read_claude(session_id: str) -> list[dict[str, Any]]:
     target = None
     for path, _slug in _claude_files():
         if path.stem == session_id:
@@ -367,7 +367,7 @@ def _read_claude(session_id: str) -> List[Dict[str, Any]]:
             break
     if target is None:
         return []
-    out: List[Dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     try:
         for line in _read_lines(target):
             record = _loads(line)
@@ -399,8 +399,8 @@ def _read_claude(session_id: str) -> List[Dict[str, Any]]:
 # --------------------------------------------------------------------------
 
 
-def _codex_files() -> List[Path]:
-    files: List[Path] = []
+def _codex_files() -> list[Path]:
+    files: list[Path] = []
     for root in _roots("codex"):
         try:
             for path in root.rglob("rollout-*.jsonl"):
@@ -410,12 +410,12 @@ def _codex_files() -> List[Path]:
     return files
 
 
-def _codex_index() -> Dict[str, str]:
+def _codex_index() -> dict[str, str]:
     """``{session_id: thread_name}`` from ``~/.codex/session_index.jsonl``.
 
     Line shape: ``{"id": "...", "thread_name": "hi", "updated_at": "..."}``.
     """
-    index: Dict[str, str] = {}
+    index: dict[str, str] = {}
     path = _home() / ".codex" / "session_index.jsonl"
     if not path.is_file():
         return index
@@ -433,7 +433,7 @@ def _codex_index() -> Dict[str, str]:
     return index
 
 
-def _codex_meta(path: Path) -> Dict[str, Any]:
+def _codex_meta(path: Path) -> dict[str, Any] | None:
     """Scan a Codex rollout for session id, cwd and first user message.
 
     Line shape::
@@ -484,8 +484,9 @@ def _codex_meta(path: Path) -> Dict[str, Any]:
                 if _is_real_prompt(text):
                     title = _truncate(text)
             elif payload.get("type") == "user_message":
-                text = payload.get("message")
-                if isinstance(text, str) and _is_real_prompt(text.strip()):
+                raw_text = payload.get("message")
+                if isinstance(raw_text, str) and _is_real_prompt(raw_text.strip()):
+                    text = raw_text
                     title = _truncate(text)
         for line in _tail_lines(lines, _TAIL_LINES):
             record = _loads(line)
@@ -499,9 +500,9 @@ def _codex_meta(path: Path) -> Dict[str, Any]:
     return {"id": sid or path.stem, "cwd": cwd, "title": title, "ts": last_ts}
 
 
-def _discover_codex(budget: int = 0) -> List[Dict[str, Any]]:
+def _discover_codex(budget: int = 0) -> list[dict[str, Any]]:
     index = _codex_index()
-    sessions: List[Dict[str, Any]] = []
+    sessions: list[dict[str, Any]] = []
     for path in _newest_files(_codex_files(), budget):
         try:
             meta = _codex_meta(path)
@@ -525,7 +526,7 @@ def _discover_codex(budget: int = 0) -> List[Dict[str, Any]]:
     return sessions
 
 
-def _read_codex(session_id: str) -> List[Dict[str, Any]]:
+def _read_codex(session_id: str) -> list[dict[str, Any]]:
     target = None
     for path in _codex_files():
         try:
@@ -537,7 +538,7 @@ def _read_codex(session_id: str) -> List[Dict[str, Any]]:
             break
     if target is None:
         return []
-    out: List[Dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     try:
         for line in _read_lines(target):
             record = _loads(line)
@@ -565,13 +566,13 @@ def _read_codex(session_id: str) -> List[Dict[str, Any]]:
 # --------------------------------------------------------------------------
 
 
-def _hermes_files() -> List[Path]:
+def _hermes_files() -> list[Path]:
     """``~/.hermes/sessions/*.json`` plus ``~/.hermes/profiles/<p>/sessions/*.json``.
 
     ``~/.hermes/sessions/sessions.json`` is a gateway routing index, not a
     transcript, and is skipped by name; unparseable JSON is skipped on read.
     """
-    files: List[Path] = []
+    files: list[Path] = []
     for root in _roots("hermes"):
         try:
             if not root.is_dir():
@@ -587,7 +588,7 @@ def _hermes_files() -> List[Path]:
     return files
 
 
-def _hermes_strip_workspace(text: str) -> Tuple[str, str]:
+def _hermes_strip_workspace(text: str) -> tuple[str, str]:
     """Split Hermes' leading ``[Workspace::v1: /cwd]`` marker off a message."""
     if not text.startswith(_WORKSPACE_PREFIX):
         return text, ""
@@ -598,7 +599,7 @@ def _hermes_strip_workspace(text: str) -> Tuple[str, str]:
     return text[end + 1 :].strip(), inner
 
 
-def _hermes_load(path: Path) -> Optional[Dict[str, Any]]:
+def _hermes_load(path: Path) -> dict[str, Any] | None:
     try:
         with _open_readonly(path) as fh:
             data = json.load(fh)
@@ -607,7 +608,7 @@ def _hermes_load(path: Path) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def _hermes_messages(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _hermes_messages(data: dict[str, Any]) -> list[dict[str, Any]]:
     """Pull ``request.body.messages`` out of a Hermes request dump.
 
     Dump shape::
@@ -631,7 +632,7 @@ def _hermes_messages(data: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [m for m in messages if isinstance(m, dict)]
 
 
-def _hermes_meta(path: Path) -> Optional[Dict[str, Any]]:
+def _hermes_meta(path: Path) -> dict[str, Any] | None:
     data = _hermes_load(path)
     if data is None:
         return None
@@ -654,8 +655,8 @@ def _hermes_meta(path: Path) -> Optional[Dict[str, Any]]:
     return {"id": sid, "cwd": cwd, "title": title, "ts": ts}
 
 
-def _discover_hermes(budget: int = 0) -> List[Dict[str, Any]]:
-    newest: Dict[str, Dict[str, Any]] = {}
+def _discover_hermes(budget: int = 0) -> list[dict[str, Any]]:
+    newest: dict[str, dict[str, Any]] = {}
     for path in _newest_files(_hermes_files(), budget):
         try:
             meta = _hermes_meta(path)
@@ -681,8 +682,8 @@ def _discover_hermes(budget: int = 0) -> List[Dict[str, Any]]:
     return list(newest.values())
 
 
-def _read_hermes(session_id: str) -> List[Dict[str, Any]]:
-    target: Optional[Path] = None
+def _read_hermes(session_id: str) -> list[dict[str, Any]]:
+    target: Path | None = None
     target_mtime = -1
     for path in _hermes_files():
         try:
@@ -700,7 +701,7 @@ def _read_hermes(session_id: str) -> List[Dict[str, Any]]:
     if data is None:
         return []
     ts = _parse_ts(data.get("timestamp"))
-    out: List[Dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     for message in _hermes_messages(data):
         role = message.get("role")
         if role not in _CONVERSATION_ROLES:
@@ -731,7 +732,7 @@ _READERS = {
 }
 
 
-def _newest_files(files: List[Path], budget: int) -> List[Path]:
+def _newest_files(files: list[Path], budget: int) -> list[Path]:
     """The `budget` most-recently-modified files (cheap stat-only ranking).
 
     Parsing every transcript head+tail (632 files / 722MB on the reference
@@ -744,7 +745,7 @@ def _newest_files(files: List[Path], budget: int) -> List[Path]:
     return scored[:budget]
 
 
-def discover(agent: str, limit: int = DEFAULT_LIMIT) -> List[Dict[str, Any]]:
+def discover(agent: str, limit: int | None = DEFAULT_LIMIT) -> list[dict[str, Any]]:
     """Newest-first sessions for ``agent`` (``claude``/``codex``/``hermes``).
 
     Parse work is bounded: files are mtime-ranked first and only the newest
@@ -762,7 +763,7 @@ def discover(agent: str, limit: int = DEFAULT_LIMIT) -> List[Dict[str, Any]]:
     return _ranked(sessions, limit)
 
 
-def _all_files_for(agent: str) -> List[Path]:
+def _all_files_for(agent: str) -> list[Path]:
     if agent == "claude":
         return [f for f, _ in _claude_files()]
     if agent == "codex":
@@ -772,7 +773,7 @@ def _all_files_for(agent: str) -> List[Path]:
     return []
 
 
-def discover_page(agent: str, limit: int = DEFAULT_LIMIT) -> Dict[str, Any]:
+def discover_page(agent: str, limit: int = DEFAULT_LIMIT) -> dict[str, Any]:
     """``discover`` plus the pre-limit total, for "showing N of M" in the UI."""
     fn = _DISCOVERERS.get((agent or "").lower())
     if fn is None:
@@ -785,7 +786,7 @@ def discover_page(agent: str, limit: int = DEFAULT_LIMIT) -> Dict[str, Any]:
     return {"sessions": page, "total": len(sessions), "returned": len(page)}
 
 
-def read_history(agent: str, session_id: str) -> List[Dict[str, Any]]:
+def read_history(agent: str, session_id: str) -> list[dict[str, Any]]:
     """Parsed ``[{role, content, ts}]`` transcript; ``[]`` if not found."""
     fn = _READERS.get((agent or "").lower())
     if fn is None or not session_id:
@@ -796,9 +797,9 @@ def read_history(agent: str, session_id: str) -> List[Dict[str, Any]]:
         return []
 
 
-def discover_all(limit: int = DEFAULT_LIMIT) -> List[Dict[str, Any]]:
+def discover_all(limit: int = DEFAULT_LIMIT) -> list[dict[str, Any]]:
     """Every agent's sessions merged, newest first."""
-    merged: List[Dict[str, Any]] = []
+    merged: list[dict[str, Any]] = []
     for agent in _DISCOVERERS:
         merged.extend(discover(agent, limit=None))
     return _ranked(merged, limit)

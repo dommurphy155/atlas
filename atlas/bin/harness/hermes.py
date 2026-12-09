@@ -30,12 +30,12 @@ import os
 import re
 import shutil
 from pathlib import Path
+from typing import Any
 
 from .core import (
     AdapterResult,
     FileChange,
     HarnessAdapter,
-    SetupError,
     _same_base,
     get_atlas_base_url,
 )
@@ -112,7 +112,6 @@ class HermesAdapter(HarnessAdapter):
     def install(self) -> tuple[bool, str]:
         import subprocess
         import tempfile
-        import time
 
         if shutil.which("hermes"):
             return True, "hermes already present on PATH"
@@ -374,7 +373,7 @@ class HermesAdapter(HarnessAdapter):
         return False
 
     # -- routing -----------------------------------------------------------
-    def config_state(self) -> dict:
+    def config_state(self) -> dict[str, Any]:
         """Judge routing from the live config.yaml ``model:`` block.
 
         Only ``base_url`` decides. ``provider`` and ``api_key`` may legitimately
@@ -382,7 +381,7 @@ class HermesAdapter(HarnessAdapter):
         to the proxy, so they are reported as warnings rather than failures.
         """
         cfg = _config_path(_hermes_home())
-        out = {"points_at_proxy": False, "endpoint": "", "expected": _openai_base(),
+        out: dict[str, Any] = {"points_at_proxy": False, "endpoint": "", "expected": _openai_base(),
                "warnings": [], "exists": cfg.is_file(), "path": str(cfg),
                "provider": "", "model": ""}
         if not cfg.is_file():

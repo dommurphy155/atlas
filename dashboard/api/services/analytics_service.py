@@ -6,8 +6,7 @@ proxy, parsed from the proxy's log, or sampled from those two over time.
 from __future__ import annotations
 
 import threading
-import time
-from typing import Any, Dict, List
+from typing import Any
 
 from .. import db
 from . import key_service, log_service, proxy_client
@@ -16,7 +15,7 @@ _SAMPLE_INTERVAL = 30          # seconds between samples
 _MAX_AGE = 60 * 24 * 3600      # keep 60 days
 
 
-def sample_now() -> Dict[str, Any]:
+def sample_now() -> dict[str, Any]:
     """Take one sample from live sources and persist it."""
     live = proxy_client.live_summary()
     keys = live.get("keys", {})
@@ -48,7 +47,7 @@ def sample_now() -> Dict[str, Any]:
     return row
 
 
-def series(hours: int = 6, bucket: int = 300) -> List[Dict[str, Any]]:
+def series(hours: int = 6, bucket: int = 300) -> list[dict[str, Any]]:
     """Time-bucketed series for charts. Real rows only."""
     since = db.now() - hours * 3600
     with db.connect() as conn:
@@ -56,9 +55,9 @@ def series(hours: int = 6, bucket: int = 300) -> List[Dict[str, Any]]:
             "SELECT ts, active_reqs, total_keys, healthy_keys, avg_latency_ms,"
             " error_rate FROM metric_samples WHERE ts >= ? ORDER BY ts", (since,)
         ).fetchall()
-    out: List[Dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     cur_bucket = None
-    acc: Dict[str, Any] = {}
+    acc: dict[str, Any] = {}
     n = 0
     for r in rows:
         b = r["ts"] // bucket
@@ -87,9 +86,9 @@ def series(hours: int = 6, bucket: int = 300) -> List[Dict[str, Any]]:
     return out
 
 
-def model_usage(limit: int = 20) -> List[Dict[str, Any]]:
+def model_usage(limit: int = 20) -> list[dict[str, Any]]:
     """Model/provider/error breakdown from the assembled request records."""
-    counts: Dict[str, Dict[str, Any]] = {}
+    counts: dict[str, dict[str, Any]] = {}
     for r in log_service.TAIL.requests(limit=2000):
         model = r.get("model") or "unknown"
         e = counts.setdefault(model, {"model": model, "requests": 0, "errors": 0,
@@ -103,10 +102,10 @@ def model_usage(limit: int = 20) -> List[Dict[str, Any]]:
     return out
 
 
-def key_utilisation(limit: int = 15) -> List[Dict[str, Any]]:
+def key_utilisation(limit: int = 15) -> list[dict[str, Any]]:
     """Per-key request counts joined to live health, masked."""
     live = {d["index"]: d for d in (proxy_client.key_health() or {}).get("keys", [])}
-    counts: Dict[int, int] = {}
+    counts: dict[int, int] = {}
     for r in log_service.TAIL.requests(limit=2000):
         ki = r.get("key_index")
         if ki is not None:
@@ -182,7 +181,7 @@ def stop_sampler() -> None:
         _SAMPLER = None
 
 
-def overview() -> Dict[str, Any]:
+def overview() -> dict[str, Any]:
     return {
         "series": series(hours=6),
         "models": model_usage(),

@@ -13,16 +13,14 @@ import shutil
 import signal
 import sys
 import tempfile
+import threading as _threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
-
-from rich.console import Console
-from rich.markup import escape as _esc
+from typing import Any
 
 from _console import make_console as _make_console  # shared factory (atlas/bin/_console.py)
-
+from rich.markup import escape as _esc
 
 CONSOLE = _make_console()
 
@@ -99,9 +97,9 @@ class FileChange:
     """
 
     path: Path
-    original_content: Optional[str]  # None => file did not exist (new file)
+    original_content: str | None  # None => file did not exist (new file)
     new_content: str
-    mode: Optional[int] = None  # preserve/force file mode (e.g. 0o600)
+    mode: int | None = None  # preserve/force file mode (e.g. 0o600)
 
 
 @dataclass
@@ -145,7 +143,7 @@ class HarnessAdapter:
         """Binary names to look for, in order. Adapters override."""
         return [self.name]
 
-    def config_state(self) -> dict:
+    def config_state(self) -> dict[str, Any]:
         """Does the existing config actually route to the Atlas proxy?
 
         Deliberately distinct from ``inspect_and_plan``: that asks "would setup
@@ -242,7 +240,7 @@ class HarnessAdapter:
             return True, "installed"
         native = Path.home() / ".local" / "bin" / self.name
         if native.exists():
-            return True, f"installed (in ~/.local/bin — open a new shell if not on PATH)"
+            return True, "installed (in ~/.local/bin — open a new shell if not on PATH)"
         return False, (
             f"{label} reported success but '{self.name}' is not on PATH. "
             "Open a new shell or add the install dir to PATH."
@@ -461,16 +459,15 @@ class _RollbackJournal:
 # rollback state private. Persistence: the journal is ALSO written to
 # disk (see _persist_journal) so `atlas setup --rollback <harness>`
 # can recover after SIGKILL, where only the .atlas-bak-* backups remain.
-import threading as _threading
 
 _ctx = _threading.local()
 
 
-def _ctx_journal() -> Optional[_RollbackJournal]:
+def _ctx_journal() -> _RollbackJournal | None:
     return getattr(_ctx, "journal", None)
 
 
-def _set_ctx_journal(journal: Optional[_RollbackJournal], harness: str = "") -> None:
+def _set_ctx_journal(journal: _RollbackJournal | None, harness: str = "") -> None:
     _ctx.journal = journal
     _ctx.harness = harness
     _ctx.approved = journal is not None
@@ -485,7 +482,7 @@ def _journal_file(harness: str) -> Path:
     return repo / "data" / f"rollback-{harness}.json"
 
 
-def _persist_journal(harness: str, journal: Optional[_RollbackJournal]) -> None:
+def _persist_journal(harness: str, journal: _RollbackJournal | None) -> None:
     """Persist (or clear) the rollback manifest for crash recovery."""
     import json as _json
     path = _journal_file(harness)
@@ -563,7 +560,7 @@ def _install_signal_handlers() -> None:
 # ---------------------------------------------------------------------------
 # Atomic write
 # ---------------------------------------------------------------------------
-def _atomic_write(path: Path, content: str, mode: Optional[int]) -> None:
+def _atomic_write(path: Path, content: str, mode: int | None) -> None:
     """Write *content* to *path* atomically: temp file in same dir + fsync + rename.
 
     A crash mid-write leaves the original untouched (the rename never happened),
@@ -788,7 +785,7 @@ def _ports_state_file() -> Path:
 def _load_ports_state() -> dict:
     """Load ports state, returning defaults if the file is missing or invalid."""
     import json as _json
-    state = {
+    state: dict[str, Any] = {
         "proxy": {"active_port": 8788, "default_port": 8788},
         "dashboard": {"active_port": 8080, "default_port": 8080},
         "harnesses": {

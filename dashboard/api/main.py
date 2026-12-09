@@ -6,22 +6,32 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from starlette.exceptions import HTTPException as _StarletteHTTPException
+from starlette.middleware.gzip import GZipMiddleware
 
 from . import config as _config
-from .config import (
-    ALLOWED_HOSTS, APP_HOST, APP_PORT, PUBLIC_TLS,
-    SECURITY_CONTACT, WEB_DIST,
-)
 from . import db
-from .routers import auth, system, keys, config, monitor, analytics, security, models, harness, chat
+from .config import (
+    ALLOWED_HOSTS,
+    APP_HOST,
+    APP_PORT,
+    PUBLIC_TLS,
+    SECURITY_CONTACT,
+    WEB_DIST,
+)
+from .routers import analytics, auth, config, harness, keys, models, monitor, security, system
+from .routers.chat_pkg import discovery as _chat_discovery
+from .routers.chat_pkg import meta as _chat_meta
+from .routers.chat_pkg import sessions as _chat_sessions
+from .routers.chat_pkg import terminals as _chat_terminals
+from .routers.chat_pkg import ws as _chat_ws
 from .services import analytics_service, log_service
-
-from contextlib import asynccontextmanager
 
 
 async def _topics_ticker() -> None:
@@ -34,6 +44,7 @@ async def _topics_ticker() -> None:
     first failure logs, repeats are quiet.
     """
     import logging
+
     from .routers import monitor as _monitor
     logged = False
     while True:
@@ -272,7 +283,6 @@ async def security_headers(request: Request, call_next):
 # Handler-raised headers (429 Retry-After, 428 X-2FA-Required from the
 # login flow) are preserved verbatim.
 # ---------------------------------------------------------------------------
-from starlette.exceptions import HTTPException as _StarletteHTTPException
 
 
 @app.exception_handler(_StarletteHTTPException)
@@ -405,7 +415,11 @@ app.include_router(analytics.router)   # /analytics/* — session required
 app.include_router(security.router)    # /security/* — session + CSRF + reauth
 app.include_router(models.router)      # /models/* — session + CSRF + reauth
 app.include_router(harness.router)     # /harness/* — session + CSRF + reauth
-app.include_router(chat.router)        # /chat/* — session + CSRF; terminals +reauth; /ws
+app.include_router(_chat_sessions.router)  # /chat/sessions*
+app.include_router(_chat_discovery.router)  # /chat/agents, /chat/commands
+app.include_router(_chat_terminals.router)  # /chat/terminals*
+app.include_router(_chat_meta.router)       # /chat/notifications*, /chat/settings
+app.include_router(_chat_ws.router)         # /chat/ws
 
 
 @app.get("/api/health")
@@ -417,7 +431,6 @@ def api_health() -> dict:
 # ---------------------------------------------------------------------------
 # Static frontend (served when built)
 # ---------------------------------------------------------------------------
-from starlette.middleware.gzip import GZipMiddleware
 
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
@@ -426,8 +439,9 @@ if WEB_DIST.exists() and (WEB_DIST / "index.html").exists():
     # filenames (the old StaticFiles mount shadowed/duplicated it).
     @app.get("/assets/{asset_path:path}")
     async def _serve_asset(asset_path: str):
-        from fastapi.responses import FileResponse as _FR
         from pathlib import Path as _P
+
+        from fastapi.responses import FileResponse as _FR
 
         target = (_P(str(WEB_DIST / "assets")) / asset_path).resolve()
         base = _P(str(WEB_DIST / "assets")).resolve()

@@ -3,24 +3,20 @@
 from __future__ import annotations
 
 import json
-import os
-import platform
 import shutil
-import subprocess
 import sys
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict
 from pathlib import Path
-from typing import Literal, Protocol
+
 from .base import *
 from .base import _run_quiet
+from .launchd import LaunchdRuntime
+from .manual import ManualRuntime
+from .nohup import NohupRuntime
 from .systemd import SystemdRuntime, SystemdUserRuntime, _system_systemd_allowed
 from .tmux import TmuxRuntime
-from .nohup import NohupRuntime
-from .manual import ManualRuntime
-from .launchd import LaunchdRuntime
 from .windows import WindowsRuntime
-
 
 # ---------------------------------------------------------------------------
 # Persistence: data/runtime.json
@@ -210,9 +206,8 @@ def check_health(timeout_s: float = HEALTH_TIMEOUT_S,
     Returns (True, "ok") on success or (False, reason) on timeout/error.
     Uses urllib so we don't pull requests into the installer path.
     """
-    import socket
-    import urllib.request
     import urllib.error
+    import urllib.request
 
     if url is None:
         if repo_root is None:
@@ -232,7 +227,7 @@ def check_health(timeout_s: float = HEALTH_TIMEOUT_S,
                 last_err = f"status {resp.status}"
         except (urllib.error.URLError, ConnectionError, OSError) as exc:
             last_err = getattr(exc, "reason", None) or str(exc) or "unreachable"
-        except socket.timeout:
+        except TimeoutError:
             last_err = "timeout"
         time.sleep(HEALTH_POLL_S)
     return False, f"health check failed: {last_err or 'no response'} ({url})"

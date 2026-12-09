@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, errorMessage, type SystemStatus, type Diagnostics, type UpdateInfoResult, type DoctorResult } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
 import {
   Card,
@@ -16,12 +16,12 @@ import {
 import { useToast } from "../components/Toast";
 
 export default function System() {
-  const [d, setD] = useState<any>(null);
-  const [diag, setDiag] = useState<any>(null);
-  const [ups, setUps] = useState<any>(null);
+  const [d, setD] = useState<SystemStatus | null>(null);
+  const [diag, setDiag] = useState<Diagnostics | null>(null);
+  const [ups, setUps] = useState<UpdateInfoResult | null>(null);
   const [backups, setBackups] = useState<any[]>([]);
-  const [doc, setDoc] = useState<any>(null);
-  const [upd, setUpd] = useState<any>(null);
+  const [doc, setDoc] = useState<DoctorResult | null>(null);
+  const [upd, setUpd] = useState<UpdateInfoResult | null>(null);
   const [err, setErr] = useState("");
   const [modal, setModal] =
     useState<null | { unit: string; action: string } | "backup" | "update" | "port">(null);
@@ -34,8 +34,8 @@ export default function System() {
     try {
       setD(await api.systemStatus());
       setErr("");
-    } catch (e: any) {
-      setErr(e.message);
+    } catch (e: unknown) {
+      setErr(errorMessage(e));
     }
   }
   async function loadMore() {
@@ -61,8 +61,8 @@ export default function System() {
       const r = await api.doctor();
       setDoc(r);
       toast(r.ok ? "doctor: all checks passed" : "doctor: issues found", r.ok ? "ok" : "bad");
-    } catch (e: any) {
-      toast(e.message, "bad");
+    } catch (e: unknown) {
+      toast(errorMessage(e), "bad");
     } finally {
       setBusy(false);
     }
@@ -101,8 +101,8 @@ export default function System() {
       setPw("");
       await load();
       await loadMore();
-    } catch (e: any) {
-      toast(e.message, "bad");
+    } catch (e: unknown) {
+      toast(errorMessage(e), "bad");
     } finally {
       setBusy(false);
     }
@@ -222,7 +222,7 @@ export default function System() {
         <Card title="Health checks">
           {d.health?.checks?.length ? (
             <div className="activity">
-              {d.health.checks.map((c: any) => (
+              {d.health.checks.map((c) => (
                 <div className="activity-row" key={c.name}>
                   <span
                     className="activity-dot"

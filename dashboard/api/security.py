@@ -12,8 +12,6 @@ import json
 import os
 import secrets
 import threading
-import time
-from typing import Optional
 
 from . import db
 from .config import (
@@ -88,7 +86,7 @@ def _totp_encrypt(plaintext: str) -> str:
     return "enc:" + base64.b64encode(nonce + ct).decode()
 
 
-def _totp_decrypt(stored: str) -> Optional[str]:
+def _totp_decrypt(stored: str) -> str | None:
     """Decrypt TOTP secret. Returns None on failure."""
     if not stored:
         return None
@@ -124,9 +122,9 @@ def verify_password(pw: str, hashed: str) -> tuple[bool, str | None]:
     If the hash uses outdated parameters, returns a new hash to persist.
     """
     from argon2.exceptions import (
-        VerifyMismatchError,
-        VerificationError,
         InvalidHashError,
+        VerificationError,
+        VerifyMismatchError,
     )
     try:
         ph = _ph()
@@ -238,7 +236,7 @@ def create_admin(username: str, password: str, totp_secret: str | None = None,
     return True, "ok"
 
 
-def get_admin() -> Optional[dict]:
+def get_admin() -> dict | None:
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM admin WHERE id = 1").fetchone()
     if not row:
@@ -395,7 +393,7 @@ def session_ip_matches(sess: dict, caller_ip: str) -> bool:
     return bound == caller_ip
 
 
-def get_valid_session(sid: str) -> Optional[dict]:
+def get_valid_session(sid: str | None) -> dict | None:
     if not sid:
         return None
     ts = db.now()
@@ -566,9 +564,9 @@ def rebaseline_audit_anchor() -> None:
     new key would (correctly) fail verification forever.
     """
     import json as _json
-    ok, msg = verify_audit_chain()
+    ok, broken_at, state = verify_audit_chain()
     if not ok:
-        raise RuntimeError(f"refusing to re-baseline a broken audit chain: {msg}")
+        raise RuntimeError(f"refusing to re-baseline a broken audit chain (broken_at={broken_at}, state={state})")
     with db.connect() as conn:
         row = conn.execute(
             "SELECT id, hmac FROM audit_log ORDER BY id DESC LIMIT 1"

@@ -20,7 +20,6 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional
 
 from .logger import get_logger, log
 
@@ -186,7 +185,7 @@ def _load_runtime_provider() -> str:
     return _env("ATLAS_PROVIDER", "openrouter")
 
 
-def _load_runtime_model() -> Optional[str]:
+def _load_runtime_model() -> str | None:
     """Read model override from runtime config file (any provider)."""
     try:
         import json as _json
@@ -263,7 +262,7 @@ def get_provider() -> str:
     return PROVIDER
 
 
-def get_provider_config(name: Optional[str] = None) -> ProviderConfig:
+def get_provider_config(name: str | None = None) -> ProviderConfig:
     """Return the ``ProviderConfig`` for *name* (defaults to active provider)."""
     if name is None:
         name = PROVIDER
@@ -276,7 +275,7 @@ def get_provider_config(name: Optional[str] = None) -> ProviderConfig:
 _OPENAI_COMPATIBLE_PROVIDERS: frozenset[str] = frozenset({"nvidia"})
 
 
-def provider_is_openai_compatible(name: Optional[str] = None) -> bool:
+def provider_is_openai_compatible(name: str | None = None) -> bool:
     """True if *name* (defaults to active provider) uses an OpenAI-format API.
 
     Such providers expose only ``/chat/completions`` (no native Anthropic
@@ -527,7 +526,7 @@ def reload_system_prompt_override() -> str:
 # ---------------------------------------------------------------------------
 # CORS
 # ---------------------------------------------------------------------------
-CORS_ORIGINS: List[str] = [
+CORS_ORIGINS: list[str] = [
     o.strip() for o in _env("CORS_ORIGINS", "http://127.0.0.1:8080,http://localhost:8080").split(",") if o.strip() and o.strip() != "*"
 ]
 

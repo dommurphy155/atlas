@@ -10,7 +10,6 @@ Run:
 """
 from __future__ import annotations
 
-import json
 import subprocess
 import sys
 from pathlib import Path
@@ -22,7 +21,10 @@ sys.path.insert(0, str(REPO / "atlas" / "bin"))
 
 from harness import core  # noqa: E402
 from harness.hermes import (  # noqa: E402
-    HermesAdapter, ATLAS_LOCAL_KEY, _openai_base, _DEFAULT_MODEL,
+    _DEFAULT_MODEL,
+    ATLAS_LOCAL_KEY,
+    HermesAdapter,
+    _openai_base,
 )
 
 
@@ -126,16 +128,6 @@ class TestInstall:
         suspended by a stray SIGTSTP (the overnight-hang cause)."""
         a = HermesAdapter()
         captured = {}
-
-        class _Proc:
-            def wait(self, timeout=None):
-                return 0
-            def kill(self):
-                pass
-
-        def fake_popen(cmd, **kwargs):
-            captured.update(kwargs)
-            return _Proc()
 
         state = {"installed": False}
         monkeypatch.setattr("harness.hermes.shutil.which",

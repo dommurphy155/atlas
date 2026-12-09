@@ -60,6 +60,7 @@ def test_setup_complete_never_accepts_password(tmp_path, monkeypatch):
     monkeypatch.setenv("DASHBOARD_DATA_DIR", str(tmp_path))
     monkeypatch.setattr("dashboard.api.db.DB_PATH", tmp_path / "atlas.db", raising=False)
     from fastapi.testclient import TestClient
+
     from dashboard.api import db as _db
     _db.init_db()
     from dashboard.api.main import app

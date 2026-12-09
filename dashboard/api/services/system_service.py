@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 from ..config import ATLAS_ROOT, BACKUP_DIR, ENV_FILE, VERSION
 
@@ -25,7 +25,7 @@ DASHBOARD_SERVICE = "atlas-dashboard.service"
 ALLOWED = {"start", "stop", "restart"}
 
 
-def _run(cmd: List[str], timeout: float = 20.0) -> tuple[int, str]:
+def _run(cmd: list[str], timeout: float = 20.0) -> tuple[int, str]:
     """Run a fixed argv (never a shell string)."""
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -36,14 +36,14 @@ def _run(cmd: List[str], timeout: float = 20.0) -> tuple[int, str]:
         return 124, "timed out"
 
 
-def _systemctl(unit: str, action: str) -> Dict[str, Any]:
+def _systemctl(unit: str, action: str) -> dict[str, Any]:
     if action not in ALLOWED:
         return {"ok": False, "message": f"action not allowed: {action}"}
     rc, out = _run(["systemctl", action, unit])
     return {"ok": rc == 0, "message": out or f"{action} {unit}", "code": rc}
 
 
-def proxy_action(action: str) -> Dict[str, Any]:
+def proxy_action(action: str) -> dict[str, Any]:
     """Drive the proxy through the EXISTING runtime layer.
 
     The installation may run under systemd, tmux, or a bare process — the
@@ -55,7 +55,7 @@ def proxy_action(action: str) -> Dict[str, Any]:
     return runtime_service.action(action)
 
 
-def proxy_unit_status() -> Dict[str, Any]:
+def proxy_unit_status() -> dict[str, Any]:
     """Status of the proxy under whatever supervisor actually owns it."""
     from . import runtime_service
     rt = runtime_service.status()
@@ -76,11 +76,11 @@ def proxy_unit_status() -> Dict[str, Any]:
     }
 
 
-def dashboard_action(action: str) -> Dict[str, Any]:
+def dashboard_action(action: str) -> dict[str, Any]:
     return _systemctl(DASHBOARD_SERVICE, action)
 
 
-def unit_status(unit: str) -> Dict[str, Any]:
+def unit_status(unit: str) -> dict[str, Any]:
     rc, out = _run(["systemctl", "show", unit,
                     "--property=ActiveState,SubState,MainPID,ExecMainStartTimestamp",
                     "--no-pager"])
@@ -97,14 +97,14 @@ def unit_status(unit: str) -> Dict[str, Any]:
     }
 
 
-def process_info(pid: int) -> Dict[str, Any]:
+def process_info(pid: int) -> dict[str, Any]:
     if not pid:
         return {}
     try:
         stat = Path(f"/proc/{pid}/status").read_text()
     except OSError:
         return {}
-    info: Dict[str, Any] = {}
+    info: dict[str, Any] = {}
     for line in stat.splitlines():
         if ":" in line:
             k, v = line.split(":", 1)
@@ -122,7 +122,7 @@ def process_info(pid: int) -> Dict[str, Any]:
     }
 
 
-def health_checks() -> Dict[str, Any]:
+def health_checks() -> dict[str, Any]:
     from . import proxy_client
     checks = []
     h = proxy_client.health()
@@ -145,6 +145,7 @@ def health_checks() -> Dict[str, Any]:
 def _perms_ok() -> bool:
     """Verify critical files have owner-only permissions."""
     import stat
+
     from ..config import DB_PATH, ENV_FILE
     critical = [DB_PATH, ENV_FILE, _key_file()]
     for p in critical:
@@ -160,6 +161,7 @@ def _perms_ok() -> bool:
 
 def _perms_detail() -> str:
     import stat
+
     from ..config import DB_PATH, ENV_FILE
     issues = []
     for p in [DB_PATH, ENV_FILE, _key_file()]:
@@ -182,7 +184,7 @@ def _db_ok() -> bool:
         return False
 
 
-def version_info() -> Dict[str, Any]:
+def version_info() -> dict[str, Any]:
     rc, out = _run(["git", "-C", str(ATLAS_ROOT), "log", "-1", "--format=%h %s"])
     branch = _run(["git", "-C", str(ATLAS_ROOT), "rev-parse", "--abbrev-ref", "HEAD"])[1]
     return {
@@ -193,10 +195,10 @@ def version_info() -> Dict[str, Any]:
     }
 
 
-_UPDATES_CACHE: Dict[str, Any] = {"at": 0.0, "value": None}
+_UPDATES_CACHE: dict[str, Any] = {"at": 0.0, "value": None}
 
 
-def check_updates() -> Dict[str, Any]:
+def check_updates() -> dict[str, Any]:
     # 60s server-side cache: the System page polls this, and each uncached
     # call shells out to `git fetch`. Failures are cached too (ok:false is
     # preserved verbatim - never upgraded to "up to date" by the cache).
@@ -210,7 +212,7 @@ def check_updates() -> Dict[str, Any]:
     return dict(value)
 
 
-def _check_updates_uncached() -> Dict[str, Any]:
+def _check_updates_uncached() -> dict[str, Any]:
     rc, out = _run(["git", "-C", str(ATLAS_ROOT), "fetch", "--dry-run"], timeout=30)
     if rc != 0:
         # A failed fetch must never masquerade as "up to date".
@@ -229,7 +231,7 @@ def _check_updates_uncached() -> Dict[str, Any]:
             "detail": "update available" if n > 0 else "up to date"}
 
 
-def backup_config(label: str = "") -> Dict[str, Any]:
+def backup_config(label: str = "") -> dict[str, Any]:
     """Copy the credential/config surface into an owner-only backup dir.
 
     ``label`` is reduced to a safe slug: it lands in a filesystem path, so any
@@ -243,7 +245,6 @@ def backup_config(label: str = "") -> Dict[str, Any]:
     dest = BACKUP_DIR / name
     dest.mkdir(parents=True, exist_ok=True)
     copied = []
-    from ..config import DATA_DIR, PROXY_LOG_DIR
     for src in (ENV_FILE, ATLAS_ROOT / "data" / "proxy_data"):
         if src.exists():
             tgt = dest / src.name
@@ -267,7 +268,7 @@ def _key_file() -> Path:
     return Path(_proxy_config().KEY_FILE)
 
 
-def list_backups() -> List[Dict[str, Any]]:
+def list_backups() -> list[dict[str, Any]]:
     if not BACKUP_DIR.exists():
         return []
     out = []
@@ -278,9 +279,9 @@ def list_backups() -> List[Dict[str, Any]]:
     return out[:20]
 
 
-def diagnostics() -> Dict[str, Any]:
-    from . import proxy_client
+def diagnostics() -> dict[str, Any]:
     from ..config import APP_PORT
+    from . import proxy_client
     return {
         "version": version_info(),
         "proxy_unit": proxy_unit_status(),
@@ -310,7 +311,7 @@ def _venv_py() -> Path:
         ("python.exe" if os.name == "nt" else "python")
 
 
-def run_cli(*args: str, timeout: float = 300.0) -> Dict[str, Any]:
+def run_cli(*args: str, timeout: float = 300.0) -> dict[str, Any]:
     """Run an atlas CLI subcommand and hand back its transcript.
 
     Fixed argv, never a shell string. Used for the read-only diagnostics the
@@ -324,12 +325,12 @@ def run_cli(*args: str, timeout: float = 300.0) -> Dict[str, Any]:
     return {"ok": rc == 0, "code": rc, "output": out, "argv": args}
 
 
-def doctor() -> Dict[str, Any]:
+def doctor() -> dict[str, Any]:
     """`atlas doctor` — the CLI's own checks, verbatim."""
     return run_cli("doctor", timeout=60)
 
 
-def update_available() -> Dict[str, Any]:
+def update_available() -> dict[str, Any]:
     """What `atlas update` would do, without doing it.
 
     Reads the same updater module the CLI calls, so npm vs github detection and
@@ -339,7 +340,7 @@ def update_available() -> Dict[str, Any]:
     if d not in sys.path:
         sys.path.insert(0, d)
     try:
-        from updater import detect_method, current_version  # noqa: WPS433
+        from updater import current_version, detect_method  # noqa: WPS433
         method = detect_method(ATLAS_ROOT)
         current = current_version(ATLAS_ROOT)
     except Exception as exc:  # noqa: BLE001
@@ -350,7 +351,7 @@ def update_available() -> Dict[str, Any]:
             "behind": res.get("behind", 0), "detail": res.get("detail", "")}
 
 
-def apply_update() -> Dict[str, Any]:
+def apply_update() -> dict[str, Any]:
     """Run `atlas update`. Data-preserving by the updater's own contract.
 
     Never restarts the proxy — the updater deliberately leaves that to the
@@ -359,7 +360,7 @@ def apply_update() -> Dict[str, Any]:
     return run_cli("update", timeout=900)
 
 
-def change_port(new_port: int) -> Dict[str, Any]:
+def change_port(new_port: int) -> dict[str, Any]:
     """Set DASHBOARD_PORT in .env, exactly as the CLI's change-port does.
 
     Writes only that one key; every other line in .env is preserved verbatim.

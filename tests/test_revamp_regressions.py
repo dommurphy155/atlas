@@ -7,7 +7,6 @@
 - message dedupe is consecutive-only (legit repeats survive)
 - Codex env_key dummy supply (child_env) + auth-source preflight categorisation
 """
-import json
 import os
 import sys
 
@@ -22,6 +21,7 @@ def test_oversized_body_never_reaches_handler(tmp_path, monkeypatch):
     """Hermetic body-cap test: patch the live config value, never purge modules."""
     monkeypatch.setenv("DASHBOARD_DATA_DIR", str(tmp_path))
     from fastapi.testclient import TestClient
+
     from dashboard.api import config as api_config
     from dashboard.api import db
     from dashboard.api.main import app
@@ -66,8 +66,8 @@ def test_oversized_body_never_reaches_handler(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 def test_terminal_cap_is_per_owner_and_reaps_dead(tmp_path, monkeypatch):
     monkeypatch.setenv("DASHBOARD_DATA_DIR", str(tmp_path))
-    from dashboard.api.services.chat import terminal as term_svc
     from dashboard.api.services.chat import store
+    from dashboard.api.services.chat import terminal as term_svc
 
     store.init_chat_tables()
     store.set_settings({"terminal_max": "2"})

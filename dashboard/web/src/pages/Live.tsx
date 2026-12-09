@@ -1,17 +1,17 @@
-import { useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { useState } from "react";
+import { api, errorMessage, type LiveData, type LiveRequest, type LiveError } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
 import { useLiveSocket } from "../lib/useLiveSocket";
 import { Card, PageHead, Badge, Empty, KV, LoadError, StaleBanner, Modal, fmt, secs, clock } from "../components/ui";
-import { absTime, absTimeSec, isoTime } from "../lib/dates";
+import { absTimeSec } from "../lib/dates";
 
 export default function Live() {
-  const [d, setD] = useState<any>(null);
-  const [errs, setErrs] = useState<any[]>([]);
+  const [d, setD] = useState<LiveData | null>(null);
+  const [errs, setErrs] = useState<LiveError[]>([]);
   const [err, setErr] = useState("");
   const [q, setQ] = useState("");
   const [onlyErr, setOnlyErr] = useState(false);
-  const [insp, setInsp] = useState<any>(null);
+  const [insp, setInsp] = useState<LiveRequest | null>(null);
 
   async function load() {
     try {
@@ -19,17 +19,18 @@ export default function Live() {
       setD(l);
       setErrs(e.errors || []);
       setErr("");
-    } catch (e: any) {
-      setErr(e.message);
+    } catch (e: unknown) {
+      setErr(errorMessage(e));
     }
   }
   // WS-primary (Stage 4.7): topic frames carry the same snapshot REST
   // returns. The 30s poll is a safety net only (socket down / missed
   // frame), not the mechanism.
   useLiveSocket((topic, data) => {
-    if (topic === "live" && data) {
-      setD(data);
-      setErrs(data.errors || []);
+    if (topic === "live") {
+      const live = data as import("../lib/useLiveSocket").LiveTopicPayload;
+      setD(live);
+      setErrs(live.errors || []);
       setErr("");
     }
   });
@@ -38,7 +39,7 @@ export default function Live() {
   if (err && !d) return <LoadError message={err} onRetry={load} />;
   if (!d) return <div className="skeleton" style={{ height: 420 }} />;
 
-  let reqs: any[] = d.requests || [];
+  let reqs: LiveRequest[] = d.requests || [];
   if (onlyErr) reqs = reqs.filter((r) => r.state === "failed");
   if (q.trim()) {
     const s = q.trim().toLowerCase();

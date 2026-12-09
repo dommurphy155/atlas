@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 import os
 import platform
-import shutil
 import subprocess
 import sys
 import time
@@ -144,7 +143,7 @@ def create_venv(repo: Path, quiet: bool = True) -> bool:
     if venv_python_exists(repo):
         return True
     try:
-        r = subprocess.run(
+        subprocess.run(
             [sys.executable, "-m", "venv", str(venv_dir(repo))],
             capture_output=quiet, text=True, timeout=120,
         )
@@ -358,8 +357,8 @@ def write_runtime_provider(repo: Path, provider: str = "openrouter",
 # ---------------------------------------------------------------------------
 def health_check(repo: Path, timeout: float = 8.0) -> tuple[bool, str]:
     """Bounded poll of the proxy /health endpoint."""
-    import urllib.request
     import urllib.error
+    import urllib.request
     url = health_url(repo)
     deadline = time.monotonic() + timeout
     last = "no response"

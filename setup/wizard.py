@@ -16,19 +16,17 @@ Cross-platform: Linux, macOS, Windows.
 """
 from __future__ import annotations
 
-import importlib
 import os
 import sys
-import time
 from pathlib import Path
 
 from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
-from rich.table import Table
 from rich.text import Text
 
 import setup.core as core
+
 
 def _make_console() -> Console:
     """Console honouring FORCE_COLOR/CLICOLOR_FORCE (and NO_COLOR) like the main CLI."""
@@ -106,8 +104,8 @@ def _cli_picker_section(repo: Path, venv_py: Path) -> None:
                   "using atlas setup {harness}.[/dim]")
     for num, label, _slug in _CLI_PICKER:
         CONSOLE.print(f"  [cyan]{num}[/cyan]  {label}")
-    CONSOLE.print(f"  [cyan]4[/cyan]  All")
-    CONSOLE.print(f"  [cyan]5[/cyan]  Skip")
+    CONSOLE.print("  [cyan]4[/cyan]  All")
+    CONSOLE.print("  [cyan]5[/cyan]  Skip")
 
     try:
         choice = Prompt.ask("Selection", choices=["1", "2", "3", "4", "5"], default="5")
@@ -269,7 +267,7 @@ def _show_exit(repo: Path, started_ok: bool,
         CONSOLE.print()
         _complete()
     else:
-        CONSOLE.print(f"\n[red]✗ Setup failed.[/red]")
+        CONSOLE.print("\n[red]✗ Setup failed.[/red]")
         log = core.log_file(repo)
         if log.exists():
             CONSOLE.print(f"  Check the proxy log: {log}")
@@ -400,8 +398,8 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
             CONSOLE.print(f"  Log tail: {log.read_text(encoding='utf-8', errors='replace')[-500:]}", markup=False, highlight=False)
         return 1
 
-    CONSOLE.print(f"  [green]✓[/green] Proxy running")
-    CONSOLE.print(f"  [green]✓[/green] Connection healthy")
+    CONSOLE.print("  [green]✓[/green] Proxy running")
+    CONSOLE.print("  [green]✓[/green] Connection healthy")
     CONSOLE.print(f"  [green]✓[/green] {total} API key loaded")
 
     # ---- Step 4: Optional CLI shim ----

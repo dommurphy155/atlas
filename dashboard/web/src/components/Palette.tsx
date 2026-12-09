@@ -24,14 +24,15 @@ export default function Palette({
 
   // Destinations PLUS the top actions chat users reach for - the palette
   // earns its place beyond duplicating the sidebar list.
-  const ACTIONS = [
+  type PaletteItem = { id: string; label: string; action: string };
+  const ACTIONS: PaletteItem[] = [
     { id: "chat", label: "Chat — new session", action: "new-session" },
     { id: "chat", label: "Chat — open terminal", action: "new-terminal" },
     { id: "system", label: "System — run doctor", action: "doctor" },
   ];
   const items = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    const pages = NAV.map((n) => ({ id: n.id, label: n.label, action: "" as string }));
+    const pages: PaletteItem[] = NAV.map((n) => ({ id: n.id, label: n.label, action: "" }));
     const all = [...ACTIONS.map((a) => ({ ...a })), ...pages];
     if (!needle) return all;
     return all.filter(
@@ -93,7 +94,7 @@ export default function Palette({
             role="combobox"
             aria-expanded={true}
             aria-controls="palette-listbox"
-            aria-activedescendant={items[i] ? `palette-opt-${items[i].id}-${(items[i] as any).action || "page"}` : undefined}
+            aria-activedescendant={items[i] ? `palette-opt-${items[i].id}-${items[i].action || "page"}` : undefined}
             aria-label="Go to a page"
             value={q}
             placeholder="Go to a page…"
@@ -120,8 +121,8 @@ export default function Palette({
             const Icon = NAV.find((x) => x.id === it.id)?.icon;
             return (
               <button
-                key={`${it.id}-${(it as any).action || "page"}`}
-                id={`palette-opt-${it.id}-${(it as any).action || "page"}`}
+                key={`${it.id}-${it.action || "page"}`}
+                id={`palette-opt-${it.id}-${it.action || "page"}`}
                 role="option"
                 aria-selected={n === i}
                 tabIndex={-1}

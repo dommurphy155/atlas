@@ -20,8 +20,8 @@ from __future__ import annotations
 import io
 import sys
 import threading
-from contextlib import redirect_stdout, redirect_stderr
-from typing import Any, Dict, List, Optional
+from contextlib import redirect_stderr, redirect_stdout
+from typing import Any
 
 from ..config import ATLAS_ROOT
 
@@ -42,7 +42,7 @@ def _core():
     return core
 
 
-def list_harnesses() -> List[str]:
+def list_harnesses() -> list[str]:
     """Every harness the codebase supports, discovered — not hardcoded here."""
     try:
         return _core().available_harnesses()
@@ -57,7 +57,7 @@ def _adapter(harness: str):
 # ---------------------------------------------------------------------------
 # Status — read-only
 # ---------------------------------------------------------------------------
-def status(harness: str, deep: bool = False) -> Dict[str, Any]:
+def status(harness: str, deep: bool = False) -> dict[str, Any]:
     """One harness's real state. Never raises, never writes."""
     try:
         return _adapter(harness).status(deep=deep)
@@ -70,7 +70,7 @@ def status(harness: str, deep: bool = False) -> Dict[str, Any]:
         }
 
 
-def overview(deep: bool = False) -> Dict[str, Any]:
+def overview(deep: bool = False) -> dict[str, Any]:
     """Every harness, plus the proxy reachability the adapters will report on.
 
     ``deep`` runs each adapter's verify() — that shells out to the harness and
@@ -97,7 +97,7 @@ def overview(deep: bool = False) -> Dict[str, Any]:
     }
 
 
-def plan(harness: str) -> Dict[str, Any]:
+def plan(harness: str) -> dict[str, Any]:
     """What ``atlas setup <harness>`` would change, without changing it."""
     try:
         adapter = _adapter(harness)
@@ -128,11 +128,11 @@ def plan(harness: str) -> Dict[str, Any]:
 # Actions — these write, and go through the CLI orchestrator
 # ---------------------------------------------------------------------------
 _INSTALL_LOCK = threading.Lock()
-_INSTALL_STATE: Dict[str, Any] = {"running": False, "harness": "", "log": "",
+_INSTALL_STATE: dict[str, Any] = {"running": False, "harness": "", "log": "",
                                   "ok": None, "started": 0.0, "finished": 0.0}
 
 
-def install_state() -> Dict[str, Any]:
+def install_state() -> dict[str, Any]:
     """Progress of the single in-flight install, if any.
 
     One at a time: an install rewrites shared config and the orchestrator's
@@ -141,7 +141,7 @@ def install_state() -> Dict[str, Any]:
     return dict(_INSTALL_STATE)
 
 
-def apply(harness: str, install_missing: bool = True) -> Dict[str, Any]:
+def apply(harness: str, install_missing: bool = True) -> dict[str, Any]:
     """Run the real ``atlas setup <harness>`` path (auto, no prompts).
 
     Returns the captured console transcript plus the exit code. Blocking —
@@ -171,7 +171,7 @@ def apply(harness: str, install_missing: bool = True) -> Dict[str, Any]:
             "harness": harness}
 
 
-def start_install(harness: str, install_missing: bool = True) -> Dict[str, Any]:
+def start_install(harness: str, install_missing: bool = True) -> dict[str, Any]:
     """Kick off an install in a worker thread. Returns immediately.
 
     ``install_missing=False`` configures an already-installed harness only
@@ -205,7 +205,7 @@ def start_install(harness: str, install_missing: bool = True) -> Dict[str, Any]:
             "state": install_state()}
 
 
-def verify(harness: str) -> Dict[str, Any]:
+def verify(harness: str) -> dict[str, Any]:
     """Run the adapter's own post-config check. Read-only."""
     try:
         ok, msg = _adapter(harness).verify()

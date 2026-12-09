@@ -4,7 +4,6 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import secrets
-from typing import Optional
 
 from fastapi import HTTPException, Request
 

@@ -1,21 +1,26 @@
 """Finish-reason/usage mapping, SSE framing + response translation, prepare_* entry points."""
 from __future__ import annotations
 
+from . import base as _base  # noqa: E402
 from .base import *  # noqa: F401,F403
+from .base import _normalize_message_reasoning  # noqa: E402
 from .messages import anthropic_messages_to_openai, openai_messages_to_anthropic
-from .tools import anthropic_tools_to_openai, openai_tools_to_anthropic, convert_tool_choice_anthropic_to_openai, convert_tool_choice_openai_to_anthropic
-from .trim import _enforce_input_limit, _strip_private_keys
 from .reasoning import (
-    _messages_have_tool_images,
-    _normalize_openai_tool_images,
     _collect_reasoning_hints,
     _emit_reasoning_for_openai_chat,
     _emit_thinking_for_anthropic,
+    _messages_have_tool_images,
     _messages_look_anthropic,
     _messages_look_openai_tools,
+    _normalize_openai_tool_images,
 )
-from .base import _normalize_message_reasoning  # noqa: E402
-from . import base as _base  # noqa: E402
+from .tools import (
+    anthropic_tools_to_openai,
+    convert_tool_choice_anthropic_to_openai,
+    convert_tool_choice_openai_to_anthropic,
+    openai_tools_to_anthropic,
+)
+from .trim import _enforce_input_limit, _strip_private_keys
 
 # ---------------------------------------------------------------------------
 # Finish reason & usage (response path)
@@ -46,7 +51,7 @@ def map_finish_reason_anthropic_to_openai(reason: Optional[str]) -> Optional[str
     }.get(reason, reason)
 
 
-def translate_usage_anthropic_to_openai(usage: Optional[Dict]) -> Optional[Dict]:
+def translate_usage_anthropic_to_openai(usage: Optional[dict]) -> Optional[dict]:
     if not usage:
         return usage
     return {
@@ -62,10 +67,10 @@ def translate_usage_anthropic_to_openai(usage: Optional[Dict]) -> Optional[Dict]
     }
 
 
-def translate_usage_openai_to_anthropic(usage: Optional[Dict]) -> Optional[Dict]:
+def translate_usage_openai_to_anthropic(usage: Optional[dict]) -> Optional[dict]:
     if not usage:
         return usage
-    out: Dict[str, Any] = {
+    out: dict[str, Any] = {
         "input_tokens": usage.get("prompt_tokens", usage.get("input_tokens", 0)),
         "output_tokens": usage.get(
             "completion_tokens", usage.get("output_tokens", 0)
@@ -93,17 +98,17 @@ def translate_usage_openai_to_anthropic(usage: Optional[Dict]) -> Optional[Dict]
 # ---------------------------------------------------------------------------
 
 def prepare_chat_body(
-    body: Dict[str, Any],
+    body: dict[str, Any],
     reasoning_mode: Optional[str] = None,
     *,
     harness=None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Normalize an incoming chat/completions body for OpenRouter.
 
     Accepts pure OpenAI, pure Anthropic, or mixed harness payloads.
     Emits only OpenRouter-safe chat/completions fields.
     """
-    from ..config import get_force_default_model, get_default_model
+    from ..config import get_default_model, get_force_default_model
 
     # Work on a shallow copy so we never mutate the caller's dict
     body = dict(body)
@@ -213,17 +218,17 @@ def prepare_chat_body(
 
 
 def prepare_messages_body(
-    body: Dict[str, Any],
+    body: dict[str, Any],
     reasoning_mode: Optional[str] = None,
     *,
     harness=None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Normalize an incoming Anthropic /messages body for OpenRouter.
 
     Accepts pure Anthropic, pure OpenAI, or mixed harness payloads.
     Emits only OpenRouter-safe Anthropic-messages fields.
     """
-    from ..config import get_force_default_model, get_default_model
+    from ..config import get_default_model, get_force_default_model
 
     body = dict(body)
 
@@ -395,7 +400,7 @@ def split_sse_frames(buffer: bytes) -> tuple[list[bytes], bytes]:
     return frames, buf
 
 
-def openai_response_to_anthropic(data: Dict[str, Any], *, rid: str = "") -> Dict[str, Any]:
+def openai_response_to_anthropic(data: dict[str, Any], *, rid: str = "") -> dict[str, Any]:
     """Convert a non-streaming OpenAI chat/completions response to the
     Anthropic /messages response shape.
 
@@ -416,7 +421,7 @@ def openai_response_to_anthropic(data: Dict[str, Any], *, rid: str = "") -> Dict
         if isinstance(s, str) and s.strip()
     ]
 
-    content_blocks: List[Dict[str, Any]] = []
+    content_blocks: list[dict[str, Any]] = []
     if reasoning_strs:
         # A reasoning-only response is real output, not an empty turn.
         content_blocks.append({
@@ -426,7 +431,7 @@ def openai_response_to_anthropic(data: Dict[str, Any], *, rid: str = "") -> Dict
     if isinstance(content_str, str) and content_str:
         content_blocks.append({"type": "text", "text": content_str})
 
-    tool_blocks: List[Dict[str, Any]] = []
+    tool_blocks: list[dict[str, Any]] = []
     for tc in tool_calls:
         if not isinstance(tc, dict):
             continue
@@ -438,7 +443,7 @@ def openai_response_to_anthropic(data: Dict[str, Any], *, rid: str = "") -> Dict
             "input": fn.get("arguments", ""),
         })
 
-    out: Dict[str, Any] = {
+    out: dict[str, Any] = {
         "id": data.get("id") or rid or f"msg_{uuid.uuid4().hex[:12]}",
         "type": "message",
         "role": "assistant",
@@ -457,12 +462,12 @@ def openai_response_to_anthropic(data: Dict[str, Any], *, rid: str = "") -> Dict
 # ---------------------------------------------------------------------------
 
 def openai_sse_to_anthropic_sse(
-    sse_chunk: Dict[str, Any],
-    state: Optional[Dict[str, Any]] = None,
-) -> List[Tuple[str, Optional[Dict]]]:
+    sse_chunk: dict[str, Any],
+    state: Optional[dict[str, Any]] = None,
+) -> list[tuple[str, Optional[dict]]]:
     """Convert a single OpenAI SSE payload into Anthropic SSE events."""
 
-    out: List[Tuple[str, Optional[Dict]]] = []
+    out: list[tuple[str, Optional[dict]]] = []
 
     if state is None:
         state = {

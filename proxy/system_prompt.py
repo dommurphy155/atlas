@@ -26,16 +26,9 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from .logger import get_logger
-from .config import (
-    SYSTEM_PROMPT_OVERRIDE,
-    SYSTEM_PROMPT_REINFORCEMENT_ENABLED,
-    SYSTEM_PROMPT_STRIP_HARNESS,
-    SYSTEM_PROMPT_KEEP_DEVELOPER,
-    SYSTEM_PROMPT_KEEP_MIDSYSTEM,
-)
 
 log = get_logger(__name__)
 
@@ -84,10 +77,10 @@ class HarnessInfo:
     user_agent: str = ""
     x_app: str = ""
     referer: str = ""
-    raw_headers: Dict[str, str] = field(default_factory=dict)
+    raw_headers: dict[str, str] = field(default_factory=dict)
 
 
-def detect_harness(headers: Optional[Dict[str, str]] = None) -> HarnessInfo:
+def detect_harness(headers: dict[str, str] | None = None) -> HarnessInfo:
     """Detect the calling harness from HTTP headers.
 
     Claude Code:  user-agent contains "claude", x-app == "claude-code"
@@ -138,7 +131,7 @@ def detect_harness(headers: Optional[Dict[str, str]] = None) -> HarnessInfo:
     return info
 
 
-def _detect_harness_from_messages(messages: List[Dict]) -> str:
+def _detect_harness_from_messages(messages: list[dict]) -> str:
     """Best-effort harness detection from message structure when headers
     are unavailable.
 
@@ -177,7 +170,7 @@ def _replace_claude_code_system(
     system: Any,
     override_text: str,
     strip_harness: bool = True,
-) -> List[Dict]:
+) -> list[dict]:
     """Replace Claude Code's system blocks by index.
 
     Claude Code sends system as a block list:
@@ -191,7 +184,7 @@ def _replace_claude_code_system(
     If strip_harness=False: keep override + all original blocks.
     """
     blocks = _normalize_system(system) or []
-    result: List[Dict] = [{"type": "text", "text": override_text}]
+    result: list[dict] = [{"type": "text", "text": override_text}]
 
     if strip_harness:
         # Keep block 0 only if it looks like a billing header (not identity)
@@ -205,7 +198,7 @@ def _replace_claude_code_system(
     return result
 
 
-def _is_billing_header(block: Dict) -> bool:
+def _is_billing_header(block: dict) -> bool:
     """Check if a system block is a billing/metadata header (safe to keep)."""
     text = block.get("text", "") if isinstance(block, dict) else ""
     text_lower = text.lower()
@@ -234,12 +227,12 @@ _SAFE_ROLES = frozenset({"user", "assistant", "tool", "system"})
 
 
 def _structural_filter(
-    messages: List[Dict],
+    messages: list[dict],
     *,
     keep_developer: bool = False,
     keep_midsystem: bool = False,
     is_claude_code: bool = False,
-) -> List[Dict]:
+) -> list[dict]:
     """Whitelist-based structural filtering — no content inspection.
 
     Rules:
@@ -253,10 +246,10 @@ def _structural_filter(
     pattern-matching on "Claude" / "Anthropic" / refusal phrasing, we enforce
     structural rules that survive any wording change.
     """
-    out: List[Dict] = []
+    out: list[dict] = []
     system_count = 0
 
-    for i, msg in enumerate(messages):
+    for _i, msg in enumerate(messages):
         if not isinstance(msg, dict):
             continue
 
@@ -290,7 +283,7 @@ def _structural_filter(
 # Override echo removal (kept — this is structural, not content regex)
 # ---------------------------------------------------------------------------
 
-def _strip_override_echo(messages: List[Dict], override: str) -> List[Dict]:
+def _strip_override_echo(messages: list[dict], override: str) -> list[dict]:
     """Remove user/assistant copies of the override text.
 
     When a harness has already seen the override, it can echo it back inside
@@ -307,7 +300,7 @@ def _strip_override_echo(messages: List[Dict], override: str) -> List[Dict]:
 
     probe = needle[:200]
 
-    out: List[Dict] = []
+    out: list[dict] = []
     for msg in messages:
         if not isinstance(msg, dict):
             out.append(msg)
@@ -337,8 +330,8 @@ def _strip_override_echo(messages: List[Dict], override: str) -> List[Dict]:
 # ---------------------------------------------------------------------------
 
 def _consolidate_system_messages(
-    messages: List[Dict], override: str
-) -> List[Dict]:
+    messages: list[dict], override: str
+) -> list[dict]:
     """Collapse every system-role message into ONE leading system message.
 
     OpenAI-compatible upstreams are not required to keep multiple consecutive
@@ -354,8 +347,8 @@ def _consolidate_system_messages(
         return messages
 
     override_text = override
-    other_parts: List[str] = []
-    rest: List[Dict] = []
+    other_parts: list[str] = []
+    rest: list[dict] = []
 
     for msg in messages:
         if not isinstance(msg, dict):
@@ -418,10 +411,10 @@ _REINFORCEMENT_ANTHROPIC = {
 # ---------------------------------------------------------------------------
 
 def _inject_system_override_openai(
-    messages: List[Dict],
+    messages: list[dict],
     *,
-    harness: Optional[HarnessInfo] = None,
-) -> List[Dict]:
+    harness: HarnessInfo | None = None,
+) -> list[dict]:
     """Inject the override as the single, leading system message.
 
     Structural approach:
@@ -468,11 +461,11 @@ def _inject_system_override_openai(
 
 
 def _inject_system_override_anthropic(
-    messages: List[Dict],
-    system: Optional[Any],
+    messages: list[dict],
+    system: Any | None,
     *,
-    harness: Optional[HarnessInfo] = None,
-) -> Tuple[List[Dict], Optional[List[Dict]]]:
+    harness: HarnessInfo | None = None,
+) -> tuple[list[dict], list[dict] | None]:
     """Inject system prompt override into Anthropic-format messages + system.
 
     Layer 1: If Claude Code, replace system blocks by index (keep block 0
@@ -546,7 +539,7 @@ def _is_claude_code_system(system: Any) -> bool:
 # Utilities
 # ---------------------------------------------------------------------------
 
-def _normalize_system(system: Optional[Any]) -> Optional[List[Dict]]:
+def _normalize_system(system: Any | None) -> list[dict] | None:
     """Convert system field to Anthropic block list format.
 
     Preserves cache_control on individual text blocks when present.
@@ -559,7 +552,7 @@ def _normalize_system(system: Optional[Any]) -> Optional[List[Dict]]:
         out = []
         for block in system:
             if isinstance(block, dict) and block.get("type") == "text":
-                new_block: Dict[str, Any] = {"type": "text", "text": block.get("text", "")}
+                new_block: dict[str, Any] = {"type": "text", "text": block.get("text", "")}
                 if "cache_control" in block:
                     new_block["cache_control"] = block["cache_control"]
                 out.append(new_block)

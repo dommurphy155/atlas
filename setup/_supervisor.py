@@ -8,6 +8,7 @@ import shutil
 import stat
 import sys
 from pathlib import Path
+from typing import Any
 
 import setup.core as core
 
@@ -30,6 +31,8 @@ def _load_runtime(repo: Path):
         return cached
     path = repo / "atlas" / "bin" / "runtime.py"
     spec = importlib.util.spec_from_file_location("_atlas_runtime", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load runtime from {path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules["_atlas_runtime"] = module
     spec.loader.exec_module(module)
@@ -89,7 +92,7 @@ def _resolve_install_dir(repo) -> Path:
     return Path(repo).expanduser().resolve()
 
 
-def _shim_quote(value: str) -> str:
+def _shim_quote(p: str | Path) -> str:
     """Quote a path for embedding in a generated shim.
 
     Doubles any literal ``%`` so cmd.exe does not expand it as a variable when
@@ -97,7 +100,7 @@ def _shim_quote(value: str) -> str:
     somewhere else entirely).  The caller wraps the result in double quotes,
     which is what makes spaces, ``&``, ``^`` and non-ASCII paths safe.
     """
-    return str(value).replace("%", "%%")
+    return str(p).replace("%", "%%")
 
 
 def make_posix_shim(repo: Path, bin_dir: Path) -> tuple[bool, str]:
@@ -285,15 +288,16 @@ def make_windows_shim(repo, bin_dir=None):
             "user PATH to run 'atlas' from any shell."
         )
 
+    wr: Any = winreg
     try:
-        with winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER, "Environment", 0,
-            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE,
+        with wr.OpenKey(
+            wr.HKEY_CURRENT_USER, "Environment", 0,
+            wr.KEY_QUERY_VALUE | wr.KEY_SET_VALUE,
         ) as key:
             try:
-                user_path, value_type = winreg.QueryValueEx(key, "Path")
+                user_path, value_type = wr.QueryValueEx(key, "Path")
             except FileNotFoundError:
-                user_path, value_type = "", winreg.REG_EXPAND_SZ
+                user_path, value_type = "", wr.REG_EXPAND_SZ
 
             entries = [x.strip() for x in user_path.split(";") if x.strip()]
             target_norm = _norm(str(bin_dir))
@@ -304,7 +308,7 @@ def make_windows_shim(repo, bin_dir=None):
                 )
 
             entries.append(str(bin_dir))
-            winreg.SetValueEx(key, "Path", 0, value_type, ";".join(entries))
+            wr.SetValueEx(key, "Path", 0, value_type, ";".join(entries))
             _broadcast_env_change()
 
         return True, f"Installed {cmd_shim} + {posix_shim} and registered {bin_dir} in user PATH."
@@ -318,7 +322,7 @@ def _broadcast_env_change(timeout: int = 5) -> None:
     """
     try:
         import ctypes
-        SendMessageTimeout = ctypes.windll.user32.SendMessageTimeoutW
+        SendMessageTimeout = ctypes.windll.user32.SendMessageTimeoutW  # type: ignore[attr-defined]  # Windows-only
         HWND_BROADCAST = 0xFFFF
         WM_SETTINGCHANGE = 0x001A
         SendMessageTimeout(

@@ -7,14 +7,14 @@ import os
 import time
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from .config import (
     COOLDOWN_BASE_SECONDS,
     COOLDOWN_MAX_SECONDS,
-    NV_KEY_PREFIX,
-    MAX_CONSECUTIVE_ERRORS,
     MAX_CONCURRENT_PER_KEY,
+    MAX_CONSECUTIVE_ERRORS,
+    NV_KEY_PREFIX,
     RETRY_STATUSES,
     STICKY_MAX_USES,
     SUSPEND_SECONDS,
@@ -60,31 +60,31 @@ class KeyPool:
     it — it had no callers.)
     """
 
-    def __init__(self, keys: List[str], mode: str = "partial_sticky") -> None:
+    def __init__(self, keys: list[str], mode: str = "partial_sticky") -> None:
         self.mode: str = mode
-        self._sticky_idx: Optional[int] = None
+        self._sticky_idx: int | None = None
         if not keys:
             log.info("KeyPool initialized with 0 keys (will auto-load)")
-            self._keys: List[KeyInfo] = []
+            self._keys: list[KeyInfo] = []
             self._n = 0
             self._idx = 0
             self._lock = asyncio.Lock()
             return
         # Deduplicate while preserving order
         seen: set[str] = set()
-        unique: List[str] = []
+        unique: list[str] = []
         for k in keys:
             if k not in seen:
                 seen.add(k)
                 unique.append(k)
-        self._keys: List[KeyInfo] = [
+        self._keys = [
             KeyInfo(key=k, index=i) for i, k in enumerate(unique)
         ]
         self._n = len(self._keys)
         self._idx = 0
         self._lock = asyncio.Lock()
 
-    async def reload_keys(self, new_keys: List[str]) -> Tuple[int, int, int]:
+    async def reload_keys(self, new_keys: list[str]) -> tuple[int, int, int]:
         """Reload keys from new list, preserving state of existing keys.
 
         Returns (added, removed, kept) counts.
@@ -104,7 +104,7 @@ class KeyPool:
 
         # Deduplicate while preserving order
         seen: set[str] = set()
-        unique: List[str] = []
+        unique: list[str] = []
         for k in new_keys:
             if k not in seen:
                 seen.add(k)
@@ -112,13 +112,13 @@ class KeyPool:
 
         async with self._lock:
             # Snapshot current state keyed by string
-            old_by_key: Dict[str, KeyInfo] = {k.key: k for k in self._keys}
-            old_sticky_key: Optional[str] = None
+            old_by_key: dict[str, KeyInfo] = {k.key: k for k in self._keys}
+            old_sticky_key: str | None = None
             if self._sticky_idx is not None and 0 <= self._sticky_idx < self._n:
                 old_sticky_key = self._keys[self._sticky_idx].key
 
             # Build new list, preserving KeyInfo for keys that remain
-            new_key_info: List[KeyInfo] = []
+            new_key_info: list[KeyInfo] = []
             for i, key in enumerate(unique):
                 if key in old_by_key:
                     info = old_by_key[key]
@@ -128,7 +128,7 @@ class KeyPool:
                     new_key_info.append(KeyInfo(key=key, index=i))
 
             # Restore sticky only if the same key string is still present
-            self._sticky_idx: Optional[int] = None
+            self._sticky_idx = None
             if old_sticky_key is not None:
                 for i, info in enumerate(new_key_info):
                     if info.key == old_sticky_key:
@@ -151,7 +151,7 @@ class KeyPool:
     def total(self) -> int:
         return self._n
 
-    def next_key(self) -> Tuple[str, int, bool]:
+    def next_key(self) -> tuple[str, int, bool]:
         """
         Return the next key for a request — partial-sticky + round-robin.
 
@@ -399,7 +399,7 @@ class KeyPool:
                     info.consecutive_errors,
                 )
 
-    def stats(self) -> Dict[str, Any]:
+    def stats(self) -> dict[str, Any]:
         now = time.monotonic()
         healthy = cooling = suspended = 0
         in_flight = 0
@@ -422,9 +422,9 @@ class KeyPool:
             "in_flight": in_flight,
         }
 
-    def detailed_stats(self) -> List[Dict[str, Any]]:
+    def detailed_stats(self) -> list[dict[str, Any]]:
         now = time.monotonic()
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         for info in self._keys:
             state = info.state.name
             if info.state != KeyState.HEALTHY and info.cooldown_until <= now:
@@ -450,7 +450,7 @@ class KeyPool:
 _KEY_PREFIXES = ("sk-", "sk-ant-", "sk-proj-", "sk-openai-", NV_KEY_PREFIX)
 
 
-def load_keys(path: str) -> List[str]:
+def load_keys(path: str) -> list[str]:
     """Load API keys from a text file.
 
     Recognizes lines starting with any known key prefix (sk-, sk-ant-, sk-proj-,
@@ -459,8 +459,8 @@ def load_keys(path: str) -> List[str]:
     """
     if not os.path.isfile(path):
         return []
-    keys: List[str] = []
-    with open(path, "r", encoding="utf-8") as f:
+    keys: list[str] = []
+    with open(path, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line or line.startswith("#"):

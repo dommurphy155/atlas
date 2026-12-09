@@ -24,12 +24,8 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
-
-from rich.console import Console
 
 from _console import make_console as _make_console  # shared factory (atlas/bin/_console.py)
-
 
 CONSOLE = _make_console()
 
@@ -71,7 +67,7 @@ def detect_method(repo_root: Path) -> str:
 # ---------------------------------------------------------------------------
 # Version helpers
 # ---------------------------------------------------------------------------
-def _run(cmd: list[str], cwd: Optional[Path] = None, timeout: float = 60.0):
+def _run(cmd: list[str], cwd: Path | None = None, timeout: float = 60.0):
     return subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True,
                           text=True, timeout=timeout)
 

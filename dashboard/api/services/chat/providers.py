@@ -24,11 +24,13 @@ import os
 import shutil
 import sys
 import uuid
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any
 
-def _extra_paths() -> List[str]:
+
+def _extra_paths() -> list[str]:
     """Per-user binary directories worth searching, per platform.
 
     ``~/.local/bin`` is a Linux convention; macOS Homebrew and Windows npm
@@ -125,7 +127,7 @@ def codex_auth_source() -> str:
     return "no auth found (no env_key, no auth.json)"
 
 
-def which(name: str) -> Optional[str]:
+def which(name: str) -> str | None:
     p = shutil.which(name)
     if p:
         return p
@@ -189,7 +191,7 @@ def permission_mode() -> str:
     return mode if mode in ("full", "workspace", "readonly") else "full"
 
 
-def child_env(agent: str = "") -> Dict[str, str]:
+def child_env(agent: str = "") -> dict[str, str]:
     """Environment for agent processes.
 
     Agents need a realistic environment (USER, TMPDIR, XDG_*, TZ, …) — a
@@ -292,14 +294,14 @@ class Adapter:
     # once, or the process waits for an EOF that never comes.
     one_shot = False
 
-    def available(self) -> Optional[str]:
+    def available(self) -> str | None:
         return which(self.executable)
 
-    def argv(self, turn: Turn) -> Optional[List[str]]:
+    def argv(self, turn: Turn) -> list[str] | None:
         """Argv for one turn. stdin is a TTY-less pipe the runtime keeps open."""
         raise NotImplementedError
 
-    def parse(self, line: str) -> List[Event]:
+    def parse(self, line: str) -> list[Event]:
         """Turn one stdout line into zero or more events."""
         raise NotImplementedError
 
@@ -311,7 +313,7 @@ class Adapter:
         return ""
 
 
-def _json(line: str) -> Optional[Dict[str, Any]]:
+def _json(line: str) -> dict[str, Any] | None:
     line = line.strip()
     if not line or line[0] != "{":
         return None
@@ -328,7 +330,7 @@ def _clip(text: str) -> str:
     return text[:MAX_TEXT_CHUNK] + "\n… [truncated]"
 
 
-def _blocks(content: Any) -> Iterator[Dict[str, Any]]:
+def _blocks(content: Any) -> Iterator[dict[str, Any]]:
     if isinstance(content, list):
         for block in content:
             if isinstance(block, dict):
@@ -360,7 +362,7 @@ class ClaudeAdapter(Adapter):
     def resume_hint(self) -> str:
         return "--session-id at creation, --resume <id> to continue"
 
-    def argv(self, turn: Turn) -> Optional[List[str]]:
+    def argv(self, turn: Turn) -> list[str] | None:
         exe = self.available()
         if not exe:
             return None
@@ -388,7 +390,7 @@ class ClaudeAdapter(Adapter):
             cmd += ["--model", turn.model]
         return cmd
 
-    def parse(self, line: str) -> List[Event]:
+    def parse(self, line: str) -> list[Event]:
         obj = _json(line)
         if obj is None:
             text = line.rstrip("\n")
@@ -410,7 +412,7 @@ class ClaudeAdapter(Adapter):
             return []
 
         if t == "assistant":
-            out: List[Event] = []
+            out: list[Event] = []
             for block in _blocks((obj.get("message") or {}).get("content")):
                 if block.get("type") == "text":
                     piece = block.get("text") or ""
@@ -475,7 +477,7 @@ class CodexAdapter(Adapter):
     def resume_hint(self) -> str:
         return "codex exec resume <thread_id> <prompt>"
 
-    def argv(self, turn: Turn) -> Optional[List[str]]:
+    def argv(self, turn: Turn) -> list[str] | None:
         exe = self.available()
         if not exe:
             return None
@@ -496,7 +498,7 @@ class CodexAdapter(Adapter):
             cmd += ["-m", turn.model]
         return cmd
 
-    def parse(self, line: str) -> List[Event]:
+    def parse(self, line: str) -> list[Event]:
         obj = _json(line)
         if obj is None:
             return [Event("raw", text=line.rstrip("\n"))]
@@ -556,7 +558,7 @@ class HermesAdapter(Adapter):
     def resume_hint(self) -> str:
         return "hermes chat --resume <session_id>"
 
-    def argv(self, turn: Turn) -> Optional[List[str]]:
+    def argv(self, turn: Turn) -> list[str] | None:
         exe = self.available()
         if not exe:
             return None
@@ -578,7 +580,7 @@ class HermesAdapter(Adapter):
             cmd += ["-m", turn.model]
         return cmd
 
-    def parse(self, line: str) -> List[Event]:
+    def parse(self, line: str) -> list[Event]:
         obj = _json(line)
         if obj is None:
             # Hermes prints "Session: <id>" as plain text between events.
@@ -618,18 +620,18 @@ class HermesAdapter(Adapter):
 # ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
-_ADAPTERS: Dict[str, Adapter] = {
+_ADAPTERS: dict[str, Adapter] = {
     "claude": ClaudeAdapter(),
     "codex": CodexAdapter(),
     "hermes": HermesAdapter(),
 }
 
 
-def get(name: str) -> Optional[Adapter]:
+def get(name: str) -> Adapter | None:
     return _ADAPTERS.get((name or "").lower())
 
 
-def names() -> List[str]:
+def names() -> list[str]:
     return list(_ADAPTERS)
 
 

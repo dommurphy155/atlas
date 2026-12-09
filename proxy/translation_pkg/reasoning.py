@@ -88,7 +88,7 @@ def _is_anthropic_content_list(content: Any) -> bool:
     return False
 
 
-def _messages_have_tool_images(messages: List[Any]) -> bool:
+def _messages_have_tool_images(messages: list[Any]) -> bool:
     """Detect Codex/OpenAI tool results containing image payloads."""
     for msg in messages:
         if not isinstance(msg, dict) or msg.get("role") != "tool":
@@ -107,9 +107,9 @@ def _messages_have_tool_images(messages: List[Any]) -> bool:
     return False
 
 
-def _normalize_openai_tool_images(messages: List[Any]) -> List[Any]:
+def _normalize_openai_tool_images(messages: list[Any]) -> list[Any]:
     """Promote images from OpenAI/Codex tool results into user vision input."""
-    out: List[Any] = []
+    out: list[Any] = []
 
     for msg in messages:
         if not isinstance(msg, dict) or msg.get("role") != "tool":
@@ -122,8 +122,8 @@ def _normalize_openai_tool_images(messages: List[Any]) -> List[Any]:
             out.append(msg)
             continue
 
-        text_parts: List[str] = []
-        image_parts: List[Dict[str, Any]] = []
+        text_parts: list[str] = []
+        image_parts: list[dict[str, Any]] = []
 
         for item in content:
             if not isinstance(item, dict):
@@ -135,7 +135,7 @@ def _normalize_openai_tool_images(messages: List[Any]) -> List[Any]:
             if item_type == "input_image":
                 url = item.get("image_url", "")
                 if url:
-                    image_part: Dict[str, Any] = {
+                    image_part: dict[str, Any] = {
                         "type": "image_url",
                         "image_url": {"url": url},
                     }
@@ -210,7 +210,7 @@ def _normalize_openai_tool_images(messages: List[Any]) -> List[Any]:
     return out
 
 
-def _messages_look_anthropic(messages: List[Any]) -> bool:
+def _messages_look_anthropic(messages: list[Any]) -> bool:
     for msg in messages:
         if not isinstance(msg, dict):
             continue
@@ -221,7 +221,7 @@ def _messages_look_anthropic(messages: List[Any]) -> bool:
     return False
 
 
-def _messages_look_openai_tools(messages: List[Any]) -> bool:
+def _messages_look_openai_tools(messages: list[Any]) -> bool:
     for msg in messages:
         if not isinstance(msg, dict):
             continue
@@ -241,7 +241,7 @@ def _messages_look_openai_tools(messages: List[Any]) -> bool:
 # Reasoning / thinking normalization (core of the 10/10 fix)
 # ---------------------------------------------------------------------------
 
-def _collect_reasoning_hints(body: Dict[str, Any]) -> Dict[str, Any]:
+def _collect_reasoning_hints(body: dict[str, Any]) -> dict[str, Any]:
     """Gather every known reasoning/thinking alias into a single internal form.
 
     Returns a dict that may contain:
@@ -251,7 +251,7 @@ def _collect_reasoning_hints(body: Dict[str, Any]) -> Dict[str, Any]:
       exclude: bool
       display: str (Anthropic)
     """
-    hints: Dict[str, Any] = {}
+    hints: dict[str, Any] = {}
 
     # 1. Explicit reasoning object (OpenRouter / OpenAI style)
     reasoning = body.get("reasoning")
@@ -339,7 +339,7 @@ def _collect_reasoning_hints(body: Dict[str, Any]) -> Dict[str, Any]:
     return hints
 
 
-def _emit_reasoning_for_openai_chat(hints: Dict[str, Any]) -> Tuple[Optional[Dict], Optional[str]]:
+def _emit_reasoning_for_openai_chat(hints: dict[str, Any]) -> tuple[Optional[dict], Optional[str]]:
     """Produce (reasoning object, reasoning_effort shorthand) for chat path."""
     if not hints or hints.get("mode") == "none":
         # Explicitly disable when requested
@@ -347,7 +347,7 @@ def _emit_reasoning_for_openai_chat(hints: Dict[str, Any]) -> Tuple[Optional[Dic
             return {"effort": "none"}, "none"
         return None, None
 
-    reasoning: Dict[str, Any] = {}
+    reasoning: dict[str, Any] = {}
     effort = hints.get("effort")
     budget = hints.get("budget_tokens")
 
@@ -369,8 +369,8 @@ def _emit_reasoning_for_openai_chat(hints: Dict[str, Any]) -> Tuple[Optional[Dic
 
 
 def _emit_thinking_for_anthropic(
-    hints: Dict[str, Any], max_tokens: Optional[int] = None
-) -> Tuple[Optional[Dict], Optional[Dict]]:
+    hints: dict[str, Any], max_tokens: Optional[int] = None
+) -> tuple[Optional[dict], Optional[dict]]:
     """Produce (thinking object, output_config) for Anthropic messages path."""
     if not hints:
         return None, None
@@ -379,8 +379,8 @@ def _emit_thinking_for_anthropic(
     if mode == "none":
         return {"type": "disabled"}, None
 
-    thinking: Dict[str, Any] = {}
-    output_config: Optional[Dict] = None
+    thinking: dict[str, Any] = {}
+    output_config: Optional[dict] = None
 
     budget = hints.get("budget_tokens")
     effort = hints.get("effort")

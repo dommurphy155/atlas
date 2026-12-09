@@ -16,8 +16,9 @@ def signed_in_client(password: str, step_up: bool):
     cookie/header pair is no longer enough, so a fixture cannot invent one.
     """
     from fastapi.testclient import TestClient
-    from dashboard.api import security
+
     from dashboard.api import db as _db
+    from dashboard.api import security
     from dashboard.api.main import app
 
     security.create_admin("admin", password)

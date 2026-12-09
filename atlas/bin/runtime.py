@@ -32,12 +32,13 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 from runtime_pkg import *  # noqa: F401,F403,E402
-from runtime_pkg import __all__  # noqa: E402
+from runtime_pkg import __all__  # noqa: E402,F401
+
 # Private helpers the old single-module surface exposed (tests and
 # internal callers patch/use them): re-export so the shim is a true
 # drop-in replacement for the former runtime.py.
-from runtime_pkg.base import _find_tmux, _popen_detached, _run_quiet, _tail_text  # noqa: E402
-from runtime_pkg.factory import (  # noqa: E402
+from runtime_pkg.base import _find_tmux, _popen_detached, _run_quiet, _tail_text  # noqa: E402,F401
+from runtime_pkg.factory import (  # noqa: E402,F401
     _candidate_modes,
     _health_url,
     _mode_usable,
@@ -45,4 +46,4 @@ from runtime_pkg.factory import (  # noqa: E402
     _runtime_paths,
     _systemd_system_installed,
 )
-from runtime_pkg.systemd import _system_systemd_allowed  # noqa: E402
+from runtime_pkg.systemd import _system_systemd_allowed  # noqa: E402,F401

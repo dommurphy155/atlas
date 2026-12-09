@@ -1,15 +1,15 @@
 """Setup + auth routes."""
 from __future__ import annotations
 
-import secrets
-
-from fastapi import APIRouter, Request, Response, HTTPException
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 
-from .. import security
-from .. import db
+from .. import db, security
 from ..config import (
-    PUBLIC_TLS, RATE_LIMIT_LOGIN, SESSION_ABSOLUTE_SECONDS, SESSION_COOKIE,
+    PUBLIC_TLS,
+    RATE_LIMIT_LOGIN,
+    SESSION_ABSOLUTE_SECONDS,
+    SESSION_COOKIE,
 )
 from ..deps import CSRF_COOKIE, client_ip, rate_limit, require_session
 
@@ -122,7 +122,7 @@ def login(body: LoginBody, request: Request, response: Response) -> dict:
                 429,
                 "Too many attempts. Try again later.",
                 headers={"Retry-After": str(exc.retry_after)},
-            )
+            ) from exc
         if not passed:
             security.audit("login_2fa_failed", admin["username"], ip)
             raise HTTPException(

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api } from "../lib/api";
+import { api, errorMessage, type KeyPage } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
 import {
   Card,
@@ -16,7 +16,7 @@ import {
 import { useToast } from "../components/Toast";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
-type K = {
+export type KeyPoolKey = {
   index: number;
   masked: string;
   fingerprint: string;
@@ -31,7 +31,7 @@ type K = {
   cooldown_remaining_s: number;
 };
 
-const stateTone = (s: string): any => {
+const stateTone = (s: string): "ok" | "warn" | "bad" | "muted" => {
   if (!s) return "muted";
   if (s.startsWith("HEALTHY")) return "ok";
   if (s === "COOLING") return "warn";
@@ -40,7 +40,7 @@ const stateTone = (s: string): any => {
 };
 
 export default function Keypool() {
-  const [d, setD] = useState<any>(null);
+  const [d, setD] = useState<KeyPage | null>(null);
   const [err, setErr] = useState("");
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<"all" | "healthy" | "cooling" | "disabled">("all");
@@ -49,7 +49,7 @@ export default function Keypool() {
   const [pw, setPw] = useState("");
   const [bulk, setBulk] = useState("");
   const [filePath, setFilePath] = useState("");
-  const [target, setTarget] = useState<K | null>(null);
+  const [target, setTarget] = useState<KeyPoolKey | null>(null);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
 
@@ -60,8 +60,8 @@ export default function Keypool() {
     try {
       setD(await api.keysPage(page * PAGE, PAGE));
       setErr("");
-    } catch (e: any) {
-      setErr(e.message);
+    } catch (e: unknown) {
+      setErr(errorMessage(e));
     }
   }
   usePolling(load, 6000);
@@ -73,7 +73,7 @@ export default function Keypool() {
   }, [page]);
 
   const rows = useMemo(() => {
-    let ks: K[] = d?.keys || [];
+    let ks: KeyPoolKey[] = d?.keys || [];
     if (filter === "healthy") ks = ks.filter((k) => (k.state || "").startsWith("HEALTHY"));
     if (filter === "cooling") ks = ks.filter((k) => k.state === "COOLING");
     if (filter === "disabled") ks = ks.filter((k) => !k.enabled);
@@ -91,7 +91,7 @@ export default function Keypool() {
 
   const shown = rows;
 
-  async function act(fn: () => Promise<any>, okMsg: string) {
+  async function act(fn: () => Promise<unknown>, okMsg: string) {
     setBusy(true);
     try {
       await fn();
@@ -101,8 +101,8 @@ export default function Keypool() {
       setBulk("");
       setSel(new Set());
       await load();
-    } catch (e: any) {
-      toast(e.message, "bad");
+    } catch (e: unknown) {
+      toast(errorMessage(e), "bad");
     } finally {
       setBusy(false);
     }

@@ -26,6 +26,8 @@ def _runtime_module():
         return cached
     path = REPO_ROOT / "atlas" / "bin" / "runtime.py"
     spec = importlib.util.spec_from_file_location("_atlas_runtime", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load runtime from {path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules["_atlas_runtime"] = module
     spec.loader.exec_module(module)

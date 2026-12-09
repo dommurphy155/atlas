@@ -9,13 +9,14 @@ callers may import from either module.
 """
 from __future__ import annotations
 
+import asyncio
 import json as _json
 import re
-import time
 import unicodedata
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from .config import (
+    NVIDIA_MAX_REPAIR_ATTEMPTS,
     get_default_model,
     get_force_default_model,
     get_logger,
@@ -363,7 +364,7 @@ def _is_empty_response_body(data: bytes) -> bool:
     return True
 
 
-def _unsupported_params_from_body(data: bytes) -> List[str]:
+def _unsupported_params_from_body(data: bytes) -> list[str]:
     """Parse NVIDIA's ``Unsupported parameter(s): ...`` 400 message.
 
     Returns the named offending fields so the repair pass removes
@@ -382,7 +383,7 @@ def _unsupported_params_from_body(data: bytes) -> List[str]:
     if not m:
         return []
     raw = m.group(1)
-    fields: List[str] = []
+    fields: list[str] = []
     for tok in re.findall(r"`?([A-Za-z_][A-Za-z0-9_]*)`?", raw):
         if tok.lower() not in ("and", "or", "parameter", "parameters"):
             fields.append(tok)
@@ -404,7 +405,7 @@ async def _quiet_cleanup(fn, *args, what: str = "cleanup", rid: str = "") -> Non
         log.debug("req=%s %s failed: %s", rid, what, e)
 
 
-def _enforce_default_model(body: Optional[bytes]) -> Optional[bytes]:
+def _enforce_default_model(body: bytes | None) -> bytes | None:
     """Authoritative provider/model override.
 
     Every outgoing upstream payload passes through here. When
@@ -434,7 +435,7 @@ def _enforce_default_model(body: Optional[bytes]) -> Optional[bytes]:
 # payload with suspected-incompatible fields progressively removed.  The
 # first attempt is always sent exactly as translated (no field removal).
 # ---------------------------------------------------------------------------
-def _repair_fields_for_status(body: Optional[bytes], error_body: bytes) -> List[str]:
+def _repair_fields_for_status(body: bytes | None, error_body: bytes) -> list[str]:
     """Fields to strip for the next repair attempt, in order.
 
     NVIDIA names the offending fields in its 400 body
@@ -446,7 +447,7 @@ def _repair_fields_for_status(body: Optional[bytes], error_body: bytes) -> List[
     named = _unsupported_params_from_body(error_body or b"")
     if provider_is_openai_compatible():
         max_steps = max(1, int(NVIDIA_MAX_REPAIR_ATTEMPTS))
-        fallback: List[str] = [
+        fallback: list[str] = [
             "output_config",
             "reasoning",
             "system",
@@ -467,8 +468,8 @@ _400_REPAIR_MAX_ATTEMPTS: int = 3  # total upstream attempts incl. original
 
 
 def _strip_body_fields(
-    body: Optional[bytes], fields: tuple[str, ...]
-) -> Optional[bytes]:
+    body: bytes | None, fields: tuple[str, ...]
+) -> bytes | None:
     """Return a copy of *body* with the given top-level fields removed.
 
     Returns re-serialised bytes if any field was removed, else None
@@ -494,7 +495,7 @@ def _strip_body_fields(
 
 
 # --- atlas-sse-error-classification-patch v1 ---
-def _classify_sse_frame(frame: bytes) -> Optional[dict]:
+def _classify_sse_frame(frame: bytes) -> dict | None:
     """
     Structurally classify a single SSE frame as either a provider error
     event, or ordinary content (return None).

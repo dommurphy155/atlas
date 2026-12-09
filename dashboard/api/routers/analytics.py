@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Request
 
-from ..deps import require_session, rate_limit
+from ..deps import rate_limit, require_session
 from ..services import analytics_service
 
 router = APIRouter(prefix="/api", tags=["analytics"])

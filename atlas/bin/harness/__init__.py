@@ -8,6 +8,6 @@ Public entry point: ``dispatch(args)`` — called from the ``atlas setup`` comma
 """
 from __future__ import annotations
 
-from .core import dispatch, HarnessAdapter, SetupError
+from .core import HarnessAdapter, SetupError, dispatch
 
 __all__ = ["dispatch", "HarnessAdapter", "SetupError"]

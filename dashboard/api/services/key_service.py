@@ -5,16 +5,15 @@ Raw keys never leave this module un-masked. Mutations mirror `atlas import-key`
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import os
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
-import fcntl
-from contextlib import contextmanager
-
-from .config_service import _proxy_config
 from ..config import REPO_ROOT
+from .config_service import _proxy_config
 
 
 def _key_file() -> Path:

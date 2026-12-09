@@ -1,8 +1,9 @@
 """Nohup runtime (POSIX fallback)."""
 
+import time
+
 from .base import *
 from .base import TailLogsMixin
-from .base import _run_quiet
 
 # ---- nohup (POSIX fallback) ----------------------------------------------
 

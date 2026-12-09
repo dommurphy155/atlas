@@ -15,16 +15,13 @@ Public surface:
 """
 from __future__ import annotations
 
-import asyncio
 import json
-import os
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Optional
 
 import httpx
-
 
 # ---------------------------------------------------------------------------
 # Model

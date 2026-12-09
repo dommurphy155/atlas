@@ -6,12 +6,18 @@ but protected by aggressive rate limiting + exponential lockout.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Request, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from .. import db, security
 from ..config import SESSION_COOKIE
-from ..deps import CSRF_COOKIE, client_ip, rate_limit, require_csrf, require_reauth, require_reauth_strict, require_session
-from .. import security, db
+from ..deps import (
+    client_ip,
+    rate_limit,
+    require_csrf,
+    require_reauth_strict,
+    require_session,
+)
 
 router = APIRouter(prefix="/api", tags=["security"])
 
@@ -218,7 +224,7 @@ def recovery_verify(body: RecoveryVerifyBody, request: Request) -> dict:
             429,
             "Too many attempts. Try again later.",
             headers={"Retry-After": str(exc.retry_after)},
-        )
+        ) from exc
 
     if ok:
         security.audit("recovery_code_used", "", ip)

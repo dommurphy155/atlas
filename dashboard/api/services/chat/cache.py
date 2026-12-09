@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from collections.abc import Callable
+from typing import Any
 
 # How long a scan result is served without re-scanning. Short enough that a
 # session used from the CLI surfaces in the dashboard promptly, long enough that
@@ -18,11 +19,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 TTL_SECONDS = 8.0
 
 _lock = threading.Lock()
-_cache: Dict[str, Tuple[float, List[Dict[str, Any]], str]] = {}
+_cache: dict[tuple[str, int], tuple[float, list[dict[str, Any]], str]] = {}
 _inflight: set = set()
 
 
-def get(agent: str, limit: int) -> Optional[Tuple[List[Dict[str, Any]], str, bool]]:
+def get(agent: str, limit: int) -> tuple[list[dict[str, Any]], str, bool] | None:
     """Return ``(sessions, error, stale)`` or None when nothing is cached.
 
     Keyed by (agent, limit): rows scanned at limit=50 must not satisfy a
@@ -36,7 +37,7 @@ def get(agent: str, limit: int) -> Optional[Tuple[List[Dict[str, Any]], str, boo
     return rows[:limit], err, (time.time() - ts) > TTL_SECONDS
 
 
-def refresh(agent: str, limit: int, scan: Callable[[str, int], Tuple[List, str]]) -> None:
+def refresh(agent: str, limit: int, scan: Callable[[str, int], tuple[list, str]]) -> None:
     """Scan in the caller's thread and store the result."""
     key = (agent, limit)
     with _lock:
@@ -54,7 +55,7 @@ def refresh(agent: str, limit: int, scan: Callable[[str, int], Tuple[List, str]]
         _cache[key] = (time.time(), rows, err)
 
 
-def put(agent: str, limit: int, rows: List[Dict[str, Any]], err: str) -> None:
+def put(agent: str, limit: int, rows: list[dict[str, Any]], err: str) -> None:
     """Store a scan result under the cache lock (the only write path)."""
     with _lock:
         _cache[(agent, limit)] = (time.time(), rows, err)

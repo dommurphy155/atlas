@@ -17,14 +17,10 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Optional
-
-from rich.console import Console
-from rich.prompt import Confirm, Prompt
-from rich.table import Table
 
 from _console import make_console as _make_console  # shared factory (atlas/bin/_console.py)
-
+from rich.prompt import Confirm, Prompt
+from rich.table import Table
 
 CONSOLE = _make_console()
 
@@ -181,8 +177,8 @@ def _write_env_port(key: str, value: int) -> None:
             pass
 
 
-def _update_state(new_proxy_port: Optional[int] = None,
-                  new_dashboard_port: Optional[int] = None) -> None:
+def _update_state(new_proxy_port: int | None = None,
+                  new_dashboard_port: int | None = None) -> None:
     """Update ports_state.json with new active ports."""
     state_file = _data_dir() / "ports_state.json"
     state_file.parent.mkdir(parents=True, exist_ok=True)
@@ -220,6 +216,8 @@ def _load_runtime_module():
         return cached
     path = REPO_ROOT / "atlas" / "bin" / "runtime.py"
     spec = importlib.util.spec_from_file_location("_atlas_runtime", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load runtime from {path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules["_atlas_runtime"] = module
     spec.loader.exec_module(module)
@@ -350,10 +348,9 @@ def _sync_harnesses(old_port: int, new_port: int) -> dict[str, str]:
     sys.path.insert(0, str(REPO_ROOT / "atlas" / "bin"))
     try:
         from harness.core import (
+            _load_adapter,
             get_configured_harnesses,
             record_harness_configured,
-            get_harness_active_port,
-            _load_adapter,
         )
     except Exception as e:
         CONSOLE.print(f"[yellow]  Could not load harness module: {e}[/yellow]")
@@ -412,7 +409,7 @@ def _sync_harnesses(old_port: int, new_port: int) -> dict[str, str]:
             continue
 
         # Backup + apply
-        from harness.core import _backup, _atomic_write, _RollbackJournal
+        from harness.core import _atomic_write, _backup, _RollbackJournal
         journal = _RollbackJournal()
         try:
             _backup(result.changes)
@@ -486,7 +483,7 @@ def show_config() -> int:
     return 0
 
 
-def _prompt_port(current: int, label: str) -> Optional[int]:
+def _prompt_port(current: int, label: str) -> int | None:
     """Prompt for a new port interactively. Returns None if cancelled."""
     CONSOLE.print(f"\nCurrent {label} port: [cyan]{current}[/cyan]")
     raw = Prompt.ask(f"Enter new {label} port", default=str(current))
@@ -559,7 +556,6 @@ def _apply_proxy_port(new_port: int, interactive: bool = True) -> int:
         sync_results = {}
     for harness_id, msg in sync_results.items():
         status = "OK" if "updated" in msg or "already" in msg else "WARN"
-        color = green if status == "OK" else yellow
         CONSOLE.print(f"  [{status}] {harness_id}: {msg}")
 
     # Update state
@@ -671,7 +667,6 @@ def _apply_both_ports(proxy_port: int, dashboard_port: int, interactive: bool = 
                     sync_results = {}
                 for hid, msg in sync_results.items():
                     status = "OK" if "updated" in msg or "already" in msg else "WARN"
-                    color = green if status == "OK" else yellow
                     CONSOLE.print(f"  [{status}] {hid}: {msg}")
 
     if dashboard_port != current_dash:
@@ -725,9 +720,9 @@ def _interactive_menu() -> int:
         dash_port = get_dashboard_port()
 
         CONSOLE.print("\n[bold]ATLAS — PORT CONFIGURATION[/bold]\n")
-        CONSOLE.print(f"PROXY SERVER")
+        CONSOLE.print("PROXY SERVER")
         CONSOLE.print(f"  Address: {HOST}:{proxy_port}")
-        CONSOLE.print(f"DASHBOARD SERVER")
+        CONSOLE.print("DASHBOARD SERVER")
         CONSOLE.print(f"  Address: {HOST}:{dash_port}")
         CONSOLE.print("\nSELECT AN ACTION\n")
         CONSOLE.print("  1. Change proxy port")

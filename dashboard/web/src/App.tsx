@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { api } from "./lib/api";
-import Sidebar, { NAV } from "./components/Sidebar";
+import Sidebar from "./components/Sidebar";
 import TopBar from "./components/TopBar";
 import Palette from "./components/Palette";
 import PaneBoundary from "./components/PaneBoundary";

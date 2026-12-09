@@ -74,9 +74,9 @@ with sync_playwright() as p:
     pg = ctx.new_page()
     errs = []
     pg.on("pageerror", lambda e: errs.append(str(e)[:150]))
-    pg.goto(BASE + "/", wait_until="networkidle", timeout=30000)
+    pg.goto(BASE + "/", wait_until="domcontentloaded", timeout=30000)
     pg.evaluate("() => { localStorage.removeItem('atlas.chat.v1'); localStorage.removeItem('atlas.workspace.v1'); }")
-    pg.reload(wait_until="networkidle", timeout=30000)
+    pg.reload(wait_until="domcontentloaded", timeout=30000)
     pg.wait_for_timeout(900)
     pg.locator(".topbar button.mobile-menu").click(timeout=8000)
     pg.wait_for_timeout(600)
@@ -102,8 +102,8 @@ with sync_playwright() as p:
         pg.wait_for_timeout(1200)
     n2 = len(rows(pg))
     check("paging appends beyond first batch", n1 <= 21 and n2 > n1, f"{n1} -> {n2}")
-    # Deliberately cross a full 10s poll boundary: this wait is the test
-    # (a quiet poll must not shrink the loaded rows), not settle padding.
+    # Deliberately wait across a quiet-reload window: rows must not shrink
+    # (the pre-WS regression replaced 46 loaded rows with page 1).
     pg.wait_for_timeout(11500)
     n3 = len(rows(pg))
     check("rows survive quiet poll (no shrink)", n3 >= n2, f"{n2} -> {n3}")

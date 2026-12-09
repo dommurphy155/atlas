@@ -3,12 +3,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, Request, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from ..deps import require_session, require_csrf, require_reauth_strict, client_ip, rate_limit
-from ..services import key_service, proxy_client, analytics_service
 from .. import security
+from ..deps import client_ip, rate_limit, require_csrf, require_reauth_strict, require_session
+from ..services import analytics_service, key_service, proxy_client
 
 router = APIRouter(prefix="/api", tags=["keys"])
 
@@ -96,7 +96,7 @@ def import_key_file(body: ImportFileBody, request: Request) -> dict:
     try:
         p = p.resolve()
     except OSError:
-        raise HTTPException(400, "Invalid path")
+        raise HTTPException(400, "Invalid path") from None
     allowed = [REPO_ROOT.resolve(), Path.home().resolve()]
     if not any(a == p or a in p.parents for a in allowed):
         raise HTTPException(403, "Path is outside the allowed roots")

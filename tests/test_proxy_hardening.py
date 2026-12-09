@@ -6,7 +6,6 @@
    test_auth_gate.py; asserted here at the app level).
 """
 import os
-import re
 import stat
 import sys
 

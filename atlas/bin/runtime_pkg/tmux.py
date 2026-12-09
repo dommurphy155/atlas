@@ -1,8 +1,7 @@
 """Tmux runtime."""
 
 from .base import *
-from .base import TailLogsMixin
-from .base import _run_quiet, _tail_text
+from .base import TailLogsMixin, _run_quiet
 
 # ---- tmux ----------------------------------------------------------------
 

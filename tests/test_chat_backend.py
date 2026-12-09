@@ -239,6 +239,7 @@ class TestRoutes:
     def client(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DASHBOARD_DATA_DIR", str(tmp_path))
         from fastapi.testclient import TestClient
+
         from dashboard.api.main import app
         return TestClient(app)
 
@@ -252,7 +253,6 @@ class TestRoutes:
         assert client.get("/api/chat/terminals").status_code == 401
 
     def test_ws_rejects_without_session(self, client):
-        from starlette.websockets import WebSocketDisconnect
-        with pytest.raises(Exception):
+        with pytest.raises(Exception):  # noqa: B017 — TestClient surfaces WS close as a transport exception
             with client.websocket_connect("/api/chat/ws"):
                 pass

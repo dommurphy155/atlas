@@ -1,8 +1,8 @@
 """Launchd runtime (macOS LaunchAgent)."""
 
 from .base import *
-from .base import TailLogsMixin
-from .base import _run_quiet, data_dir_override, env_file_path
+from .base import TailLogsMixin, _run_quiet, data_dir_override, env_file_path
+
 
 # ---- launchd (macOS) ------------------------------------------------------
 # Native supervisor: a per-user LaunchAgent plist in ~/Library/LaunchAgents.

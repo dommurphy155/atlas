@@ -32,6 +32,14 @@ export class ApiError extends Error {
   }
 }
 
+export function errorMessage(e: unknown): string {
+  return toApiError(e).message;
+}
+
+export function asApiError(e: unknown): ApiError {
+  return toApiError(e);
+}
+
 function toApiError(e: unknown): ApiError {
   if (e instanceof DOMException && e.name === "AbortError")
     return new ApiError("The request timed out. Please try again.");
@@ -43,7 +51,14 @@ function toApiError(e: unknown): ApiError {
 async function req<T>(path: string, opts: RequestInit = {},
                       timeoutMs = REQUEST_TIMEOUT): Promise<T> {
   const method = (opts.method || "GET").toUpperCase();
-  const headers: Record<string, string> = { ...(opts.headers as any) };
+  const headers: Record<string, string> = {};
+  if (opts.headers instanceof Headers) {
+    opts.headers.forEach((value, key) => { headers[key] = value; });
+  } else if (Array.isArray(opts.headers)) {
+    for (const [key, value] of opts.headers) headers[key] = value;
+  } else if (opts.headers) {
+    Object.assign(headers, opts.headers);
+  }
   if (method !== "GET") headers["x-csrf-token"] = csrfToken();
   if (opts.body) headers["content-type"] = "application/json";
 
@@ -106,46 +121,110 @@ async function req<T>(path: string, opts: RequestInit = {},
 export interface AuthStatus { configured: boolean; authenticated: boolean }
 export interface Me { username: string; session: { created_at: number; expires_at: number; ip: string }; csrf_token: string }
 export interface LoginResult { ok: boolean; csrf_token: string }
+export interface MetricSample { ts?: number; active_reqs?: number; healthy_keys?: number; avg_latency_ms?: number | null; error_rate?: number; samples?: number }
+export interface OverviewModel { model: string; requests: number; errors: number; error_rate?: number; provider?: string }
+export interface AuditEvent { ts: number; event: string; actor?: string; ip?: string; detail?: string }
+export interface OverviewError { id?: string; detail?: string; status?: number | string; kind?: string; ts?: number }
 export interface Overview {
-  proxy: { reachable: boolean; keys?: { total: number; healthy: number; cooling: number; suspended: number; in_flight: number } };
-  keys?: { total: number; healthy: number; cooling: number; suspended: number; in_flight: number };
-  [k: string]: unknown;
+  live: LiveData["proxy"] & { service?: string };
+  runtime: { running?: boolean; message?: string; mode?: string; session?: string };
+  config: {
+    provider?: string; default_model?: string; listen?: string; context_window?: number;
+    max_concurrent_per_key?: number; cooldown_base_seconds?: number; [k: string]: unknown;
+  };
+  runtime_provider: { provider?: string; model?: string; [k: string]: unknown };
+  metrics: {
+    active_requests?: number; total_requests?: number; avg_latency_ms?: number | null;
+    error_rate_pct?: number; session_requests?: number; session_failed?: number;
+  };
+  series: MetricSample[];
+  models: OverviewModel[];
+  errors: OverviewError[];
+  audit: AuditEvent[];
+  has_latency_history?: boolean;
 }
-export interface SystemStatus { [k: string]: unknown }
-export interface Diagnostics { [k: string]: unknown }
+export interface UnitStatus {
+  unit?: string; active?: string; sub?: string; pid?: number; since?: string;
+  loaded?: boolean; supervisor?: string; mode?: string; [k: string]: unknown;
+}
+export interface HealthCheck { name: string; ok: boolean; detail: string }
+export interface SystemStatus {
+  runtime: { running?: boolean; message?: string; mode?: string; session?: string };
+  proxy: { status?: string; [k: string]: unknown };
+  proxy_unit: UnitStatus;
+  dashboard_unit: UnitStatus;
+  process: { pid?: number; state?: string; vms?: string; threads?: string; cmdline?: string };
+  version: { dashboard?: string; commit?: string; branch?: string; dirty?: boolean };
+  health: { checks: HealthCheck[]; ok: boolean };
+  provider: { provider?: string; model?: string; [k: string]: unknown };
+}
+export interface Diagnostics {
+  version: SystemStatus["version"]; proxy_unit: UnitStatus; dashboard_unit: UnitStatus;
+  proxy: unknown; health: SystemStatus["health"]; env_file: string; env_present: boolean;
+  log: string; disk_free_gb: number; port: number;
+}
+export interface LiveRequest {
+  id: string; ts: number; provider?: string; model?: string; stream?: boolean;
+  key_index?: number | null; status?: number | null; ok?: boolean | null;
+  duration_ms?: number | null; detail?: string; state?: string;
+}
+export interface LiveError { id?: string; ts?: number; status?: number | string; kind?: string; detail?: string }
 export interface LiveData {
-  requests: Array<Record<string, unknown> & { id?: string; model?: string; state?: string }>;
-  summary: { total?: number; failed?: number; avg_latency_ms?: number; [k: string]: unknown };
-  proxy: { reachable: boolean; keys?: { in_flight: number; healthy: number; total: number }; [k: string]: unknown };
+  requests: LiveRequest[];
+  summary: { total?: number; failed?: number; avg_latency_ms?: number | null; window?: string };
+  proxy: { reachable: boolean; keys?: { in_flight: number; healthy: number; total: number; cooling?: number; suspended?: number }; [k: string]: unknown };
 }
-export interface LogLine { ts?: number; level?: string; msg?: string; text?: string; [k: string]: unknown }
+export interface LogLine { ts: number; level: string; msg: string }
 export interface LogsResult { lines: LogLine[]; levels: string[] }
 export interface KeyInfo { fingerprint: string; prefix?: string; state?: string; [k: string]: unknown }
 export interface KeysResult { keys: KeyInfo[]; total?: number; [k: string]: unknown }
 export interface ConfigResult {
-  resolved: Record<string, unknown>;
+  resolved: ResolvedConfig;
   runtime_provider: { provider?: string; model?: string; [k: string]: unknown };
   providers: string[];
 }
-export interface EnvItem { key: string; value: string | null; default?: string; [k: string]: unknown }
-export interface EnvResult { items: EnvItem[]; [k: string]: unknown }
+export interface EnvItem { key: string; value: string | null; default: string; effective: string; overridden: boolean; kind: "int" | "float" | "bool" | "str" }
+export interface EnvResult { file: string; exists: boolean; items: EnvItem[] }
+export interface ResolvedConfig {
+  provider?: string; default_model?: string; listen?: string; key_file?: string;
+  runtime_provider_file?: string; context_window?: number; force_default_model?: boolean;
+  max_input_tokens?: number; max_retries?: number; max_concurrent_per_key?: number;
+  cooldown_base_seconds?: number; suspend_seconds?: number; [k: string]: unknown;
+}
 export interface ProvidersResult {
   providers: Array<{ key: string; label: string; description?: string }>;
-  active: { provider?: string; model?: string; [k: string]: unknown };
-  resolved: Record<string, unknown>;
+  active: { provider?: string; model?: string; selected_at?: number; timestamp?: number; [k: string]: unknown };
+  resolved: ResolvedConfig;
 }
 export interface CatalogueResult { models: Array<{ id: string; [k: string]: unknown }>; [k: string]: unknown }
+export interface AnalyticsModel { model: string; requests: number; errors: number; error_rate: number; provider?: string }
+export interface AnalyticsKey { index: number; masked: string; requests: number; errors: number; state: string; last_latency_ms?: number | null }
 export interface AnalyticsResult {
-  models: Array<{ model?: string; [k: string]: unknown }>;
-  keys: unknown;
-  series: unknown;
+  models: AnalyticsModel[];
+  keys: AnalyticsKey[];
+  series: MetricSample[];
   samples: number;
   interval_seconds: number;
 }
-export interface SeriesResult { points?: Array<Record<string, unknown>>; [k: string]: unknown }
-export interface SecurityResult { [k: string]: unknown }
+export interface SeriesResult { series: MetricSample[] }
+export interface SecuritySession { id: string; ip?: string; last_seen?: number; revoked?: number | boolean; [k: string]: unknown }
+export interface SecurityResult {
+  sessions: SecuritySession[]; audit: AuditEvent[]; current: string;
+  audit_chain_ok: boolean; audit_chain_state: string; audit_chain_broken_at?: number | null;
+}
 export interface AuditVerifyResult { ok: boolean; rows?: number; [k: string]: unknown }
-export interface HarnessInfo { name: string; display?: string; installed?: boolean; configured?: boolean; [k: string]: unknown }
+export interface HarnessInfo {
+  name: string; display: string; verify_cmd: string; installed: boolean; configured: boolean;
+  active: boolean; detected: string; config_path: string; detail: string; error: string;
+  binary: string; runnable: boolean; routing?: { points_at_proxy: boolean; endpoint: string; expected: string; warnings: string[]; exists: boolean; [k: string]: unknown };
+  verify_hint?: string; verify_detail?: string;
+}
+export interface HarnessesResult {
+  harnesses: HarnessInfo[];
+  proxy: { reachable: boolean; status: string; listen: string };
+  deep: boolean;
+  summary: { total: number; installed: number; configured: number; active: number };
+}
 export interface ChatAgentsResult {
   agents: Array<{
     name: string; display: string; installed: boolean; configured: boolean;
@@ -157,6 +236,50 @@ export interface ChatNotification {
   title: string; body: string; ts: number; read: number;
 }
 
+export interface OkResult { ok: boolean; [k: string]: unknown }
+export interface ActionResult { ok: boolean; message?: string; code?: number; [k: string]: unknown }
+export interface KeyPage {
+  keys: import("../pages/Keypool").KeyPoolKey[];
+  summary: { total?: number; healthy?: number; cooling?: number; suspended?: number; in_flight?: number };
+  pool: { total: number; enabled: number; disabled: number };
+  page: { limit: number; offset: number; returned: number };
+}
+export interface KeyMutationResult { ok: boolean; added?: number; duplicates?: number; rejected?: number; file?: string; enabled?: boolean; changed?: number; [k: string]: unknown }
+export interface ModelCatalogue {
+  ok: boolean; error?: string; models: import("../pages/Models").CatalogueModel[];
+  count?: number; source?: string; provider?: string; [k: string]: unknown;
+}
+export interface EnvPreview { errors: string[]; changes: Array<{ key: string; from: string; to: string }>; count: number }
+export interface EnvWriteResult { ok: boolean; backup?: string | null; note?: string; [k: string]: unknown }
+export interface PasswordChangeResult { ok: boolean; revoked_sessions: number }
+export interface SessionRevokeResult { ok: boolean; revoked?: number }
+export interface HarnessPlan {
+  ok: boolean; installed: boolean; detected: string;
+  changes: Array<{ path: string; action: string }>; summary: string[];
+  verify_hint?: string; already?: boolean; error?: string;
+}
+export interface HarnessApplyResult { ok: boolean; started?: boolean; state?: import("../pages/Harnesses").InstallState; code?: number; log?: string; harness?: string; error?: string; [k: string]: unknown }
+export interface HarnessVerifyResult { ok: boolean; message: string; harness: string }
+export interface DoctorResult { ok: boolean; code: number; output: string; argv?: string[] }
+export interface UpdateInfoResult { ok: boolean; method?: string; current?: string; available?: boolean; behind?: number; detail?: string; error?: string }
+export interface UpdateResult { ok: boolean; code: number; output: string; argv?: string[] }
+export interface PortChangeResult { ok: boolean; port: number; note?: string }
+export interface BackupItem { name: string; ts: number; path: string }
+export interface BackupResult { ok: boolean; backup: string; copied?: string[] }
+export interface ChatSessionList {
+  sessions: import("../pages/chat/types").Session[]; discovered: number; owned: number;
+  total: number; has_more: boolean; offset: number; limit: number;
+  discovery_error: string; stale: boolean; busy: string[];
+}
+export interface ChatSessionDetail {
+  session: import("../pages/chat/types").Session;
+  messages: import("../pages/chat/types").Message[];
+  events: import("../pages/chat/types").ChatEvent[];
+}
+export interface TerminalInfo { id: string; shell?: string; cwd?: string; pid?: number; [k: string]: unknown }
+export interface TerminalCreateResult { ok: boolean; id?: string; tid?: string; shell?: string; error?: string; code?: string; [k: string]: unknown }
+export interface ChatSettingsResult { settings: Record<string, string> }
+
 export const api = {
   status: () => req<AuthStatus>("/auth/status"),
   me: () => req<Me>("/auth/me"),
@@ -167,40 +290,40 @@ export const api = {
   overview: () => req<Overview>("/overview"),
   systemStatus: () => req<SystemStatus>("/system/status"),
   diagnostics: () => req<Diagnostics>("/system/diagnostics"),
-  updates: () => req<any>("/system/updates"),
-  backups: () => req<any>("/system/backups"),
+  updates: () => req<UpdateInfoResult>("/system/updates"),
+  backups: () => req<{ backups: BackupItem[] }>("/system/backups"),
   unitAction: (unit: string, action: string, password: string) =>
-    req<any>(`/system/${unit}/${action}`, {
+    req<ActionResult>(`/system/${unit}/${action}`, {
       method: "POST",
       body: JSON.stringify({ password }),
     }),
   backup: (password: string, label = "") =>
-    req<any>("/system/backup", {
+    req<BackupResult>("/system/backup", {
       method: "POST",
       body: JSON.stringify({ password, label }),
     }),
 
   keys: (limit = 400, offset = 0) =>
-    req<KeysResult>(`/keys?limit=${limit}&offset=${offset}`),
+    req<KeyPage>(`/keys?limit=${limit}&offset=${offset}`),
   keysPage: (offset: number, limit: number) =>
-    req<KeysResult>(`/keys?limit=${limit}&offset=${offset}`),
+    req<KeyPage>(`/keys?limit=${limit}&offset=${offset}`),
   importKeys: (keys: string[], password: string) =>
-    req<any>("/keys/import", {
+    req<KeyMutationResult>("/keys/import", {
       method: "POST",
       body: JSON.stringify({ keys, password }),
     }),
   removeKey: (fingerprint: string, password: string) =>
-    req<any>("/keys/remove", {
+    req<OkResult>("/keys/remove", {
       method: "POST",
       body: JSON.stringify({ fingerprint, password }),
     }),
   toggleKey: (fingerprint: string, enabled: boolean, password: string) =>
-    req<any>("/keys/toggle", {
+    req<KeyMutationResult>("/keys/toggle", {
       method: "POST",
       body: JSON.stringify({ fingerprint, enabled, password }),
     }),
   bulkToggle: (fingerprints: string[], enabled: boolean, password: string) =>
-    req<any>("/keys/bulk-toggle", {
+    req<KeyMutationResult>("/keys/bulk-toggle", {
       method: "POST",
       body: JSON.stringify({ fingerprints, enabled, password }),
     }),
@@ -208,34 +331,34 @@ export const api = {
   config: () => req<ConfigResult>("/config"),
   env: () => req<EnvResult>("/config/env"),
 
-  modelProviders: () => req<any>("/models/providers"),
+  modelProviders: () => req<ProvidersResult>("/models/providers"),
   catalogue: (provider: string, refresh = false, freeOnly = true) =>
-    req<any>(
+    req<ModelCatalogue>(
       `/models/catalogue?provider=${encodeURIComponent(provider)}&refresh=${refresh}&free_only=${freeOnly}`,
     ),
   switchModel: (provider: string, model: string, password: string) =>
-    req<any>("/models/switch", {
+    req<OkResult>("/models/switch", {
       method: "POST",
       body: JSON.stringify({ provider, model, password }),
     }),
   setProvider: (provider: string, model: string, password: string) =>
-    req<any>("/config/provider", {
+    req<OkResult & { runtime_provider?: unknown; note?: string }>("/config/provider", {
       method: "POST",
       body: JSON.stringify({ provider, model, password }),
     }),
   previewEnv: (values: Record<string, string>, password: string) =>
-    req<any>("/config/env/preview", {
+    req<EnvPreview>("/config/env/preview", {
       method: "POST",
       body: JSON.stringify({ values, password }),
     }),
   writeEnv: (values: Record<string, string>, password: string) =>
-    req<any>("/config/env", {
+    req<EnvWriteResult>("/config/env", {
       method: "POST",
       body: JSON.stringify({ values, password }),
     }),
 
   live: () => req<LiveData>("/live"),
-  liveErrors: () => req<{ errors: LiveData["requests"] }>("/live/errors"),
+  liveErrors: () => req<{ errors: LiveError[] }>("/live/errors"),
   logs: (level = "", q = "", limit = 200) =>
     req<LogsResult>(
       `/logs?level=${encodeURIComponent(level)}&q=${encodeURIComponent(q)}&limit=${limit}`,
@@ -246,12 +369,12 @@ export const api = {
 
   security: () => req<SecurityResult>("/security"),
   changePassword: (current: string, next: string) =>
-    req<any>("/security/password", {
+    req<PasswordChangeResult>("/security/password", {
       method: "POST",
       body: JSON.stringify({ current, new: next }),
     }),
   revokeSessions: (session_id = "") =>
-    req<any>("/security/sessions/revoke", {
+    req<SessionRevokeResult>("/security/sessions/revoke", {
       method: "POST",
       body: JSON.stringify({ session_id }),
     }),
@@ -260,32 +383,32 @@ export const api = {
   auditVerify: () => req<AuditVerifyResult>("/security/audit/verify"),
 
   // Harness integrations (Claude Code / Codex / Hermes / …)
-  harnesses: (deep = false) => req<{ harnesses: HarnessInfo[]; [k: string]: unknown }>(`/harness?deep=${deep}`),
-  harnessPlan: (name: string) => req<any>(`/harness/${name}/plan`),
+  harnesses: (deep = false) => req<HarnessesResult>(`/harness?deep=${deep}`),
+  harnessPlan: (name: string) => req<HarnessPlan>(`/harness/${name}/plan`),
   harnessApply: (name: string, password: string, installMissing = true) =>
-    req<any>(`/harness/${name}/apply`, {
+    req<HarnessApplyResult>(`/harness/${name}/apply`, {
       method: "POST",
       body: JSON.stringify({ password, install_missing: installMissing }),
     }),
   harnessVerify: (name: string) =>
-    req<any>(`/harness/${name}/verify`, { method: "POST" }),
-  installState: () => req<any>("/harness/install/state"),
+    req<HarnessVerifyResult>(`/harness/${name}/verify`, { method: "POST" }),
+  installState: () => req<import("../pages/Harnesses").InstallState>("/harness/install/state"),
 
   // CLI surfaces
-  doctor: () => req<any>("/system/doctor"),
-  updateInfo: () => req<any>("/system/update"),
+  doctor: () => req<DoctorResult>("/system/doctor"),
+  updateInfo: () => req<UpdateInfoResult>("/system/update"),
   applyUpdate: (password: string) =>
-    req<any>("/system/update", {
+    req<UpdateResult>("/system/update", {
       method: "POST",
       body: JSON.stringify({ password }),
     }),
   changePort: (port: number, password: string) =>
-    req<any>("/system/port", {
+    req<PortChangeResult>("/system/port", {
       method: "POST",
       body: JSON.stringify({ port, password }),
     }),
   importKeyFile: (path: string, password: string) =>
-    req<any>("/keys/import-file", {
+    req<KeyMutationResult>("/keys/import-file", {
       method: "POST",
       body: JSON.stringify({ path, password }),
     }),
@@ -293,43 +416,43 @@ export const api = {
   // Chat workspace
   chatAgents: () => req<ChatAgentsResult>("/chat/agents"),
   chatSessions: (agent = "", limit = 20, offset = 0) =>
-    req<any>(
+    req<ChatSessionList>(
       `/chat/sessions?agent=${encodeURIComponent(agent)}&limit=${limit}&offset=${offset}`,
     ),
   chatSession: (sid: string, agent = "") =>
-    req<any>(
+    req<ChatSessionDetail>(
       `/chat/sessions/${sid}${agent ? `?agent=${encodeURIComponent(agent)}` : ""}`,
     ),
   chatNewSession: (agent: string, model = "", cwd = "", title = "") =>
-    req<any>("/chat/sessions", {
+    req<{ session: import("../pages/chat/types").Session }>("/chat/sessions", {
       method: "POST",
       body: JSON.stringify({ agent, model, cwd, title }),
     }),
   chatSend: (sid: string, content: string) =>
-    req<any>(`/chat/sessions/${sid}/message`, {
+    req<{ ok: boolean; queued?: boolean; session_id?: string; adopted?: boolean }>(`/chat/sessions/${sid}/message`, {
       method: "POST",
       body: JSON.stringify({ content }),
     }, SEND_TIMEOUT),
   chatRename: (sid: string, title: string) =>
-    req<any>(`/chat/sessions/${sid}`, {
+    req<OkResult>(`/chat/sessions/${sid}`, {
       method: "PATCH",
       body: JSON.stringify({ title }),
     }),
   chatDelete: (sid: string, password: string) =>
-    req<any>(`/chat/sessions/${sid}`, {
+    req<OkResult>(`/chat/sessions/${sid}`, {
       method: "DELETE",
       body: JSON.stringify({ password }),
     }),
   chatCancel: (sid: string) =>
-    req<any>(`/chat/sessions/${sid}/cancel`, { method: "POST" }),
+    req<{ ok: boolean }>(`/chat/sessions/${sid}/cancel`, { method: "POST" }),
   chatNewTerminal: (cwd = "", shell = "", password = "") =>
-    req<any>("/chat/terminals", {
+    req<TerminalCreateResult>("/chat/terminals", {
       method: "POST",
       body: JSON.stringify({ cwd, shell, password }),
     }),
-  chatTerminals: () => req<any>("/chat/terminals"),
+  chatTerminals: () => req<{ terminals: TerminalInfo[] }>("/chat/terminals"),
   chatDeleteTerminal: (tid: string, password: string) =>
-    req<any>(`/chat/terminals/${tid}`, {
+    req<{ ok: boolean }>(`/chat/terminals/${tid}`, {
       method: "DELETE",
       body: JSON.stringify({ password }),
     }),
@@ -343,13 +466,13 @@ export const api = {
       plugins: string[];
     }>("/chat/commands"),
   chatReadNotifications: (ids: string[] | null = null) =>
-    req<any>("/chat/notifications/read", {
+    req<OkResult>("/chat/notifications/read", {
       method: "POST",
       body: JSON.stringify({ ids }),
     }),
-  chatSettings: () => req<any>("/chat/settings"),
+  chatSettings: () => req<ChatSettingsResult>("/chat/settings"),
   chatSetSettings: (values: Record<string, string>) =>
-    req<any>("/chat/settings", {
+    req<ChatSettingsResult>("/chat/settings", {
       method: "POST",
       body: JSON.stringify({ values }),
     }),

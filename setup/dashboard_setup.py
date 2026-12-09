@@ -267,7 +267,7 @@ def launch_detached(argv: list[str], *, cwd: str, log_file: Path):
             proc = subprocess.Popen(
                 argv, stdout=log_fh, stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL, cwd=cwd,
-                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
             )
         else:
             proc = subprocess.Popen(

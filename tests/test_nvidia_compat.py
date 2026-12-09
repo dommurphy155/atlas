@@ -18,15 +18,12 @@ import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from proxy import config as cfg  # noqa: E402
-import proxy.translation as tr  # noqa: E402
 import proxy.proxy as px  # noqa: E402
+import proxy.translation as tr  # noqa: E402
+from proxy import config as cfg  # noqa: E402
 from proxy.keypool import KeyPool, KeyState  # noqa: E402
-
 
 # ---------------------------------------------------------------------------
 # NVIDIA request translation
@@ -118,7 +115,7 @@ class TestNvidiaCompat:
 
     def test_openrouter_path_unchanged(self, monkeypatch):
         monkeypatch.setattr(tr, "_is_nvidia", lambda: False)
-        out = tr._apply_nvidia_compat(_nvidia_body(system="keep me"))
+        tr._apply_nvidia_compat(_nvidia_body(system="keep me"))  # direct call still folds; guard is call-site
         # _apply_* is only invoked for NVIDIA; directly calling it still
         # folds — the guard is the call site. Assert provider flag drives it.
         assert tr._is_nvidia() is False
@@ -485,9 +482,9 @@ class Test403Classification:
     def test_nfkc_and_cf_mangled_tokens(self):
         # Full-width characters and zero-width/bidi padding must not
         # hide a genuine credential token (parser differential).
-        body = '{"error":{"code":"ｉｎｖａｌｉｄ_api_key"}}'.encode("utf-8")
+        body = '{"error":{"code":"ｉｎｖａｌｉｄ_api_key"}}'.encode()
         assert px._classify_403(body) == "auth"
-        body2 = '{"error":{"code":"invalid\\u200b_api_key"}}'.encode("utf-8")
+        body2 = b'{"error":{"code":"invalid\\u200b_api_key"}}'
         assert px._classify_403(body2) == "auth"
 
     def test_non_json_body_is_permission(self):

@@ -31,9 +31,10 @@ import re
 import sys
 import threading
 import time
+from collections.abc import AsyncIterator
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, Optional, Tuple
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # Configuration (read once at import)
@@ -129,7 +130,7 @@ logging.addLevelName(SUCCESS, "SUCCESS")
 # ---------------------------------------------------------------------------
 # Formatting helpers
 # ---------------------------------------------------------------------------
-def dur(seconds: Optional[float]) -> str:
+def dur(seconds: float | None) -> str:
     """Human duration: 842ms / 7.34s / 12.47s."""
     if seconds is None:
         return "—"
@@ -140,13 +141,13 @@ def dur(seconds: Optional[float]) -> str:
     return f"{seconds:.1f}s"
 
 
-def dur_ms(milliseconds: Optional[float]) -> str:
+def dur_ms(milliseconds: float | None) -> str:
     if milliseconds is None:
         return "—"
     return dur(milliseconds / 1000.0)
 
 
-def tok(n: Optional[int]) -> str:
+def tok(n: int | None) -> str:
     return f"{n:,}" if n is not None else "—"
 
 
@@ -179,7 +180,7 @@ _CLASS_MARK = {"good": ("✓", C_GREEN), "medium": ("⚠", C_ORANGE), "bad": ("�
 _CLASS_DOT = {"good": DOT_GOOD, "medium": DOT_WARN, "bad": DOT_BAD}
 
 
-def mark_for(cls: str) -> Tuple[str, str]:
+def mark_for(cls: str) -> tuple[str, str]:
     return _CLASS_MARK.get(cls, ("·", ""))
 
 
@@ -192,7 +193,7 @@ def paint(cls: str, text: str) -> str:
     return f"{colour}{text}{C_RESET}" if colour else text
 
 
-def status_mark(status: int) -> Tuple[str, str]:
+def status_mark(status: int) -> tuple[str, str]:
     """(glyph, colour-class) for an HTTP status.
 
     Smart colour semantics: 2xx = green/good, 3xx-4xx = orange/medium,
@@ -287,13 +288,13 @@ def _status_color(status: int) -> str:
 
 
 def compute_tps(
-    output_tokens: Optional[int],
-    total_seconds: Optional[float],
-    ttft_seconds: Optional[float] = None,
+    output_tokens: int | None,
+    total_seconds: float | None,
+    ttft_seconds: float | None = None,
     *,
     stream: bool = False,
     complete: bool = True,
-) -> Optional[float]:
+) -> float | None:
     """Generation throughput (tokens/sec), or None when it cannot be known.
 
     Streaming: tokens divided by generation time (total − TTFT).
@@ -322,7 +323,7 @@ def compute_tps(
         return None
 
 
-def extract_usage(data: Any) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+def extract_usage(data: Any) -> tuple[int | None, int | None, int | None]:
     """(prompt, completion, total) from an OpenAI or Anthropic usage dict.
 
     Handles both wire formats, cached-token sub-objects, and malformed
@@ -341,7 +342,7 @@ def extract_usage(data: Any) -> Tuple[Optional[int], Optional[int], Optional[int
             else:
                 return (None, None, None)
 
-        def _int(*names: str) -> Optional[int]:
+        def _int(*names: str) -> int | None:
             for n in names:
                 v = usage.get(n)
                 if isinstance(v, bool):
@@ -429,7 +430,7 @@ class PrettyFormatter(logging.Formatter):
         if record.exc_info:
             if record.levelno >= logging.ERROR or LOG_LEVEL == "DEBUG":
                 tail = self.formatException(record.exc_info).splitlines()[-3:]
-                line += "\n" + "\n".join(f"{C_GREY}{sanitize_log_text(l)}{C_RESET}" for l in tail)
+                line += "\n" + "\n".join(f"{C_GREY}{sanitize_log_text(line_text)}{C_RESET}" for line_text in tail)
         return line
 
 
@@ -477,11 +478,11 @@ class _PlainFormatter(logging.Formatter):
         line = f"{ts}  {level:<7} {msg}"
         if record.exc_info and (record.levelno >= logging.ERROR or LOG_LEVEL == "DEBUG"):
             tail = self.formatException(record.exc_info).splitlines()[-3:]
-            line += "\n" + "\n".join(sanitize_log_text(l) for l in tail)
+            line += "\n" + "\n".join(sanitize_log_text(line_text) for line_text in tail)
         return line
 
 
-def mirror_file(path: Optional[Path] = None) -> bool:
+def mirror_file(path: Path | None = None) -> bool:
     """Attach a rotating plain-text file handler alongside stdout.
 
     Adds one destination; does not touch existing handlers, levels or routes.
@@ -538,18 +539,18 @@ class RequestTrace:
         self.model = ""
         self.endpoint = ""
         self.stream = False
-        self.key_idx: Optional[int] = None
+        self.key_idx: int | None = None
         self.payload_path = ""
         self.t_start = time.perf_counter()
-        self.t_sent: Optional[float] = None
-        self.t_upstream: Optional[float] = None
-        self.t_first_byte: Optional[float] = None
+        self.t_sent: float | None = None
+        self.t_upstream: float | None = None
+        self.t_first_byte: float | None = None
         self.chunks = 0
         self.bytes_out = 0
-        self.prompt_tokens: Optional[int] = None
-        self.completion_tokens: Optional[int] = None
-        self.total_tokens: Optional[int] = None
-        self.cached_tokens: Optional[int] = None
+        self.prompt_tokens: int | None = None
+        self.completion_tokens: int | None = None
+        self.total_tokens: int | None = None
+        self.cached_tokens: int | None = None
         self._finished = False
         self._lock = threading.Lock()
 
@@ -587,7 +588,7 @@ class RequestTrace:
         except Exception:
             pass
 
-    def sent(self, key_idx: Optional[int] = None) -> None:
+    def sent(self, key_idx: int | None = None) -> None:
         """Request bytes handed to the OS socket (start of upstream phase)."""
         with self._lock:
             if key_idx is not None:
@@ -616,10 +617,10 @@ class RequestTrace:
 
     def usage(
         self,
-        prompt_tokens: Optional[int] = None,
-        completion_tokens: Optional[int] = None,
-        total_tokens: Optional[int] = None,
-        cached_tokens: Optional[int] = None,
+        prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
+        total_tokens: int | None = None,
+        cached_tokens: int | None = None,
     ) -> None:
         try:
             with self._lock:
@@ -639,7 +640,7 @@ class RequestTrace:
     def observe_usage(self, data: Any) -> None:
         """Feed a decoded JSON payload (chunk/response) into usage tracking."""
         prompt, completion, total = extract_usage(data)
-        cached: Optional[int] = None
+        cached: int | None = None
         try:
             if isinstance(data, dict):
                 u = data.get("usage") if isinstance(data.get("usage"), dict) else {}
@@ -657,13 +658,13 @@ class RequestTrace:
             self.usage(prompt, completion, total, cached)
 
     @property
-    def ttft_s(self) -> Optional[float]:
+    def ttft_s(self) -> float | None:
         if self.t_first_byte is None:
             return None
         return self.t_first_byte - self.t_start
 
     @property
-    def upstream_s(self) -> Optional[float]:
+    def upstream_s(self) -> float | None:
         """Connect + transfer time: request-sent → last byte/first-token."""
         ref = self.t_first_byte or (time.perf_counter() if not self._finished else None)
         base = self.t_sent or self.t_upstream
@@ -676,7 +677,7 @@ class RequestTrace:
         return time.perf_counter() - self.t_start
 
     # -- completion ----------------------------------------------------------
-    def _completion_line(self, status: int, *, error: str = "", phase: str = "", complete: bool = True) -> Tuple[str, int]:
+    def _completion_line(self, status: int, *, error: str = "", phase: str = "", complete: bool = True) -> tuple[str, int]:
         """Build the one-line completion entry. Returns (message, log_level)."""
         glyph, cls = status_mark(status)
         rid = short_rid(self.rid)
@@ -687,7 +688,7 @@ class RequestTrace:
             stream=self.stream, complete=complete,
         )
 
-        def _fmt(v: Optional[int]) -> str:
+        def _fmt(v: int | None) -> str:
             return tok(v) if v is not None else "—"
 
         in_tok = _fmt(self.prompt_tokens)
@@ -779,7 +780,7 @@ class RequestTrace:
         except Exception:
             pass  # logging must never break request handling
 
-    def _usage_block(self, out_tok: Optional[int], tps: Optional[float], status_ok: bool) -> str:
+    def _usage_block(self, out_tok: int | None, tps: float | None, status_ok: bool) -> str:
         # Retained for backwards compatibility; finish() no longer expands.
         if self.prompt_tokens is None and self.completion_tokens is None and self.total_tokens is None:
             return "          usage     unavailable"
@@ -792,11 +793,11 @@ class RequestTrace:
             lines.append(f"total       {tok(self.total_tokens)}")
         if tps is not None:
             lines.append(f"throughput  {tps:.0f} tok/s")
-        return "TOKENS\n" + "\n".join(f"          {l}" for l in lines)
+        return "TOKENS\n" + "\n".join(f"          {line_text}" for line_text in lines)
 
 
 # Registry -------------------------------------------------------------------
-_traces: Dict[str, RequestTrace] = {}
+_traces: dict[str, RequestTrace] = {}
 _registry_lock = threading.Lock()
 
 
@@ -877,7 +878,7 @@ async def instrument_aiter(
 DEGRADED_RATIO = 0.9  # healthy/total below this ⇒ ⚠ DEGRADED
 
 
-def keys_health(stats: Dict[str, Any], *, logger: Optional[logging.Logger] = None) -> None:
+def keys_health(stats: dict[str, Any], *, logger: logging.Logger | None = None) -> None:
     total = stats.get("total", 0)
     healthy = stats.get("healthy", 0)
     cooling = stats.get("cooling", 0)

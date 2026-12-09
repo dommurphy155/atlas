@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, errorMessage, type SecurityResult } from "../lib/api";
 import { Card, PageHead, Badge, Empty, KV, Modal, LoadError, ago } from "../components/ui";
 import { absTime, absTimeSec, isoTime } from "../lib/dates";
 import { AlertTriangle, Check } from "lucide-react";
 import { useToast } from "../components/Toast";
 
 export default function Security() {
-  const [d, setD] = useState<any>(null);
+  const [d, setD] = useState<SecurityResult | null>(null);
   const [err, setErr] = useState("");
   const [modal, setModal] = useState<null | "password" | "revoke">(null);
   const [cur, setCur] = useState("");
@@ -18,8 +18,8 @@ export default function Security() {
     try {
       setD(await api.security());
       setErr("");
-    } catch (e: any) {
-      setErr(e.message);
+    } catch (e: unknown) {
+      setErr(errorMessage(e));
     }
   }
   useEffect(() => {
@@ -42,8 +42,8 @@ export default function Security() {
       setCur("");
       setNext("");
       await load();
-    } catch (e: any) {
-      toast(e.message, "bad");
+    } catch (e: unknown) {
+      toast(errorMessage(e), "bad");
     } finally {
       setBusy(false);
     }
@@ -52,7 +52,7 @@ export default function Security() {
   if (err && !d) return <LoadError message={err} onRetry={load} />;
   if (!d) return <div className="skeleton" style={{ height: 420 }} />;
 
-  const sessions: any[] = d.sessions || [];
+  const sessions = d.sessions || [];
   const current = d.current;
   const chainOk = d.audit_chain_ok !== false;
   const chainUnconfigured = d.audit_chain_state === "unconfigured";
@@ -90,7 +90,7 @@ export default function Security() {
       <div className="grid grid-2">
         <Card
           title="Active sessions"
-          sub={`${sessions.filter((s: any) => !s.revoked).length} live`}
+          sub={`${sessions.filter((s) => !s.revoked).length} live`}
         >
           {sessions.length ? (
             <table className="table">
@@ -103,7 +103,7 @@ export default function Security() {
                 </tr>
               </thead>
               <tbody>
-                {sessions.map((s: any) => (
+                {sessions.map((s) => (
                   <tr key={s.id}>
                     <td className="mono" style={{ fontSize: 11 }}>
                       {(s.id || "").slice(0, 8)}
@@ -200,7 +200,7 @@ export default function Security() {
                 </tr>
               </thead>
               <tbody>
-                {d.audit.map((a: any, i: number) => (
+                {d.audit.map((a, i: number) => (
                   <tr key={i}>
                     <td
                       className="mono"
@@ -290,7 +290,7 @@ export default function Security() {
                   autoComplete="new-password"
                 />
                 <div className="hint">
-                  Any non-empty password. Cannot reuse last 5 passwords. Other
+                  At least 8 characters. Cannot reuse last 5 passwords. Other
                   sessions are revoked.
                 </div>
               </div>

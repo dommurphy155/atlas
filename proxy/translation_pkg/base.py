@@ -9,21 +9,21 @@ upstream HTTP 400s.
 from __future__ import annotations
 
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Optional
 
-from ..utils import loads
-from ..system_prompt import (
-    _inject_system_override_openai,
-    _inject_system_override_anthropic,
-    detect_harness,
-)
 from ..config import (
-    get_logger,
+    NVIDIA_SUPPORTED_PARAMS,
     PROVIDER,
     REASONING_MODE,
-    NVIDIA_SUPPORTED_PARAMS,
+    get_logger,
     provider_is_openai_compatible,
 )
+from ..system_prompt import (
+    _inject_system_override_anthropic,
+    _inject_system_override_openai,
+    detect_harness,
+)
+from ..utils import loads
 
 log = get_logger(__name__)
 
@@ -38,7 +38,7 @@ __all__ = [
     "note_reasoning_rejected", "_normalize_message_reasoning",
     "_sanitize_body", "_apply_max_tokens_alias",
     "log", "uuid", "loads",
-    "Any", "Dict", "List", "Optional", "Tuple",
+    "Any", "Optional",
     "_inject_system_override_openai", "_inject_system_override_anthropic",
     "detect_harness",
 ]
@@ -53,7 +53,7 @@ _EFFORT_VALUES = frozenset(
 )
 
 # Map common non-standard effort strings → canonical.
-_EFFORT_ALIASES: Dict[str, str] = {
+_EFFORT_ALIASES: dict[str, str] = {
     "auto": "medium",
     "default": "medium",
     "normal": "medium",
@@ -250,7 +250,7 @@ def _nvidia_system_text(system: Any) -> str:
     if isinstance(system, str):
         return system
     if isinstance(system, list):
-        parts: List[str] = []
+        parts: list[str] = []
         for b in system:
             if isinstance(b, dict):
                 t = b.get("text")
@@ -262,7 +262,7 @@ def _nvidia_system_text(system: Any) -> str:
     return str(system)
 
 
-def _apply_nvidia_compat(body: Dict[str, Any]) -> Dict[str, Any]:
+def _apply_nvidia_compat(body: dict[str, Any]) -> dict[str, Any]:
     from .reasoning import _normalize_effort  # local: reasoning imports base
     """Fold Anthropic/OpenRouter-only fields into NVIDIA-supported ones.
 
@@ -333,7 +333,7 @@ _REASONING_MODE_CACHE_MAX = 256
 
 
 def _resolve_reasoning_mode(
-    model: str, override: Optional[str] = None
+    model: str, override: str | None = None
 ) -> str:
     """Resolve the reasoning normalization mode.
 
@@ -373,8 +373,8 @@ def note_reasoning_rejected(model: str) -> None:
 
 
 def _normalize_message_reasoning(
-    messages: List[Dict], mode: str = "dedupe"
-) -> List[Dict]:
+    messages: list[dict], mode: str = "dedupe"
+) -> list[dict]:
     """Normalize message-level reasoning / reasoning_content duplicates.
 
     Claude Code emits assistant messages with both `reasoning` and
@@ -407,7 +407,7 @@ def _normalize_message_reasoning(
     return messages
 
 
-def _sanitize_body(body: Dict[str, Any], *, target: str) -> Dict[str, Any]:
+def _sanitize_body(body: dict[str, Any], *, target: str) -> dict[str, Any]:
     """Drop keys that are known to cause provider 400s after we have
     normalized the ones we understand.  Keep everything in _SAFE_FORWARD
     and any other key that looks like a simple scalar/plugin option.
@@ -419,7 +419,7 @@ def _sanitize_body(body: Dict[str, Any], *, target: str) -> Dict[str, Any]:
     return body
 
 
-def _apply_max_tokens_alias(body: Dict[str, Any], *, prefer_completion: bool = False) -> None:
+def _apply_max_tokens_alias(body: dict[str, Any], *, prefer_completion: bool = False) -> None:
     """Unify max_tokens / max_completion_tokens."""
     mt = body.get("max_tokens")
     mct = body.get("max_completion_tokens")

@@ -6,39 +6,39 @@ Run:
 
 from __future__ import annotations
 
-import sys
-import os
 import asyncio
+import os
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from . import prettylog as _prettylog
+from . import responses_api as _responses_api
 from . import routes
 from .config import (
     ATLAS_API_TOKEN,
     CORS_ORIGINS,
     FALLBACK_KEY_FILE,
-    KEY_FILE,
     KEEPALIVE_EXPIRY,
+    KEY_FILE,
     LISTEN_HOST,
     LISTEN_PORT,
     LOG_LEVEL,
-    PROVIDER,
     NV_KEY_FILE,
+    PROVIDER,
     SYSTEM_PROMPT_OVERRIDE_FILE,
     get_default_model,
     get_force_default_model,
     get_key_file,
     get_key_prefix,
-    reload_system_prompt_override,
     log,
+    reload_system_prompt_override,
 )
 from .keypool import KeyPool, load_keys
 from .proxy import ProxyCore
-from . import prettylog as _prettylog
 
 # Cross-platform console encoding: configure streams before logging handlers attach.
 for _console_stream in (sys.stdout, sys.stderr):
@@ -121,7 +121,7 @@ async def lifespan(app: FastAPI):
     _key_file = KEY_FILE
     try:
         import random
-        with open(_key_file, "r", encoding="utf-8") as f:
+        with open(_key_file, encoding="utf-8") as f:
             lines = [ln for ln in f.read().splitlines() if ln.strip()]
         random.shuffle(lines)
         tmp = Path(str(_key_file) + ".tmp")
@@ -204,8 +204,8 @@ async def _reload_keys_periodically(pool: KeyPool) -> None:
     successive writes, preserved mtimes, or partial writes that happen
     to share a timestamp cannot leave the pool stale.
     """
-    last_override_mtime = 0
-    last_key_fingerprint: Optional[tuple] = None  # (file_path, tuple_of_keys)
+    last_override_mtime = 0.0
+    last_key_fingerprint: tuple | None = None  # (file_path, tuple_of_keys)
 
     while True:
         try:
@@ -280,7 +280,7 @@ if ATLAS_API_TOKEN:
     log.info("auth gate enabled: non-loopback clients must present ATLAS_API_TOKEN")
 
 app.include_router(routes.router)
-from . import responses_api as _responses_api
+
 app.include_router(_responses_api.router)
 
 

@@ -28,14 +28,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from rich.console import Console
-from rich.panel import Panel
-from rich.table import Table
-from rich.text import Text
-
-
 from _console import make_console as _make_console  # shared factory (atlas/bin/_console.py)
-
+from rich.panel import Panel
+from rich.text import Text
 
 CONSOLE = _make_console()
 
@@ -293,7 +288,7 @@ def summarize(data: UsageData, provider: str, now: datetime | None = None) -> Su
         prov = provider_for(r.model, provider)
         s.by_provider[prov] = s.by_provider.get(prov, 0) + (r.total_tokens or 0)
         entry = s.by_model.setdefault(
-            r.model or "unknown", {"requests": 0, "tokens": 0, "provider": prov}
+            r.model or "unknown", {"requests": 0, "tokens": 0, "provider": prov}  # type: ignore[dict-item]
         )
         entry["requests"] += 1
         entry["tokens"] += r.total_tokens or 0

@@ -15,19 +15,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest
 
+from proxy.config import SYSTEM_PROMPT_OVERRIDE
 from proxy.system_prompt import (
-    _inject_system_override_openai,
-    _inject_system_override_anthropic,
-    _structural_filter,
-    _replace_claude_code_system,
     _consolidate_system_messages,
+    _inject_system_override_anthropic,
+    _inject_system_override_openai,
+    _replace_claude_code_system,
+    _structural_filter,
     detect_harness,
-    HarnessInfo,
-    _normalize_system,
     override_fingerprint,
 )
-from proxy.config import SYSTEM_PROMPT_OVERRIDE
-
 
 # Skip all tests if override is not configured. Keep this LOUD (`-rs`
 # shows the reason): a silent skip here previously read as "canary green"

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { usePolling } from "../lib/usePolling";
-import { api } from "../lib/api";
+import { api, errorMessage, type HarnessesResult } from "../lib/api";
 import {
   Card,
   PageHead,
@@ -8,7 +8,6 @@ import {
   Empty,
   Modal,
   PasswordField,
-  Strip,
 } from "../components/ui";
 import { useToast } from "../components/Toast";
 
@@ -54,7 +53,7 @@ type Plan = {
   error?: string;
 };
 
-type InstallState = {
+export type InstallState = {
   running: boolean;
   harness: string;
   log: string;
@@ -64,7 +63,7 @@ type InstallState = {
 };
 
 export default function Harnesses() {
-  const [d, setD] = useState<any>(null);
+  const [d, setD] = useState<HarnessesResult | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [plan, setPlan] = useState<{ name: string; data: Plan } | null>(null);
@@ -77,8 +76,8 @@ export default function Harnesses() {
     try {
       setD(await api.harnesses(deep));
       setErr("");
-    } catch (e: any) {
-      setErr(e.message);
+    } catch (e: unknown) {
+      setErr(errorMessage(e));
     }
   }
 
@@ -113,8 +112,8 @@ export default function Harnesses() {
     try {
       const p = await api.harnessPlan(name);
       setPlan({ name, data: p });
-    } catch (e: any) {
-      toast(e.message, "bad");
+    } catch (e: unknown) {
+      toast(errorMessage(e), "bad");
     } finally {
       setBusy(false);
     }
@@ -129,8 +128,8 @@ export default function Harnesses() {
       setPw("");
       setInstall(r.state || (await api.installState()));
       toast("Started — watch the log below");
-    } catch (e: any) {
-      toast(e.message, "bad");
+    } catch (e: unknown) {
+      toast(errorMessage(e), "bad");
     } finally {
       setBusy(false);
     }
@@ -142,8 +141,8 @@ export default function Harnesses() {
       const r = await api.harnessVerify(name);
       toast(r.ok ? `Verified: ${r.message}` : r.message, r.ok ? "ok" : "bad");
       await load(true);
-    } catch (e: any) {
-      toast(e.message, "bad");
+    } catch (e: unknown) {
+      toast(errorMessage(e), "bad");
     } finally {
       setBusy(false);
     }

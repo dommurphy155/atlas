@@ -1,23 +1,22 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { Bell, MessageSquare, Maximize2 } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, errorMessage, asApiError } from "../../lib/api";
 import { usePolling } from "../../lib/usePolling";
 import { useToast } from "../../components/Toast";
 import AgentPicker from "./AgentPicker";
 import TabBar from "./TabBar";
 import SessionSidebar from "./SessionSidebar";
-import Conversation from "./Conversation";
-import TerminalPane from "./TerminalPane";
 import NotificationCentre from "./NotificationCentre";
 import PromptModal from "./PromptModal";
 import { useChatSocket, Frame } from "./useChatSocket";
 import { useSessionList } from "./useSessionList";
+import { useSlotOps } from "./useSlotOps";
+import PaneView from "./PaneView";
 import { Agent, Session, Message, ChatEvent, Notification, Tab } from "./types";
 import {
   Slot,
   emptySlot,
   transcriptCache,
-  loading,
   nextTabSeq,
 } from "./slotState";
 
@@ -90,10 +89,6 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   // Phones: sessions strip collapses after selecting so the conversation
   // gets the height (user-confirmed crushed reading window).
   const [sessionsCollapsed, setSessionsCollapsed] = useState(false);
-  const isNarrow = useCallback(
-    () => typeof window !== "undefined" && window.innerWidth <= 820,
-    [],
-  );
   const [expanded, setExpanded] = useState(false);
   const [slotA, setSlotA] = useState<Slot>(emptySlot);
   const [slotB, setSlotB] = useState<Slot>(emptySlot);
@@ -191,7 +186,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
         }
       }
       setNotifications((prev) =>
-        prev.some((n) => n.id === f.id) ? prev : [f as any, ...prev],
+        prev.some((n) => n.id === f.id) ? prev : [f as unknown as Notification, ...prev],
       );
       setUnread((n) => n + 1);
       return;
@@ -337,6 +332,9 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   }, []);
 
   const { send, subscribe, unsubscribe } = useChatSocket(apply);
+  const { prefetch, loadIntoGuarded, loadInto } = useSlotOps({
+    setSlotA, setSlotB, setPaneErrors, slotRef, subscribe, unsubscribe, toast, setFocusedPane,
+  });
 
   async function reload(sid: string, key: "a" | "b", atSeqOrAgent?: number | string, maybeAgent?: string) {
     const atSeq = typeof atSeqOrAgent === "number" ? atSeqOrAgent : undefined;
@@ -506,79 +504,6 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     return !!(cur.streaming || cur.events.length);
   }
 
-  async function fetchTranscript(s: Session) {
-    // Discovered transcripts live on disk, not in Atlas's DB, so the backend
-    // needs the agent name to find them. `source` is what the list carries;
-    // `history` only appears on a detail response.
-    const r = await api.chatSession(
-      s.id,
-      s.history || s.source === "history" ? s.agent : "",
-    );
-    const data = {
-      messages: (r.messages || []) as Message[],
-      events: (r.events || []) as ChatEvent[],
-    };
-    transcriptCache.set(s.id, data);
-    loading.delete(s.id);
-    return data;
-  }
-
-  function prefetch(s: Session) {
-    if (loading.has(s.id)) return;
-    loading.add(s.id);
-    void fetchTranscript(s).catch(() => loading.delete(s.id));
-  }
-
-  function loadIntoGuarded(s: Session, slot: "a" | "b"): boolean {
-    // One session can never occupy both panes: the normal row-click path
-    // used to duplicate it (silent split corruption). Refuse loudly.
-    const other = slot === "a" ? slotRef.current.b : slotRef.current.a;
-    if (other.sid === s.id) {
-      toast(`"${s.title}" is already open in the other pane.`, "warn");
-      setFocusedPane(slot);
-      return false;
-    }
-    return true;
-  }
-
-  async function loadInto(s: Session, slot: "a" | "b") {
-    if (!loadIntoGuarded(s, slot)) return;
-    const set = slot === "a" ? setSlotA : setSlotB;
-    const prevSid = slotRef.current[slot].sid;
-    if (prevSid && prevSid !== s.id) {
-      // Detach the previous occupant so reconnects stop resubscribing it
-      // (wanted-map hygiene) and its frames stop arriving.
-      unsubscribe(prevSid);
-    }
-    setPaneErrors((prev) => ({ ...prev, [slot]: "" }));
-    // Paint the cached transcript immediately, then refresh in place — one
-    // request, never the duplicate the old prefetch-then-fetch path made.
-    const cached = transcriptCache.get(s.id);
-    set({
-      ...emptySlot(),
-      sid: s.id,
-      busy: s.status === "active",
-      messages: cached?.messages ?? [],
-      events: cached?.events ?? [],
-    });
-    subscribe(s.id, 0);
-    loading.add(s.id);
-    try {
-      const data = await fetchTranscript(s);
-      set((prev) =>
-        prev.sid === s.id
-          ? { ...prev, messages: data.messages, events: data.events }
-          : prev,
-      );
-    } catch (e: any) {
-      loading.delete(s.id);
-      setPaneErrors((prev) => ({
-        ...prev,
-        [slot]: `Could not load this conversation: ${e?.message || e}`,
-      }));
-    }
-  }
-
   function ensureTab(s: Session) {
     setTabs((prev) => {
       if (prev.find((t) => t.id === s.id)) return prev;
@@ -651,12 +576,12 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       );
       setActiveTab(s.id);
       await loadInto(s, "a");
-    } catch (e: any) {
+    } catch (e: unknown) {
       setTabs((prev) => prev.filter((t) => t.id !== localId));
       setSlotA(emptySlot());
       setActiveTab("");
       settlePrompt('');
-      toast(`Could not create session: ${e.message || e}`, "bad");
+      toast(`Could not create session: ${errorMessage(e)}`, "bad");
     } finally {
       setBusy(false);
     }
@@ -752,7 +677,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           await loadSessions(activeAgent);
         }
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
       set((prev) => ({
         ...prev,
         messages: prev.messages.filter((m) => m.id !== localId),
@@ -763,7 +688,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       setSessions((prev) =>
         prev.map((s) => (s.id === sid ? { ...s, status: "failed" } : s)),
       );
-      toast(`Send failed: ${e.message || e}`, "bad");
+      toast(`Send failed: ${errorMessage(e)}`, "bad");
     }
   }
 
@@ -777,8 +702,9 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   ): Promise<T> {
     try {
       return await fn("");
-    } catch (e: any) {
-      if (e?.status !== 403 || !/password confirmation/i.test(e.message || "")) throw e;
+    } catch (e: unknown) {
+      const apiErr = asApiError(e);
+      if (apiErr.status !== 403 || !/password confirmation/i.test(apiErr.message)) throw apiErr;
       const pw = await ask({
         title: promptTitle,
         label: "Confirm your password to continue.",
@@ -813,8 +739,8 @@ export default function Chat({ go }: { go: (p: string) => void }) {
         { kind: "terminal", id, agent: "", label, status: "active" },
       ]);
       setActiveTab(id);
-    } catch (e: any) {
-      toast(`Terminal failed: ${e.message || e}`, "bad");
+    } catch (e: unknown) {
+      toast(`Terminal failed: ${errorMessage(e)}`, "bad");
     } finally {
       terminalInFlight.current = false;
     }
@@ -849,8 +775,8 @@ export default function Chat({ go }: { go: (p: string) => void }) {
         );
         termSinks.current.delete(id);
         removeTabLocal(id);
-      } catch (e: any) {
-        toast(`Could not close terminal: ${e.message || e}`, "bad");
+      } catch (e: unknown) {
+        toast(`Could not close terminal: ${errorMessage(e)}`, "bad");
       }
     })();
   }
@@ -950,8 +876,8 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       if (activeTab === s.id) setActiveTab("");
       setSessions((prev) => prev.filter((x) => x.id !== s.id));
       setTabs((prev) => prev.filter((x) => x.id !== s.id));
-    } catch (e: any) {
-      toast(`Delete failed: ${e.message || e}`, "bad");
+    } catch (e: unknown) {
+      toast(`Delete failed: ${errorMessage(e)}`, "bad");
     }
   }
 
@@ -993,104 +919,43 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   const splitSession = split ? sessions.find((s) => s.id === splitId) : null;
   const splitTab = split ? tabs.find((t) => t.id === splitId) : null;
 
-  function renderPane(slot: "a" | "b") {
-    const s = slot === "a" ? activeSession : splitSession;
+  const renderPane = (slot: "a" | "b") => {
     const t = slot === "a" ? tabObj : splitTab;
     const data = slotRef.current[slot];
-    if (t?.kind === "terminal") {
-      return (
-        <div className="chat-conv chat-term-pane">
-          <div className="chat-conv-head">
-            <span className="chat-conv-title">{t.label}</span>
-          </div>
-          <TerminalPane
-            key={t.id}
-            tid={t.id}
-            send={send}
-            subscribe={subscribe}
-            unsubscribe={unsubscribe}
-            registerOutput={registerOutput}
-          />
-        </div>
-      );
-    }
-    const paneErr = paneErrors[slot];
-    if (paneErr) {
-      return (
-        <div className="chat-placeholder" role="alert">
-          <div className="chat-placeholder-ic">
-            <MessageSquare size={26} strokeWidth={1.5} />
-          </div>
-          <p>{paneErr}</p>
-          <button
-            className="btn"
-            onClick={() => {
-              const target = sessions.find((x) => x.id === slotRef.current[slot].sid);
-              if (target) void loadInto(target, slot);
-            }}
-          >
-            Retry
-          </button>
-        </div>
-      );
-    }
-    if (!s) {
-      const available = agents.filter((a) => a.installed);
-      return (
-        <div className="chat-placeholder">
-          <div className="chat-placeholder-ic">
-            <MessageSquare size={26} strokeWidth={1.5} />
-          </div>
-          {available.length ? (
-            <>
-              <p>Pick a conversation, or start a new one.</p>
-              <button
-                className="btn btn-primary"
-                onClick={() => newSession()}
-                disabled={busy || !activeAgent}
-              >
-                New session
-              </button>
-            </>
-          ) : (
-            <>
-              <p>No agents are installed yet. Connect one to start chatting.</p>
-              <button
-                className="btn btn-primary"
-                onClick={() => go("harnesses")}
-              >
-                Set up an integration
-              </button>
-            </>
-          )}
-        </div>
-      );
-    }
+    const s = slot === "a" ? activeSession : splitSession;
     return (
-      <Conversation
-        key={s.id}
-        session={{ ...s, status: data.busy ? "active" : s.status }}
+      <PaneView
+        slot={slot}
+        session={s ?? null}
+        tab={t ?? undefined}
+        data={data}
+        paneError={paneErrors[slot]}
         agents={agents}
-        messages={data.messages}
-        events={data.events}
-        streaming={data.streaming}
-        activity={data.activity}
-        shown={data.shown}
+        busy={busy}
+        activeAgent={activeAgent}
+        send={send}
+        subscribe={subscribe}
+        unsubscribe={unsubscribe}
+        registerOutput={registerOutput}
+        onRetry={() => {
+          const target = sessions.find((x) => x.id === slotRef.current[slot].sid);
+          if (target) void loadInto(target, slot);
+        }}
         onShowMore={() => {
           const bump = slot === "a" ? setSlotA : setSlotB;
           bump((prev) => ({ ...prev, shown: prev.shown + 40 }));
         }}
         onSend={(txt) => sendInto(txt, slot)}
-        onCancel={() => api.chatCancel(s.id).catch(() => {})}
-        onRename={() => renameSession(s)}
-        onDelete={() => deleteSession(s)}
-        onSwitchAgent={(name) => {
-          if (name && name !== s.agent) newSession(name);
-        }}
+        onCancel={() => { if (s) api.chatCancel(s.id).catch(() => {}); }}
+        onRename={() => { if (s) void renameSession(s); }}
+        onDelete={() => { if (s) void deleteSession(s); }}
+        onSwitchAgent={(name) => { if (name && s && name !== s.agent) newSession(name); }}
         onQuickTerminal={newTerminalTab}
+        onNewSession={() => newSession()}
+        onGoHarnesses={() => go("harnesses")}
       />
     );
-  }
+  };
 
   // Palette actions ("Chat - new session/terminal") land here via sessionStorage.
   useEffect(() => {

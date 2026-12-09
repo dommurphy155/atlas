@@ -20,9 +20,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from . import providers, store
 from .events import hub
@@ -44,16 +43,16 @@ class Session:
 
     def __init__(self, session_id: str) -> None:
         self.id = session_id
-        self.proc: Optional[asyncio.subprocess.Process] = None
+        self.proc: asyncio.subprocess.Process | None = None
         self.turn_id = ""
         self.busy = False
-        self._wake: Optional[asyncio.Event] = None
+        self._wake: asyncio.Event | None = None
         self._closed = False
         self.streamed = False
         self._last_seq = 0
 
     # -- process lifecycle -------------------------------------------------
-    async def _spawn(self, turn: providers.Turn) -> Optional[List[str]]:
+    async def _spawn(self, turn: providers.Turn) -> list[str] | None:
         adapter = providers.get(self._agent())
         if adapter is None:
             return None
@@ -111,7 +110,7 @@ class Session:
                 pass
 
     # -- one turn ----------------------------------------------------------
-    async def send(self, prompt: str) -> Dict[str, Any]:
+    async def send(self, prompt: str) -> dict[str, Any]:
         """Run one turn to completion, streaming events as they arrive."""
         started = time.time()
         sess = store.get_session(self.id)
@@ -151,22 +150,21 @@ class Session:
                 turn.ref = ""
                 store.update_session(self.id, agent_ref=new_ref)
 
-        text_parts: List[str] = []
+        text_parts: list[str] = []
         # Start from what is already persisted: a fresh Claude session stamps
         # its new id above, and starting from the stale value would overwrite it
         # with "" on the way out.
         ref_seen = (store.get_session(self.id) or {}).get("agent_ref") or turn.ref
         status = "done"
         error_text = ""
-        first_byte: Optional[float] = None
-        rc: Optional[int] = None
+        first_byte: float | None = None
+        rc: int | None = None
         # A turn ends when the provider says so, or when its stdout closes. A
         # persistent (stream-json input) process stays alive between turns, so
         # an idle read is not a failure — only a turn that never reported done
         # and never produced a byte is.
         saw_done = False
         got_any = False
-        streamed = False
 
         try:
             argv = await self._spawn(turn)
@@ -201,10 +199,10 @@ class Session:
                         # The process is alive but this turn never completed:
                         # treat it as a failed turn, not a wedged one.
                         raise RuntimeError(
-                            f"{adapter.display} turn did not complete")
+                            f"{adapter.display} turn did not complete") from None
                     raise RuntimeError(
                         f"{adapter.display} produced no output for "
-                        f"{int(FIRST_BYTE_TIMEOUT)}s")
+                        f"{int(FIRST_BYTE_TIMEOUT)}s") from None
                 except ValueError:
                     raw = await self.proc.stdout.read(providers.MAX_TEXT_CHUNK)
                     if not raw:
@@ -301,7 +299,7 @@ class Session:
         await self.proc.stdin.drain()
 
     def _handle(self, ev: providers.Event, turn_id: str,
-                text_parts: List[str]) -> None:
+                text_parts: list[str]) -> None:
         """Persist one provider event and publish its Atlas frame."""
         if ev.kind == "text_delta":
             self.streamed = True
@@ -381,13 +379,13 @@ def notify_sessions_changed(session_id: str = "") -> None:
 # ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
-_sessions: Dict[str, Session] = {}
+_sessions: dict[str, Session] = {}
 _lock = asyncio.Lock()
 
 # Serialises admission per session. The router's is_busy() check and the
 # Session's own busy flag are two steps with an await between them, so without
 # this two sends in the same tick both pass the guard and interleave.
-_admit: Dict[str, asyncio.Lock] = {}
+_admit: dict[str, asyncio.Lock] = {}
 
 
 def _admit_lock(session_id: str) -> asyncio.Lock:
@@ -432,7 +430,7 @@ def release(session_id: str) -> None:
         s.busy = False
 
 
-async def send(session_id: str, prompt: str) -> Dict[str, Any]:
+async def send(session_id: str, prompt: str) -> dict[str, Any]:
     s = await get_or_create(session_id)
     return await s.send(prompt)
 
@@ -448,7 +446,7 @@ async def cancel(session_id: str) -> bool:
     return True
 
 
-def busy_ids() -> List[str]:
+def busy_ids() -> list[str]:
     return [sid for sid, s in _sessions.items() if s.busy]
 
 
@@ -464,5 +462,5 @@ async def close_all() -> None:
     _admit.clear()
 
 
-def running_ids() -> List[str]:
+def running_ids() -> list[str]:
     return list(_sessions)

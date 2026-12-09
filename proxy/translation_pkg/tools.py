@@ -7,11 +7,11 @@ from .base import *  # noqa: F401,F403
 # Tools
 # ---------------------------------------------------------------------------
 
-def anthropic_tools_to_openai(tools: Optional[List[Dict]]) -> Optional[List[Dict]]:
+def anthropic_tools_to_openai(tools: Optional[list[dict]]) -> Optional[list[dict]]:
     """Anthropic {name, description, input_schema} → OpenAI function tools."""
     if not tools:
         return tools
-    out: List[Dict] = []
+    out: list[dict] = []
     for t in tools:
         if not isinstance(t, dict):
             continue
@@ -102,7 +102,7 @@ def anthropic_tools_to_openai(tools: Optional[List[Dict]]) -> Optional[List[Dict
             "type": "object",
             "properties": {},
         }
-        fn: Dict[str, Any] = {"name": name, "parameters": schema}
+        fn: dict[str, Any] = {"name": name, "parameters": schema}
         if desc is not None:
             fn["description"] = desc
         if "strict" in t:
@@ -116,11 +116,11 @@ def anthropic_tools_to_openai(tools: Optional[List[Dict]]) -> Optional[List[Dict
     return out
 
 
-def openai_tools_to_anthropic(tools: Optional[List[Dict]]) -> Optional[List[Dict]]:
+def openai_tools_to_anthropic(tools: Optional[list[dict]]) -> Optional[list[dict]]:
     """OpenAI function tools → Anthropic {name, description, input_schema}."""
     if not tools:
         return tools
-    out: List[Dict] = []
+    out: list[dict] = []
     for t in tools:
         if not isinstance(t, dict):
             continue
@@ -140,7 +140,7 @@ def openai_tools_to_anthropic(tools: Optional[List[Dict]]) -> Optional[List[Dict
             "type": "object",
             "properties": {},
         }
-        tool: Dict[str, Any] = {"name": name, "input_schema": params}
+        tool: dict[str, Any] = {"name": name, "input_schema": params}
         if desc is not None:
             tool["description"] = desc
         if "strict" in fn:
@@ -187,7 +187,7 @@ def convert_tool_choice_openai_to_anthropic(
     disable_parallel = parallel_tool_calls is False
 
     if tc == "auto":
-        out: Dict[str, Any] = {"type": "auto"}
+        out: dict[str, Any] = {"type": "auto"}
         if disable_parallel:
             out["disable_parallel_tool_use"] = True
         return out

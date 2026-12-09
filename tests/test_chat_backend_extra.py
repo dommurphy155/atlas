@@ -25,17 +25,16 @@ sys.path.insert(0, str(REPO))
 # (before any dashboard import — config.DB_PATH is computed at import time),
 # so no per-module /tmp default is needed.
 
-from dashboard.api.services.chat import providers as agent_svc  # noqa: E402
-from dashboard.api.services.chat import runtime as runtime_svc  # noqa: E402
-from dashboard.api.services.chat import providers  # noqa: E402
-from dashboard.api.services.chat import events as ev  # noqa: E402
-
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
 # Shared with test_revamp_regressions.py via tests/_chat_helpers.py.
-from _chat_helpers import CLIENT_IP, signed_in_client  # noqa: E402
+from _chat_helpers import signed_in_client  # noqa: E402
+
+from dashboard.api.services.chat import events as ev  # noqa: E402
+from dashboard.api.services.chat import providers  # noqa: E402
+from dashboard.api.services.chat import providers as agent_svc  # noqa: E402
+from dashboard.api.services.chat import runtime as runtime_svc  # noqa: E402
 
 
 @pytest.fixture()
@@ -564,19 +563,21 @@ class TestNoPayloadLeakage:
 class TestWebSocketAuth:
     def test_rejects_without_session(self, store_env):
         from fastapi.testclient import TestClient
+
         from dashboard.api.main import app
 
-        with pytest.raises(Exception):
+        with pytest.raises(Exception):  # noqa: B017 — TestClient surfaces WS close as a transport exception
             with TestClient(app).websocket_connect("/api/chat/ws"):
                 pass
 
     def test_rejects_bogus_session_cookie(self, store_env):
         from fastapi.testclient import TestClient
+
         from dashboard.api.main import app
 
         client = TestClient(app)
         client.cookies.set("atlas_session", "not-a-real-session")
-        with pytest.raises(Exception):
+        with pytest.raises(Exception):  # noqa: B017 — TestClient surfaces WS close as a transport exception
             with client.websocket_connect("/api/chat/ws"):
                 pass
 
@@ -776,7 +777,7 @@ class TestAgentTurnRobustness:
     @staticmethod
     def _emit(*events) -> str:
         """Build a script that prints the given provider events as JSONL."""
-        body = "\n".join("print(json.dumps(%r))" % (e,) for e in events)
+        body = "\n".join(f"print(json.dumps({e!r}))" for e in events)
         return "import json\n" + body
 
     def test_oversized_stdout_line_does_not_strand_turn(self, store_env, monkeypatch):

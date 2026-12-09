@@ -1,7 +1,10 @@
 """Windows runtime (Task Scheduler logon task + detached process)."""
 
+import time
+
 from .base import *
-from .base import _run_quiet, _popen_detached, _tail_text
+from .base import _popen_detached, _run_quiet, _tail_text
+
 
 # ---- Windows Task Scheduler -------------------------------------------------
 # Windows uses a detached process with a repo-scoped PID file.
@@ -118,6 +121,7 @@ class WindowsRuntime:
                         f"proxy exited during startup (exit code {code}); last log lines:\n"
                         f"{_tail_text(self.log_file)}"
                     )
+                from .factory import check_health
                 if check_health(timeout_s=0.5, repo_root=self.repo_root)[0]:
                     return True, f"started and healthy (pid={proc.pid}, log={self.log_file})"
                 time.sleep(0.5)

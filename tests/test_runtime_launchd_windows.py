@@ -149,7 +149,7 @@ class TestWindows:
         assert not ok and "failed to start" in msg
 
     def test_get_runtime_windows_is_scheduled_task(self, tmp_path):
-        rt = runtime.get_runtime(tmp_path, tmp_path / "python.exe", "svc")
+        runtime.get_runtime(tmp_path, tmp_path / "python.exe", "svc")  # host-detector smoke; builder asserted below
         # detect_env() on this Linux host is not windows; exercise the
         # builder directly instead of the host-dependent detector.
         env = _env(os="windows")

@@ -11,14 +11,13 @@ Run:
 from __future__ import annotations
 
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "atlas" / "bin"))
 
 import tokens_cli as tc  # noqa: E402
-
 
 START = "11:48:37  INFO    ▶ 402e39 ANTHROPIC nvidia/nemotron-3-ultra-550b-a55b:free STREAM"
 START2 = "00:12:40  INFO    ▶ 19d0d3 OPENAI meta/muse-ember-1.1:free STREAM"

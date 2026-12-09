@@ -13,14 +13,13 @@ from __future__ import annotations
 
 import os
 import sys
-from pathlib import Path, PurePath, PureWindowsPath
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from setup import _supervisor as S  # noqa: E402
-from setup import core  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Representative Windows install locations.  None of these are ever created on

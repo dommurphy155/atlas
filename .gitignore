@@ -100,3 +100,6 @@ dashboard/ai_complaints/shots/
 
 # Coverage artefacts
 .coverage
+
+# Frontend test compile artifact
+dashboard/web/tests/.tmp-markdown.mjs

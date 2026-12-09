@@ -13,9 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
-import time
-from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 from ..config import ATLAS_ROOT
 
@@ -29,13 +27,13 @@ def _models_mod():
     return m
 
 
-def providers() -> List[Dict[str, str]]:
+def providers() -> list[dict[str, str]]:
     m = _models_mod()
     return [{"key": p.key, "label": p.label, "description": p.description}
             for p in m.PROVIDER_MENU]
 
 
-def _serialise(model) -> Dict[str, Any]:
+def _serialise(model) -> dict[str, Any]:
     return {
         "id": model.id,
         "name": model.name,
@@ -61,7 +59,7 @@ def _ctx(n: int) -> str:
 
 
 def catalogue(provider: str, refresh: bool = False,
-              free_only: bool = True) -> Dict[str, Any]:
+              free_only: bool = True) -> dict[str, Any]:
     """Models for a provider, from the CLI's cache (or refetched on request).
 
     Never raises: a catalogue outage must not take the page down, so the error
@@ -103,7 +101,7 @@ def catalogue(provider: str, refresh: bool = False,
     }
 
 
-def switch(provider: str, model: str) -> Dict[str, Any]:
+def switch(provider: str, model: str) -> dict[str, Any]:
     """Write runtime_provider.json and restart, as `atlas switch` does.
 
     The write goes through config_service (the same file, same shape the CLI

@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import json
 import os
 import platform
 import shutil
 import subprocess
 import sys
-import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol
+
 
 # ---------------------------------------------------------------------------
 # Data directory (npm distribution only)
@@ -72,6 +71,8 @@ def load_runtime():
     if cached is not None:
         return cached
     spec = importlib.util.spec_from_file_location(name, Path(__file__))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load runtime from {Path(__file__)}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)

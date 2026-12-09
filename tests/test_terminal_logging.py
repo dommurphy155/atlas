@@ -13,23 +13,20 @@ detection tests exercise _use_color() with patched environ/stdout.
 
 from __future__ import annotations
 
-import io
 import logging
 import re
 import sys
-from typing import List, Tuple
 
 import pytest
 
 from proxy import prettylog as pl
 
-
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
-def _capture() -> Tuple[logging.Logger, List[str]]:
+def _capture() -> tuple[logging.Logger, list[str]]:
     """Attach a capturing handler to the atlas.req logger; return (logger, lines)."""
-    records: List[str] = []
+    records: list[str] = []
 
     class _Cap(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
@@ -37,8 +34,6 @@ def _capture() -> Tuple[logging.Logger, List[str]]:
 
     logger = logging.getLogger("atlas.req")
     h = _Cap()
-    old_level = logger.level
-    old_propagate = logger.propagate
     logger.setLevel(logging.DEBUG)
     logger.propagate = False
     logger.addHandler(h)
@@ -60,7 +55,7 @@ def _quiet_prettylog(monkeypatch):
 
 
 def _run_trace(provider: str, model: str, status: int, *, stream: bool = False,
-               prompt=None, completion=None, total=None, error: str = "") -> List[str]:
+               prompt=None, completion=None, total=None, error: str = "") -> list[str]:
     logger, lines = _capture()
     try:
         tr = pl.trace("1c9b27abcdef0123")
@@ -432,7 +427,7 @@ class TestPlainFallback:
         # Model/error/phase/note are upstream/client-controlled.
         lines = _run_trace("openai", "m\n\x1b[31mFORGED\x1b[0m", 500,
                            error="boom\n\x1b]0;t\x07injected")
-        joined = "\n".join(pl.strip_ansi(l) for l in lines)
+        joined = "\n".join(pl.strip_ansi(line_text) for line_text in lines)
         assert "\x1b" not in joined
         assert "FORGED" in joined  # visible text preserved, escapes gone
         assert "injected" in joined

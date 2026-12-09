@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../lib/api";
+import { api, errorMessage, type ProvidersResult, type ModelCatalogue, type AnalyticsModel } from "../lib/api";
 import {
   Card,
   PageHead,
@@ -11,10 +11,10 @@ import {
   LoadError,
   fmt,
 } from "../components/ui";
-import { absTime, absTimeSec, isoTime } from "../lib/dates";
+import { absTime } from "../lib/dates";
 import { useToast } from "../components/Toast";
 
-type M = {
+export type CatalogueModel = {
   id: string;
   name: string;
   provider: string;
@@ -27,16 +27,16 @@ type M = {
 };
 
 export default function Models() {
-  const [base, setBase] = useState<any>(null);
-  const [usage, setUsage] = useState<any[]>([]);
+  const [base, setBase] = useState<ProvidersResult | null>(null);
+  const [usage, setUsage] = useState<AnalyticsModel[]>([]);
   const [err, setErr] = useState("");
   const [provider, setProvider] = useState("openrouter");
-  const [cat, setCat] = useState<any>(null);
+  const [cat, setCat] = useState<ModelCatalogue | null>(null);
   const catSeq = useRef(0);
   const [loading, setLoading] = useState(false);
   const [q, setQ] = useState("");
   const [freeOnly, setFreeOnly] = useState(true);
-  const [pick, setPick] = useState<M | null>(null);
+  const [pick, setPick] = useState<CatalogueModel | null>(null);
   const [pw, setPw] = useState("");
   const [busy, setBusy] = useState(false);
   const toast = useToast();
@@ -47,8 +47,8 @@ export default function Models() {
       setBase(b);
       setUsage(a.models || []);
       setErr("");
-    } catch (e: any) {
-      setErr(e.message);
+    } catch (e: unknown) {
+      setErr(errorMessage(e));
     }
   }
 
@@ -61,9 +61,9 @@ export default function Models() {
     try {
       const r = await api.catalogue(p, refresh, free);
       if (seq === catSeq.current) setCat(r);
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (seq === catSeq.current)
-        setCat({ ok: false, error: e.message, models: [] });
+        setCat({ ok: false, error: errorMessage(e), models: [] });
     } finally {
       if (seq === catSeq.current) setLoading(false);
     }
@@ -77,7 +77,7 @@ export default function Models() {
   }, [provider, freeOnly]);
 
   const models = useMemo(() => {
-    let ms: M[] = cat?.models || [];
+    let ms: CatalogueModel[] = cat?.models || [];
     if (q.trim()) {
       const s = q.trim().toLowerCase();
       ms = ms.filter(
@@ -99,8 +99,8 @@ export default function Models() {
       setPick(null);
       setPw("");
       await loadBase();
-    } catch (e: any) {
-      toast(e.message, "bad");
+    } catch (e: unknown) {
+      toast(errorMessage(e), "bad");
     } finally {
       setBusy(false);
     }
@@ -184,7 +184,7 @@ export default function Models() {
       >
         <div className="row" style={{ marginBottom: 12 }}>
           <div className="seg" role="group" aria-label="Provider">
-            {(base.providers || []).map((p: any) => (
+            {(base.providers || []).map((p) => (
               <button
                 key={p.key}
                 className={provider === p.key ? "on hot" : ""}
@@ -196,7 +196,7 @@ export default function Models() {
             ))}
           </div>
           <span className="card-sub">
-            {(base.providers || []).find((p: any) => p.key === provider)?.description}
+            {(base.providers || []).find((p) => p.key === provider)?.description}
           </span>
         </div>
 

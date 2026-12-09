@@ -15,11 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from rich.console import Console
-from rich.panel import Panel
-
 from _console import make_console as _make_console  # shared factory (atlas/bin/_console.py)
-
 
 CONSOLE = _make_console()
 
@@ -117,7 +113,7 @@ def cmd_start(args) -> int:
         return 1
     if _systemd():
         rc, out = _systemctl("start")
-        CONSOLE.print(f"[green]Dashboard started via systemd.[/green]" if rc == 0
+        CONSOLE.print("[green]Dashboard started via systemd.[/green]" if rc == 0
                       else f"[red]{out}[/red]")
         return rc
     pid = _dashboard_pidfile()
@@ -196,7 +192,8 @@ def cmd_logs(args) -> int:
 def cmd_change_password(args) -> int:
     """Change the dashboard admin password."""
     import sys
-    from rich.prompt import Prompt, Confirm
+
+    from rich.prompt import Confirm
 
     CONSOLE.print("[bold]Dashboard — change password[/bold]")
     CONSOLE.print()

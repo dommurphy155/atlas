@@ -22,10 +22,11 @@ import json
 import os
 import shutil
 from pathlib import Path
+from typing import Any
 
 from .core import (
-    AdapterResult,
     ATLAS_DUMMY_KEY,
+    AdapterResult,
     FileChange,
     HarnessAdapter,
     SetupError,
@@ -157,7 +158,7 @@ class ClaudeAdapter(HarnessAdapter):
                 raise SetupError(
                     f"{cfg} is not valid JSON ({e}). Fix or back it up first; "
                     "Atlas will not overwrite a malformed settings file."
-                )
+                ) from e
             if not isinstance(data, dict):
                 raise SetupError(f"{cfg} is not a JSON object — refusing to edit it.")
 
@@ -215,7 +216,7 @@ class ClaudeAdapter(HarnessAdapter):
         )
 
     # -- routing -----------------------------------------------------------
-    def config_state(self) -> dict:
+    def config_state(self) -> dict[str, Any]:
         """Read the live settings file and judge routing, not formatting.
 
         Configured means: the file exists and ``env.ANTHROPIC_BASE_URL`` points
@@ -224,7 +225,7 @@ class ClaudeAdapter(HarnessAdapter):
         proxy accepts Bearer regardless.
         """
         cfg = _settings_path(_claude_config_dir())
-        out = {"points_at_proxy": False, "endpoint": "", "expected": get_atlas_base_url(),
+        out: dict[str, Any] = {"points_at_proxy": False, "endpoint": "", "expected": get_atlas_base_url(),
                "warnings": [], "exists": cfg.is_file(), "path": str(cfg)}
         if not cfg.is_file():
             out["warnings"].append("no settings.json yet")

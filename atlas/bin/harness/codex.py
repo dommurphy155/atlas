@@ -27,13 +27,13 @@ import os
 import re
 import shutil
 from pathlib import Path
+from typing import Any
 
 from .core import (
-    AdapterResult,
     ATLAS_DUMMY_KEY,
+    AdapterResult,
     FileChange,
     HarnessAdapter,
-    SetupError,
     _same_base,
     get_atlas_base_url,
 )
@@ -285,6 +285,7 @@ class CodexAdapter(HarnessAdapter):
         if system == "windows":
             if has("powershell") or has("pwsh"):
                 ps = has("pwsh") or has("powershell")
+                assert ps is not None
                 methods.append(("irm https://chatgpt.com/codex/install.ps1 | iex",
                                 [ps, "-NoProfile", "-Command",
                                  "irm https://chatgpt.com/codex/install.ps1 | iex"]))
@@ -381,7 +382,7 @@ class CodexAdapter(HarnessAdapter):
         )
 
     # -- routing -----------------------------------------------------------
-    def config_state(self) -> dict:
+    def config_state(self) -> dict[str, Any]:
         """Judge routing from the live config.toml, whatever the provider id.
 
         The operator's file may name the provider anything (``myprovider``,
@@ -391,7 +392,7 @@ class CodexAdapter(HarnessAdapter):
         """
         home = self.codex_home()
         cfg = _config_path(home)
-        out = {"points_at_proxy": False, "endpoint": "", "expected": _provider_base_url(),
+        out: dict[str, Any] = {"points_at_proxy": False, "endpoint": "", "expected": _provider_base_url(),
                "warnings": [], "exists": cfg.is_file(), "path": str(cfg),
                "provider": "", "auth": ""}
         if not cfg.is_file():

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../lib/api";
+import { api, errorMessage } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
 import { useLiveSocket } from "../lib/useLiveSocket";
 import { Card, PageHead, Empty, clock } from "../components/ui";
@@ -25,8 +25,8 @@ export default function Logs() {
       const r = await api.logs(level, q, 250);
       setLines(r.lines || []);
       setErr("");
-    } catch (e: any) {
-      setErr(e.message);
+    } catch (e: unknown) {
+      setErr(errorMessage(e));
     }
   }
   // Fetch on level change immediately; q is debounced so typing doesn't
@@ -42,8 +42,8 @@ export default function Logs() {
   // WS-primary tail (Stage 4.7) while "live" is on; REST poll is the
   // safety net + the level/search-filtered authority.
   useLiveSocket((topic, data) => {
-    if (topic === "logs" && data && live && !level && !q) {
-      setLines(data.lines || []);
+    if (topic === "logs" && live && !level && !q) {
+      setLines((data as import("../lib/useLiveSocket").LogsTopicPayload).lines || []);
       setErr("");
     }
   });

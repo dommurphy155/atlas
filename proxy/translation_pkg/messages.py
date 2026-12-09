@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from .base import *  # noqa: F401,F403
-from .tools import anthropic_tools_to_openai, openai_tools_to_anthropic
 from .reasoning import _stringify_args
 
 # ---------------------------------------------------------------------------
@@ -10,11 +9,11 @@ from .reasoning import _stringify_args
 # ---------------------------------------------------------------------------
 
 def anthropic_messages_to_openai(
-    messages: List[Dict],
+    messages: list[dict],
     system: Any = None,
-) -> List[Dict]:
+) -> list[dict]:
     """Best-effort Anthropic messages (+ system) → OpenAI chat messages."""
-    out: List[Dict] = []
+    out: list[dict] = []
     if system:
         if isinstance(system, list):
             text = "\n".join(
@@ -32,16 +31,16 @@ def anthropic_messages_to_openai(
         content = msg.get("content")
 
         if role == "assistant" and isinstance(content, list):
-            text_parts: List[str] = []
-            tool_calls: List[Dict] = []
-            thinking_parts: List[str] = []
+            text_parts: list[str] = []
+            tool_calls: list[dict] = []
+            thinking_parts: list[str] = []
             # Preserve cache_control on text blocks for round-trip back to
             # Anthropic format. OpenAI chat/completions doesn't support it
             # natively; we stash it on a private key.
-            cache_controls: List[Dict[str, Any]] = []
+            cache_controls: list[dict[str, Any]] = []
             # Preserve signature-bearing thinking blocks for later round-trip
             # by stuffing them into a private key that most OpenAI clients ignore.
-            raw_thinking_blocks: List[Dict] = []
+            raw_thinking_blocks: list[dict] = []
             for block in content:
                 if not isinstance(block, dict):
                     continue
@@ -86,7 +85,7 @@ def anthropic_messages_to_openai(
                     )
                     if "cache_control" in block:
                         cache_controls.append(block["cache_control"])
-            oai: Dict[str, Any] = {
+            oai: dict[str, Any] = {
                 "role": "assistant",
                 "content": "\n".join(text_parts) or None,
             }
@@ -103,17 +102,17 @@ def anthropic_messages_to_openai(
             continue
 
         if role == "user" and isinstance(content, list):
-            text_parts: List[str] = []
-            tool_results: List[Dict[str, Any]] = []
-            image_parts: List[Dict[str, Any]] = []
-            other_parts: List[Any] = []
-            user_cache_controls: List[Dict[str, Any]] = []
+            text_parts = []
+            tool_results: list[dict[str, Any]] = []
+            image_parts: list[dict[str, Any]] = []
+            other_parts: list[Any] = []
+            user_cache_controls: list[dict[str, Any]] = []
 
             # Images returned by tools are deliberately emitted as a separate
             # user multimodal message. OpenAI-compatible Chat Completions
             # providers consistently expect image_url content parts on a
             # user message, rather than image content inside role=tool.
-            tool_image_parts: List[Dict[str, Any]] = []
+            tool_image_parts: list[dict[str, Any]] = []
 
             for block in content:
                 if not isinstance(block, dict):
@@ -136,7 +135,7 @@ def anthropic_messages_to_openai(
                     # Keep ordinary tool output in role=tool, but move images
                     # into a standard OpenAI-compatible user image message.
                     if isinstance(c, list):
-                        tool_text_parts: List[str] = []
+                        tool_text_parts: list[str] = []
 
                         for item in c:
                             if not isinstance(item, dict):
@@ -155,7 +154,7 @@ def anthropic_messages_to_openai(
                                 image_url = item.get("image_url", "")
 
                                 if image_url:
-                                    image_part: Dict[str, Any] = {
+                                    image_part: dict[str, Any] = {
                                         "type": "image_url",
                                         "image_url": {
                                             "url": image_url,
@@ -284,7 +283,7 @@ def anthropic_messages_to_openai(
                     elif not isinstance(c, str):
                         c = _stringify_args(c)
 
-                    tr: Dict[str, Any] = {
+                    tr: dict[str, Any] = {
                         "role": "tool",
                         "tool_call_id": (
                             block.get("tool_use_id")
@@ -386,7 +385,7 @@ def anthropic_messages_to_openai(
             # input. This is the provider-neutral OpenAI-compatible form used
             # by OpenRouter, NVIDIA NIM, Together, etc.
             if tool_image_parts:
-                tool_image_msg: Dict[str, Any] = {
+                tool_image_msg: dict[str, Any] = {
                     "role": "user",
                     "content": tool_image_parts,
                 }
@@ -394,7 +393,7 @@ def anthropic_messages_to_openai(
 
             if text_parts or image_parts or other_parts:
                 if image_parts or other_parts:
-                    content_list: List[Any] = [
+                    content_list: list[Any] = [
                         {"type": "text", "text": t}
                         for t in text_parts
                     ] + image_parts
@@ -413,7 +412,7 @@ def anthropic_messages_to_openai(
                                 }
                             )
 
-                    user_msg: Dict[str, Any] = {
+                    user_msg: dict[str, Any] = {
                         "role": "user",
                         "content": content_list,
                     }
@@ -426,7 +425,7 @@ def anthropic_messages_to_openai(
                     out.append(user_msg)
 
                 else:
-                    user_msg2: Dict[str, Any] = {
+                    user_msg2: dict[str, Any] = {
                         "role": "user",
                         "content": "\n".join(text_parts),
                     }
@@ -453,12 +452,12 @@ def anthropic_messages_to_openai(
 
 
 def openai_messages_to_anthropic(
-    messages: List[Dict],
-) -> Tuple[List[Dict], Optional[str]]:
+    messages: list[dict],
+) -> tuple[list[dict], Optional[str]]:
     """OpenAI chat messages → Anthropic messages + optional system string."""
-    system_parts: List[str] = []
-    system_cache_controls: List[Dict[str, Any]] = []
-    out: List[Dict] = []
+    system_parts: list[str] = []
+    system_cache_controls: list[dict[str, Any]] = []
+    out: list[dict] = []
     i = 0
     n = len(messages)
     while i < n:
@@ -488,7 +487,7 @@ def openai_messages_to_anthropic(
             continue
 
         if role == "assistant":
-            blocks: List[Dict] = []
+            blocks: list[dict] = []
             # Prefer preserved Anthropic thinking blocks when present
             preserved = msg.get("_anthropic_thinking_blocks")
             if isinstance(preserved, list) and preserved:
@@ -528,7 +527,7 @@ def openai_messages_to_anthropic(
                         args = loads(args)
                     except Exception:
                         args = {"raw": args}
-                tblock: Dict[str, Any] = {
+                tblock: dict[str, Any] = {
                     "type": "tool_use",
                     "id": tc.get("id") or f"toolu_{uuid.uuid4().hex[:12]}",
                     "name": fn.get("name", ""),
@@ -556,7 +555,7 @@ def openai_messages_to_anthropic(
                 c = m.get("content")
                 if not isinstance(c, (str, list)):
                     c = _stringify_args(c)
-                tr: Dict[str, Any] = {
+                tr: dict[str, Any] = {
                     "type": "tool_result",
                     "tool_use_id": m.get("tool_call_id") or "",
                     "content": c,
@@ -574,7 +573,7 @@ def openai_messages_to_anthropic(
             continue
 
         if isinstance(content, list):
-            anthro_blocks: List[Dict] = []
+            anthro_blocks: list[dict] = []
             for part in content:
                 if not isinstance(part, dict):
                     anthro_blocks.append({"type": "text", "text": str(part)})
@@ -621,7 +620,7 @@ def openai_messages_to_anthropic(
                         cc_idx += 1
             out.append({"role": role or "user", "content": anthro_blocks})
         else:
-            user_out: Dict[str, Any] = {"role": role or "user", "content": content or ""}
+            user_out: dict[str, Any] = {"role": role or "user", "content": content or ""}
             cc_list = msg.get("_anthropic_cache_control")
             if isinstance(cc_list, list) and cc_list and content:
                 # Wrap string content in a block list to carry cache_control

@@ -11,7 +11,7 @@ import os
 import re
 import sys
 import time
-from typing import Any, Dict, List
+from typing import Any
 
 from ..config import ENV_EXAMPLE, ENV_FILE, REPO_ROOT
 
@@ -44,7 +44,7 @@ def _proxy_config():
     return cfg
 
 
-def resolved() -> Dict[str, Any]:
+def resolved() -> dict[str, Any]:
     """Effective proxy settings for display.
 
     Provider/model come from the LIVE runtime_provider.json (re-read per
@@ -74,25 +74,25 @@ def resolved() -> Dict[str, Any]:
     }
 
 
-def providers() -> List[str]:
+def providers() -> list[str]:
     return ["openrouter", "nvidia"]
 
 
-def read_runtime_provider() -> Dict[str, Any]:
+def read_runtime_provider() -> dict[str, Any]:
     try:
         return json.loads(_RUNTIME_PROVIDER.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {"provider": "openrouter", "model": ""}
 
 
-def write_runtime_provider(provider: str, model: str = "") -> Dict[str, Any]:
+def write_runtime_provider(provider: str, model: str = "") -> dict[str, Any]:
     """Write runtime_provider.json exactly as `atlas switch` does.
 
     Merges into the existing object rather than replacing it, so fields the CLI
     owns (`selected_at`) survive a dashboard write and vice versa.
     """
     _RUNTIME_PROVIDER.parent.mkdir(parents=True, exist_ok=True)
-    existing: Dict[str, Any] = {}
+    existing: dict[str, Any] = {}
     if _RUNTIME_PROVIDER.exists():
         try:
             existing = json.loads(_RUNTIME_PROVIDER.read_text(encoding="utf-8"))
@@ -113,8 +113,8 @@ def write_runtime_provider(provider: str, model: str = "") -> Dict[str, Any]:
 _LINE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
 
 
-def parse_env(text: str) -> Dict[str, str]:
-    out: Dict[str, str] = {}
+def parse_env(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
     for line in text.splitlines():
         s = line.strip()
         if not s or s.startswith("#"):
@@ -125,7 +125,7 @@ def parse_env(text: str) -> Dict[str, str]:
     return out
 
 
-def read_env() -> Dict[str, Any]:
+def read_env() -> dict[str, Any]:
     """Env values with the resolved default beside each, secrets masked."""
     raw = {}
     if ENV_FILE.exists():
@@ -156,7 +156,7 @@ def read_env() -> Dict[str, Any]:
     return {"file": str(ENV_FILE), "exists": ENV_FILE.exists(), "items": items}
 
 
-def validate_env(values: Dict[str, str]) -> List[str]:
+def validate_env(values: dict[str, str]) -> list[str]:
     """Return human-readable problems. Empty list = valid.
 
     Rejects anything that could break out of a single ``KEY=value`` line.
@@ -164,7 +164,7 @@ def validate_env(values: Dict[str, str]) -> List[str]:
     value injects an entirely new directive (e.g. LD_PRELOAD) that the proxy
     would inherit on its next start.
     """
-    errs: List[str] = []
+    errs: list[str] = []
     for k, v in values.items():
         if not _KEY_RE.fullmatch(k or ""):
             errs.append(f"Invalid key {k!r}.")
@@ -208,7 +208,7 @@ def validate_env(values: Dict[str, str]) -> List[str]:
     return errs
 
 
-def preview_env(values: Dict[str, str]) -> Dict[str, Any]:
+def preview_env(values: dict[str, str]) -> dict[str, Any]:
     current = read_env()
     have = {i["key"]: (i["value"] or "") for i in current["items"]}
     changes = []
@@ -221,7 +221,7 @@ def preview_env(values: Dict[str, str]) -> Dict[str, Any]:
             "count": len(changes)}
 
 
-def write_env(values: Dict[str, str], backup: bool = True) -> Dict[str, Any]:
+def write_env(values: dict[str, str], backup: bool = True) -> dict[str, Any]:
     """Rewrite .env, preserving comments and unmanaged keys verbatim.
 
     Only managed keys are ever written from user input; anything else in the
@@ -238,7 +238,7 @@ def write_env(values: Dict[str, str], backup: bool = True) -> Dict[str, Any]:
         from . import system_service
         backup_path = system_service.backup_config("env")["backup"]
 
-    lines: List[str] = []
+    lines: list[str] = []
     seen = set()
     if ENV_FILE.exists():
         for line in ENV_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -259,7 +259,7 @@ def write_env(values: Dict[str, str], backup: bool = True) -> Dict[str, Any]:
             "note": "Applied on next proxy restart."}
 
 
-def example_keys() -> List[str]:
+def example_keys() -> list[str]:
     if not ENV_EXAMPLE.exists():
         return []
     return [k for k in parse_env(ENV_EXAMPLE.read_text(errors="replace")) if k]

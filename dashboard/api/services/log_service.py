@@ -20,7 +20,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Deque, Dict, Iterable, List, Optional
+from typing import Any
 
 from ..config import PROXY_LOG
 
@@ -87,7 +87,7 @@ class RequestRecord(dict):
     """A single upstream request, assembled from several log lines."""
 
 
-def parse_line(line: str) -> Optional[Dict[str, Any]]:
+def parse_line(line: str) -> dict[str, Any] | None:
     """Return a partial record contribution, or None for uninteresting lines."""
     line = line.rstrip("\n")
     if not line.strip():
@@ -138,13 +138,13 @@ def parse_line(line: str) -> Optional[Dict[str, Any]]:
 
     m = RE_DONE.match(line)
     if m:
-        level, rid, status, tail = m.group(1), m.group(2), m.group(3), m.group(4)
+        level, rid, status_s, tail = m.group(1), m.group(2), m.group(3), m.group(4)
         return {
             "kind": "done",
             "ts": _wallclock(_secs(m.group(1), m.group(2), m.group(3))),
             "id": rid,
             "ok": level in ("SUCCESS", "INFO"),
-            "status": int(status) if status else None,
+            "status": int(status_s) if status_s else None,
             "tail": tail,
         }
 
@@ -163,12 +163,12 @@ class LogTail:
     def __init__(self, path: Path) -> None:
         self.path = path
         self._lock = threading.Lock()
-        self._fh = None
-        self._inode = None
-        self._records: Deque[Dict[str, Any]] = deque(maxlen=self.MAX_RECORDS)
-        self._by_id: Dict[str, Dict[str, Any]] = {}
-        self._raw: Deque[Dict[str, Any]] = deque(maxlen=self.MAX_RAW)
-        self._errors: Deque[Dict[str, Any]] = deque(maxlen=200)
+        self._fh: Any = None
+        self._inode: Any = None
+        self._records: deque[dict[str, Any]] = deque(maxlen=self.MAX_RECORDS)
+        self._by_id: dict[str, dict[str, Any]] = {}
+        self._raw: deque[dict[str, Any]] = deque(maxlen=self.MAX_RAW)
+        self._errors: deque[dict[str, Any]] = deque(maxlen=200)
         self._offset = 0
 
     # -- file handling ------------------------------------------------------
@@ -272,7 +272,7 @@ class LogTail:
         """Initial read of the tail of the file so the UI has history."""
         with self._lock:
             try:
-                size = self.path.stat().st_size
+                self.path.stat()
             except OSError:
                 return 0
             with self.path.open("r", encoding="utf-8", errors="replace") as fh:
@@ -285,7 +285,7 @@ class LogTail:
 
     # -- readers ------------------------------------------------------------
     def requests(self, limit: int = 100, only_errors: bool = False,
-                 query: str = "") -> List[Dict[str, Any]]:
+                 query: str = "") -> list[dict[str, Any]]:
         with self._lock:
             items = list(self._records)
         if only_errors:
@@ -297,7 +297,7 @@ class LogTail:
         return [dict(r) for r in items[:limit]]
 
     def raw_lines(self, limit: int = 200, level: str = "",
-                  query: str = "") -> List[Dict[str, Any]]:
+                  query: str = "") -> list[dict[str, Any]]:
         with self._lock:
             items = list(self._raw)
         if level:
@@ -307,12 +307,12 @@ class LogTail:
             items = [r for r in items if q in r["msg"].lower()]
         return [dict(r) for r in items[-limit:]]
 
-    def recent_errors(self, limit: int = 25) -> List[Dict[str, Any]]:
+    def recent_errors(self, limit: int = 25) -> list[dict[str, Any]]:
         with self._lock:
             items = list(self._errors)
         return [dict(r) for r in items[-limit:]]
 
-    def summary(self) -> Dict[str, Any]:
+    def summary(self) -> dict[str, Any]:
         with self._lock:
             recs = list(self._records)
         total = len(recs)

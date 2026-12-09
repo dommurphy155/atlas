@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "atlas" / "bin"))
 
 from harness import core  # noqa: E402
-from harness.claude import ClaudeAdapter, ATLAS_DUMMY_KEY  # noqa: E402
+from harness.claude import ATLAS_DUMMY_KEY, ClaudeAdapter  # noqa: E402
 
 
 def ATLAS_BASE_URL() -> str:

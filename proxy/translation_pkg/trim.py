@@ -18,7 +18,7 @@ def _estimate_tokens(text: Optional[str]) -> int:
     return max(1, int(len(text) / _CHAR_PER_TOKEN))
 
 
-def _message_tokens(msg: Dict[str, Any]) -> int:
+def _message_tokens(msg: dict[str, Any]) -> int:
     """Estimate token count for a single message, including nested content."""
     total = 0
     content = msg.get("content")
@@ -53,7 +53,7 @@ def _message_tokens(msg: Dict[str, Any]) -> int:
     return total
 
 
-def _trim_message_content(msg: Dict[str, Any], max_tokens: int) -> Dict[str, Any]:
+def _trim_message_content(msg: dict[str, Any], max_tokens: int) -> dict[str, Any]:
     """Trim text conservatively without negative slicing.
 
     Non-text blocks are retained because dropping images or tool blocks can
@@ -112,7 +112,7 @@ def _trim_message_content(msg: Dict[str, Any], max_tokens: int) -> Dict[str, Any
 
     return msg
 
-def _trim_messages(messages: List[Dict], max_tokens: int) -> List[Dict]:
+def _trim_messages(messages: list[dict], max_tokens: int) -> list[dict]:
     """Trim oldest user/assistant/tool messages when total tokens exceed max.
 
     Keeps system/developer messages intact. Truncates individual message
@@ -163,7 +163,7 @@ def _trim_messages(messages: List[Dict], max_tokens: int) -> List[Dict]:
     ]
 
 
-def _strip_internal_from_messages(messages: List[Dict]) -> List[Dict]:
+def _strip_internal_from_messages(messages: list[dict]) -> list[dict]:
     """Remove thinking/reasoning blocks from assistant messages before trimming.
 
     These are internal monologue tokens that consume budget without adding
@@ -183,7 +183,7 @@ def _strip_internal_from_messages(messages: List[Dict]) -> List[Dict]:
     return messages
 
 
-def _enforce_input_limit(messages: List[Dict]) -> List[Dict]:
+def _enforce_input_limit(messages: list[dict]) -> list[dict]:
     """Strip internal monologue and trim to MAX_INPUT_TOKENS."""
     from ..config import MAX_INPUT_TOKENS
     messages = _strip_internal_from_messages(messages)
@@ -194,7 +194,7 @@ _PRIVATE_KEYS = frozenset(
 )
 
 
-def _strip_private_keys(messages: List[Dict]) -> List[Dict]:
+def _strip_private_keys(messages: list[dict]) -> list[dict]:
     """Remove internal private keys from messages before sending to upstream.
 
     These keys (e.g. _anthropic_cache_control, _anthropic_thinking_blocks) are

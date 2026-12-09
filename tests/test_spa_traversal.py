@@ -12,6 +12,7 @@ import pytest
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DASHBOARD_DATA_DIR", str(tmp_path))
     from fastapi.testclient import TestClient
+
     from dashboard.api.main import app
     return TestClient(app)
 

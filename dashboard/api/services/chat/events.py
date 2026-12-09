@@ -20,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections import deque
-from typing import Any, Deque, Dict, List, Optional, Set
 
 RING_FRAMES = 512               # frames retained per stream for replay
 CLIENT_QUEUE_MAX = 4000         # frames queued per client before resync
@@ -31,14 +30,14 @@ class _Ring:
 
     def __init__(self, cap: int = RING_FRAMES) -> None:
         self.cap = cap
-        self._frames: Deque[dict] = deque()
+        self._frames: deque[dict] = deque()
 
     def append(self, frame: dict) -> None:
         self._frames.append(frame)
         while len(self._frames) > self.cap:
             self._frames.popleft()
 
-    def since(self, after: int) -> List[dict]:
+    def since(self, after: int) -> list[dict]:
         return [f for f in self._frames if int(f.get("seq") or 0) > after]
 
     def oldest_seq(self) -> int:
@@ -64,7 +63,7 @@ class ByteRing:
     def __init__(self, cap: int = 256, max_chars: int = 256_000) -> None:
         self.cap = cap
         self.max_chars = max_chars
-        self._chunks: Deque[str] = deque()
+        self._chunks: deque[str] = deque()
         self._chars = 0
 
     def append(self, text: str) -> None:
@@ -89,10 +88,10 @@ class Client:
     """One connected WebSocket subscriber."""
 
     def __init__(self) -> None:
-        self.queue: "asyncio.Queue[Optional[dict]]" = asyncio.Queue(CLIENT_QUEUE_MAX)
-        self.subs: Set[str] = set()      # session/terminal ids subscribed
+        self.queue: asyncio.Queue[dict | None] = asyncio.Queue(CLIENT_QUEUE_MAX)
+        self.subs: set[str] = set()      # session/terminal ids subscribed
         self.dropped = False
-        self.loop: Optional[asyncio.AbstractEventLoop] = None
+        self.loop: asyncio.AbstractEventLoop | None = None
 
     def offer(self, frame: dict) -> None:
         try:
@@ -134,10 +133,10 @@ class Client:
 
 class EventHub:
     def __init__(self) -> None:
-        self.clients: Set[Client] = set()
-        self._rings: Dict[str, _Ring] = {}
-        self._byte_rings: Dict[str, ByteRing] = {}
-        self._seq: Dict[str, int] = {}
+        self.clients: set[Client] = set()
+        self._rings: dict[str, _Ring] = {}
+        self._byte_rings: dict[str, ByteRing] = {}
+        self._seq: dict[str, int] = {}
         # Guards ``clients``, ``_rings``, ``_seq`` and ``Client.subs``. The hub
         # is written from the loop and read from PTY reader threads, so plain
         # set/dict mutation (which can rehash mid-iteration in another thread)

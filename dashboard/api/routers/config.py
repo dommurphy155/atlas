@@ -1,12 +1,12 @@
 """Configuration + provider/model routes."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Request, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from ..deps import require_session, require_csrf, require_reauth_strict, client_ip, rate_limit
-from ..services import config_service
 from .. import security
+from ..deps import client_ip, rate_limit, require_csrf, require_reauth_strict, require_session
+from ..services import config_service
 
 router = APIRouter(prefix="/api", tags=["config"])
 

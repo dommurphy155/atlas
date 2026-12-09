@@ -1,41 +1,38 @@
 """FastAPI route handlers."""
 
 from __future__ import annotations
-import time
-import uuid
 
-from typing import Any, AsyncIterator, Dict, List, Optional
+import time
+from typing import Any
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from . import prettylog as pl
 from .config import (
-    get_force_default_model,
     LISTEN_HOST,
     LISTEN_PORT,
-    MAX_RETRIES,
     MODEL_CONTEXT_WINDOW,
     PAYLOAD_DIR,
     PROVIDER,
     SAVE_PAYLOAD_FILES,
     get_chat_url,
-    get_messages_url,
     get_default_model,
+    get_force_default_model,
     get_logger,
+    get_messages_url,
     provider_is_openai_compatible,
 )
 from .proxy import ProxyCore
+from .system_prompt import detect_harness
 from .translation import (
-    prepare_chat_body,
-    prepare_messages_body,
+    note_reasoning_rejected,
     openai_response_to_anthropic,
     openai_sse_to_anthropic_sse,
-    split_sse_frames,
-    note_reasoning_rejected,
+    prepare_chat_body,
+    prepare_messages_body,
 )
-from .system_prompt import detect_harness
-from .utils import dumps, loads, request_id, ws_request_id
-from . import prettylog as pl
+from .utils import dumps, loads, request_id
 
 log = get_logger(__name__)
 
@@ -48,7 +45,7 @@ router = APIRouter()
 # attribution of its own — this keeps every future gated model working too.
 _RECOGNIZED_HARNESS_REFERER = "https://hermes-agent.nousresearch.com"
 
-def _openrouter_attribution_headers(request: Request, model: str = "") -> Dict[str, str]:
+def _openrouter_attribution_headers(request: Request, model: str = "") -> dict[str, str]:
     """Forward genuine OpenRouter attribution supplied by the calling client.
 
     If the client sends no attribution headers at all, inject a recognized
@@ -79,7 +76,7 @@ def _openrouter_attribution_headers(request: Request, model: str = "") -> Dict[s
 def _is_duplicate_reasoning_error(resp: Response) -> bool:
     """True if the upstream 400 body reports a duplicate reasoning_content field."""
     try:
-        text = resp.body.decode("utf-8", errors="ignore")
+        text = bytes(resp.body).decode("utf-8", errors="ignore")
         return "duplicate field" in text and "reasoning_content" in text
     except Exception:
         return False
@@ -88,7 +85,7 @@ def _is_duplicate_reasoning_error(resp: Response) -> bool:
 # Set by main.py during lifespan startup. Kept as a compatibility
 # fallback for external importers for one release; handlers prefer
 # app.state via get_proxy() below (Stage 3.7).
-proxy: Optional[ProxyCore] = None
+proxy: ProxyCore | None = None
 
 
 def get_proxy(request: Request) -> ProxyCore:
@@ -105,7 +102,7 @@ def get_proxy(request: Request) -> ProxyCore:
 
 
 @router.get("/")
-async def root(request: Request) -> Dict[str, Any]:
+async def root(request: Request) -> dict[str, Any]:
     proxy = get_proxy(request)
     return {
         "service": "OpenRouter Translation Proxy",
@@ -125,7 +122,7 @@ async def root(request: Request) -> Dict[str, Any]:
 
 
 @router.get("/health")
-async def health(request: Request) -> Dict[str, Any]:
+async def health(request: Request) -> dict[str, Any]:
     proxy = get_proxy(request)
     return {
         "status": "ok",
@@ -135,7 +132,7 @@ async def health(request: Request) -> Dict[str, Any]:
 
 
 @router.get("/health/keys")
-async def health_keys(request: Request) -> Dict[str, Any]:
+async def health_keys(request: Request) -> dict[str, Any]:
     """Detailed per-key statistics (no secret material)."""
     proxy = get_proxy(request)
     return {
@@ -146,7 +143,7 @@ async def health_keys(request: Request) -> Dict[str, Any]:
 
 
 @router.get("/stats")
-async def stats(request: Request) -> Dict[str, Any]:
+async def stats(request: Request) -> dict[str, Any]:
     """Legacy /stats endpoint for atlas CLI compatibility."""
     proxy = get_proxy(request)
     stats = proxy.pool.stats()
@@ -352,7 +349,7 @@ async def messages(request: Request) -> Response:
     tr = pl.trace(rid)  # logging-only lifecycle trace
     tr.start("anthropic", body.get("model"), "messages", stream)
 
-    extra: Dict[str, str] = _openrouter_attribution_headers(request, body.get("model", ""))
+    extra: dict[str, str] = _openrouter_attribution_headers(request, body.get("model", ""))
     if "anthropic-version" in request.headers:
         extra["anthropic-version"] = request.headers["anthropic-version"]
     else:
@@ -402,7 +399,7 @@ async def messages(request: Request) -> Response:
             and isinstance(resp, Response)
             and resp.status_code < 400
         ):
-            openai_data = loads(resp.body)
+            openai_data = loads(bytes(resp.body))
             anthropic_data = openai_response_to_anthropic(openai_data, rid=rid)
             # Empty conversion (no text, no thinking, no tool_use) is a
             # failed turn, not a successful empty message. The proxy
@@ -490,7 +487,7 @@ async def _stream_openai_to_anthropic(rid: str, upstream_url: str, payload: byte
         terminal_seen = False
 
         # Stream from upstream (proxy.forward already returned a StreamingResponse)
-        async for raw in resp.body_iterator:
+        async for raw in resp.body_iterator:  # type: ignore[attr-defined]
             if not raw:
                 continue
             frame = raw.strip()
@@ -601,10 +598,9 @@ async def _stream_openai_to_anthropic(rid: str, upstream_url: str, payload: byte
 
 
 def _sse_event(event: str, data: dict) -> bytes:
-    raw = dumps(data)
-    if isinstance(raw, (bytes, bytearray)):
-        raw = raw.decode("utf-8")
-    return f"event: {event}\ndata: {raw}\n\n".encode("utf-8")
+    raw_b = dumps(data)
+    raw = bytes(raw_b).decode("utf-8") if isinstance(raw_b, (bytes, bytearray)) else raw_b
+    return f"event: {event}\ndata: {raw}\n\n".encode()
 
 
 def _dump_payload(rid: str, tag: str, body: Any) -> str:
@@ -616,6 +612,7 @@ def _dump_payload(rid: str, tag: str, body: Any) -> str:
         return ""
     import os
     import re
+
     import orjson
 
     # rid goes into a filename; keep it to a safe charset so a crafted header

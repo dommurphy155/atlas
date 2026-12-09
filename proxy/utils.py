@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any, Union
+from typing import Any
 
 import orjson
 from fastapi import Request, WebSocket
@@ -13,7 +13,7 @@ def dumps(obj: Any) -> bytes:
     return orjson.dumps(obj)
 
 
-def loads(data: Union[bytes, str]) -> Any:
+def loads(data: bytes | str) -> Any:
     if isinstance(data, str):
         data = data.encode()
     return orjson.loads(data)

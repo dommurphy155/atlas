@@ -2,7 +2,9 @@
 
 from .base import *
 from .base import (
-    _run_quiet, data_dir_override, env_file_path,
+    _run_quiet,
+    data_dir_override,
+    env_file_path,
 )
 
 # ---- systemd (system) -----------------------------------------------------
@@ -88,7 +90,7 @@ WantedBy=multi-user.target
         tmp.write_text(unit)
 
         try:
-            r = self._run("stop", self.service_name)
+            self._run("stop", self.service_name)
             install = self._sudo_prefix() + [
                 "install", "-m", "644", str(tmp), str(unit_path)
             ]

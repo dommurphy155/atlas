@@ -12,8 +12,6 @@ Run:
 """
 from __future__ import annotations
 
-import json
-import os
 import sys
 from pathlib import Path
 
@@ -31,6 +29,7 @@ def _fresh_config(tmp_path, monkeypatch):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("ATLAS_DATA_DIR", str(tmp_path))
     import importlib
+
     import proxy.config as cfg
     importlib.reload(cfg)
     return cfg
@@ -72,6 +71,7 @@ class TestSwitchPathConsistency:
         """switch.py must write runtime_provider.json under ATLAS_DATA_DIR."""
         monkeypatch.setenv("ATLAS_DATA_DIR", str(tmp_path))
         import importlib
+
         import switch as sw
         importlib.reload(sw)
         expected = tmp_path / "proxy_data" / "runtime_provider.json"
@@ -81,6 +81,7 @@ class TestSwitchPathConsistency:
         """A model saved by switch is the model the proxy resolves."""
         monkeypatch.setenv("ATLAS_DATA_DIR", str(tmp_path))
         import importlib
+
         import switch as sw
         importlib.reload(sw)
         sw._save_selected("openrouter", "baidu/ernie-5.5-flash-preview:free")
@@ -94,6 +95,7 @@ class TestSwitchPathConsistency:
         """Without ATLAS_DATA_DIR (GitHub install) switch uses repo/data."""
         monkeypatch.delenv("ATLAS_DATA_DIR", raising=False)
         import importlib
+
         import switch as sw
         importlib.reload(sw)
         assert sw.RUNTIME_PROVIDER_FILE == REPO / "data" / "proxy_data" / "runtime_provider.json"

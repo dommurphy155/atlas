@@ -9,7 +9,11 @@ import { useEffect, useRef } from "react";
 import { BASE } from "./api";
 import { useActive } from "./usePolling";
 
-export type TopicHandler = (topic: string, data: any) => void;
+import type { LiveData, LogLine } from "./api";
+export type LiveTopicPayload = LiveData & { errors?: import("./api").LiveError[] };
+export type LogsTopicPayload = { lines: LogLine[] };
+export type TopicHandler = (topic: string, data: LiveTopicPayload | LogsTopicPayload) => void;
+export type TopicHandlerFn = TopicHandler;
 
 export function useLiveSocket(onTopic: TopicHandler) {
   const active = useActive();
@@ -27,13 +31,17 @@ export function useLiveSocket(onTopic: TopicHandler) {
       ws.send(JSON.stringify({ t: "subscribe", sid: "__topics__", after: 0 }));
     };
     ws.onmessage = (e) => {
-      let frame: any;
+      let frame: { t?: string; topic?: string; data?: LiveTopicPayload | LogsTopicPayload };
       try {
         frame = JSON.parse(e.data);
       } catch {
         return;
       }
-      if (frame.t === "topic" && frame.topic) handlerRef.current(frame.topic, frame.data);
+      if (frame.t === "topic" && frame.topic && frame.data) {
+        const h = handlerRef.current as TopicHandlerFn;
+        if (frame.topic === "live") (h as TopicHandler)(frame.topic, frame.data as LiveTopicPayload);
+        else if (frame.topic === "logs") (h as (topic: "logs", data: LogsTopicPayload) => void)(frame.topic, frame.data as LogsTopicPayload);
+      }
     };
     ws.onclose = (ev) => {
       if (closedByUs) return;

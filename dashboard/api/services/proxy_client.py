@@ -69,7 +69,7 @@ def live_summary() -> dict:
     1000+ key records per poll is wasted bandwidth. /health/keys serves detail.
     """
     h, err = _get("/health")
-    kh = (kh_data := _get_data("/health/keys"))
+    kh = _get_data("/health/keys")
     root = root_info()
     reachable = h is not None
     keys_summary = (kh or {}).get("summary") or (h or {}).get("keys") or {}

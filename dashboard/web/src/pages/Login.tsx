@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api } from "../lib/api";
+import { api, errorMessage, asApiError } from "../lib/api";
 
 export default function Login({ onDone }: { onDone: () => void }) {
   const [password, setPassword] = useState("");
@@ -14,14 +14,15 @@ export default function Login({ onDone }: { onDone: () => void }) {
     try {
       await api.login(needs2fa ? { password, code } : { password });
       onDone();
-    } catch (e: any) {
+    } catch (e: unknown) {
       // 428 = password accepted, second factor required. Branch on the HTTP
       // status (api.ts attaches it), not on message text.
-      if (e.status === 428 || /second factor/i.test(e.message)) {
+      const apiErr = asApiError(e);
+      if (apiErr.status === 428 || /second factor/i.test(apiErr.message)) {
         setNeeds2fa(true);
         setErr("");
       } else {
-        setErr(e.message);
+        setErr(errorMessage(e));
       }
     } finally {
       setBusy(false);

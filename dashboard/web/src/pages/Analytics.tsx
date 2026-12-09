@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, errorMessage, type AnalyticsResult } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
 import {
   Card,
@@ -14,7 +14,7 @@ import {
 } from "../components/ui";
 
 export default function Analytics() {
-  const [d, setD] = useState<any>(null);
+  const [d, setD] = useState<AnalyticsResult | null>(null);
   const [hours, setHours] = useState(6);
   const [err, setErr] = useState("");
 
@@ -27,8 +27,8 @@ export default function Analytics() {
       ]);
       setD(series && series.series ? { ...a, series: series.series } : a);
       setErr("");
-    } catch (e: any) {
-      setErr(e.message);
+    } catch (e: unknown) {
+      setErr(errorMessage(e));
     }
   }
   usePolling(load, 15000);
@@ -42,9 +42,9 @@ export default function Analytics() {
   if (err && !d) return <LoadError message={err} onRetry={load} />;
   if (!d) return <div className="skeleton" style={{ height: 420 }} />;
 
-  const s: any[] = d.series || [];
-  const totalReq = (d.models || []).reduce((a: number, m: any) => a + m.requests, 0);
-  const totalErr = (d.models || []).reduce((a: number, m: any) => a + m.errors, 0);
+  const s = d.series || [];
+  const totalReq = (d.models || []).reduce((a: number, m) => a + m.requests, 0);
+  const totalErr = (d.models || []).reduce((a: number, m) => a + m.errors, 0);
 
   return (
     <>
@@ -121,7 +121,7 @@ export default function Analytics() {
           {(d.models || []).length ? (
             <>
               <Bar
-                segments={(d.models || []).slice(0, 6).map((m: any, i: number) => ({
+                segments={(d.models || []).slice(0, 6).map((m, i: number) => ({
                   label: m.model.length > 22 ? m.model.slice(0, 20) + "…" : m.model,
                   value: m.requests,
                   color: ["var(--accent)", "var(--info)", "var(--ok)", "var(--warn)", "var(--bad)", "var(--text-3)"][i % 6],
@@ -136,7 +136,7 @@ export default function Analytics() {
                   </tr>
                 </thead>
                 <tbody>
-                  {(d.models || []).map((m: any) => (
+                  {(d.models || []).map((m) => (
                     <tr key={m.model}>
                       <td className="mono" style={{ fontSize: 11 }}>
                         {m.model}
@@ -168,7 +168,7 @@ export default function Analytics() {
                 </tr>
               </thead>
               <tbody>
-                {(d.keys || []).map((k: any) => (
+                {(d.keys || []).map((k) => (
                   <tr key={k.index}>
                     <td className="num" style={{ color: "var(--text-3)" }}>
                       {k.index}
