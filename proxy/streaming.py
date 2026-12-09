@@ -39,6 +39,52 @@ class _StreamForwardMixin:
     async def _open_upstream_stream(self, *args: Any, **kwargs: Any) -> Any: ...
     async def _probe_empty_openai_stream(self, *args: Any, **kwargs: Any) -> Any: ...
 
+    async def _stream_terminal_tail(self, *, is_messages, saw_content, saw_message_stop, stream_error, stream_error_reason, error_emitted, request_id, key_idx, t0, upstream, free_sem_acquired) -> AsyncIterator[bytes]:
+        """Terminal frames + key accounting after the read loop ends.
+
+        Yields synthesized stop/error frames exactly as the inline finally
+        block did, then marks success/failure and releases upstream, the
+        pool slot, and (only when acquired) the free-tier semaphore.
+        """
+        if is_messages and saw_content and not saw_message_stop and not stream_error:
+            log.warning(
+                "req=%s synthesizing message_stop after incomplete upstream (stream_error=%s reason=%s)",
+                request_id, stream_error, stream_error_reason,
+            )
+            yield (
+                b'event: message_delta\n'
+                b'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},'
+                b'"usage":{"output_tokens":0}}\n\n'
+                b'event: message_stop\n'
+                b'data: {"type":"message_stop"}\n\n'
+            )
+        elif is_messages and not saw_message_stop and stream_error:
+            if not error_emitted and stream_error_reason != "client_cancelled":
+                yield (
+                    b'event: error\n'
+                    b'data: {"type":"error","error":{"type":"api_error",'
+                    b'"message":"Upstream stream failed; retry the turn"}}\n\n'
+                )
+        if not is_messages and stream_error and not error_emitted and stream_error_reason != "client_cancelled":
+            yield (
+                b'data: {"error":{"type":"upstream_error",'
+                b'"message":"Upstream stream failed; retry the turn"}}\n\n'
+            )
+        if not stream_error:
+            await _quiet_cleanup(
+                self.pool.mark_success, key_idx, (time.perf_counter() - t0) * 1000,
+                what="mark_success", rid=request_id,
+            )
+        _tr = pl.trace(request_id)
+        if not stream_error:
+            _tr.finish(status=200)
+        else:
+            _tr.fail(status=599, phase="upstream", error=f"upstream closed early / mid-stream error ({stream_error_reason})")
+        await _quiet_cleanup(upstream.aclose, what="upstream.aclose", rid=request_id)
+        await _quiet_cleanup(self.pool.release, key_idx, what="pool.release", rid=request_id)
+        if free_sem_acquired:
+            await _quiet_cleanup(self._free_sem.release, what="free_sem.release", rid=request_id)
+
     async def _stream_forward(
         self,
         method: str,
@@ -340,84 +386,17 @@ class _StreamForwardMixin:
                 log.warning("req=%s stream mid-body error: %s", request_id, e)
                 await _quiet_cleanup(self.pool.mark_error, key_idx, 500, what="mark_error", rid=request_id)
             finally:
-                # For is_messages (Anthropic-format) streams, always terminate
-                # with a clean message_stop if we haven't already. This applies
-                # to both the "incomplete upstream" case (saw_content but no
-                # message_stop) AND mid-stream error cases (stream_error=True)
-                # so the Anthropic SDK doesn't hang in "Thought for…" waiting
-                # for a stop frame after a provider_error (e.g. 402 Insufficient
-                # balance) cuts the stream short.
-                if (
-                    is_messages
-                    and saw_content
-                    and not saw_message_stop
-                    and not stream_error
+                async for _tail in self._stream_terminal_tail(
+                    is_messages=is_messages, saw_content=saw_content,
+                    saw_message_stop=saw_message_stop, stream_error=stream_error,
+                    stream_error_reason=stream_error_reason, error_emitted=error_emitted,
+                    request_id=request_id, key_idx=key_idx, t0=t0, upstream=upstream,
+                    free_sem_acquired=free_sem_acquired,
                 ):
-                    log.warning(
-                        "req=%s synthesizing message_stop after incomplete upstream (stream_error=%s reason=%s)",
-                        request_id,
-                        stream_error,
-                        stream_error_reason,
-                    )
-                    tail = (
-                        b'event: message_delta\n'
-                        b'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},'
-                        b'"usage":{"output_tokens":0}}\n\n'
-                        b'event: message_stop\n'
-                        b'data: {"type":"message_stop"}\n\n'
-                    )
                     try:
-                        yield tail
+                        yield _tail
                     except Exception as _e:  # noqa: BLE001 — client may be gone
-                        log.debug("req=%s message_stop synth yield failed: %s", request_id, _e)
-                elif is_messages and not saw_message_stop and stream_error:
-                    if not error_emitted and stream_error_reason != "client_cancelled":
-                        err = (
-                            b'event: error\n'
-                            b'data: {"type":"error","error":{"type":"api_error",'
-                            b'"message":"Upstream stream failed; retry the turn"}}\n\n'
-                        )
-                        try:
-                            yield err
-                            error_emitted = True
-                        except Exception as _e:  # noqa: BLE001 — client may be gone
-                            log.debug("req=%s error yield failed: %s", request_id, _e)
-
-                # OpenAI-compatible streams also need an explicit failure frame.
-                if (
-                    not is_messages
-                    and stream_error
-                    and not error_emitted
-                    and stream_error_reason != "client_cancelled"
-                ):
-                    err = (
-                        b'data: {"error":{"type":"upstream_error",'
-                        b'"message":"Upstream stream failed; retry the turn"}}\n\n'
-                    )
-                    try:
-                        yield err
-                        error_emitted = True
-                    except Exception as _e:  # noqa: BLE001 — client may be gone
-                        log.debug("req=%s error yield failed: %s", request_id, _e)
-
-                if not stream_error:
-                    await _quiet_cleanup(
-                        self.pool.mark_success,
-                        key_idx, (time.perf_counter() - t0) * 1000,
-                        what="mark_success", rid=request_id,
-                    )
-
-                # logging-only lifecycle completion
-                _tr = pl.trace(request_id)
-                if not stream_error:
-                    _tr.finish(status=200)
-                else:
-                    _tr.fail(status=599, phase="upstream", error=f"upstream closed early / mid-stream error ({stream_error_reason})")
-
-                await _quiet_cleanup(upstream.aclose, what="upstream.aclose", rid=request_id)
-                await _quiet_cleanup(self.pool.release, key_idx, what="pool.release", rid=request_id)
-                if free_sem_acquired:
-                    await _quiet_cleanup(self._free_sem.release, what="free_sem.release", rid=request_id)
+                        log.debug("req=%s terminal tail yield failed: %s", request_id, _e)
 
         return StreamingResponse(
             event_generator(),
