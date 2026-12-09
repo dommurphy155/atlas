@@ -30,6 +30,15 @@ from harness.codex import (  # noqa: E402
 )
 
 
+@pytest.fixture(autouse=True)
+def _pin_listen_port(monkeypatch):
+    # The adapter resolves base_url from LISTEN_PORT at call time; pin
+    # the default so an earlier test that sets the env var (see
+    # setup.core.ensure_proxy_port) cannot leak an ephemeral port in.
+    monkeypatch.setenv("LISTEN_PORT", "8788")
+    yield
+
+
 @pytest.fixture
 def codex_home(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))

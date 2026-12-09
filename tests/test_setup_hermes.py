@@ -22,8 +22,14 @@ sys.path.insert(0, str(REPO / "atlas" / "bin"))
 
 from harness import core  # noqa: E402
 from harness.hermes import (  # noqa: E402
-    HermesAdapter, ATLAS_LOCAL_KEY, _OPENAI_BASE, _DEFAULT_MODEL,
+    HermesAdapter, ATLAS_LOCAL_KEY, _openai_base, _DEFAULT_MODEL,
 )
+
+
+def _OPENAI_BASE() -> str:
+    # The adapter computes the OpenAI base at call time; resolve it the
+    # same way so port changes are tracked.
+    return _openai_base()
 
 
 class _FakeCompleted:
@@ -179,7 +185,7 @@ class TestConfig:
         res = HermesAdapter().inspect_and_plan()
         out = res.changes[0].new_content
         assert "provider: custom" in out
-        assert f"base_url: {_OPENAI_BASE}" in out
+        assert f"base_url: {_OPENAI_BASE()}" in out
         assert f"api_key: {ATLAS_LOCAL_KEY}" in out
         assert f"default: {_DEFAULT_MODEL}" in out
 

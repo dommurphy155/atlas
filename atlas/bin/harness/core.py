@@ -21,20 +21,32 @@ from typing import Callable, Optional
 from rich.console import Console
 from rich.markup import escape as _esc
 
-CONSOLE = Console()
+def _make_console() -> Console:
+    """Console honouring FORCE_COLOR/CLICOLOR_FORCE (and NO_COLOR) like the main CLI."""
+    if os.environ.get("NO_COLOR"):
+        return Console(highlight=False)
+    forced = os.environ.get("FORCE_COLOR") or os.environ.get("CLICOLOR_FORCE") \
+        or os.environ.get("ATLAS_FORCE_COLOR")
+    if forced and forced != "0":
+        return Console(force_terminal=True, highlight=False)
+    return Console(highlight=False)
+
+
+CONSOLE = _make_console()
 
 # Dummy key every harness uses to talk to the local Atlas proxy.
-ATLAS_DUMMY_KEY = "«redacted:sk-…»"
+# Intentionally not a real credential: the proxy ignores it on loopback.
+ATLAS_DUMMY_KEY = "sk-or-v1-atlas-dummy-key"
 
 
 def _harness_repo_root() -> Path:
     """Discover the Atlas repo root from this package's location.
 
-    Layout: <repo>/atlas/bin/harness/core.py  →  parent.parent.parent.parent
+    Layout: <repo>/atlas/bin/harness/core.py  →  parent.parent.parent
     Falls back to CWD if the layout isn't found.
     """
     here = Path(__file__).resolve().parent  # atlas/bin/harness
-    candidate = here.parent.parent.parent.parent
+    candidate = here.parent.parent.parent
     if (candidate / "proxy" / "main.py").is_file():
         return candidate
     cwd = Path.cwd().resolve()

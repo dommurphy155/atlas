@@ -21,7 +21,14 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "atlas" / "bin"))
 
 from harness import core  # noqa: E402
-from harness.claude import ClaudeAdapter, ATLAS_DUMMY_KEY, ATLAS_BASE_URL  # noqa: E402
+from harness.claude import ClaudeAdapter, ATLAS_DUMMY_KEY  # noqa: E402
+
+
+def ATLAS_BASE_URL() -> str:
+    # The adapter resolves the base URL at call time via
+    # core.get_atlas_base_url() (env LISTEN_PORT -> .env -> proxy.config
+    # -> 8788), so the test must resolve it the same way.
+    return core.get_atlas_base_url()
 
 
 class _FakeCompleted:
@@ -116,7 +123,7 @@ class TestConfigGeneration:
         res = ClaudeAdapter().inspect_and_plan()
         assert len(res.changes) == 1
         data = json.loads(res.changes[0].new_content)
-        assert data == {"env": {"ANTHROPIC_BASE_URL": ATLAS_BASE_URL,
+        assert data == {"env": {"ANTHROPIC_BASE_URL": ATLAS_BASE_URL(),
                                 "ANTHROPIC_AUTH_TOKEN": ATLAS_DUMMY_KEY}}
 
     def test_preserves_unrelated_settings(self, claude_home):
@@ -134,13 +141,13 @@ class TestConfigGeneration:
         for k in ("permissions", "hooks", "enabledPlugins", "model", "availableModels"):
             assert out[k] == existing[k], f"{k} not preserved"
         assert out["env"]["KEEP"] == "me"
-        assert out["env"]["ANTHROPIC_BASE_URL"] == ATLAS_BASE_URL
+        assert out["env"]["ANTHROPIC_BASE_URL"] == ATLAS_BASE_URL()
 
     def test_env_key_order_and_no_dupes(self, claude_home):
         _write_settings(claude_home, {"env": {"ANTHROPIC_BASE_URL": "http://old:1"}})
         res = ClaudeAdapter().inspect_and_plan()
         out = json.loads(res.changes[0].new_content)
-        assert out["env"]["ANTHROPIC_BASE_URL"] == ATLAS_BASE_URL
+        assert out["env"]["ANTHROPIC_BASE_URL"] == ATLAS_BASE_URL()
         # No duplicate keys possible in a dict; count of the key is 1.
         assert res.changes[0].new_content.count('"ANTHROPIC_BASE_URL"') == 1
 
