@@ -551,6 +551,15 @@ def cmd_version(args) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Tokens subcommand — token-usage analytics from existing proxy records
+# ---------------------------------------------------------------------------
+def cmd_tokens(args) -> int:
+    sys.path.insert(0, str(REPO_ROOT / "atlas" / "bin"))
+    from tokens_cli import dispatch  # noqa: WPS433
+    return dispatch(args)
+
+
+# ---------------------------------------------------------------------------
 # Dashboard subcommand (admin web UI) — delegates to dashboard_cli
 # ---------------------------------------------------------------------------
 def cmd_dashboard(args) -> int:
@@ -736,6 +745,7 @@ SUBCOMMANDS = {
     "import-key":      cmd_import_key,
     "import-key-file": cmd_import_key_file,
     "ports":           cmd_ports,
+    "tokens":          cmd_tokens,
     "--version":       cmd_version,
     "-v":              cmd_version,
 }
@@ -766,6 +776,7 @@ HELP_TEXT = f"""
 
 [bold]Insight[/bold]
   [cyan]atlas[/cyan] status               Service + HTTP + key summary
+  [cyan]atlas[/cyan] tokens               Token usage analytics (all recorded requests)
   [cyan]atlas[/cyan] logs                 Tail logs (journald or file)
   [cyan]atlas[/cyan] config               Show resolved config values
   [cyan]atlas[/cyan] doctor               Diagnose common problems
@@ -857,6 +868,9 @@ examples:
     for name in ("start", "stop", "status", "st",
                  "logs", "log", "doctor", "check", "config", "version", "update"):
         sub.add_parser(name, help=f"{name} the proxy")
+
+    # tokens — read-only analytics over existing proxy records
+    sub.add_parser("tokens", help="Show token usage analytics")
 
     # import-key / import-key-file
     sp_ik = sub.add_parser("import-key", help="Append a single API key to the key file")
