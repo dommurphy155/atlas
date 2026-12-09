@@ -63,6 +63,36 @@ from .utils import dumps, is_openai_done_frame, loads
 log = get_logger(__name__)
 
 
+def _classify_probe_frames(frames: list[bytes]) -> tuple[bool, bool, dict | None]:
+    """Classify one probe pass over split SSE frames.
+
+    Returns (saw_content, saw_done, prompt_fault). Complete frames
+    (all but the trailing piece) are classified first; the trailing
+    piece is classified whole too — on a stream that just ended with a
+    blank line the split leaves an empty final piece, and on
+    single-chunk transports the final real frame IS the tail.
+    """
+    saw_content = False
+    saw_done = False
+    prompt_fault: dict | None = None
+    for frame in frames[:-1]:
+        ferr = _classify_sse_frame(frame)
+        if ferr is not None and ferr["kind"] in _NON_RETRYABLE_PROMPT_KINDS:
+            prompt_fault = ferr
+        elif is_openai_done_frame(frame):
+            saw_done = True
+        elif _is_content_sse_frame(frame):
+            saw_content = True
+    tail = frames[-1] if frames else b""
+    if tail.strip():
+        terr = _classify_sse_frame(tail)
+        if terr is not None and terr["kind"] in _NON_RETRYABLE_PROMPT_KINDS:
+            prompt_fault = terr
+        if _is_content_sse_frame(tail):
+            saw_content = True
+    return saw_content, saw_done, prompt_fault
+
+
 class ProxyCore(_StreamForwardMixin):
     def __init__(self, pool: KeyPool, provider: str = "openrouter") -> None:
         self.pool = pool
@@ -167,6 +197,48 @@ class ProxyCore(_StreamForwardMixin):
             h.update(extra)
         return h
 
+    def _probe_prompt_fault_response(self, prompt_fault: dict, request_id: str) -> Response:
+        resp = JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": (
+                        "Upstream filtered this prompt under its content policy"
+                        if prompt_fault["kind"] == "content_filtered"
+                        else "Upstream rejected this prompt (context length)"
+                    ),
+                    "type": "invalid_request_error",
+                    "code": 400,
+                }
+            },
+            headers={"x-request-id": request_id},
+        )
+        resp._atlas_prompt_fault = True  # type: ignore[attr-defined]
+        return resp
+
+    def _probe_empty_response(self, request_id: str) -> Response:
+        resp = JSONResponse(
+            status_code=502,
+            content={
+                "error": {
+                    "message": "Upstream returned an empty response; retry the turn",
+                    "type": "proxy_error",
+                    "code": 502,
+                }
+            },
+            headers={"x-request-id": request_id},
+        )
+        resp._atlas_empty_stream = True  # type: ignore[attr-defined]
+        return resp
+
+    async def _discard_probe_upstream(self, upstream: Any, key_idx: int, request_id: str, *, mark_error: bool) -> None:
+        """Teardown shared by both probe terminal paths."""
+        if mark_error:
+            await _quiet_cleanup(self.pool.mark_error, key_idx, 502, what="mark_error", rid=request_id)
+        await _quiet_cleanup(upstream.aclose, what="upstream.aclose", rid=request_id)
+        await _quiet_cleanup(self.pool.release, key_idx, what="pool.release", rid=request_id)
+        await _quiet_cleanup(self._free_sem.release, what="free_sem.release", rid=request_id)
+
     async def _probe_empty_openai_stream(
         self,
         upstream: Any,
@@ -221,39 +293,19 @@ class ProxyCore(_StreamForwardMixin):
                 # Classify per complete SSE frame so a content chunk
                 # split across reads is still recognised; the trailing
                 # partial frame (if any) is classified whole below.
-                joined = b"".join(buffered)
-                frames = joined.split(b"\n\n")
-                for frame in frames[:-1]:
-                    ferr = _classify_sse_frame(frame)
-                    if ferr is not None and ferr["kind"] in _NON_RETRYABLE_PROMPT_KINDS:
-                        prompt_fault = ferr
-                    elif is_openai_done_frame(frame):
-                        saw_done = True
-                    elif _is_content_sse_frame(frame):
-                        saw_content = True
-                tail = frames[-1]
-                if tail.strip():
-                    terr = _classify_sse_frame(tail)
-                    if terr is not None and terr["kind"] in _NON_RETRYABLE_PROMPT_KINDS:
-                        prompt_fault = terr
-                    # The tail is a complete frame when the stream just
-                    # ended with a blank line (split leaves an empty final
-                    # piece) — classify it as content here too. (Mock /
-                    # single-chunk transports deliver everything at once;
-                    # frames[:-1] alone missed the final real frame.)
-                    if _is_content_sse_frame(tail):
-                        saw_content = True
-                if saw_done and _is_content_sse_frame(tail):
-                    saw_content = True
+                _content, _done, _fault = _classify_probe_frames(b"".join(buffered).split(b"\n\n"))
+                saw_content = saw_content or _content
+                saw_done = saw_done or _done
+                if _fault is not None:
+                    prompt_fault = _fault
                 if prompt_fault is not None:
                     break
-                if saw_content or saw_done:
+                if saw_content:
+                    break
+                if saw_done:
                     # Need every frame up to [DONE] before deciding the
                     # turn was empty; content already proves non-empty.
-                    if saw_content:
-                        break
-                    # saw_done without content: loop will hit EOF next
-                    # read (or deadline) — keep draining so a trailing
+                    # saw_done without content: keep draining so a trailing
                     # content frame after [DONE] is not missed.
                     continue
         except asyncio.CancelledError:
@@ -272,28 +324,8 @@ class ProxyCore(_StreamForwardMixin):
                 request_id, key_idx, prompt_fault["kind"],
                 prompt_fault.get("raw_type"), prompt_fault.get("message", "")[:300],
             )
-            await _quiet_cleanup(upstream.aclose, what="upstream.aclose", rid=request_id)
-            await _quiet_cleanup(self.pool.release, key_idx, what="pool.release", rid=request_id)
-            await _quiet_cleanup(
-                self._free_sem.release, what="free_sem.release", rid=request_id
-            )
-            resp = JSONResponse(
-                status_code=400,
-                content={
-                    "error": {
-                        "message": (
-                            "Upstream filtered this prompt under its content policy"
-                            if prompt_fault["kind"] == "content_filtered"
-                            else "Upstream rejected this prompt (context length)"
-                        ),
-                        "type": "invalid_request_error",
-                        "code": 400,
-                    }
-                },
-                headers={"x-request-id": request_id},
-            )
-            resp._atlas_prompt_fault = True  # type: ignore[attr-defined]
-            return resp
+            await self._discard_probe_upstream(upstream, key_idx, request_id, mark_error=False)
+            return self._probe_prompt_fault_response(prompt_fault, request_id)
         if saw_content:
             return _replay_then_live()
         # Empty turn: nothing usable was produced. Discard, penalise the
@@ -303,25 +335,8 @@ class ProxyCore(_StreamForwardMixin):
             "(no text/reasoning/tool output before EOF)",
             request_id, key_idx,
         )
-        await _quiet_cleanup(self.pool.mark_error, key_idx, 502, what="mark_error", rid=request_id)
-        await _quiet_cleanup(upstream.aclose, what="upstream.aclose", rid=request_id)
-        await _quiet_cleanup(self.pool.release, key_idx, what="pool.release", rid=request_id)
-        await _quiet_cleanup(
-            self._free_sem.release, what="free_sem.release", rid=request_id
-        )
-        resp = JSONResponse(
-            status_code=502,
-            content={
-                "error": {
-                    "message": "Upstream returned an empty response; retry the turn",
-                    "type": "proxy_error",
-                    "code": 502,
-                }
-            },
-            headers={"x-request-id": request_id},
-        )
-        resp._atlas_empty_stream = True  # type: ignore[attr-defined]
-        return resp
+        await self._discard_probe_upstream(upstream, key_idx, request_id, mark_error=True)
+        return self._probe_empty_response(request_id)
 
     def _trace_retry(self, request_id: str, attempt: int, reason: str) -> None:
         """Logging-only retry trace (never raises into the data plane)."""
@@ -562,6 +577,155 @@ class ProxyCore(_StreamForwardMixin):
 
         return ("retry", 502)
 
+    async def _forward_nonstream_attempt(self, method, url, body, extra_headers, headers, key_idx, request_id, t0, attempt):
+        """One non-streaming attempt (extracted from forward()).
+
+        Returns a Response to return to the caller, or ("retry", status)
+        when the attempt loop should continue on the next key. The pool
+        slot is released on every path (inner finally).
+        """
+        assert self.client is not None
+        await self.pool.acquire(key_idx)
+        pl.trace(request_id).sent(key_idx)  # logging-only lifecycle trace
+        try:
+            resp = await self.client.request(
+                method, url, headers=headers, content=body
+            )
+            latency_ms = (time.perf_counter() - t0) * 1000
+            status = resp.status_code
+
+            if status in RETRY_STATUSES and attempt < MAX_RETRIES:
+                await self.pool.mark_error(key_idx, status)
+                log.warning(
+                    "req=%s key_idx=%d status=%d attempt=%d — retrying",
+                    request_id,
+                    key_idx,
+                    status,
+                    attempt + 1,
+                )
+                self._trace_retry(request_id, attempt + 1, f"status={status}")
+                return ("retry", status)
+
+            # --- 400 repair-and-retry (attempt 0 only) ---
+            if status == 400 and attempt == 0:
+                _repaired, status, resp = await self._nonstream_repair(
+                    method, url, body, extra_headers, resp, status, request_id, t0)
+                if _repaired is not None:
+                    return _repaired
+
+            if status >= 400:
+                # 400/404/422 are request faults, not key faults —
+                # KeyPool.mark_error now no-ops for them, but skip
+                # the call entirely so logs stay honest. 403 is
+                # body-classified: only genuine auth failures
+                # (_classify_403 == "auth") count against the key;
+                # permission/gate 403s fail the request without
+                # penalising the key.
+                if status == 403:
+                    _cls = _classify_403(resp.content)
+                    if _cls in ("auth", "auth-exact"):
+                        await self.pool.mark_error(key_idx, status, count=_cls)
+                    else:
+                        log.warning(
+                            "req=%s key_idx=%d status=403 class=%s — "
+                            "key not penalised (permission/gate, not auth)",
+                            request_id, key_idx, _cls,
+                        )
+                elif status not in (400, 404, 422):
+                    await self.pool.mark_error(key_idx, status)
+            else:
+                # Empty 200 (no usable content) is a failed turn,
+                # not a success: retry on the next key a bounded
+                # number of times, then fail loudly with 502.
+                _empty = _is_empty_response_body(resp.content)
+                if _empty and attempt < max(0, int(EMPTY_RESPONSE_MAX_RETRIES)):
+                    log.warning(
+                        "req=%s key_idx=%d status=200 empty-content "
+                        "attempt=%d — retrying on next key",
+                        request_id, key_idx, attempt + 1,
+                    )
+                    self._trace_retry(request_id, attempt + 1, "empty 200")
+                    await self.pool.mark_error(key_idx, 502)
+                    return ("retry", 502)
+                if _empty:
+                    log.warning(
+                        "req=%s key_idx=%d status=200 empty-content "
+                        "(retries exhausted) — returning 502",
+                        request_id, key_idx,
+                    )
+                    await self.pool.mark_error(key_idx, 502)
+                    return JSONResponse(
+                        status_code=502,
+                        content={
+                            "error": {
+                                "message": "Upstream returned an empty response; retry the turn",
+                                "type": "proxy_error",
+                                "code": 502,
+                            }
+                        },
+                        headers={"x-request-id": request_id},
+                    )
+                await self.pool.mark_success(key_idx, latency_ms)
+
+            out_headers = {
+                k: v
+                for k, v in resp.headers.items()
+                if k.lower()
+                not in (
+                    "transfer-encoding",
+                    "content-encoding",
+                    "content-length",
+                    "connection",
+                )
+            }
+            out_headers["x-request-id"] = request_id
+            data = resp.content
+            _tr = pl.trace(request_id)
+            _tr.upstream(key_idx, status)  # logging-only lifecycle trace
+            try:
+                _tr.observe_usage(loads(data))
+            except Exception as _e:  # noqa: BLE001 — logging only
+                log.debug("req=%s observe_usage failed: %s", request_id, _e)
+            _tr.finish(status=status)
+            log.info(
+                "req=%s key_idx=%d status=%d latency=%.0fms bytes=%d",
+                request_id,
+                key_idx,
+                status,
+                latency_ms,
+                len(data),
+            )
+            # Enforce response-size cap to bound memory under load
+            if MAX_RESPONSE_BYTES > 0 and len(data) > MAX_RESPONSE_BYTES:
+                await self.pool.mark_error(key_idx, 413)
+                log.warning(
+                    "req=%s response too large (%d > %d bytes) — returning 413",
+                    request_id, len(data), MAX_RESPONSE_BYTES,
+                )
+                return JSONResponse(
+                    status_code=413,
+                    content={
+                        "error": {
+                            "message": (
+                                f"Response exceeded max size of "
+                                f"{MAX_RESPONSE_BYTES} bytes "
+                                f"(was {len(data)} bytes). "
+                                f"Use stream=True for large responses."
+                            ),
+                            "type": "length",
+                        }
+                    },
+                    headers={"x-request-id": request_id},
+                )
+            return Response(
+                content=data,
+                status_code=status,
+                headers=out_headers,
+                media_type=resp.headers.get("content-type"),
+            )
+        finally:
+            await self.pool.release(key_idx)
+
     async def forward(
         self,
         method: str,
@@ -611,148 +775,13 @@ class ProxyCore(_StreamForwardMixin):
                         continue
                     return _out
 
-                await self.pool.acquire(key_idx)
-                pl.trace(request_id).sent(key_idx)  # logging-only lifecycle trace
-                try:
-                    resp = await self.client.request(
-                        method, url, headers=headers, content=body
-                    )
-                    latency_ms = (time.perf_counter() - t0) * 1000
-                    status = resp.status_code
+                _out = await self._forward_nonstream_attempt(
+                    method, url, body, extra_headers, headers, key_idx, request_id, t0, attempt)
+                if isinstance(_out, tuple):
+                    last_status = _out[1]
+                    continue
+                return _out
 
-                    if status in RETRY_STATUSES and attempt < MAX_RETRIES:
-                        await self.pool.mark_error(key_idx, status)
-                        log.warning(
-                            "req=%s key_idx=%d status=%d attempt=%d — retrying",
-                            request_id,
-                            key_idx,
-                            status,
-                            attempt + 1,
-                        )
-                        self._trace_retry(request_id, attempt + 1, f"status={status}")
-                        last_status = status
-                        continue
-
-                    # --- 400 repair-and-retry (attempt 0 only) ---
-                    if status == 400 and attempt == 0:
-                        _repaired, status, resp = await self._nonstream_repair(
-                            method, url, body, extra_headers, resp, status, request_id, t0)
-                        if _repaired is not None:
-                            return _repaired
-
-                    if status >= 400:
-                        # 400/404/422 are request faults, not key faults —
-                        # KeyPool.mark_error now no-ops for them, but skip
-                        # the call entirely so logs stay honest. 403 is
-                        # body-classified: only genuine auth failures
-                        # (_classify_403 == "auth") count against the key;
-                        # permission/gate 403s fail the request without
-                        # penalising the key.
-                        if status == 403:
-                            _cls = _classify_403(resp.content)
-                            if _cls in ("auth", "auth-exact"):
-                                await self.pool.mark_error(key_idx, status, count=_cls)
-                            else:
-                                log.warning(
-                                    "req=%s key_idx=%d status=403 class=%s — "
-                                    "key not penalised (permission/gate, not auth)",
-                                    request_id, key_idx, _cls,
-                                )
-                        elif status not in (400, 404, 422):
-                            await self.pool.mark_error(key_idx, status)
-                    else:
-                        # Empty 200 (no usable content) is a failed turn,
-                        # not a success: retry on the next key a bounded
-                        # number of times, then fail loudly with 502.
-                        _empty = _is_empty_response_body(resp.content)
-                        if _empty and attempt < max(0, int(EMPTY_RESPONSE_MAX_RETRIES)):
-                            log.warning(
-                                "req=%s key_idx=%d status=200 empty-content "
-                                "attempt=%d — retrying on next key",
-                                request_id, key_idx, attempt + 1,
-                            )
-                            self._trace_retry(request_id, attempt + 1, "empty 200")
-                            await self.pool.mark_error(key_idx, 502)
-                            last_status = 502
-                            continue
-                        if _empty:
-                            log.warning(
-                                "req=%s key_idx=%d status=200 empty-content "
-                                "(retries exhausted) — returning 502",
-                                request_id, key_idx,
-                            )
-                            await self.pool.mark_error(key_idx, 502)
-                            return JSONResponse(
-                                status_code=502,
-                                content={
-                                    "error": {
-                                        "message": "Upstream returned an empty response; retry the turn",
-                                        "type": "proxy_error",
-                                        "code": 502,
-                                    }
-                                },
-                                headers={"x-request-id": request_id},
-                            )
-                        await self.pool.mark_success(key_idx, latency_ms)
-
-                    out_headers = {
-                        k: v
-                        for k, v in resp.headers.items()
-                        if k.lower()
-                        not in (
-                            "transfer-encoding",
-                            "content-encoding",
-                            "content-length",
-                            "connection",
-                        )
-                    }
-                    out_headers["x-request-id"] = request_id
-                    data = resp.content
-                    _tr = pl.trace(request_id)
-                    _tr.upstream(key_idx, status)  # logging-only lifecycle trace
-                    try:
-                        _tr.observe_usage(loads(data))
-                    except Exception as _e:  # noqa: BLE001 — logging only
-                        log.debug("req=%s observe_usage failed: %s", request_id, _e)
-                    _tr.finish(status=status)
-                    log.info(
-                        "req=%s key_idx=%d status=%d latency=%.0fms bytes=%d",
-                        request_id,
-                        key_idx,
-                        status,
-                        latency_ms,
-                        len(data),
-                    )
-                    # Enforce response-size cap to bound memory under load
-                    if MAX_RESPONSE_BYTES > 0 and len(data) > MAX_RESPONSE_BYTES:
-                        await self.pool.mark_error(key_idx, 413)
-                        log.warning(
-                            "req=%s response too large (%d > %d bytes) — returning 413",
-                            request_id, len(data), MAX_RESPONSE_BYTES,
-                        )
-                        return JSONResponse(
-                            status_code=413,
-                            content={
-                                "error": {
-                                    "message": (
-                                        f"Response exceeded max size of "
-                                        f"{MAX_RESPONSE_BYTES} bytes "
-                                        f"(was {len(data)} bytes). "
-                                        f"Use stream=True for large responses."
-                                    ),
-                                    "type": "length",
-                                }
-                            },
-                            headers={"x-request-id": request_id},
-                        )
-                    return Response(
-                        content=data,
-                        status_code=status,
-                        headers=out_headers,
-                        media_type=resp.headers.get("content-type"),
-                    )
-                finally:
-                    await self.pool.release(key_idx)
 
             except (httpx.TimeoutException, httpx.TransportError) as e:
                 await self.pool.mark_error(key_idx, 599)

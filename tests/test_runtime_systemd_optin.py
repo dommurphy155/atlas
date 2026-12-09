@@ -78,9 +78,25 @@ def test_persisted_systemd_rejected_without_env_optin(tmp_path, monkeypatch):
     # tampered persisted choice falls back like a missing unit.
     monkeypatch.setattr(_factory_mod, "_systemd_system_installed", lambda name: True)
     monkeypatch.delenv(runtime.ALLOW_SYSTEM_SYSTEMD_ENV, raising=False)
-    assert runtime._mode_usable("systemd", _env(), "atlas-proxy.service") is False
+    # Non-root env: the env opt-in is still mandatory (sudo boundary).
+    assert runtime._mode_usable("systemd", _env(is_root=False), "atlas-proxy.service") is False
+    # get_runtime detects a non-root env on this host too (root runner):
+    # force the simulated non-root environment through the factory seam.
+    monkeypatch.setattr(_factory_mod, "detect_env", lambda: _env(is_root=False))
     rt = runtime.get_runtime(_repo(tmp_path, "systemd"), REPO / ".venv/bin/python", "atlas-proxy.service")
     assert isinstance(rt, runtime.TmuxRuntime)
+
+
+def test_persisted_systemd_honoured_for_root_without_env_optin(tmp_path, monkeypatch):
+    # Regression (live-host bug): running as root, the persisted systemd
+    # choice must be honoured without ATLAS_ALLOW_SYSTEM_SYSTEMD — there
+    # is no sudo escalation to guard. Previously this silently fell
+    # through to tmux while systemd was actually running the proxy.
+    monkeypatch.setattr(_factory_mod, "_systemd_system_installed", lambda name: True)
+    monkeypatch.delenv(runtime.ALLOW_SYSTEM_SYSTEMD_ENV, raising=False)
+    assert runtime._mode_usable("systemd", _env(is_root=True), "atlas-proxy.service") is True
+    rt = runtime.get_runtime(_repo(tmp_path, "systemd"), REPO / ".venv/bin/python", "atlas-proxy.service")
+    assert isinstance(rt, runtime.SystemdRuntime)
 
 
 def test_systemd_runtime_actions_require_env_optin(monkeypatch):

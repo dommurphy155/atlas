@@ -19,7 +19,24 @@ from .base import (
 ALLOW_SYSTEM_SYSTEMD_ENV = "ATLAS_ALLOW_SYSTEM_SYSTEMD"
 
 
-def _system_systemd_allowed() -> bool:
+def _system_systemd_allowed(env: RuntimeEnv | None = None) -> bool:
+    """Operator opt-in for system systemd.
+
+    The env var exists to stop a *non-root* caller from being escalated
+    via a tampered data/runtime.json into driving `sudo systemctl`.
+    When already root there is no privilege boundary to cross, so the
+    persisted choice alone (plus an installed unit, checked separately
+    in _mode_usable) is sufficient.
+    """
+    if env is not None:
+        if env.is_root:
+            return True
+        # Explicit non-root env: only the env opt-in authorises (never the
+        # ambient euid — a root test runner must not leak privilege into a
+        # simulated non-root environment).
+        return os.environ.get(ALLOW_SYSTEM_SYSTEMD_ENV, "") == "1"
+    if os.geteuid() == 0:
+        return True
     return os.environ.get(ALLOW_SYSTEM_SYSTEMD_ENV, "") == "1"
 
 
@@ -50,7 +67,7 @@ class SystemdRuntime:
         # re-check at use time so a directly-constructed SystemdRuntime
         # (or a future caller) cannot drive sudo systemctl without the
         # operator's environment opt-in.
-        return _system_systemd_allowed()
+        return _system_systemd_allowed(self.env)
 
     def _run(self, *args: str) -> subprocess.CompletedProcess | None:
         cmd = self._sudo_prefix() + ["systemctl", *args]

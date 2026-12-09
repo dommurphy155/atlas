@@ -370,7 +370,7 @@ def _mode_usable(mode: RuntimeMode, env: RuntimeEnv, service_name: str | None = 
         if service_name is None:
             return False
         return (
-            _system_systemd_allowed()
+            _system_systemd_allowed(env)
             and env.os == "linux"
             and env.has_systemctl
             and env.systemd_pid1
