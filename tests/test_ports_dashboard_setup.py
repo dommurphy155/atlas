@@ -296,3 +296,104 @@ def test_pc_restart_dashboard_cli_fallback(ports_env, monkeypatch):
     monkeypatch.setattr(pc, "_run", fake_run)
     assert pc._restart_dashboard() is True
     assert len(done) == 2
+
+
+# ---------------------------------------------------------------------------
+# ports_cli dispatch + interactive menu + harness sync (seams mocked)
+# ---------------------------------------------------------------------------
+class _Args:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+def test_pc_dispatch_show_and_unknown(ports_env, monkeypatch, capsys):
+    monkeypatch.setattr(pc, "show_config", lambda: 0)
+    assert pc.dispatch(_Args(ports_command="show")) == 0
+    assert pc.dispatch(_Args(ports_command="bogus")) == 2
+
+
+def test_pc_dispatch_proxy_and_dashboard_direct(ports_env, monkeypatch):
+    monkeypatch.setattr(pc, "_apply_proxy_port", lambda port, interactive=True: 7)
+    monkeypatch.setattr(pc, "_apply_dashboard_port", lambda port, interactive=True: 8)
+    assert pc.dispatch(_Args(ports_command="proxy", port=9100)) == 7
+    assert pc.dispatch(_Args(ports_command="dashboard", port=9101)) == 8
+    # set without both ports -> usage error 2
+    assert pc.dispatch(_Args(ports_command="set", proxy_port=9100, dashboard_port=None)) == 2
+    monkeypatch.setattr(pc, "_apply_both_ports", lambda p, d, interactive=True: 9)
+    assert pc.dispatch(_Args(ports_command="set", proxy_port=9100, dashboard_port=9101)) == 9
+
+
+def test_pc_dispatch_interactive_entries(ports_env, monkeypatch):
+    monkeypatch.setattr(pc, "_prompt_port", lambda cur, label: 9350)
+    monkeypatch.setattr(pc, "_apply_proxy_port", lambda port, interactive=True: 5)
+    assert pc.dispatch(_Args(ports_command="proxy", port=None)) == 5
+    monkeypatch.setattr(pc, "_prompt_port", lambda cur, label: None)
+    assert pc.dispatch(_Args(ports_command="proxy", port=None)) == 0
+
+
+def test_pc_interactive_menu_exit_and_view(ports_env, monkeypatch):
+    choices = iter(["4", "5"])
+    monkeypatch.setattr(pc.Prompt, "ask", staticmethod(lambda *a, **k: next(choices)))
+    monkeypatch.setattr(pc, "show_config", lambda: 0)
+    assert pc._interactive_menu() == 0
+    # EOF exits cleanly.
+    def eof(*a, **k):
+        raise EOFError
+    monkeypatch.setattr(pc.Prompt, "ask", staticmethod(eof))
+    assert pc._interactive_menu() == 0
+
+
+def test_pc_interactive_menu_change_proxy(ports_env, monkeypatch):
+    monkeypatch.setattr(pc.Prompt, "ask", staticmethod(lambda *a, **k: "1"))
+    monkeypatch.setattr(pc, "_prompt_port", lambda cur, label: 9400)
+    monkeypatch.setattr(pc, "_apply_proxy_port", lambda port, interactive=True: 3)
+    assert pc._interactive_menu() == 3
+
+
+def test_pc_sync_harnesses_skip_and_update(ports_env, monkeypatch, tmp_path):
+    """Fake harness.core module: one harness not on old port (skip), one updated."""
+    import types as _types
+
+    change = _types.SimpleNamespace(path=tmp_path / "cfg.toml", new_content="x", mode=0o600)
+    plan = _types.SimpleNamespace(changes=[change])
+
+    class Adapter:
+        def __init__(self, hid):
+            self.hid = hid
+
+        def config_state(self):
+            if self.hid == "skipme":
+                return {"endpoint": "http://127.0.0.1:1111/v1", "points_at_proxy": True}
+            return {"endpoint": "http://127.0.0.1:9001/v1", "points_at_proxy": True}
+
+        def inspect_and_plan(self):
+            return plan
+
+        def verify(self):
+            return True, "ok"
+
+    fake_core = _types.ModuleType("harness.core")
+    fake_core._load_adapter = lambda hid: Adapter(hid)
+    fake_core.get_configured_harnesses = lambda: ["skipme", "upd"]
+    fake_core.record_harness_configured = lambda hid, port: None
+    fake_core._backup = lambda changes: None
+    fake_core._atomic_write = lambda path, content, mode: path.write_text(content)
+    class _Journal:
+        def record(self, change):
+            pass
+    fake_core._RollbackJournal = _Journal
+    fake_core._rollback = lambda msg: None
+    pkg = _types.ModuleType("harness")
+    pkg.core = fake_core
+    monkeypatch.setitem(sys.modules, "harness", pkg)
+    monkeypatch.setitem(sys.modules, "harness.core", fake_core)
+
+    out = pc._sync_harnesses(9001, 9100)
+    assert "skipping" in out["skipme"]
+    assert "updated" in out["upd"]
+
+
+def test_pc_sync_harnesses_no_module(ports_env, monkeypatch):
+    monkeypatch.setitem(sys.modules, "harness.core", None)  # forces ImportError path? (may import None)
+    out = pc._sync_harnesses(9001, 9100)
+    assert isinstance(out, dict)

@@ -9,6 +9,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "atlas" / "bin"))
@@ -210,3 +212,63 @@ def test_wizard_main_help_and_bootstrap_failure(monkeypatch):
     monkeypatch.setattr(core, "bootstrap", boom)
     monkeypatch.setattr(sys, "argv", ["wizard"])
     assert wizard.main() == 1
+
+
+# ---------------------------------------------------------------------------
+# core bootstrap subprocess seams + port helpers
+# ---------------------------------------------------------------------------
+def test_core_bootstrap_paths(tmp_path, monkeypatch):
+    # venv already exists + deps importable -> returns venv python, no subprocess.
+    venv_py = core.venv_python(tmp_path)
+    venv_py.parent.mkdir(parents=True, exist_ok=True)
+    venv_py.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(core, "deps_importable", lambda repo, py: True)
+    assert core.bootstrap(tmp_path) == venv_py
+    # deps not importable -> install_requirements path.
+    monkeypatch.setattr(core, "deps_importable", lambda repo, py: False)
+    monkeypatch.setattr(core, "install_requirements", lambda repo, py, quiet=True: True)
+    assert core.bootstrap(tmp_path) == venv_py
+    monkeypatch.setattr(core, "install_requirements", lambda repo, py, quiet=True: False)
+    with pytest.raises(RuntimeError):
+        core.bootstrap(tmp_path)
+
+
+def test_core_create_venv_and_install_requirements(tmp_path, monkeypatch):
+
+    class R:
+        returncode = 0
+
+    calls = []
+    monkeypatch.setattr(core.subprocess, "run", lambda *a, **k: calls.append(a) or R())
+    # venv python missing -> create_venv shells out (mocked run, still missing -> False)
+    assert core.create_venv(tmp_path) is False
+    # requirements missing -> False without shelling.
+    assert core.install_requirements(tmp_path, core.venv_python(tmp_path)) is False
+    (tmp_path / "requirements.txt").write_text("fastapi\n")
+    assert core.install_requirements(tmp_path, core.venv_python(tmp_path)) is True
+    # deps_importable False on nonzero rc / exception.
+    monkeypatch.setattr(core.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 1})())
+    assert core.deps_importable(tmp_path, core.venv_python(tmp_path)) is False
+
+
+def test_core_find_available_port_and_env_writes(tmp_path, monkeypatch):
+    port, changed = core.find_available_port(59990)
+    assert port == 59990 and changed is False
+    core.write_env_port(tmp_path, "LISTEN_PORT", 9876)
+    assert "LISTEN_PORT=9876" in core.env_file(tmp_path).read_text()
+    core.write_env_port(tmp_path, "LISTEN_PORT", 9877)
+    text = core.env_file(tmp_path).read_text()
+    assert text.count("LISTEN_PORT=") == 1 and "9877" in text
+    assert core._can_bind("127.0.0.1", 59991) is True
+    assert core.is_port_in_use("127.0.0.1", 59991) is False
+
+
+def test_core_env_priority(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATLAS_ENV_FILE", str(tmp_path / "explicit.env"))
+    assert core.env_file(tmp_path) == tmp_path / "explicit.env"
+    monkeypatch.delenv("ATLAS_ENV_FILE")
+    monkeypatch.setenv("ATLAS_DATA_DIR", str(tmp_path / "extdata"))
+    assert core.env_file(tmp_path) == tmp_path / "extdata" / ".env"
+    assert core.data_dir(tmp_path) == tmp_path / "extdata"
+    monkeypatch.delenv("ATLAS_DATA_DIR")
+    assert core.env_file(tmp_path) == tmp_path / ".env"
