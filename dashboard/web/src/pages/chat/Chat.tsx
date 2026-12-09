@@ -79,6 +79,12 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [activeAgent, setActiveAgent] = useState("");
   const [sessions, setSessions] = useState<Session[]>([]);
+  // True while an agent switch / first load is in flight: the list shows
+  // skeleton rows instead of a misleading "No sessions yet" (user-confirmed:
+  // switching agents felt broken because the list just emptied silently).
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const sessionsForAgent = useRef("");
+  const sessionsLoadGen = useRef(0);
   const [tabs, setTabs] = useState<Tab[]>(boot.tabs);
   const [activeTab, setActiveTab] = useState(boot.activeTab);
   const [split, setSplit] = useState(boot.split);
@@ -416,8 +422,12 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     async (agent: string, quiet = false) => {
       if (!agent) return;
       const startedAt = Date.now();
+      const isSwitch = sessionsForAgent.current !== agent;
+      const gen = ++sessionsLoadGen.current;
+      if (isSwitch && !quiet) setSessionsLoading(true);
       try {
         const r = await api.chatSessions(agent);
+        if (sessionsLoadGen.current !== gen) return; // superseded by a newer switch
         const fresh: Session[] = (r.sessions || []).map((s: Session) => ({
           ...s,
           display: displayOf(s.agent),
@@ -447,8 +457,13 @@ export default function Chat({ go }: { go: (p: string) => void }) {
             (a, b) => (b.activity_at || b.updated_at || 0) - (a.activity_at || a.updated_at || 0),
           );
         });
+        sessionsForAgent.current = agent;
       } catch {
         if (!quiet) setSessions([]);
+      } finally {
+        // Only the LATEST load clears loading: a stale quiet poll resolving
+        // after a switch used to blank the skeleton mid-switch.
+        if (sessionsLoadGen.current === gen) setSessionsLoading(false);
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
     },
@@ -1234,6 +1249,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           onCancelSplitPick={() => setSplitPicker(false)}
           collapsed={sessionsCollapsed}
           onToggleCollapse={() => setSessionsCollapsed((v) => !v)}
+          loading={sessionsLoading}
         />
         <div
           className="chat-main"

@@ -28,6 +28,7 @@ export default function SessionSidebar({
   onCancelSplitPick,
   collapsed = false,
   onToggleCollapse,
+  loading = false,
 }: {
   sessions: Session[];
   activeId: string;
@@ -45,6 +46,7 @@ export default function SessionSidebar({
   /** Phone layout: strip collapsed to its header (conversation takes height). */
   collapsed?: boolean;
   onToggleCollapse?: () => void;
+  loading?: boolean;
 }) {
   const shown = query
     ? sessions.filter((s) =>
@@ -53,7 +55,10 @@ export default function SessionSidebar({
     : sessions;
 
   return (
-    <aside className={`chat-sessions ${collapsed ? "collapsed" : ""}`}>
+    <aside
+      className={`chat-sessions ${collapsed ? "collapsed" : ""}`}
+      aria-busy={loading || undefined}
+    >
       {splitPicker && (
         <div className="chat-split-pick" role="status">
           <span>Choose the right pane</span>
@@ -87,8 +92,19 @@ export default function SessionSidebar({
         onChange={(e) => onQuery(e.target.value)}
       />
       <div className="chat-sessions-list">
-        {shown.length === 0 && (
-          <div className="chat-empty-sm">No sessions yet — start one.</div>
+        {loading && shown.length === 0 && (
+          <div aria-label="Loading sessions" role="status">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="skeleton" style={{ height: 54, marginBottom: 6 }} />
+            ))}
+          </div>
+        )}
+        {!loading && shown.length === 0 && (
+          <div className="chat-empty-sm">
+            {query
+              ? `No sessions match “${query}”.`
+              : "No sessions for this agent yet — start one."}
+          </div>
         )}
         {shown.map((s) => {
           const badge =

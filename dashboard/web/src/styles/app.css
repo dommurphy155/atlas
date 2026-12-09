@@ -2187,15 +2187,18 @@ input[type="checkbox"] {
     height: 100%;
   }
   .chat-body {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(104px, 17dvh) minmax(0, 1fr);
+    /* Portrait = landscape pattern (user-confirmed): sessions rail on the
+       LEFT at ~44% width, conversation beside it - never a stacked strip
+       over a void. */
+    grid-template-columns: minmax(150px, 44%) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     min-height: 0;
   }
   .chat-sessions {
     max-height: none;
     min-height: 0;
-    border-right: none;
-    border-bottom: 1px solid var(--border-soft);
+    border-right: 1px solid var(--border-soft);
+    border-bottom: none;
   }
   .chat-sessions-list {
     min-height: 0;
@@ -3052,8 +3055,18 @@ html[data-awake="0"] *::after {
 }
 .chat-sessions.collapsed { min-height: 0; }
 @media (max-width: 820px) {
-  /* Collapsed strip: header only (~44px), conversation takes the rest. */
+  /* Collapsed rail: narrow icon-width column, conversation takes the rest. */
   .chat-body:has(.chat-sessions.collapsed) {
-    grid-template-rows: minmax(0, auto) minmax(0, 1fr);
+    grid-template-columns: 44px minmax(0, 1fr);
   }
+  .chat-sessions.collapsed .chat-sessions-head { justify-content: center; padding: 8px 2px; }
+  .chat-sessions.collapsed .chat-sessions-title,
+  .chat-sessions.collapsed .chat-new-session span { display: none; }
+}
+/* Narrow rail (portrait landscape-pattern): keep New Session on one line. */
+@media (max-width: 820px) {
+  .chat-new-session { white-space: nowrap; flex: none; }
+  .chat-sessions-head { gap: 6px; }
+  .chat-sessions-title-btn { min-width: 0; }
+  .chat-session-search { font-size: 16px; }
 }
