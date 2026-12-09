@@ -625,11 +625,18 @@ def openai_sse_to_anthropic_sse(
             }))
         state["tool_blocks"].clear()
 
-        out.append(("message_delta", {
+        _usage = sse_chunk.get("usage") or {}
+        _msg_delta: dict[str, Any] = {
             "type": "message_delta",
             "delta": {
                 "stop_reason": _anthropic_stop_reason(finish_reason),
             },
-        }))
+        }
+        if _usage:
+            _msg_delta["usage"] = {
+                "input_tokens": int(_usage.get("prompt_tokens", 0) or 0),
+                "output_tokens": int(_usage.get("completion_tokens", 0) or 0),
+            }
+        out.append(("message_delta", _msg_delta))
     return out
 

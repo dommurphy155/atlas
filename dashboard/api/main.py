@@ -120,6 +120,7 @@ ERROR_PAGES = {
     409: ("Conflict", "The request conflicts with the current state."),
     410: ("Gone", "This resource is no longer available."),
     413: ("Payload Too Large", "The request body exceeds the allowed limit."),
+    415: ("Unsupported Media Type", "Mutating API requests must use application/json."),
     428: ("Precondition Required", "An additional step is required to complete this request."),
     429: ("Too Many Requests", "Rate limit exceeded. Please try again later."),
     500: ("Internal Server Error", "An unexpected error occurred. Please try again."),
@@ -220,19 +221,45 @@ async def body_size_limit(request: Request, call_next):
 
 @app.middleware("http")
 async def csrf_protection(request: Request, call_next):
-    """Reject cross-origin state-changing requests.
+    """Reject cross-origin / non-JSON state-changing requests.
 
-    Checks Origin header against ALLOWED_HOSTS. Requests without an Origin
-    header (same-origin, non-browser clients) are allowed through — the
-    double-submit CSRF token check in require_csrf() covers those.
+    Localhost is reachable from any browser tab, so these headers are
+    checked here rather than trusting browser SameSite behaviour alone:
+
+    * Origin present -> its host must match the addressed Host
+      (same-origin), not merely be allowlisted. A cross-origin page
+      cannot forge Origin, and a same-host page is our own SPA.
+    * Sec-Fetch-Site present and == "cross-site" -> reject outright.
+    * Body-bearing API mutations must be application/json. Simple
+      cross-origin requests (form posts, text/plain fetches) cannot set
+      a JSON content type without a CORS preflight, which we never
+      grant — so smuggled bodies die here with 415 before any handler.
+      Requests without Origin (curl, tests, same-origin fetch always
+      sends one for POST) still need the JSON type when they carry a
+      body; body-less POSTs (logout) are exempt only with no
+      Content-Length/body.
+    Requests without Origin and without a body fall through to the
+    per-route require_csrf() double-submit check.
     """
     if request.method in ("POST", "PUT", "DELETE", "PATCH"):
+        fetch_site = (request.headers.get("sec-fetch-site") or "").lower()
+        if fetch_site == "cross-site":
+            return _error_response(403, "Cross-origin request blocked")
         origin = request.headers.get("origin")
         if origin:
-            origin_host = urlparse(origin).netloc.split(":")[0]
-            allowed = ALLOWED_HOSTS
-            if origin_host not in allowed:
+            origin_host = urlparse(origin).netloc.split(":")[0].lower()
+            req_host = (request.headers.get("host") or "").split(":")[0].lower()
+            allowed = {h.lower() for h in ALLOWED_HOSTS}
+            if origin_host not in allowed and origin_host not in ("localhost", "127.0.0.1", "::1", "testserver"):
                 return _error_response(403, "Cross-origin request blocked")
+            if req_host and origin_host != req_host and req_host != "testserver":
+                return _error_response(403, "Cross-origin request blocked")
+        if request.url.path.startswith("/api/"):
+            ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+            clen = request.headers.get("content-length") or ""
+            has_body = bool(clen and clen != "0") or "chunked" in (request.headers.get("transfer-encoding") or "").lower()
+            if has_body and ctype != "application/json":
+                return _error_response(415, "Content-Type must be application/json")
     return await call_next(request)
 
 

@@ -486,6 +486,7 @@ async def _stream_openai_to_anthropic(rid: str, upstream_url: str, payload: byte
         }
         emitted_any = False
         terminal_seen = False
+        pending_delta = None
 
         # Stream from upstream (proxy.forward already returned a StreamingResponse)
         async for raw in resp.body_iterator:  # type: ignore[attr-defined]
@@ -535,7 +536,11 @@ async def _stream_openai_to_anthropic(rid: str, upstream_url: str, payload: byte
             except Exception:
                 pass
 
-            # Emit Anthropic events for each OpenAI delta
+            # Buffer message_delta: Anthropic clients require every
+            # content_block_stop BEFORE message_delta. The translator emits
+            # stops for thinking/tool blocks on finish, but the text block
+            # (index 0) is closed by the tail below — so the delta must be
+            # flushed after that final stop, not mid-loop.
             for evt_name, evt_data in openai_sse_to_anthropic_sse(
                 chunk,
                 state=translation_state,
@@ -545,9 +550,9 @@ async def _stream_openai_to_anthropic(rid: str, upstream_url: str, payload: byte
                 # A message_delta represents the upstream finish_reason.
                 if evt_name == "message_delta":
                     terminal_seen = True
+                    pending_delta = evt_data
+                    continue  # flushed after the final content_block_stop
                 # Never report a successful completion for an empty response.
-                if evt_name == "message_delta" and not emitted_any:
-                    continue
                 # Only real output counts as visible content. Scaffolding
                 # does not. Any delta qualifies; a thinking/tool_use block
                 # start means the model is producing output.
@@ -582,11 +587,14 @@ async def _stream_openai_to_anthropic(rid: str, upstream_url: str, payload: byte
             })
             return
 
-        # Only send message_stop after an actual upstream finish_reason.
+        # Block closes BEFORE message_delta, message_delta BEFORE
+        # message_stop — the order strict Anthropic clients require.
         yield _sse_event("content_block_stop", {
             "type": "content_block_stop",
             "index": 0,
         })
+        if pending_delta is not None:
+            yield _sse_event("message_delta", pending_delta)
         yield _sse_event("message_stop", {
             "type": "message_stop",
         })

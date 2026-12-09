@@ -62,6 +62,44 @@ from .utils import dumps, is_openai_done_frame, loads
 
 log = get_logger(__name__)
 
+def _is_free_tier_model(body: bytes | None, provider: str) -> bool:
+    """True when the effective upstream model belongs to the free tier.
+
+    NVIDIA's catalogue is the free tier the semaphore exists to protect
+    (~32 worker concurrency upstream). On OpenRouter a model is free
+    when its slug carries the ``:free`` suffix. Everything else is paid
+    and must not be capped by FREE_MODEL_MAX_CONCURRENT.
+    """
+    if provider == "nvidia":
+        return True
+    if not body:
+        return False
+    try:
+        parsed = loads(body)
+    except Exception:
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    model = str(parsed.get("model") or "")
+    return model.endswith(":free")
+
+
+def _redact_error_body(data: bytes) -> str:
+    """Upstream error body -> log-safe text (credential fields redacted)."""
+    text = data.decode("utf-8", errors="replace")
+    try:
+        parsed = _json.loads(text)
+        if isinstance(parsed, dict):
+            for field in ("api_key", "apiKey", "key", "token", "access_token", "authorization"):
+                if field in parsed:
+                    parsed[field] = "[REDACTED]"
+            text = _json.dumps(parsed, ensure_ascii=False)
+    except (ValueError, TypeError):
+        pass
+    return text
+
+
+
 
 def _classify_probe_frames(frames: list[bytes]) -> tuple[bool, bool, dict | None]:
     """Classify one probe pass over split SSE frames.
@@ -237,7 +275,8 @@ class ProxyCore(_StreamForwardMixin):
             await _quiet_cleanup(self.pool.mark_error, key_idx, 502, what="mark_error", rid=request_id)
         await _quiet_cleanup(upstream.aclose, what="upstream.aclose", rid=request_id)
         await _quiet_cleanup(self.pool.release, key_idx, what="pool.release", rid=request_id)
-        await _quiet_cleanup(self._free_sem.release, what="free_sem.release", rid=request_id)
+        if getattr(self, "_stream_free_sem_acquired", True):
+            await _quiet_cleanup(self._free_sem.release, what="free_sem.release", rid=request_id)
 
     async def _probe_empty_openai_stream(
         self,
@@ -377,13 +416,61 @@ class ProxyCore(_StreamForwardMixin):
             else _400_REPAIR_MAX_ATTEMPTS
         )
 
+    async def _repair_success_response(self, resp_r, status_r, data_r, key_idx_r, request_id, t0):
+        """Shape a successful repaired response (headers, trace, size cap)."""
+        await self.pool.mark_success(key_idx_r, (time.perf_counter() - t0) * 1000)
+        out_headers_r = {
+            k: v for k, v in resp_r.headers.items()
+            if k.lower() not in ("transfer-encoding", "content-encoding", "content-length", "connection")
+        }
+        out_headers_r["x-request-id"] = request_id
+        _tr_r = pl.trace(request_id)
+        _tr_r.upstream(key_idx_r, status_r)
+        try:
+            _tr_r.observe_usage(loads(data_r))
+        except Exception as _e:  # noqa: BLE001 — logging only
+            log.debug("req=%s observe_usage failed: %s", request_id, _e)
+        _tr_r.finish(status=status_r)
+        log.info(
+            "req=%s key_idx=%d status=%d latency=%.0fms bytes=%d (400-repair)",
+            request_id, key_idx_r, status_r,
+            (time.perf_counter() - t0) * 1000, len(data_r),
+        )
+        if MAX_RESPONSE_BYTES > 0 and len(data_r) > MAX_RESPONSE_BYTES:
+            await self.pool.mark_error(key_idx_r, 413)
+            log.warning(
+                "req=%s response too large (%d > %d bytes) — returning 413 (400-repair)",
+                request_id, len(data_r), MAX_RESPONSE_BYTES,
+            )
+            return JSONResponse(
+                status_code=413,
+                content={
+                    "error": {
+                        "message": (
+                            f"Response exceeded max size of {MAX_RESPONSE_BYTES} bytes "
+                            f"(was {len(data_r)} bytes). Use stream=True for large responses."
+                        ),
+                        "type": "length",
+                    }
+                },
+                headers={"x-request-id": request_id},
+            )
+        return Response(
+            content=data_r,
+            status_code=status_r,
+            headers=out_headers_r,
+            media_type=resp_r.headers.get("content-type"),
+        )
+
     async def _nonstream_repair(self, method, url, body, extra_headers, resp, status, request_id, t0):
         assert self.client is not None
         """400 repair-and-retry for non-streaming (attempt 0 only, caller-guarded).
 
-        Returns a Response when a repair succeeds (caller returns it
-        directly), else (None, status, resp) updated to the last repair
-        attempt so the caller's error path sees the final state.
+        Returns (Response, status, resp) when a repair succeeds, else
+        (None, status, resp) updated to the last repair attempt. On
+        exhaustion the caller must NOT re-mark the original key: the
+        repair keys were already marked for their own outcomes, and the
+        original 400 was a payload fault, not a key fault.
 """
         # --- 400 repair-and-retry: only after upstream HTTP 400,
         #     only on attempt 1 (the body was already sent untouched).
@@ -410,68 +497,7 @@ class ProxyCore(_StreamForwardMixin):
                     status_r = resp_r.status_code
                     data_r = resp_r.content
                     if status_r < 400:
-                        # Repaired retry succeeded — return normally.
-                        await self.pool.mark_success(
-                            key_idx_r,
-                            (time.perf_counter() - t0) * 1000,
-                        )
-                        out_headers_r = {
-                            k: v
-                            for k, v in resp_r.headers.items()
-                            if k.lower()
-                            not in (
-                                "transfer-encoding",
-                                "content-encoding",
-                                "content-length",
-                                "connection",
-                            )
-                        }
-                        out_headers_r["x-request-id"] = request_id
-                        _tr_r = pl.trace(request_id)
-                        _tr_r.upstream(key_idx_r, status_r)
-                        try:
-                            _tr_r.observe_usage(loads(data_r))
-                        except Exception as _e:  # noqa: BLE001 — logging only
-                            log.debug("req=%s observe_usage failed: %s", request_id, _e)
-                        _tr_r.finish(status=status_r)
-                        log.info(
-                            "req=%s key_idx=%d status=%d "
-                            "latency=%.0fms bytes=%d (400-repair)",
-                            request_id,
-                            key_idx_r,
-                            status_r,
-                            (time.perf_counter() - t0) * 1000,
-                            len(data_r),
-                        )
-                        if MAX_RESPONSE_BYTES > 0 and len(data_r) > MAX_RESPONSE_BYTES:
-                            await self.pool.mark_error(key_idx_r, 413)
-                            log.warning(
-                                "req=%s response too large (%d > %d bytes) — returning 413 (400-repair)",
-                                request_id, len(data_r), MAX_RESPONSE_BYTES,
-                            )
-                            return JSONResponse(
-                                status_code=413,
-                                content={
-                                    "error": {
-                                        "message": (
-                                            f"Response exceeded max size of "
-                                            f"{MAX_RESPONSE_BYTES} bytes "
-                                            f"(was {len(data_r)} bytes). "
-                                            f"Use stream=True for large responses."
-                                        ),
-                                        "type": "length",
-                                    }
-                                },
-                                headers={"x-request-id": request_id},
-                            )
-                        return Response(
-                            content=data_r,
-                            status_code=status_r,
-                            headers=out_headers_r,
-                            media_type=resp_r.headers.get(
-                                "content-type"
-                            ),
-                        )
+                        return await self._repair_success_response(resp_r, status_r, data_r, key_idx_r, request_id, t0)
                     # Still failing — record and try next repair step.
                     await self.pool.mark_error(key_idx_r, status_r)
                     status = status_r
@@ -577,6 +603,97 @@ class ProxyCore(_StreamForwardMixin):
 
         return ("retry", 502)
 
+    async def _nonstream_verdict(self, resp, status, key_idx, request_id, attempt, latency_ms):
+        """Classify a non-streaming response: mark the key, apply empty policy.
+
+        Returns ("retry", 502) for a bounded empty-200 retry, a 502
+        Response when the empty budget is exhausted, or None meaning
+        "proceed to shape the response" (error bodies are shaped too).
+        """
+        if status >= 400:
+            # 400/404/422 are request faults, not key faults. 403 is
+            # body-classified: only genuine auth failures count.
+            if status == 403:
+                _cls = _classify_403(resp.content)
+                if _cls in ("auth", "auth-exact"):
+                    await self.pool.mark_error(key_idx, status, count=_cls)
+                else:
+                    log.warning(
+                        "req=%s key_idx=%d status=403 class=%s — "
+                        "key not penalised (permission/gate, not auth)",
+                        request_id, key_idx, _cls,
+                    )
+            elif status not in (400, 404, 422):
+                await self.pool.mark_error(key_idx, status)
+            return None
+        # Empty 200 is a failed turn: bounded retry, then loud 502.
+        if _is_empty_response_body(resp.content):
+            if attempt < max(0, int(EMPTY_RESPONSE_MAX_RETRIES)):
+                log.warning(
+                    "req=%s key_idx=%d status=200 empty-content attempt=%d — retrying on next key",
+                    request_id, key_idx, attempt + 1,
+                )
+                self._trace_retry(request_id, attempt + 1, "empty 200")
+                await self.pool.mark_error(key_idx, 502)
+                return ("retry", 502)
+            log.warning(
+                "req=%s key_idx=%d status=200 empty-content (retries exhausted) — returning 502",
+                request_id, key_idx,
+            )
+            await self.pool.mark_error(key_idx, 502)
+            return JSONResponse(
+                status_code=502,
+                content={"error": {"message": "Upstream returned an empty response; retry the turn", "type": "proxy_error", "code": 502}},
+                headers={"x-request-id": request_id},
+            )
+        await self.pool.mark_success(key_idx, latency_ms)
+        return None
+
+    async def _shape_nonstream_response(self, resp, status, key_idx, request_id, latency_ms):
+        """Trace, log, size-cap, and shape a completed non-streaming response."""
+        out_headers = {
+            k: v for k, v in resp.headers.items()
+            if k.lower() not in ("transfer-encoding", "content-encoding", "content-length", "connection")
+        }
+        out_headers["x-request-id"] = request_id
+        data = resp.content
+        _tr = pl.trace(request_id)
+        _tr.upstream(key_idx, status)
+        try:
+            _tr.observe_usage(loads(data))
+        except Exception as _e:  # noqa: BLE001 — logging only
+            log.debug("req=%s observe_usage failed: %s", request_id, _e)
+        _tr.finish(status=status)
+        log.info(
+            "req=%s key_idx=%d status=%d latency=%.0fms bytes=%d",
+            request_id, key_idx, status, latency_ms, len(data),
+        )
+        if MAX_RESPONSE_BYTES > 0 and len(data) > MAX_RESPONSE_BYTES:
+            await self.pool.mark_error(key_idx, 413)
+            log.warning(
+                "req=%s response too large (%d > %d bytes) — returning 413",
+                request_id, len(data), MAX_RESPONSE_BYTES,
+            )
+            return JSONResponse(
+                status_code=413,
+                content={
+                    "error": {
+                        "message": (
+                            f"Response exceeded max size of {MAX_RESPONSE_BYTES} bytes "
+                            f"(was {len(data)} bytes). Use stream=True for large responses."
+                        ),
+                        "type": "length",
+                    }
+                },
+                headers={"x-request-id": request_id},
+            )
+        return Response(
+            content=data,
+            status_code=status,
+            headers=out_headers,
+            media_type=resp.headers.get("content-type"),
+        )
+
     async def _forward_nonstream_attempt(self, method, url, body, extra_headers, headers, key_idx, request_id, t0, attempt):
         """One non-streaming attempt (extracted from forward()).
 
@@ -607,122 +724,26 @@ class ProxyCore(_StreamForwardMixin):
                 return ("retry", status)
 
             # --- 400 repair-and-retry (attempt 0 only) ---
+            _repair_exhausted = False
             if status == 400 and attempt == 0:
                 _repaired, status, resp = await self._nonstream_repair(
                     method, url, body, extra_headers, resp, status, request_id, t0)
                 if _repaired is not None:
                     return _repaired
+                _repair_exhausted = True
 
-            if status >= 400:
-                # 400/404/422 are request faults, not key faults —
-                # KeyPool.mark_error now no-ops for them, but skip
-                # the call entirely so logs stay honest. 403 is
-                # body-classified: only genuine auth failures
-                # (_classify_403 == "auth") count against the key;
-                # permission/gate 403s fail the request without
-                # penalising the key.
-                if status == 403:
-                    _cls = _classify_403(resp.content)
-                    if _cls in ("auth", "auth-exact"):
-                        await self.pool.mark_error(key_idx, status, count=_cls)
-                    else:
-                        log.warning(
-                            "req=%s key_idx=%d status=403 class=%s — "
-                            "key not penalised (permission/gate, not auth)",
-                            request_id, key_idx, _cls,
-                        )
-                elif status not in (400, 404, 422):
-                    await self.pool.mark_error(key_idx, status)
-            else:
-                # Empty 200 (no usable content) is a failed turn,
-                # not a success: retry on the next key a bounded
-                # number of times, then fail loudly with 502.
-                _empty = _is_empty_response_body(resp.content)
-                if _empty and attempt < max(0, int(EMPTY_RESPONSE_MAX_RETRIES)):
-                    log.warning(
-                        "req=%s key_idx=%d status=200 empty-content "
-                        "attempt=%d — retrying on next key",
-                        request_id, key_idx, attempt + 1,
-                    )
-                    self._trace_retry(request_id, attempt + 1, "empty 200")
-                    await self.pool.mark_error(key_idx, 502)
-                    return ("retry", 502)
-                if _empty:
-                    log.warning(
-                        "req=%s key_idx=%d status=200 empty-content "
-                        "(retries exhausted) — returning 502",
-                        request_id, key_idx,
-                    )
-                    await self.pool.mark_error(key_idx, 502)
-                    return JSONResponse(
-                        status_code=502,
-                        content={
-                            "error": {
-                                "message": "Upstream returned an empty response; retry the turn",
-                                "type": "proxy_error",
-                                "code": 502,
-                            }
-                        },
-                        headers={"x-request-id": request_id},
-                    )
-                await self.pool.mark_success(key_idx, latency_ms)
+            # Repair exhaustion: every repair key was already marked for
+            # its own outcome inside _nonstream_repair. Running the verdict
+            # against the ORIGINAL key would penalise it for the last
+            # repair key's status (e.g. a 429) — the exact double-penalty
+            # this guard prevents. Shape the final repair response only.
+            _verdict = None
+            if not _repair_exhausted:
+                _verdict = await self._nonstream_verdict(resp, status, key_idx, request_id, attempt, latency_ms)
+            if _verdict is not None:
+                return _verdict
 
-            out_headers = {
-                k: v
-                for k, v in resp.headers.items()
-                if k.lower()
-                not in (
-                    "transfer-encoding",
-                    "content-encoding",
-                    "content-length",
-                    "connection",
-                )
-            }
-            out_headers["x-request-id"] = request_id
-            data = resp.content
-            _tr = pl.trace(request_id)
-            _tr.upstream(key_idx, status)  # logging-only lifecycle trace
-            try:
-                _tr.observe_usage(loads(data))
-            except Exception as _e:  # noqa: BLE001 — logging only
-                log.debug("req=%s observe_usage failed: %s", request_id, _e)
-            _tr.finish(status=status)
-            log.info(
-                "req=%s key_idx=%d status=%d latency=%.0fms bytes=%d",
-                request_id,
-                key_idx,
-                status,
-                latency_ms,
-                len(data),
-            )
-            # Enforce response-size cap to bound memory under load
-            if MAX_RESPONSE_BYTES > 0 and len(data) > MAX_RESPONSE_BYTES:
-                await self.pool.mark_error(key_idx, 413)
-                log.warning(
-                    "req=%s response too large (%d > %d bytes) — returning 413",
-                    request_id, len(data), MAX_RESPONSE_BYTES,
-                )
-                return JSONResponse(
-                    status_code=413,
-                    content={
-                        "error": {
-                            "message": (
-                                f"Response exceeded max size of "
-                                f"{MAX_RESPONSE_BYTES} bytes "
-                                f"(was {len(data)} bytes). "
-                                f"Use stream=True for large responses."
-                            ),
-                            "type": "length",
-                        }
-                    },
-                    headers={"x-request-id": request_id},
-                )
-            return Response(
-                content=data,
-                status_code=status,
-                headers=out_headers,
-                media_type=resp.headers.get("content-type"),
-            )
+            return await self._shape_nonstream_response(resp, status, key_idx, request_id, latency_ms)
         finally:
             await self.pool.release(key_idx)
 
@@ -814,6 +835,38 @@ class ProxyCore(_StreamForwardMixin):
             headers={"x-request-id": request_id},
         )
 
+    async def _classify_rejected_stream(self, key_idx: int, status: int, data: bytes, request_id: str) -> None:
+        """Mark the key for a rejected pre-stream status (never raises).
+
+        400/404/422 are request faults; 403 is body-classified (only
+        genuine auth failures count); the agentic-harness gate on
+        openrouter is a provider-side restriction, not a key fault.
+        """
+        try:
+            if status == 403:
+                _cls = _classify_403(data)
+                if _cls in ("auth", "auth-exact"):
+                    await self.pool.mark_error(key_idx, status, count=_cls)
+                else:
+                    log.warning(
+                        "req=%s key_idx=%d status=403 class=permission — "
+                        "key not penalised",
+                        request_id, key_idx,
+                    )
+            elif status not in (400, 404, 422):
+                if not (
+                    self.provider == "openrouter"
+                    and _is_agentic_harness_gate(status, data)
+                ):
+                    await self.pool.mark_error(key_idx, status)
+        except Exception:  # noqa: BLE001 — classification must never leak slots
+            log.warning(
+                "req=%s key_idx=%d status=%d classification/marking "
+                "failed — continuing to cleanup",
+                request_id, key_idx, status, exc_info=True,
+            )
+
+
     async def _open_upstream_stream(
         self,
         method: str,
@@ -822,15 +875,17 @@ class ProxyCore(_StreamForwardMixin):
         body: bytes | None,
         key_idx: int,
         request_id: str,
-    ) -> tuple[Any, int, float] | Response:
+    ) -> tuple[Any, int, float, bool] | Response:
         """
         Shared upstream-connection logic for streaming forward paths.
 
         Acquires the free-model semaphore and pool in-flight slot, builds and
         sends the request, checks the status code.  Returns either:
-          - (upstream_response, key_idx, t0) on success (caller must handle
-            cleanup in its own finally block: aclose upstream, release key_idx,
-            release _free_sem, mark_success/error)
+          - (upstream_response, key_idx, t0, free_sem_acquired) on success
+            (caller must handle cleanup in its own finally block: aclose
+            upstream, release key_idx, release _free_sem ONLY when
+            free_sem_acquired, mark_success/error). Paid models never
+            acquire the free-tier semaphore.
           - Response(...) on connection failure or non-retryable/transient status
             (in this case the caller must NOT do cleanup — this method already
             released everything and returned a terminal Response.)
@@ -840,17 +895,19 @@ class ProxyCore(_StreamForwardMixin):
         """
         assert self.client is not None
         t0 = time.perf_counter()
-        await self._free_sem.acquire()
-        await self.pool.acquire(key_idx)
-        # Authoritative model override at the boundary to upstream.
         body = _enforce_default_model(body)
+        _free_acquired = _is_free_tier_model(body, self.provider)
+        if _free_acquired:
+            await self._free_sem.acquire()
+        await self.pool.acquire(key_idx)
         req = self.client.build_request(method, url, headers=headers, content=body)
         try:
             upstream = await self.client.send(req, stream=True)
         except (httpx.TimeoutException, httpx.TransportError) as e:
             await self.pool.mark_error(key_idx, 599)
             await self.pool.release(key_idx)
-            self._free_sem.release()
+            if _free_acquired:
+                self._free_sem.release()
             log.warning(
                 "req=%s key_idx=%d stream connect error: %s",
                 request_id, key_idx, e,
@@ -878,58 +935,18 @@ class ProxyCore(_StreamForwardMixin):
                 request_id, key_idx, status,
             )
             data = await upstream.aread()
-            # Classification/marking must never leak the semaphore, the
-            # pool slot, or the upstream connection: guarantee cleanup
-            # in finally even if classification raises unexpectedly.
+            await self._classify_rejected_stream(key_idx, status, data, request_id)
             try:
-                if status == 403:
-                    _cls = _classify_403(data)
-                    if _cls in ("auth", "auth-exact"):
-                        await self.pool.mark_error(key_idx, status, count=_cls)
-                    else:
-                        log.warning(
-                            "req=%s key_idx=%d status=403 class=permission — "
-                            "key not penalised",
-                            request_id, key_idx,
-                        )
-                elif status not in (400, 404, 422):
-                    if not (
-                        self.provider == "openrouter"
-                        and _is_agentic_harness_gate(status, data)
-                    ):
-                        await self.pool.mark_error(key_idx, status)
-            except Exception:
-                log.warning(
-                    "req=%s key_idx=%d status=%d classification/marking "
-                    "failed — continuing to cleanup",
-                    request_id, key_idx, status, exc_info=True,
-                )
-            try:
-                error_text = data.decode("utf-8", errors="replace")
-                try:
-                    error_json = _json.loads(error_text)
-                    if isinstance(error_json, dict):
-                        for field in (
-                            "api_key", "apiKey", "key", "token",
-                            "access_token", "authorization",
-                        ):
-                            if field in error_json:
-                                error_json[field] = "[REDACTED]"
-                        error_text = _json.dumps(error_json, ensure_ascii=False)
-                except (ValueError, TypeError):
-                    pass
                 log.warning(
                     "req=%s upstream_error_body status=%d body=%s",
-                    request_id, status, error_text[:1000],
+                    request_id, status, _redact_error_body(data)[:1000],
                 )
-            except Exception as e:
-                log.debug(
-                    "req=%s could not log upstream error body: %s",
-                    request_id, e,
-                )
+            except Exception as e:  # noqa: BLE001 — logging only, never block cleanup
+                log.debug("req=%s could not log upstream error body: %s", request_id, e)
             await upstream.aclose()
             await self.pool.release(key_idx)
-            self._free_sem.release()
+            if _free_acquired:
+                self._free_sem.release()
             return Response(
                 content=data,
                 status_code=upstream.status_code,
@@ -942,5 +959,6 @@ class ProxyCore(_StreamForwardMixin):
             request_id, key_idx, status,
         )
         pl.trace(request_id).upstream(key_idx, status)  # logging-only lifecycle trace
-        return upstream, key_idx, t0
+        self._stream_free_sem_acquired = _free_acquired
+        return upstream, key_idx, t0, _free_acquired
 

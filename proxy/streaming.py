@@ -61,7 +61,7 @@ class _StreamForwardMixin:
         )
         if isinstance(result, Response):
             return result
-        upstream, key_idx, t0 = result
+        upstream, key_idx, t0, free_sem_acquired = result
         probed_iter = None
         is_messages_url = "/messages" in url
         if not is_messages_url:
@@ -416,7 +416,8 @@ class _StreamForwardMixin:
 
                 await _quiet_cleanup(upstream.aclose, what="upstream.aclose", rid=request_id)
                 await _quiet_cleanup(self.pool.release, key_idx, what="pool.release", rid=request_id)
-                await _quiet_cleanup(self._free_sem.release, what="free_sem.release", rid=request_id)
+                if free_sem_acquired:
+                    await _quiet_cleanup(self._free_sem.release, what="free_sem.release", rid=request_id)
 
         return StreamingResponse(
             event_generator(),

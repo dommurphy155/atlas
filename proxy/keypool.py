@@ -68,6 +68,8 @@ class KeyPool:
             self._keys: list[KeyInfo] = []
             self._n = 0
             self._idx = 0
+            self._by_id: dict[int, KeyInfo] = {}
+            self._next_id = 0
             self._lock = asyncio.Lock()
             return
         # Deduplicate while preserving order
@@ -82,6 +84,8 @@ class KeyPool:
         ]
         self._n = len(self._keys)
         self._idx = 0
+        self._by_id = {k.index: k for k in self._keys}
+        self._next_id = self._n
         self._lock = asyncio.Lock()
 
     async def reload_keys(self, new_keys: list[str]) -> tuple[int, int, int]:
@@ -119,13 +123,13 @@ class KeyPool:
 
             # Build new list, preserving KeyInfo for keys that remain
             new_key_info: list[KeyInfo] = []
-            for i, key in enumerate(unique):
-                if key in old_by_key:
-                    info = old_by_key[key]
-                    info.index = i
-                    new_key_info.append(info)
-                else:
-                    new_key_info.append(KeyInfo(key=key, index=i))
+            for key in unique:
+                info = old_by_key.get(key)
+                if info is None:
+                    info = KeyInfo(key=key, index=self._next_id)
+                    self._by_id[info.index] = info
+                    self._next_id += 1
+                new_key_info.append(info)
 
             # Restore sticky only if the same key string is still present
             self._sticky_idx = None
@@ -203,7 +207,7 @@ class KeyPool:
                 and sticky_info.in_flight < MAX_CONCURRENT_PER_KEY
                 and sticky_info.sticky_uses < STICKY_MAX_USES
             ):
-                return sticky_info.key, self._sticky_idx, True
+                return sticky_info.key, sticky_info.index, True
             # Sticky key is unhealthy, at capacity, or worn out its welcome —
             # fall through to rotation (a little push to the next key).
 
@@ -250,22 +254,22 @@ class KeyPool:
     async def acquire(self, index: int) -> None:
         """Increment in-flight count when a request starts using this key."""
         async with self._lock:
-            self._keys[index].in_flight += 1
+            self._by_id[index].in_flight += 1
 
     async def release(self, index: int) -> None:
         """Decrement in-flight count when a request finishes (success or fail)."""
         async with self._lock:
-            info = self._keys[index]
+            info = self._by_id[index]
             info.in_flight = max(0, info.in_flight - 1)
 
     async def mark_success(self, index: int, latency_ms: float = 0.0) -> None:
         async with self._lock:
-            info = self._keys[index]
+            info = self._by_id[index]
             info.state = KeyState.HEALTHY
             info.consecutive_errors = 0
             info.cooldown_until = 0.0
             info.total_requests += 1
-            if index == self._sticky_idx:
+            if self._sticky_idx is not None and info is self._keys[self._sticky_idx]:
                 info.sticky_uses += 1
             info.last_status = 200
             info.last_latency_ms = latency_ms
@@ -290,7 +294,7 @@ class KeyPool:
         auth_only = count == "auth"
         auth_exact = count == "auth-exact"
         async with self._lock:
-            info = self._keys[index]
+            info = self._by_id[index]
             info.total_requests += 1
             info.last_status = status
 
@@ -425,13 +429,13 @@ class KeyPool:
     def detailed_stats(self) -> list[dict[str, Any]]:
         now = time.monotonic()
         out: list[dict[str, Any]] = []
-        for info in self._keys:
+        for pos, info in enumerate(self._keys):
             state = info.state.name
             if info.state != KeyState.HEALTHY and info.cooldown_until <= now:
                 state = "HEALTHY (recovered)"
             out.append(
                 {
-                    "index": info.index,
+                    "index": pos,
                     "state": state,
                     "in_flight": info.in_flight,
                     "consecutive_errors": info.consecutive_errors,
