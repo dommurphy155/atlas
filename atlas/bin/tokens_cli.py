@@ -111,6 +111,31 @@ RE_DONE = re.compile(
     rf"^{_TS}\s+(\w+)\s+[✓✗]\s+(?:REQ\s+)?([0-9a-f]{{4,12}})\s+(\d+)?"
 )
 
+# Log-derived strings (protocol/model) are upstream/request-controlled
+# and rendered to the operator's terminal: strip every ANSI CSI/OSC/
+# ESC sequence and all C0/C1 + Cf format controls (incl. bidi and
+# U+2028/U+2029 separators) at parse time — same semantics as
+# proxy.prettylog.sanitize_log_text, kept local so this CLI stays
+# dependency-free of the proxy package.
+_ANSI_ANY_RE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b\[[0-?]*[ -/]*[@-~]"
+    r"|\x1b[@-Z\\-_]"
+    r"|\x1b"
+)
+_CTRL_RE = re.compile(
+    r"[\x00-\x08\x0b-\x1f\x7f-\x9f"
+    r"​-‏‪-‮⁠-⁤﻿]"
+)
+
+
+def sanitize_log_field(value: Any) -> str:
+    """Strip terminal escapes/controls from a log-derived field."""
+    s = "" if value is None else str(value)
+    s = _ANSI_ANY_RE.sub("", s)
+    s = _CTRL_RE.sub("", s)
+    return " ".join(s.split())[:128]
+
 
 def _secs(h: str, m: str, s: str) -> int:
     return int(h) * 3600 + int(m) * 60 + int(s)
@@ -201,8 +226,8 @@ def collect_usage(repo_root: Path, now: datetime | None = None) -> UsageData:
                             rid=rid,
                         )
                         starts[rid] = rec
-                    rec.protocol = m.group(5)
-                    rec.model = m.group(6)
+                    rec.protocol = sanitize_log_field(m.group(5))
+                    rec.model = sanitize_log_field(m.group(6))
                     data.requests_seen += 1
                     continue
                 m = RE_DONE.match(line)

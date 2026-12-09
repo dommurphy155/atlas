@@ -130,6 +130,46 @@ class TestSummarize:
         assert s.month == s.total
 
 
+class TestSanitize:
+    """Regression: log-derived protocol/model must never inject escapes."""
+
+    HOSTILE_MODEL = "evil\x1b[31mRED\x1b]0;pwned\x07‮m\x85odel"
+    HOSTILE_PROTO = "OPENAI\x1b[?25l\x1b]8;;http://evil\x07"
+
+    def test_sanitize_strips_escapes_and_controls(self):
+        out = tc.sanitize_log_field(self.HOSTILE_MODEL)
+        assert "\x1b" not in out
+        assert "\x07" not in out and "\x85" not in out
+        assert "‮" not in out
+        assert "RED" in out and "odel" in out  # visible text preserved
+
+    def test_collect_sanitizes_protocol_and_model(self, tmp_path):
+        line = (
+            f"11:48:37  INFO    ▶ 402e39 {self.HOSTILE_PROTO} "
+            f"{self.HOSTILE_MODEL} STREAM\n"
+        )
+        repo = _repo_with_log(tmp_path, line + DONE_NVIDIA + "\n")
+        data = tc.collect_usage(repo, now=datetime(2026, 12, 9, 12, 0, 0))
+        rec = data.records[0]
+        for field in (rec.protocol, rec.model):
+            assert "\x1b" not in field
+            assert "‮" not in field and "\x85" not in field
+        assert rec.model.startswith("evil")
+
+    def test_rendered_output_has_no_payload_escapes(self, tmp_path):
+        line = (
+            f"11:48:37  INFO    ▶ 402e39 ANTHROPIC {self.HOSTILE_MODEL} STREAM\n"
+        )
+        repo = _repo_with_log(tmp_path, line + DONE_NVIDIA + "\n")
+        now = datetime(2026, 12, 9, 12, 0, 0)
+        data = tc.collect_usage(repo, now=now)
+        s = tc.summarize(data, "openrouter", now=now)
+        text = tc.render(s, data, "openrouter", width=80).renderable.plain
+        assert "\x1b" not in text
+        assert "‮" not in text
+        assert "pwned" not in text  # OSC payload gone entirely
+
+
 class TestFormat:
     def test_compact(self):
         assert tc.fmt_compact(999) == "999"
