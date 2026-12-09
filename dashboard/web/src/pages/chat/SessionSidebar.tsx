@@ -26,6 +26,8 @@ export default function SessionSidebar({
   splitLeftId = "",
   onPickRight,
   onCancelSplitPick,
+  collapsed = false,
+  onToggleCollapse,
 }: {
   sessions: Session[];
   activeId: string;
@@ -40,6 +42,9 @@ export default function SessionSidebar({
   splitLeftId?: string;
   onPickRight?: (s: Session) => void;
   onCancelSplitPick?: () => void;
+  /** Phone layout: strip collapsed to its header (conversation takes height). */
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
 }) {
   const shown = query
     ? sessions.filter((s) =>
@@ -48,7 +53,7 @@ export default function SessionSidebar({
     : sessions;
 
   return (
-    <aside className="chat-sessions">
+    <aside className={`chat-sessions ${collapsed ? "collapsed" : ""}`}>
       {splitPicker && (
         <div className="chat-split-pick" role="status">
           <span>Choose the right pane</span>
@@ -58,11 +63,22 @@ export default function SessionSidebar({
         </div>
       )}
       <div className="chat-sessions-head">
-        <span className="chat-sessions-title">{splitPicker ? "Open right" : "Sessions"}</span>
+        <button
+          type="button"
+          className="chat-sessions-title-btn"
+          onClick={onToggleCollapse}
+          aria-expanded={!collapsed}
+          title={collapsed ? "Show sessions" : "Hide sessions"}
+        >
+          <span className="chat-sessions-title">{splitPicker ? "Open right" : "Sessions"}</span>
+          <span aria-hidden="true">{collapsed ? "▾" : "▴"}</span>
+        </button>
         <button className="chat-new-session" onClick={onNew}>
           <Plus size={13} strokeWidth={1.5} /> New Session
         </button>
       </div>
+      {!collapsed && (
+        <>
       <input
         className="chat-session-search"
         placeholder="Search sessions…"
@@ -174,6 +190,8 @@ export default function SessionSidebar({
           );
         })}
       </div>
+        </>
+      )}
     </aside>
   );
 }

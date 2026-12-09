@@ -87,6 +87,13 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   const [focusedPane, setFocusedPane] = useState<"a" | "b">(boot.focused);
   const [paneErrors, setPaneErrors] = useState<Partial<Record<"a" | "b", string>>>({});
   const [splitPicker, setSplitPicker] = useState(false);
+  // Phones: sessions strip collapses after selecting so the conversation
+  // gets the height (user-confirmed crushed reading window).
+  const [sessionsCollapsed, setSessionsCollapsed] = useState(false);
+  const isNarrow = useCallback(
+    () => typeof window !== "undefined" && window.innerWidth <= 820,
+    [],
+  );
   const [expanded, setExpanded] = useState(false);
   const [slotA, setSlotA] = useState<Slot>(emptySlot);
   const [slotB, setSlotB] = useState<Slot>(emptySlot);
@@ -601,6 +608,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
      always the left pane; with split on, the pane you last clicked into.
      `setFocusedPane` is called on pane click, so row clicks never surprise. */
   async function selectSession(s: Session) {
+    if (isNarrow()) setSessionsCollapsed(true);
     // Guard FIRST: if this session already occupies the other pane, abort
     // entirely - no activeTab/splitId writes. (The evaluator reproduced the
     // old corruption: toast shown, but splitId was still overwritten and
@@ -1224,6 +1232,8 @@ export default function Chat({ go }: { go: (p: string) => void }) {
             openSplitWith(sess);
           }}
           onCancelSplitPick={() => setSplitPicker(false)}
+          collapsed={sessionsCollapsed}
+          onToggleCollapse={() => setSessionsCollapsed((v) => !v)}
         />
         <div
           className="chat-main"

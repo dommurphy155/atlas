@@ -2160,26 +2160,40 @@ input[type="checkbox"] {
   }
 }
 @media (max-width: 820px) {
-  /* On narrow screens let the document scroll again rather than clipping the
-     workspace; the conversation still gets a usable, scrollable height. */
+  /* Phones/tablets: STAY in the bounded app-shell (no document scroll).
+     Sessions become a capped strip at the top (internally scrollable);
+     the conversation takes every remaining pixel and scrolls internally.
+     (The old "let the document scroll" model plus the bounded pane fought
+     each other and crushed the conversation to ~200px.) */
   .main:has(.chat-page .chat-body) {
-    height: auto;
-    overflow: visible;
+    height: 100dvh;
+    overflow: hidden;
   }
   .content:has(.chat-page .chat-body) {
-    overflow: visible;
+    overflow: hidden;
+    flex: 1;
+    min-height: 0;
   }
   .chat-page {
-    min-height: calc(100vh - var(--topbar-h) - 2 * var(--s-5));
+    min-height: 0;
+    height: 100%;
   }
   .chat-body {
     grid-template-columns: 1fr;
-    grid-template-rows: minmax(128px, 24vh) minmax(420px, 1fr);
+    grid-template-rows: minmax(104px, 17dvh) minmax(0, 1fr);
+    min-height: 0;
   }
   .chat-sessions {
     max-height: none;
+    min-height: 0;
     border-right: none;
     border-bottom: 1px solid var(--border-soft);
+  }
+  .chat-sessions-list {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
   }
   .chat-quick button span {
     display: none;
@@ -2978,4 +2992,59 @@ html[data-awake="0"] *::after {
   .chat-session { align-items: flex-start; }
   .chat-session-meta { white-space: normal; overflow: visible; text-overflow: clip; }
   .chat-badge { flex: none; margin-top: 2px; }
+}
+
+/* Chat scroll fix (user-confirmed): the height chain must be bounded at
+   every level or .chat-messages grows to content height and cannot scroll.
+   Measured break: SECTION.pane was an unconstrained block (2406px inside an
+   848px clipped .content), inflating the whole chain. Scope: only panes
+   hosting the chat workspace become bounded flex columns; other pages keep
+   normal document scrolling inside .content. */
+.content:has(.chat-page .chat-body) > .pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.content:has(.chat-page .chat-body) > .pane > * {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.chat-messages {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  scrollbar-gutter: stable;
+}
+/* Composer is pinned by layout (flex:none sibling below the scroller), never
+   by scroll position - it stays reachable at every scroll offset. */
+.chat-composer {
+  flex: none;
+  position: relative;
+  z-index: 2;
+}
+.chat-conv { height: auto; flex: 1 1 auto; min-height: 0; }
+.chat-sessions-title-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: var(--r-1);
+}
+.chat-sessions.collapsed { min-height: 0; }
+@media (max-width: 820px) {
+  /* Collapsed strip: header only (~44px), conversation takes the rest. */
+  .chat-body:has(.chat-sessions.collapsed) {
+    grid-template-rows: minmax(0, auto) minmax(0, 1fr);
+  }
 }

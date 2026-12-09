@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -80,10 +80,63 @@ export default function Conversation({
   const scroller = useRef<HTMLDivElement>(null);
   const ta = useRef<HTMLTextAreaElement>(null);
   const stick = useRef(true);
+  const stickRaf = useRef(0);
+
+  // Bottom anchoring, done deliberately:
+  // - On mount / session change: jump to the LATEST message after paint
+  //   (double rAF covers layout + fonts; the previous effect ran before the
+  //   async transcript arrived and landed at the top).
+  // - While streaming / new messages: follow ONLY if the user is already
+  //   at (near) the bottom; reading history is never hijacked.
+  // - "Show earlier" grows upward: preserve the reading position.
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
+    const el = scroller.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+  }, []);
+
+  const scheduleBottom = useCallback(() => {
+    cancelAnimationFrame(stickRaf.current);
+    stickRaf.current = requestAnimationFrame(() => {
+      stickRaf.current = requestAnimationFrame(() => scrollToBottom("auto"));
+    });
+  }, [scrollToBottom]);
 
   useEffect(() => {
-    if (stick.current) scroller.current?.scrollTo({ top: 1e9 });
-  }, [messages, streaming, events]);
+    stick.current = true;
+    scheduleBottom();
+    return () => cancelAnimationFrame(stickRaf.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.id]);
+
+  useEffect(() => {
+    if (stick.current) scheduleBottom();
+  }, [messages, streaming, events, scheduleBottom]);
+
+  // Resize (mobile rotate, sidebar toggle, split drag): re-anchor if stuck.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let lastH = el.clientHeight;
+    const ro = new ResizeObserver(() => {
+      if (el.clientHeight === lastH) return;
+      lastH = el.clientHeight;
+      if (stick.current) scheduleBottom();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [scheduleBottom]);
+
+  // Focus into the conversation should not fight the anchor.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const onFocusIn = () => {
+      if (stick.current) scheduleBottom();
+    };
+    el.addEventListener("focusin", onFocusIn);
+    return () => el.removeEventListener("focusin", onFocusIn);
+  }, [scheduleBottom]);
 
   // Autosize the composer: grow with content up to the CSS max-height, then
   // scroll internally. Keeps the pinned composer from ever eating the pane.
@@ -249,7 +302,21 @@ export default function Conversation({
           </div>
         )}
         {hidden > 0 && (
-          <button className="chat-more" onClick={onShowMore}>
+          <button
+            className="chat-more"
+            onClick={() => {
+              const el = scroller.current;
+              const before = el ? el.scrollHeight - el.scrollTop : 0;
+              onShowMore();
+              if (el) {
+                requestAnimationFrame(() => {
+                  requestAnimationFrame(() => {
+                    el.scrollTop = el.scrollHeight - before;
+                  });
+                });
+              }
+            }}
+          >
             Show {Math.min(hidden, 40)} earlier messages
           </button>
         )}
