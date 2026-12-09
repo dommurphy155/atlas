@@ -556,10 +556,11 @@ CORS_ORIGINS: list[str] = [
 UPSTREAM_REFERER: str = _env("ATLAS_UPSTREAM_REFERER", "https://localhost:8788")
 UPSTREAM_TITLE: str = _env("ATLAS_UPSTREAM_TITLE", "Atlas-Translation-Proxy")
 SAVE_PAYLOAD_FILES: bool = _env_bool("ATLAS_SAVE_PAYLOAD_FILES", False)
-"""If True, write incoming request payloads to PAYLOAD_DIR for debugging.
+"""Payload dumps are OFF unless explicitly enabled (deliberate operator opt-in).
 
-Off by default: request bodies can contain prompts and credentials, and the
-directory is otherwise world-writable /tmp. Enable deliberately.
+Request bodies contain prompts, tool results, and potentially credentials.
+When enabled, dumps land in PAYLOAD_DIR (0700, ~256 MiB rotating cap — see
+routes._dump_payload). Do not enable on a shared machine.
 """
 PAYLOAD_DIR: str = _env("ATLAS_PAYLOAD_DIR", "/tmp/atlas_payloads")
 
