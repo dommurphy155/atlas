@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json as _json
+import re
 import sys
 import time
+import unicodedata
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 import httpx
@@ -55,24 +57,91 @@ def _is_agentic_harness_gate(status: int, body: bytes) -> bool:
     )
 
 
+# Credential-specific code/type tokens: exact token match on
+# error.code / error.type / detail.code / detail.type (and top-level
+# type/code for SSE-shaped bodies). These name the *credential*
+# failure specifically — unlike free-text message/title wording, which
+# an entitlement denial can echo ("not unauthorized", "revoked access
+# to this model") and must never classify as auth.
+_AUTH_CODE_TOKENS = frozenset({
+    "invalid_api_key",
+    "invalid-api-key",
+    "authentication_error",
+    "unauthenticated",
+    "invalid_credentials",
+    "bad_credentials",
+    "expired_api_key",
+    "revoked_api_key",
+    "api_key_revoked",
+    "invalid_access_token",
+    "access_token_expired",
+})
+
+# Explicit permission/entitlement tokens take precedence over
+# everything else, including any auth-shaped wording in messages.
+_PERMISSION_CODE_TOKENS = frozenset({
+    "permission_denied",
+    "permission-denied",
+    "forbidden",
+    "model_not_entitled",
+    "not_entitled",
+    "insufficient_permissions",
+    "access_denied",
+    "quota_exceeded",  # handled as pool-fault elsewhere; never auth here
+})
+
+_TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
+_CF_RE = re.compile(r"[​-‏‪-‮⁠-⁤﻿]")
+
+
+def _normalize_classifier_field(value: Any) -> str:
+    """NFKC-normalize + strip format (Cf) chars, then token-friendly lower.
+
+    Closes parser differentials where a provider (or an echoed string)
+    encodes markers with full-width characters, zero-width/bidi
+    padding, or BOM variants.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        value = str(int(value)) if float(value).is_integer() else str(value)
+    if not isinstance(value, str):
+        return ""
+    s = unicodedata.normalize("NFKC", value)
+    s = _CF_RE.sub("", s)
+    return s.strip().lower()
+
+
+def _classifier_tokens(value: Any) -> set[str]:
+    s = _normalize_classifier_field(value)
+    if not s:
+        return set()
+    return {t for t in _TOKEN_SPLIT_RE.split(s) if t}
+
+
+def _classifier_exact_tokens(value: Any) -> set[str]:
+    """Whole normalized value as one token (for code/type fields)."""
+    s = _normalize_classifier_field(value)
+    return {s} if s else set()
+
+
 def _classify_403(body: bytes) -> str:
-    """Structured 403 classification.
+    """Structured 403 classification — credential tokens only.
 
-    Returns ``"auth"`` only when the provider's *structured error
-    fields* say the credential itself was rejected. The body is parsed
-    as JSON and only well-known error keys are inspected — top-level
-    ``error.code``/``error.type``/``error.message``, ``detail`` when it
-    is a string/object-with-message, and ``title`` — mirroring the
-    structural gate in ``_classify_sse_frame``. Free text elsewhere in
-    the body (echoed prompt content, tool arguments, examples) is
-    NEVER substring-matched: a permission 403 whose body happens to
-    echo the words "unauthorized" must not suspend healthy keys.
-
-    Everything else — NVIDIA's generic ``Authorization failed`` (model
-    not entitled / endpoint scope), permission denials, harness gates,
-    non-JSON bodies — is ``"permission"``: the key is not proven bad,
-    so it must not be cooled/suspended for it. Callers rotate to the
-    next key on ``"auth"`` only.
+    Returns ``"auth"`` only when a *credential-specific* code/type
+    token (``invalid_api_key``, ``authentication_error``,
+    ``unauthenticated``, …) appears in the provider's structured
+    error fields. Extraction mirrors ``_classify_sse_frame``:
+    nested ``error.*``, top-level ``type``/``message``/``code``/
+    ``status``, and ``detail`` as string, dict, or list of dicts.
+    Numeric codes, nested dicts, and NFKC/Cf-mangled tokens are
+    handled. Free-text ``message``/``title`` wording alone NEVER
+    classifies as auth — an entitlement denial can echo
+    "unauthorized"/"revoked" — and an explicit permission token
+    (``permission_denied``, ``model_not_entitled``, …) takes
+    precedence over everything. Fail-closed default is
+    ``"permission"`` (key not proven bad); dead keys still rotate
+    because genuine providers emit the credential tokens above.
     """
     try:
         obj = _json.loads(body)
@@ -81,43 +150,46 @@ def _classify_403(body: bytes) -> str:
     if not isinstance(obj, dict):
         return "permission"
 
-    fields: list[str] = []
+    auth_found = False
+    perm_found = False
 
-    def _take(value: Any) -> None:
-        if isinstance(value, str) and value:
-            fields.append(value)
+    def _scan_codeish(value: Any) -> None:
+        nonlocal auth_found, perm_found
+        for tok in _classifier_exact_tokens(value):
+            if tok in _AUTH_CODE_TOKENS:
+                auth_found = True
+            if tok in _PERMISSION_CODE_TOKENS:
+                perm_found = True
+        # Also accept compound tokens like "error.invalid_api_key"
+        # by checking each split part against the exact-token sets.
+        for tok in _classifier_tokens(value):
+            if tok in _AUTH_CODE_TOKENS:
+                auth_found = True
+            if tok in _PERMISSION_CODE_TOKENS:
+                perm_found = True
 
-    err = obj.get("error")
-    if isinstance(err, dict):
-        _take(err.get("code"))
-        _take(err.get("type"))
-        _take(err.get("message"))
-    elif isinstance(err, str):
-        _take(err)
-    detail = obj.get("detail")
-    if isinstance(detail, str):
-        _take(detail)
-    elif isinstance(detail, dict):
-        _take(detail.get("message"))
-        _take(detail.get("code"))
-        _take(detail.get("type"))
-    _take(obj.get("title"))
+    def _scan_container(container: Any) -> None:
+        if isinstance(container, dict):
+            _scan_codeish(container.get("code"))
+            _scan_codeish(container.get("type"))
+            _scan_codeish(container.get("error_code"))
+            _scan_codeish(container.get("error_type"))
+        elif isinstance(container, list):
+            for item in container:
+                _scan_container(item)
 
-    hay = " ".join(fields).lower()
-    if not hay:
+    _scan_container(obj.get("error"))
+    _scan_container(obj.get("detail"))
+    # Top-level fields for SSE-shaped / flat error bodies.
+    _scan_codeish(obj.get("type"))
+    _scan_codeish(obj.get("code"))
+    _scan_codeish(obj.get("status_code"))
+    _scan_codeish(obj.get("error_code"))
+    _scan_codeish(obj.get("error_type"))
+
+    if perm_found:
         return "permission"
-    auth_markers = (
-        "invalid api key",
-        "invalid_api_key",
-        "invalid key",
-        "unauthorized",
-        "authentication failed",
-        "bad credentials",
-        "expired key",
-        "revoked",
-        "invalid authorization",
-    )
-    if any(m in hay for m in auth_markers):
+    if auth_found:
         return "auth"
     return "permission"
 

@@ -361,11 +361,25 @@ class KeyPool:
 
             if auth_only:
                 info.total_errors += 1
+                # Never downgrade: a classified-auth 403 must not
+                # shorten an existing suspension or move SUSPENDED
+                # back to COOLING. Only extend the deadline.
+                if info.state == KeyState.SUSPENDED:
+                    log.warning(
+                        "Key idx=%d status=%s classified-auth — already "
+                        "suspended until +%.0fs, left untouched",
+                        index,
+                        status,
+                        max(0.0, info.cooldown_until - time.monotonic()),
+                    )
+                    return
                 backoff = min(
                     COOLDOWN_BASE_SECONDS, COOLDOWN_MAX_SECONDS
                 )
                 info.state = KeyState.COOLING
-                info.cooldown_until = time.monotonic() + backoff
+                info.cooldown_until = max(
+                    info.cooldown_until, time.monotonic() + backoff
+                )
                 log.warning(
                     "Key idx=%d cooldown %.0fs (status=%s, classified-auth, "
                     "no suspension credit)",

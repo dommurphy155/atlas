@@ -249,6 +249,40 @@ class TestKeyHealth:
         info = asyncio.run(run())._keys[0]
         assert info.state == KeyState.SUSPENDED
 
+    def test_classified_auth_never_downgrades_suspension(self):
+        # Regression: count="auth" unconditionally set COOLING +
+        # now+base, silently shortening an existing SUSPENDED key's
+        # 600s penalty and downgrading its state. It must leave
+        # SUSPENDED (and its later deadline) untouched.
+        async def run():
+            pool = _pool()
+            for _ in range(12):
+                await pool.mark_error(0, 401)
+            info = pool._keys[0]
+            assert info.state == KeyState.SUSPENDED
+            suspended_until = info.cooldown_until
+            await pool.mark_error(0, 403, count="auth")
+            return pool, suspended_until
+        pool, suspended_until = asyncio.run(run())
+        info = pool._keys[0]
+        assert info.state == KeyState.SUSPENDED
+        assert info.cooldown_until == suspended_until
+
+    def test_classified_auth_extends_cooling_never_shortens(self):
+        # Repeated classified-auth hits may extend a COOLING deadline
+        # but must never move it earlier.
+        async def run():
+            pool = _pool()
+            await pool.mark_error(0, 429)
+            info = pool._keys[0]
+            first_until = info.cooldown_until
+            await pool.mark_error(0, 403, count="auth")
+            return pool, first_until
+        pool, first_until = asyncio.run(run())
+        info = pool._keys[0]
+        assert info.state == KeyState.COOLING
+        assert info.cooldown_until >= first_until
+
 
 class Test403Classification:
     def test_nvidia_authorization_failed_is_permission(self):
@@ -256,10 +290,20 @@ class Test403Classification:
         assert px._classify_403(body) == "permission"
 
     def test_invalid_api_key_is_auth(self):
-        assert px._classify_403(b'{"error":"Invalid API key"}') == "auth"
+        # Credential token in a code/type-shaped field. (The old
+        # free-text `{"error": "Invalid API key"}` string body now
+        # fails closed to permission — see the message-only tests;
+        # genuine providers emit code/type tokens.)
+        assert px._classify_403(b'{"error":{"type":"invalid_api_key","message":"Invalid API key"}}') == "auth"
+        assert px._classify_403(b'{"error":{"code":"invalid_api_key"}}') == "auth"
 
     def test_unauthorized_is_auth(self):
-        assert px._classify_403(b'{"error":"unauthorized"}') == "auth"
+        # "unauthorized" as an exact code/type token is a credential
+        # token; the bare string body below is message-only and fails
+        # closed (dead keys still rotate via providers that emit
+        # tokens, and capped COOLING bounds any miss).
+        assert px._classify_403(b'{"error":{"code":"unauthenticated","message":"unauthorized"}}') == "auth"
+        assert px._classify_403(b'{"error":{"type":"authentication_error"}}') == "auth"
 
     def test_gate_is_permission(self):
         assert px._classify_403(b'{"error":"only available on agentic harnesses"}') == "permission"
@@ -280,25 +324,42 @@ class Test403Classification:
         body = b'{"error":{"code":"invalid_api_key","message":"bad credential"}}'
         assert px._classify_403(body) == "auth"
 
-    def test_structured_detail_string_is_auth(self):
-        assert px._classify_403(b'{"detail":"Invalid API key"}') == "auth"
+    def test_message_only_bodies_fail_closed(self):
+        # Free-text message/detail/title wording alone never classifies
+        # as auth — entitlement denials echo these words freely.
+        assert px._classify_403(b'{"detail":"Invalid API key"}') == "permission"
+        assert px._classify_403(b'{"detail":{"message":"unauthorized"}}') == "permission"
+        assert px._classify_403(b'{"error":"Invalid API key"}') == "permission"
+        assert px._classify_403(b'{"error":{"message":"unauthorized"}}') == "permission"
+        assert px._classify_403(b'{"title":"Unauthorized","detail":"revoked"}') == "permission"
 
-    def test_structured_nested_detail_message_is_auth(self):
-        body = b'{"detail":{"message":"unauthorized"}}'
-        assert px._classify_403(body) == "auth"
-
-    def test_structured_permission_message_with_echoed_markers(self):
-        # Even inside error.message, entitlement denials stay
-        # permission; markers must be credential-shaped in that field.
+    def test_permission_token_takes_precedence(self):
+        # Explicit permission code/type wins over any auth-shaped
+        # wording, including negations echoed in the message.
         body = (
             b'{"error":{"code":"permission_denied",'
-            b'"message":"key may not call this model; not unauthorized"}}'
+            b'"message":"key may not call this model; not unauthorized, not revoked"}}'
         )
-        # "unauthorized" appears as a substring of the structured
-        # message negation — classification is intentionally simple
-        # here, but capped COOLING (count="auth") bounds the damage:
-        # assert the pool-level guarantee instead of string perfection.
-        assert px._classify_403(body) in ("auth", "permission")
+        assert px._classify_403(body) == "permission"
+        body2 = b'{"error":{"type":"invalid_api_key","code":"model_not_entitled"}}'
+        assert px._classify_403(body2) == "permission"
+
+    def test_top_level_and_nested_shapes(self):
+        # SSE-shaped top-level type/code, numeric codes, nested
+        # detail dicts and detail lists (mirrors _classify_sse_frame).
+        assert px._classify_403(b'{"type":"error","code":"invalid_api_key"}') == "auth"
+        assert px._classify_403(b'{"type":"authentication_error","message":"x"}') == "auth"
+        assert px._classify_403(b'{"error":{"code":401,"type":"unauthenticated"}}') == "auth"
+        assert px._classify_403(b'{"detail":[{"code":"invalid_api_key"}]}') == "auth"
+        assert px._classify_403(b'{"detail":{"code":"permission_denied"}}') == "permission"
+
+    def test_nfkc_and_cf_mangled_tokens(self):
+        # Full-width characters and zero-width/bidi padding must not
+        # hide a genuine credential token (parser differential).
+        body = '{"error":{"code":"ｉｎｖａｌｉｄ_api_key"}}'.encode("utf-8")
+        assert px._classify_403(body) == "auth"
+        body2 = '{"error":{"code":"invalid\\u200b_api_key"}}'.encode("utf-8")
+        assert px._classify_403(body2) == "auth"
 
     def test_non_json_body_is_permission(self):
         # Fail closed: unparseable bodies are never classified auth,
