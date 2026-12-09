@@ -236,8 +236,13 @@ class ProxyCore(_StreamForwardMixin):
                     terr = _classify_sse_frame(tail)
                     if terr is not None and terr["kind"] in _NON_RETRYABLE_PROMPT_KINDS:
                         prompt_fault = terr
-                if tail.strip() and _is_content_sse_frame(tail):
-                    saw_content = True
+                    # The tail is a complete frame when the stream just
+                    # ended with a blank line (split leaves an empty final
+                    # piece) — classify it as content here too. (Mock /
+                    # single-chunk transports deliver everything at once;
+                    # frames[:-1] alone missed the final real frame.)
+                    if _is_content_sse_frame(tail):
+                        saw_content = True
                 if saw_done and _is_content_sse_frame(tail):
                     saw_content = True
                 if prompt_fault is not None:
@@ -318,6 +323,45 @@ class ProxyCore(_StreamForwardMixin):
         resp._atlas_empty_stream = True  # type: ignore[attr-defined]
         return resp
 
+    def _trace_retry(self, request_id: str, attempt: int, reason: str) -> None:
+        """Logging-only retry trace (never raises into the data plane)."""
+        try:
+            pl.trace(request_id).retry(attempt, reason)
+        except Exception as _e:  # noqa: BLE001 — logging only
+            log.debug("req=%s trace.retry failed: %s", request_id, _e)
+
+    def _repair_attempts(self, body: bytes | None, error_body: bytes, *, stream: bool) -> list[tuple[int, tuple[str, ...], bytes | None]]:
+        """Cumulative 400-repair steps shared by streaming + non-streaming.
+
+        Returns [(step_no, fields, repaired_body)] for steps 1..max-1,
+        stopping when a repaired body is identical to the original
+        (never resend an identical payload). Behaviour identical to the
+        two hand-rolled loops this replaces.
+        """
+        repair_fields_all = _repair_fields_for_status(body, error_body)
+        max_attempts = (
+            max(1, int(NVIDIA_MAX_REPAIR_ATTEMPTS))
+            if provider_is_openai_compatible()
+            else _400_REPAIR_MAX_ATTEMPTS
+        )
+        steps: list[tuple[int, tuple[str, ...], bytes | None]] = []
+        for repair_step in range(1, max_attempts):
+            repair_fields = tuple(repair_fields_all[:repair_step])
+            repaired_body = _strip_body_fields(body, repair_fields)
+            if repaired_body is None:
+                continue
+            if repaired_body == body:
+                break
+            steps.append((repair_step, repair_fields, repaired_body))
+        return steps
+
+    def _repair_max(self) -> int:
+        return (
+            max(1, int(NVIDIA_MAX_REPAIR_ATTEMPTS))
+            if provider_is_openai_compatible()
+            else _400_REPAIR_MAX_ATTEMPTS
+        )
+
     async def forward(
         self,
         method: str,
@@ -391,10 +435,7 @@ class ProxyCore(_StreamForwardMixin):
                                 "req=%s key_idx=%d stream empty-content attempt=%d — retrying on next key",
                                 request_id, key_idx, attempt + 1,
                             )
-                            try:
-                                pl.trace(request_id).retry(attempt + 1, "empty stream")
-                            except Exception as _e:  # noqa: BLE001 — logging only
-                                log.debug("req=%s trace.retry failed: %s", request_id, _e)
+                            self._trace_retry(request_id, attempt + 1, "empty stream")
                             last_status = 502
                             continue
                         log.warning(
@@ -407,20 +448,7 @@ class ProxyCore(_StreamForwardMixin):
                     # --- 400 repair-and-retry for streaming (pre-stream 400) ---
                     if result.status_code == 400:
                         _err_body = bytes(result.body) if isinstance(result, Response) and hasattr(result, "body") else b""
-                        repair_fields_all = _repair_fields_for_status(body, _err_body)
-                        max_attempts = (
-                            max(1, int(NVIDIA_MAX_REPAIR_ATTEMPTS))
-                            if provider_is_openai_compatible()
-                            else _400_REPAIR_MAX_ATTEMPTS
-                        )
-                        for repair_step in range(1, max_attempts):
-                            repair_fields = tuple(repair_fields_all[:repair_step])
-                            repaired_body = _strip_body_fields(body, repair_fields)
-                            if repaired_body is None:
-                                continue
-                            # Never resend an identical payload.
-                            if repaired_body == body:
-                                break
+                        for repair_step, repair_fields, repaired_body in self._repair_attempts(body, _err_body, stream=True):
                             log.warning(
                                 "req=%s attempt=%d/%d upstream HTTP 400 (stream) — "
                                 "retrying without %s",
@@ -429,10 +457,7 @@ class ProxyCore(_StreamForwardMixin):
                                 _400_REPAIR_MAX_ATTEMPTS,
                                 ", ".join(repair_fields),
                             )
-                            try:
-                                pl.trace(request_id).retry(repair_step + 1, f"400 repair: drop {', '.join(repair_fields)}")
-                            except Exception as _e:  # noqa: BLE001 — logging only
-                                log.debug("req=%s trace.retry failed: %s", request_id, _e)
+                            self._trace_retry(request_id, repair_step + 1, f"400 repair: drop {', '.join(repair_fields)}")
                             key_r, key_idx_r, _ = self.pool.next_key()
                             headers_r = self._headers(key_r, extra_headers)
                             result_r = await self._stream_forward(
@@ -454,10 +479,7 @@ class ProxyCore(_StreamForwardMixin):
                             result.status_code,
                             attempt + 1,
                         )
-                        try:
-                            pl.trace(request_id).retry(attempt + 1, f"stream status={result.status_code}")
-                        except Exception as _e:  # noqa: BLE001 — logging only
-                            log.debug("req=%s trace.retry failed: %s", request_id, _e)
+                        self._trace_retry(request_id, attempt + 1, f"stream status={result.status_code}")
                         last_status = result.status_code
                         continue
                     # Last repair attempt consumed — return the
@@ -489,10 +511,7 @@ class ProxyCore(_StreamForwardMixin):
                             status,
                             attempt + 1,
                         )
-                        try:
-                            pl.trace(request_id).retry(attempt + 1, f"status={status}")
-                        except Exception as _e:  # noqa: BLE001 — logging only
-                            log.debug("req=%s trace.retry failed: %s", request_id, _e)
+                        self._trace_retry(request_id, attempt + 1, f"status={status}")
                         last_status = status
                         continue
 
@@ -500,19 +519,7 @@ class ProxyCore(_StreamForwardMixin):
                     #     only on attempt 1 (the body was already sent untouched).
                     #     Repairs operate on a separate copy of the payload.
                     if status == 400 and attempt == 0:
-                        repair_fields_all = _repair_fields_for_status(body, resp.content)
-                        max_attempts = (
-                            max(1, int(NVIDIA_MAX_REPAIR_ATTEMPTS))
-                            if provider_is_openai_compatible()
-                            else _400_REPAIR_MAX_ATTEMPTS
-                        )
-                        for repair_step in range(1, max_attempts):
-                            repair_fields = tuple(repair_fields_all[:repair_step])
-                            repaired_body = _strip_body_fields(body, repair_fields)
-                            if repaired_body is None:
-                                continue  # identical payload -> do not resend
-                            if repaired_body == body:
-                                break
+                        for repair_step, repair_fields, repaired_body in self._repair_attempts(body, resp.content, stream=False):
                             log.warning(
                                 "req=%s attempt=%d/%d upstream HTTP 400 — "
                                 "retrying without %s",
@@ -521,10 +528,7 @@ class ProxyCore(_StreamForwardMixin):
                                 _400_REPAIR_MAX_ATTEMPTS,
                                 ", ".join(repair_fields),
                             )
-                            try:
-                                pl.trace(request_id).retry(repair_step + 1, f"400 repair: drop {', '.join(repair_fields)}")
-                            except Exception as _e:  # noqa: BLE001 — logging only
-                                log.debug("req=%s trace.retry failed: %s", request_id, _e)
+                            self._trace_retry(request_id, repair_step + 1, f"400 repair: drop {', '.join(repair_fields)}")
                             key_r, key_idx_r, _ = self.pool.next_key()
                             headers_r = self._headers(key_r, extra_headers)
                             await self.pool.acquire(key_idx_r)
@@ -637,10 +641,7 @@ class ProxyCore(_StreamForwardMixin):
                                 "attempt=%d — retrying on next key",
                                 request_id, key_idx, attempt + 1,
                             )
-                            try:
-                                pl.trace(request_id).retry(attempt + 1, "empty 200")
-                            except Exception as _e:  # noqa: BLE001 — logging only
-                                log.debug("req=%s trace.retry failed: %s", request_id, _e)
+                            self._trace_retry(request_id, attempt + 1, "empty 200")
                             await self.pool.mark_error(key_idx, 502)
                             last_status = 502
                             continue

@@ -12,7 +12,7 @@ import { pathToFileURL } from "node:url";
 
 const dir = mkdtempSync(join(tmpdir(), "atlas-md-"));
 const entry = join(dir, "entry.tsx");
-const out = join(process.cwd(), "tests", ".tmp-markdown.mjs");
+const out = join(mkdtempSync(join(tmpdir(), "atlas-md-out-")), "mod.mjs");
 writeFileSync(entry, `
 import Markdown from ${JSON.stringify(join(process.cwd(), "src/pages/chat/Markdown.tsx"))};
 export default Markdown;

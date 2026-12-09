@@ -73,6 +73,10 @@ async def responses_api(request: Request) -> Response:
         # list of items. Iterating a string yields characters, and the item
         # loop below calls .get() on each — so normalise to one shape first
         # or a plain "hello" returns 500.
+        if not isinstance(raw_input, list):
+            # Non-string scalar input (e.g. a number): coerce to one user
+            # message rather than iterating (ints aren't iterable -> 500).
+            raw_input = str(raw_input)
         if isinstance(raw_input, str):
             raw_input = [{
                 "type": "message",
@@ -102,6 +106,8 @@ async def responses_api(request: Request) -> Response:
         tool_meta = _atlas_tool_meta(body.get("tools"), namespace_meta)
 
         for item in raw_input:
+            if not isinstance(item, dict):
+                continue
             itype = item.get("type")
 
             if itype == "additional_tools":

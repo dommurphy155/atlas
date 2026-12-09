@@ -8,6 +8,417 @@ from .reasoning import _stringify_args
 # Message conversion
 # ---------------------------------------------------------------------------
 
+
+def _anthropic_assistant_to_openai(content: list) -> dict:
+    text_parts: list[str] = []
+    tool_calls: list[dict] = []
+    thinking_parts: list[str] = []
+    # Preserve cache_control on text blocks for round-trip back to
+    # Anthropic format. OpenAI chat/completions doesn't support it
+    # natively; we stash it on a private key.
+    cache_controls: list[dict[str, Any]] = []
+    # Preserve signature-bearing thinking blocks for later round-trip
+    # by stuffing them into a private key that most OpenAI clients ignore.
+    raw_thinking_blocks: list[dict] = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        btype = block.get("type")
+        if btype == "text":
+            text_parts.append(block.get("text", ""))
+            cc = block.get("cache_control")
+            if cc:
+                cache_controls.append(cc)
+        elif btype == "tool_use":
+            tool_calls.append(
+                {
+                    "id": block.get("id") or f"call_{uuid.uuid4().hex[:12]}",
+                    "type": "function",
+                    "function": {
+                        "name": block.get("name", ""),
+                        "arguments": _stringify_args(block.get("input", {})),
+                    },
+                }
+            )
+            if "cache_control" in block:
+                cache_controls.append(block["cache_control"])
+        elif btype == "thinking":
+            t = block.get("thinking") or block.get("text") or ""
+            if t:
+                thinking_parts.append(t)
+            raw_thinking_blocks.append(block)
+        elif btype == "redacted_thinking":
+            thinking_parts.append(block.get("data") or "[redacted_thinking]")
+            raw_thinking_blocks.append(block)
+        elif btype in ("server_tool_use", "mcp_tool_use"):
+            # Best-effort: treat as ordinary tool call
+            tool_calls.append(
+                {
+                    "id": block.get("id") or f"call_{uuid.uuid4().hex[:12]}",
+                    "type": "function",
+                    "function": {
+                        "name": block.get("name", btype),
+                        "arguments": _stringify_args(block.get("input", {})),
+                    },
+                }
+            )
+            if "cache_control" in block:
+                cache_controls.append(block["cache_control"])
+    oai: dict[str, Any] = {
+        "role": "assistant",
+        "content": "\n".join(text_parts) or None,
+    }
+    if tool_calls:
+        oai["tool_calls"] = tool_calls
+    if thinking_parts:
+        oai["reasoning_content"] = "\n".join(thinking_parts)
+    if raw_thinking_blocks:
+        # Non-standard but harmless; allows later Anthropic round-trip
+        oai["_anthropic_thinking_blocks"] = raw_thinking_blocks
+    if cache_controls:
+        oai["_anthropic_cache_control"] = cache_controls
+    return oai
+
+
+def _anthropic_user_to_openai(content: list) -> list[dict]:
+    _out: list[dict] = []
+    text_parts = []
+    tool_results: list[dict[str, Any]] = []
+    image_parts: list[dict[str, Any]] = []
+    other_parts: list[Any] = []
+    user_cache_controls: list[dict[str, Any]] = []
+
+    # Images returned by tools are deliberately emitted as a separate
+    # user multimodal message. OpenAI-compatible Chat Completions
+    # providers consistently expect image_url content parts on a
+    # user message, rather than image content inside role=tool.
+    tool_image_parts: list[dict[str, Any]] = []
+
+    for block in content:
+        if not isinstance(block, dict):
+            if block is not None:
+                text_parts.append(str(block))
+            continue
+
+        btype = block.get("type")
+
+        if btype == "text":
+            text_parts.append(block.get("text", ""))
+            cc = block.get("cache_control")
+            if cc:
+                user_cache_controls.append(cc)
+
+        elif btype == "tool_result":
+            c = block.get("content", "")
+
+            # A tool result may contain text plus multimodal output.
+            # Keep ordinary tool output in role=tool, but move images
+            # into a standard OpenAI-compatible user image message.
+            if isinstance(c, list):
+                tool_text_parts: list[str] = []
+
+                for item in c:
+                    if not isinstance(item, dict):
+                        if item is not None:
+                            tool_text_parts.append(str(item))
+                        continue
+
+                    item_type = item.get("type")
+
+                    if item_type == "text":
+                        text = item.get("text", "")
+                        if text:
+                            tool_text_parts.append(str(text))
+
+                    elif item_type == "input_image":
+                        image_url = item.get("image_url", "")
+
+                        if image_url:
+                            image_part: dict[str, Any] = {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": image_url,
+                                },
+                            }
+
+                            if item.get("detail"):
+                                image_part["image_url"]["detail"] = item["detail"]
+
+                            tool_image_parts.append(image_part)
+
+                    elif item_type == "image_url":
+                        # Already OpenAI-style multimodal content.
+                        image_url_obj = item.get("image_url")
+
+                        if isinstance(image_url_obj, dict):
+                            image_url = image_url_obj.get("url", "")
+                            if image_url:
+                                image_part = {
+                                    "type": "image_url",
+                                    "image_url": dict(image_url_obj),
+                                }
+                                tool_image_parts.append(image_part)
+                        elif isinstance(image_url_obj, str) and image_url_obj:
+                            tool_image_parts.append(
+                                {
+                                    "type": "image_url",
+                                    "image_url": {
+                                        "url": image_url_obj,
+                                    },
+                                }
+                            )
+
+                    elif item_type == "image":
+                        # Accept Anthropic-style image blocks even when
+                        # they arrive nested inside a tool result.
+                        source = item.get("source") or {}
+
+                        if source.get("type") == "base64":
+                            data = source.get("data", "")
+                            if data:
+                                media_type = source.get(
+                                    "media_type",
+                                    "image/png",
+                                )
+                                tool_image_parts.append(
+                                    {
+                                        "type": "image_url",
+                                        "image_url": {
+                                            "url": (
+                                                f"data:{media_type};"
+                                                f"base64,{data}"
+                                            ),
+                                        },
+                                    }
+                                )
+
+                        elif source.get("type") == "url":
+                            url = source.get("url", "")
+                            if url:
+                                tool_image_parts.append(
+                                    {
+                                        "type": "image_url",
+                                        "image_url": {
+                                            "url": url,
+                                        },
+                                    }
+                                )
+
+                    else:
+                        # Preserve unknown tool-result blocks as text
+                        # instead of silently dropping them.
+                        tool_text_parts.append(_stringify_args(item))
+
+                if tool_text_parts:
+                    c = "\n".join(tool_text_parts)
+                else:
+                    # The image itself is emitted separately below.
+                    # Do not send an invalid image-bearing role=tool
+                    # content array upstream.
+                    c = "[image output attached]" if tool_image_parts else ""
+
+            elif isinstance(c, dict):
+                # Be tolerant of a single non-list multimodal block.
+                item_type = c.get("type")
+
+                if item_type == "input_image":
+                    image_url = c.get("image_url", "")
+                    if image_url:
+                        image_part = {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": image_url,
+                            },
+                        }
+                        if c.get("detail"):
+                            image_part["image_url"]["detail"] = c["detail"]
+                        tool_image_parts.append(image_part)
+                    c = "[image output attached]"
+
+                elif item_type == "image_url":
+                    image_url_obj = c.get("image_url")
+                    if isinstance(image_url_obj, dict):
+                        url = image_url_obj.get("url", "")
+                        if url:
+                            tool_image_parts.append(
+                                {
+                                    "type": "image_url",
+                                    "image_url": dict(image_url_obj),
+                                }
+                            )
+                    elif isinstance(image_url_obj, str) and image_url_obj:
+                        tool_image_parts.append(
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": image_url_obj,
+                                },
+                            }
+                        )
+                    c = "[image output attached]"
+
+                else:
+                    c = _stringify_args(c)
+
+            elif not isinstance(c, str):
+                c = _stringify_args(c)
+
+            tr: dict[str, Any] = {
+                "role": "tool",
+                "tool_call_id": (
+                    block.get("tool_use_id")
+                    or block.get("id")
+                    or ""
+                ),
+                "content": c,
+            }
+
+            if block.get("is_error"):
+                if isinstance(tr["content"], str):
+                    tr["content"] = f"[error] {tr['content']}"
+
+            if "cache_control" in block:
+                tr["_anthropic_cache_control"] = block["cache_control"]
+
+            tool_results.append(tr)
+
+        elif btype == "image":
+            src = block.get("source") or {}
+
+            if src.get("type") == "base64":
+                data = src.get("data", "")
+                if data:
+                    image_parts.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": (
+                                    f"data:{src.get('media_type', 'image/png')}"
+                                    f";base64,{data}"
+                                ),
+                            },
+                        }
+                    )
+
+            elif src.get("type") == "url":
+                url = src.get("url", "")
+                if url:
+                    image_parts.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": url,
+                            },
+                        }
+                    )
+
+        elif btype == "input_image":
+            # Responses/OpenAI-style image input appearing directly
+            # inside a user content array.
+            image_url = block.get("image_url", "")
+
+            if image_url:
+                image_part = {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": image_url,
+                    },
+                }
+
+                if block.get("detail"):
+                    image_part["image_url"]["detail"] = block["detail"]
+
+                image_parts.append(image_part)
+
+        elif btype == "image_url":
+            # Already-normalized OpenAI image content.
+            image_url_obj = block.get("image_url")
+
+            if isinstance(image_url_obj, dict):
+                if image_url_obj.get("url"):
+                    image_parts.append(
+                        {
+                            "type": "image_url",
+                            "image_url": dict(image_url_obj),
+                        }
+                    )
+            elif isinstance(image_url_obj, str) and image_url_obj:
+                image_parts.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": image_url_obj,
+                        },
+                    }
+                )
+
+        else:
+            # Preserve unknown blocks as text fallback.
+            other_parts.append(block)
+
+    # Tool results must remain in the tool role so normal function
+    # calling continues to work.
+    for tr in tool_results:
+        _out.append(tr)
+
+    # Images produced by tools are exposed as actual multimodal model
+    # input. This is the provider-neutral OpenAI-compatible form used
+    # by OpenRouter, NVIDIA NIM, Together, etc.
+    if tool_image_parts:
+        tool_image_msg: dict[str, Any] = {
+            "role": "user",
+            "content": tool_image_parts,
+        }
+        _out.append(tool_image_msg)
+
+    if text_parts or image_parts or other_parts:
+        if image_parts or other_parts:
+            content_list: list[Any] = [
+                {"type": "text", "text": t}
+                for t in text_parts
+            ] + image_parts
+
+            for ob in other_parts:
+                if (
+                    isinstance(ob, dict)
+                    and ob.get("type") == "text"
+                ):
+                    content_list.append(ob)
+                else:
+                    content_list.append(
+                        {
+                            "type": "text",
+                            "text": _stringify_args(ob),
+                        }
+                    )
+
+            user_msg: dict[str, Any] = {
+                "role": "user",
+                "content": content_list,
+            }
+
+            if user_cache_controls:
+                user_msg["_anthropic_cache_control"] = (
+                    user_cache_controls
+                )
+
+            _out.append(user_msg)
+
+        else:
+            user_msg2: dict[str, Any] = {
+                "role": "user",
+                "content": "\n".join(text_parts),
+            }
+
+            if user_cache_controls:
+                user_msg2["_anthropic_cache_control"] = (
+                    user_cache_controls
+                )
+
+            _out.append(user_msg2)
+
+    return _out
+
 def anthropic_messages_to_openai(
     messages: list[dict],
     system: Any = None,
@@ -29,416 +440,12 @@ def anthropic_messages_to_openai(
             continue
         role = msg.get("role", "user")
         content = msg.get("content")
-
         if role == "assistant" and isinstance(content, list):
-            text_parts: list[str] = []
-            tool_calls: list[dict] = []
-            thinking_parts: list[str] = []
-            # Preserve cache_control on text blocks for round-trip back to
-            # Anthropic format. OpenAI chat/completions doesn't support it
-            # natively; we stash it on a private key.
-            cache_controls: list[dict[str, Any]] = []
-            # Preserve signature-bearing thinking blocks for later round-trip
-            # by stuffing them into a private key that most OpenAI clients ignore.
-            raw_thinking_blocks: list[dict] = []
-            for block in content:
-                if not isinstance(block, dict):
-                    continue
-                btype = block.get("type")
-                if btype == "text":
-                    text_parts.append(block.get("text", ""))
-                    cc = block.get("cache_control")
-                    if cc:
-                        cache_controls.append(cc)
-                elif btype == "tool_use":
-                    tool_calls.append(
-                        {
-                            "id": block.get("id") or f"call_{uuid.uuid4().hex[:12]}",
-                            "type": "function",
-                            "function": {
-                                "name": block.get("name", ""),
-                                "arguments": _stringify_args(block.get("input", {})),
-                            },
-                        }
-                    )
-                    if "cache_control" in block:
-                        cache_controls.append(block["cache_control"])
-                elif btype == "thinking":
-                    t = block.get("thinking") or block.get("text") or ""
-                    if t:
-                        thinking_parts.append(t)
-                    raw_thinking_blocks.append(block)
-                elif btype == "redacted_thinking":
-                    thinking_parts.append(block.get("data") or "[redacted_thinking]")
-                    raw_thinking_blocks.append(block)
-                elif btype in ("server_tool_use", "mcp_tool_use"):
-                    # Best-effort: treat as ordinary tool call
-                    tool_calls.append(
-                        {
-                            "id": block.get("id") or f"call_{uuid.uuid4().hex[:12]}",
-                            "type": "function",
-                            "function": {
-                                "name": block.get("name", btype),
-                                "arguments": _stringify_args(block.get("input", {})),
-                            },
-                        }
-                    )
-                    if "cache_control" in block:
-                        cache_controls.append(block["cache_control"])
-            oai: dict[str, Any] = {
-                "role": "assistant",
-                "content": "\n".join(text_parts) or None,
-            }
-            if tool_calls:
-                oai["tool_calls"] = tool_calls
-            if thinking_parts:
-                oai["reasoning_content"] = "\n".join(thinking_parts)
-            if raw_thinking_blocks:
-                # Non-standard but harmless; allows later Anthropic round-trip
-                oai["_anthropic_thinking_blocks"] = raw_thinking_blocks
-            if cache_controls:
-                oai["_anthropic_cache_control"] = cache_controls
-            out.append(oai)
+            out.append(_anthropic_assistant_to_openai(content))
             continue
-
         if role == "user" and isinstance(content, list):
-            text_parts = []
-            tool_results: list[dict[str, Any]] = []
-            image_parts: list[dict[str, Any]] = []
-            other_parts: list[Any] = []
-            user_cache_controls: list[dict[str, Any]] = []
-
-            # Images returned by tools are deliberately emitted as a separate
-            # user multimodal message. OpenAI-compatible Chat Completions
-            # providers consistently expect image_url content parts on a
-            # user message, rather than image content inside role=tool.
-            tool_image_parts: list[dict[str, Any]] = []
-
-            for block in content:
-                if not isinstance(block, dict):
-                    if block is not None:
-                        text_parts.append(str(block))
-                    continue
-
-                btype = block.get("type")
-
-                if btype == "text":
-                    text_parts.append(block.get("text", ""))
-                    cc = block.get("cache_control")
-                    if cc:
-                        user_cache_controls.append(cc)
-
-                elif btype == "tool_result":
-                    c = block.get("content", "")
-
-                    # A tool result may contain text plus multimodal output.
-                    # Keep ordinary tool output in role=tool, but move images
-                    # into a standard OpenAI-compatible user image message.
-                    if isinstance(c, list):
-                        tool_text_parts: list[str] = []
-
-                        for item in c:
-                            if not isinstance(item, dict):
-                                if item is not None:
-                                    tool_text_parts.append(str(item))
-                                continue
-
-                            item_type = item.get("type")
-
-                            if item_type == "text":
-                                text = item.get("text", "")
-                                if text:
-                                    tool_text_parts.append(str(text))
-
-                            elif item_type == "input_image":
-                                image_url = item.get("image_url", "")
-
-                                if image_url:
-                                    image_part: dict[str, Any] = {
-                                        "type": "image_url",
-                                        "image_url": {
-                                            "url": image_url,
-                                        },
-                                    }
-
-                                    if item.get("detail"):
-                                        image_part["image_url"]["detail"] = item["detail"]
-
-                                    tool_image_parts.append(image_part)
-
-                            elif item_type == "image_url":
-                                # Already OpenAI-style multimodal content.
-                                image_url_obj = item.get("image_url")
-
-                                if isinstance(image_url_obj, dict):
-                                    image_url = image_url_obj.get("url", "")
-                                    if image_url:
-                                        image_part = {
-                                            "type": "image_url",
-                                            "image_url": dict(image_url_obj),
-                                        }
-                                        tool_image_parts.append(image_part)
-                                elif isinstance(image_url_obj, str) and image_url_obj:
-                                    tool_image_parts.append(
-                                        {
-                                            "type": "image_url",
-                                            "image_url": {
-                                                "url": image_url_obj,
-                                            },
-                                        }
-                                    )
-
-                            elif item_type == "image":
-                                # Accept Anthropic-style image blocks even when
-                                # they arrive nested inside a tool result.
-                                source = item.get("source") or {}
-
-                                if source.get("type") == "base64":
-                                    data = source.get("data", "")
-                                    if data:
-                                        media_type = source.get(
-                                            "media_type",
-                                            "image/png",
-                                        )
-                                        tool_image_parts.append(
-                                            {
-                                                "type": "image_url",
-                                                "image_url": {
-                                                    "url": (
-                                                        f"data:{media_type};"
-                                                        f"base64,{data}"
-                                                    ),
-                                                },
-                                            }
-                                        )
-
-                                elif source.get("type") == "url":
-                                    url = source.get("url", "")
-                                    if url:
-                                        tool_image_parts.append(
-                                            {
-                                                "type": "image_url",
-                                                "image_url": {
-                                                    "url": url,
-                                                },
-                                            }
-                                        )
-
-                            else:
-                                # Preserve unknown tool-result blocks as text
-                                # instead of silently dropping them.
-                                tool_text_parts.append(_stringify_args(item))
-
-                        if tool_text_parts:
-                            c = "\n".join(tool_text_parts)
-                        else:
-                            # The image itself is emitted separately below.
-                            # Do not send an invalid image-bearing role=tool
-                            # content array upstream.
-                            c = "[image output attached]" if tool_image_parts else ""
-
-                    elif isinstance(c, dict):
-                        # Be tolerant of a single non-list multimodal block.
-                        item_type = c.get("type")
-
-                        if item_type == "input_image":
-                            image_url = c.get("image_url", "")
-                            if image_url:
-                                image_part = {
-                                    "type": "image_url",
-                                    "image_url": {
-                                        "url": image_url,
-                                    },
-                                }
-                                if c.get("detail"):
-                                    image_part["image_url"]["detail"] = c["detail"]
-                                tool_image_parts.append(image_part)
-                            c = "[image output attached]"
-
-                        elif item_type == "image_url":
-                            image_url_obj = c.get("image_url")
-                            if isinstance(image_url_obj, dict):
-                                url = image_url_obj.get("url", "")
-                                if url:
-                                    tool_image_parts.append(
-                                        {
-                                            "type": "image_url",
-                                            "image_url": dict(image_url_obj),
-                                        }
-                                    )
-                            elif isinstance(image_url_obj, str) and image_url_obj:
-                                tool_image_parts.append(
-                                    {
-                                        "type": "image_url",
-                                        "image_url": {
-                                            "url": image_url_obj,
-                                        },
-                                    }
-                                )
-                            c = "[image output attached]"
-
-                        else:
-                            c = _stringify_args(c)
-
-                    elif not isinstance(c, str):
-                        c = _stringify_args(c)
-
-                    tr: dict[str, Any] = {
-                        "role": "tool",
-                        "tool_call_id": (
-                            block.get("tool_use_id")
-                            or block.get("id")
-                            or ""
-                        ),
-                        "content": c,
-                    }
-
-                    if block.get("is_error"):
-                        if isinstance(tr["content"], str):
-                            tr["content"] = f"[error] {tr['content']}"
-
-                    if "cache_control" in block:
-                        tr["_anthropic_cache_control"] = block["cache_control"]
-
-                    tool_results.append(tr)
-
-                elif btype == "image":
-                    src = block.get("source") or {}
-
-                    if src.get("type") == "base64":
-                        data = src.get("data", "")
-                        if data:
-                            image_parts.append(
-                                {
-                                    "type": "image_url",
-                                    "image_url": {
-                                        "url": (
-                                            f"data:{src.get('media_type', 'image/png')}"
-                                            f";base64,{data}"
-                                        ),
-                                    },
-                                }
-                            )
-
-                    elif src.get("type") == "url":
-                        url = src.get("url", "")
-                        if url:
-                            image_parts.append(
-                                {
-                                    "type": "image_url",
-                                    "image_url": {
-                                        "url": url,
-                                    },
-                                }
-                            )
-
-                elif btype == "input_image":
-                    # Responses/OpenAI-style image input appearing directly
-                    # inside a user content array.
-                    image_url = block.get("image_url", "")
-
-                    if image_url:
-                        image_part = {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": image_url,
-                            },
-                        }
-
-                        if block.get("detail"):
-                            image_part["image_url"]["detail"] = block["detail"]
-
-                        image_parts.append(image_part)
-
-                elif btype == "image_url":
-                    # Already-normalized OpenAI image content.
-                    image_url_obj = block.get("image_url")
-
-                    if isinstance(image_url_obj, dict):
-                        if image_url_obj.get("url"):
-                            image_parts.append(
-                                {
-                                    "type": "image_url",
-                                    "image_url": dict(image_url_obj),
-                                }
-                            )
-                    elif isinstance(image_url_obj, str) and image_url_obj:
-                        image_parts.append(
-                            {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": image_url_obj,
-                                },
-                            }
-                        )
-
-                else:
-                    # Preserve unknown blocks as text fallback.
-                    other_parts.append(block)
-
-            # Tool results must remain in the tool role so normal function
-            # calling continues to work.
-            for tr in tool_results:
-                out.append(tr)
-
-            # Images produced by tools are exposed as actual multimodal model
-            # input. This is the provider-neutral OpenAI-compatible form used
-            # by OpenRouter, NVIDIA NIM, Together, etc.
-            if tool_image_parts:
-                tool_image_msg: dict[str, Any] = {
-                    "role": "user",
-                    "content": tool_image_parts,
-                }
-                out.append(tool_image_msg)
-
-            if text_parts or image_parts or other_parts:
-                if image_parts or other_parts:
-                    content_list: list[Any] = [
-                        {"type": "text", "text": t}
-                        for t in text_parts
-                    ] + image_parts
-
-                    for ob in other_parts:
-                        if (
-                            isinstance(ob, dict)
-                            and ob.get("type") == "text"
-                        ):
-                            content_list.append(ob)
-                        else:
-                            content_list.append(
-                                {
-                                    "type": "text",
-                                    "text": _stringify_args(ob),
-                                }
-                            )
-
-                    user_msg: dict[str, Any] = {
-                        "role": "user",
-                        "content": content_list,
-                    }
-
-                    if user_cache_controls:
-                        user_msg["_anthropic_cache_control"] = (
-                            user_cache_controls
-                        )
-
-                    out.append(user_msg)
-
-                else:
-                    user_msg2: dict[str, Any] = {
-                        "role": "user",
-                        "content": "\n".join(text_parts),
-                    }
-
-                    if user_cache_controls:
-                        user_msg2["_anthropic_cache_control"] = (
-                            user_cache_controls
-                        )
-
-                    out.append(user_msg2)
-
+            out.extend(_anthropic_user_to_openai(content))
             continue
-
         # Fallback: flatten list content to string
         if isinstance(content, list):
             texts = [
