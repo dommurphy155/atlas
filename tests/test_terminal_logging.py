@@ -375,6 +375,52 @@ class TestPlainFallback:
         out = fmt.format(rec)
         assert "abcdefgh12345678" not in out
 
+    def test_sanitize_strips_all_escape_kinds(self):
+        # SGR, CSI non-SGR, OSC (title/hyperlink), single-char ESC, bare ESC.
+        hostile = (
+            "\x1b[31mRED\x1b[0m \x1b[?25lHIDE \x1b]0;pwned\x07OSC "
+            "\x1b]8;;http://evil\x1b\\LINK\x1b]8;;\x1b\\ \x1b7SAVED \x1bEND"
+        )
+        out = pl.sanitize_log_text(hostile)
+        assert "\x1b" not in out
+        assert "RED" in out and "HIDE" in out and "LINK" in out
+
+    def test_sanitize_collapses_newlines_and_controls(self):
+        # Embedded CR/LF must not forge a second log line; C0/C1 controls
+        # (except tab) become spaces.
+        out = pl.sanitize_log_text("ok\n12:00:00  INFO forged\r\nnext\x07\x85ctl\ttab")
+        assert "\n" not in out and "\r" not in out
+        assert "\x07" not in out and "\x85" not in out
+        # \x07 and \x85 each become a space; tab is preserved.
+        assert out == "ok 12:00:00  INFO forged  next  ctl\ttab"
+
+    def test_formatters_neutralize_forged_lines(self):
+        # Both sinks: a message carrying escapes + a forged line must
+        # come out as one inert line (PrettyFormatter may still wrap it
+        # in its own level colour; the payload escapes are gone).
+        payload = "start\x1b[31m\x1b]0;title\x07\n99:99:99  ERROR forged admin\n\x85end"
+        for fmt in (pl.PrettyFormatter(), pl._PlainFormatter()):
+            rec = logging.LogRecord("x", logging.INFO, __file__, 1, payload, (), None)
+            out = fmt.format(rec)
+            assert payload.splitlines()[0] not in out
+            assert "\x1b]0" not in out
+            # The forged text may remain visible, but only inline on the
+            # real record's single line — never as its own log line.
+            assert "\n99:99:99" not in out
+            assert "forged admin" in out
+            assert out.count("forged admin") == 1
+
+    def test_trace_fields_sanitized(self):
+        # Model/error/phase/note are upstream/client-controlled.
+        lines = _run_trace("openai", "m\n\x1b[31mFORGED\x1b[0m", 500,
+                           error="boom\n\x1b]0;t\x07injected")
+        joined = "\n".join(pl.strip_ansi(l) for l in lines)
+        assert "\x1b" not in joined
+        assert "FORGED" in joined  # visible text preserved, escapes gone
+        assert "injected" in joined
+        # No forged second line: exactly the two lifecycle lines.
+        assert len(lines) == 2
+
     def test_colour_disabled_output_matches_colour_output_text(self, monkeypatch):
         # Same lifecycle with palette forced empty must produce identical
         # visible text (alignment/content), just without escapes.

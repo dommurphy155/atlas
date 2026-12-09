@@ -298,6 +298,20 @@ class Runtime(Protocol):
 
 # ---- systemd (system) -----------------------------------------------------
 
+# System-level systemd drives systemctl via sudo (or as root), so the
+# persisted "mode": "systemd" string alone must never authorise it: anyone
+# who can write data/runtime.json (or the dashboard process that honours
+# it) could otherwise escalate to sudo systemctl on the next lifecycle
+# action. Require an explicit operator opt-in in the *process
+# environment* — ATLAS_ALLOW_SYSTEM_SYSTEMD=1 set in the invoking shell
+# or the service's Environment= line. data/runtime.json cannot set it.
+ALLOW_SYSTEM_SYSTEMD_ENV = "ATLAS_ALLOW_SYSTEM_SYSTEMD"
+
+
+def _system_systemd_allowed() -> bool:
+    return os.environ.get(ALLOW_SYSTEM_SYSTEMD_ENV, "") == "1"
+
+
 class SystemdRuntime:
     def __init__(self, env: RuntimeEnv, repo_root: Path, service_name: str,
                  venv_py: Path) -> None:
@@ -320,11 +334,23 @@ class SystemdRuntime:
         # their password during installation or service management.
         return [] if self.env.is_root else ["sudo"]
 
+    def _authorized(self) -> bool:
+        # Defence in depth: _mode_usable() already gates selection, but
+        # re-check at use time so a directly-constructed SystemdRuntime
+        # (or a future caller) cannot drive sudo systemctl without the
+        # operator's environment opt-in.
+        return _system_systemd_allowed()
+
     def _run(self, *args: str) -> subprocess.CompletedProcess | None:
         cmd = self._sudo_prefix() + ["systemctl", *args]
         return _run_quiet(cmd, timeout=10.0)
 
     def install(self) -> tuple[bool, str]:
+        if not self._authorized():
+            return False, (
+                f"system systemd not authorised: set {ALLOW_SYSTEM_SYSTEMD_ENV}=1 "
+                "in the invoking environment to opt in"
+            )
         env_lines = ""
         override = data_dir_override()
         if override:
@@ -379,6 +405,8 @@ WantedBy=multi-user.target
 
     def cleanup(self) -> None:
         """Best-effort: stop + disable + remove the unit. Never raises."""
+        if not self._authorized():
+            return
         try:
             self._run("disable", "--now", self.service_name)
         except Exception:
@@ -393,12 +421,16 @@ WantedBy=multi-user.target
             pass
 
     def start(self) -> tuple[bool, str]:
+        if not self._authorized():
+            return False, f"system systemd not authorised: set {ALLOW_SYSTEM_SYSTEMD_ENV}=1"
         r = self._run("start", self.service_name)
         if r is None or r.returncode != 0:
             return False, (r.stderr.strip() if r else "systemctl not available")
         return True, f"started {self.service_name}"
 
     def stop(self) -> tuple[bool, str]:
+        if not self._authorized():
+            return False, f"system systemd not authorised: set {ALLOW_SYSTEM_SYSTEMD_ENV}=1"
         r = self._run("stop", self.service_name)
         if r is None or r.returncode != 0:
             return False, (r.stderr.strip() if r else "systemctl not available")
@@ -412,6 +444,8 @@ WantedBy=multi-user.target
         return active, r.stdout.strip()
 
     def logs(self, follow: bool = True) -> int:
+        if not self._authorized():
+            return 1
         # -o cat: default journalctl strips the ANSI colours the proxy
         # emits to the journal; cat preserves them verbatim.
         cmd = ["journalctl", "-u", self.service_name, "--no-pager", "-o", "cat"]
@@ -1535,7 +1569,10 @@ def _mode_usable(mode: RuntimeMode, env: RuntimeEnv, service_name: str | None = 
     """Is this mode actually usable on the current host right now?"""
     if mode == "systemd":
         # System systemd is opt-in only: reachable solely via a persisted
-        # "systemd" choice in data/runtime.json (get_runtime step 1).
+        # "systemd" choice in data/runtime.json (get_runtime step 1) AND
+        # the operator environment opt-in (ATLAS_ALLOW_SYSTEM_SYSTEMD=1).
+        # The JSON string alone never authorises sudo systemctl — anyone
+        # who can write data/runtime.json must not be able to escalate.
         # Auto-detection (_candidate_modes/choose_mode) never offers it,
         # so default installs keep the tmux/systemd --user behaviour.
         # Requires: Linux + systemd PID 1 + systemctl + the unit already
@@ -1544,7 +1581,8 @@ def _mode_usable(mode: RuntimeMode, env: RuntimeEnv, service_name: str | None = 
         if service_name is None:
             return False
         return (
-            env.os == "linux"
+            _system_systemd_allowed()
+            and env.os == "linux"
             and env.has_systemctl
             and env.systemd_pid1
             and _systemd_system_installed(service_name)

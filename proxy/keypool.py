@@ -316,7 +316,7 @@ class KeyPool:
             info.last_status = 200
             info.last_latency_ms = latency_ms
 
-    async def mark_error(self, index: int, status: int) -> None:
+    async def mark_error(self, index: int, status: int, *, count: bool = False) -> None:
         async with self._lock:
             info = self._keys[index]
             info.total_requests += 1
@@ -333,11 +333,17 @@ class KeyPool:
             # auth failure (401) — see below.
             if status in (400, 404, 422):
                 return
-            if status not in RETRY_STATUSES and status != 401:
+            if not count and status not in RETRY_STATUSES and status != 401:
                 # Other 4xx (403 permission/gate, 413, ...) are request
                 # or account-scope problems, not evidence this key is
-                # bad. 403 handling lives in the caller (body-aware
-                # classification); the pool only counts auth (401) and
+                # bad by default. 403 needs body-aware classification:
+                # the caller passes count=True ONLY when it has already
+                # classified the 403 as a credential failure (auth) —
+                # a bare mark_error(idx, 403) stays a no-op so a
+                # permission/gate 403 can never suspend a healthy key.
+                # Previously that call silently no-oped even for the
+                # classified-auth path, so a genuinely dead key never
+                # cooled. The pool counts auth (401, or count=True) and
                 # retryable/transient statuses toward key health.
                 return
 
@@ -354,7 +360,7 @@ class KeyPool:
                     info.consecutive_errors,
                     status,
                 )
-            elif status in RETRY_STATUSES or status == 401 or status >= 500:
+            elif status in RETRY_STATUSES or status == 401 or count or status >= 500:
                 backoff = min(
                     COOLDOWN_BASE_SECONDS * (2 ** (info.consecutive_errors - 1)),
                     COOLDOWN_MAX_SECONDS,

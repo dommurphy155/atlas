@@ -1038,7 +1038,7 @@ class ProxyCore:
                         if status == 403:
                             _cls = _classify_403(resp.content)
                             if _cls == "auth":
-                                await self.pool.mark_error(key_idx, status)
+                                await self.pool.mark_error(key_idx, status, count=True)
                             else:
                                 log.warning(
                                     "req=%s key_idx=%d status=403 class=%s — "
@@ -1241,7 +1241,7 @@ class ProxyCore:
             data = await upstream.aread()
             if status == 403:
                 if _classify_403(data) == "auth":
-                    await self.pool.mark_error(key_idx, status)
+                    await self.pool.mark_error(key_idx, status, count=True)
                 else:
                     log.warning(
                         "req=%s key_idx=%d status=403 class=permission — "
@@ -1768,7 +1768,7 @@ class ProxyCore:
             # failure. Never suspend a key for a validation error.
             if status == 403:
                 if _classify_403(data) == "auth":
-                    await self.pool.mark_error(key_idx, status)
+                    await self.pool.mark_error(key_idx, status, count=True)
             elif status not in (400, 404, 422):
                 await self.pool.mark_error(key_idx, status)
             await upstream.aclose()
