@@ -28,7 +28,18 @@ from typing import Optional
 
 from rich.console import Console
 
-CONSOLE = Console()
+def _make_console() -> Console:
+    """Console honouring FORCE_COLOR/CLICOLOR_FORCE (and NO_COLOR) like the main CLI."""
+    if os.environ.get("NO_COLOR"):
+        return Console(highlight=False)
+    forced = os.environ.get("FORCE_COLOR") or os.environ.get("CLICOLOR_FORCE") \
+        or os.environ.get("ATLAS_FORCE_COLOR")
+    if forced and forced != "0":
+        return Console(force_terminal=True, highlight=False)
+    return Console(highlight=False)
+
+
+CONSOLE = _make_console()
 
 NPM_MARKER_ENV = "ATLAS_NPM_INSTALL"
 
