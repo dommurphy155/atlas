@@ -8,8 +8,10 @@ import {
   KV,
   Modal,
   PasswordField,
+  LoadError,
   fmt,
 } from "../components/ui";
+import { absTime, absTimeSec, isoTime } from "../lib/dates";
 import { useToast } from "../components/Toast";
 
 type M = {
@@ -80,9 +82,9 @@ export default function Models() {
       const s = q.trim().toLowerCase();
       ms = ms.filter(
         (m) =>
-          m.id.toLowerCase().includes(s) ||
-          m.name.toLowerCase().includes(s) ||
-          m.tasks.some((t) => t.includes(s)),
+          (m.id || "").toLowerCase().includes(s) ||
+          (m.name || "").toLowerCase().includes(s) ||
+          (m.tasks || []).some((t) => t.includes(s)),
       );
     }
     return ms;
@@ -104,16 +106,11 @@ export default function Models() {
     }
   }
 
-  if (err)
-    return (
-      <Card>
-        <Empty>{err}</Empty>
-      </Card>
-    );
+  if (err && !base) return <LoadError message={err} onRetry={loadBase} />;
   if (!base) return <div className="skeleton" style={{ height: 420 }} />;
 
   const rp = base.active || {};
-  const r = base.resolved;
+  const r = base.resolved || {};
   const activeId = rp.model || r.default_model;
   const activeProvider = rp.provider || r.provider;
 
@@ -121,7 +118,7 @@ export default function Models() {
     <>
       <PageHead
         title="Models & Routing"
-        sub="switch provider and model the way `atlas switch` does — writes runtime_provider.json, then restarts"
+        sub="Switching writes the routing file and restarts the proxy — same as `atlas switch`"
         actions={
           <button
             className="btn"
@@ -145,6 +142,7 @@ export default function Models() {
             <div
               className="strip-value"
               style={{ fontSize: 13, fontFamily: "var(--font-mono)" }}
+              title={typeof v === "string" ? v : undefined}
             >
               {v}
             </div>
@@ -161,18 +159,21 @@ export default function Models() {
               className="input"
               style={{ width: 200, padding: "3px 8px", fontSize: 12 }}
               placeholder="search models"
+              aria-label="Search models"
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
-            <div className="seg">
+            <div className="seg" role="group" aria-label="Price filter">
               <button
                 className={freeOnly ? "on hot" : ""}
+                aria-pressed={freeOnly}
                 onClick={() => setFreeOnly(true)}
               >
                 free
               </button>
               <button
                 className={!freeOnly ? "on" : ""}
+                aria-pressed={!freeOnly}
                 onClick={() => setFreeOnly(false)}
               >
                 all
@@ -182,11 +183,12 @@ export default function Models() {
         }
       >
         <div className="row" style={{ marginBottom: 12 }}>
-          <div className="seg">
-            {base.providers.map((p: any) => (
+          <div className="seg" role="group" aria-label="Provider">
+            {(base.providers || []).map((p: any) => (
               <button
                 key={p.key}
                 className={provider === p.key ? "on hot" : ""}
+                aria-pressed={provider === p.key}
                 onClick={() => setProvider(p.key)}
               >
                 {p.label}
@@ -194,7 +196,7 @@ export default function Models() {
             ))}
           </div>
           <span className="card-sub">
-            {base.providers.find((p: any) => p.key === provider)?.description}
+            {(base.providers || []).find((p: any) => p.key === provider)?.description}
           </span>
         </div>
 
@@ -209,9 +211,9 @@ export default function Models() {
                 <tr>
                   <th>Model</th>
                   <th>Tasks</th>
-                  <th className="num">Context</th>
-                  <th className="num">In / out $</th>
-                  <th className="num">Score</th>
+                  <th className="num col-hide-sm">Context</th>
+                  <th className="num col-hide-sm">In / out $</th>
+                  <th className="num col-hide-sm">Score</th>
                   <th />
                 </tr>
               </thead>
@@ -220,7 +222,7 @@ export default function Models() {
                   const active =
                     m.id === activeId && provider === activeProvider;
                   return (
-                    <tr key={m.id}>
+                    <tr key={m.id} className="model-row">
                       <td>
                         <div className="mono" style={{ fontSize: 11.5 }}>
                           {m.id}
@@ -233,23 +235,23 @@ export default function Models() {
                       </td>
                       <td>
                         <div className="row tight">
-                          {m.tasks.slice(0, 2).map((t) => (
+                          {(m.tasks || []).slice(0, 2).map((t) => (
                             <Badge key={t} tone="muted">
                               {t}
                             </Badge>
                           ))}
                         </div>
                       </td>
-                      <td className="num">{m.context}</td>
-                      <td className="num">
+                      <td className="num col-hide-sm">{m.context}</td>
+                      <td className="num col-hide-sm">
                         {m.is_free ? (
                           <Badge tone="ok">free</Badge>
                         ) : (
                           `${m.prompt_price} / ${m.completion_price}`
                         )}
                       </td>
-                      <td className="num">{m.score_hint.toFixed(2)}</td>
-                      <td>
+                      <td className="num col-hide-sm">{(m.score_hint ?? 0).toFixed(2)}</td>
+                      <td className="model-switch-cell">
                         {active ? (
                           <Badge tone="ok">active</Badge>
                         ) : (
@@ -278,7 +280,7 @@ export default function Models() {
       <div className="grid grid-2" style={{ marginTop: 12 }}>
         <Card
           title="Active routing"
-          sub="data/proxy_data/runtime_provider.json"
+          sub="routing file (data/proxy_data)"
         >
           <KV
             rows={[
@@ -287,9 +289,9 @@ export default function Models() {
               [
                 "Written",
                 rp.selected_at
-                  ? new Date(rp.selected_at * 1000).toLocaleString()
+                  ? absTime(rp.selected_at)
                   : rp.timestamp
-                    ? new Date(rp.timestamp * 1000).toLocaleString()
+                    ? absTime(rp.timestamp)
                     : "—",
               ],
               ["Force default", r.force_default_model ? "yes" : "no"],
@@ -376,8 +378,8 @@ export default function Models() {
               marginBottom: 12,
             }}
           >
-            Writes <span className="mono">runtime_provider.json</span> with
-            provider <strong>{provider}</strong> and model{" "}
+            Writes the routing file with provider{" "}
+            <strong>{provider}</strong> and model{" "}
             <strong>{pick.id}</strong>, then restarts the proxy. In-flight
             requests are dropped.
           </p>

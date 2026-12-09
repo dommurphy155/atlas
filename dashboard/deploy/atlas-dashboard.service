@@ -20,6 +20,10 @@ EnvironmentFile=/root/atlas/.env
 Environment=DASHBOARD_HOST=127.0.0.1
 Environment=DASHBOARD_ALLOWED_HOSTS=SERVER_HOST,localhost,127.0.0.1
 Environment=DASHBOARD_PUBLIC_TLS=1
+# Forwarded-header trust is opt-in per deployment: only the co-located nginx
+# may assert X-Real-IP/X-Forwarded-For. Direct loopback callers who are not
+# this proxy get socket-peer identity (lockout/rate-limit/IP-pin integrity).
+Environment=DASHBOARD_TRUSTED_PROXIES=127.0.0.1/32,::1/128
 # Security: set a 32-byte key for TOTP encryption and audit HMAC in production
 # Environment=DASHBOARD_TOTP_KEY=your-32-byte-hex-key-here
 # Environment=DASHBOARD_AUDIT_HMAC_KEY=your-32-byte-hex-key-here

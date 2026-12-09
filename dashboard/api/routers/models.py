@@ -14,6 +14,7 @@ router = APIRouter(prefix="/api", tags=["models"])
 @router.get("/models/providers")
 def providers(request: Request) -> dict:
     require_session(request)
+    rate_limit(request, 60, window=60)
     return {
         "providers": model_service.providers(),
         "active": config_service.read_runtime_provider(),
@@ -25,6 +26,7 @@ def providers(request: Request) -> dict:
 def catalogue(request: Request, provider: str = "openrouter",
               refresh: bool = False, free_only: bool = True) -> dict:
     require_session(request)
+    rate_limit(request, 30, window=60)
     return model_service.catalogue(provider, refresh=refresh,
                                    free_only=free_only)
 

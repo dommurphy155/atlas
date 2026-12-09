@@ -1,4 +1,4 @@
-/* Atlas design tokens — graphite + amber. No gradients anywhere in this system.
+/* Atlas design tokens — warm graphite + amber. No decorative gradients (one functional scroll-fade mask in app.css).
    Every component references these; no stray hex values in component files.
 
    Type is a fixed 1.125-step scale (product register): a dashboard is read at a
@@ -6,40 +6,43 @@
    Spacing is a 4px grid with a 2px half-step for icon-to-label gaps. */
 
 :root {
-  /* Surfaces — a graphite ramp, cool-neutral, four steps */
-  --bg: #0d0f11;
-  --surface: #14171a;
-  --surface-2: #1a1e22;
-  --surface-3: #22272c;
-  --border: #2c3238;
-  --border-soft: #23282d;
+  /* Surfaces — WARM lifted graphite (complaint F fix). The old near-black
+     cool ramp (#0d0f11, borders at 1.2-1.5:1) read as a void and made the
+     amber accent shout. Contrast (Agent 2 measured): text 14.4:1 on bg,
+     text-2 8.6:1, text-3 6.6:1, disabled 4.9:1, border 2.3:1 on bg. */
+  --bg: #1b1916;
+  --surface: #23201c;
+  --surface-2: #2b2823;
+  --surface-3: #35312b;
+  --border: #5a5348;
+  --border-soft: #37332e;
 
   /* Text */
-  --text: #e8eaed;
-  --text-2: #a8b0b8;
-  --text-3: #7e878f;
-  --text-disabled: #5c646b;
+  --text: #ede8df;
+  --text-2: #bdb4a6;
+  --text-3: #a79d8e;
+  --text-disabled: #8f8678;
 
-  /* Single accent — amber. Used for focus, active, primary action, key figures. */
-  --accent: #e8a33d;
+  /* Single accent — warm amber, budgeted (one fill per view). */
+  --accent: #d99a3d;
   --accent-dim: #b57f2c;
-  --accent-wash: rgba(232, 163, 61, 0.12);
-  --accent-line: rgba(232, 163, 61, 0.32);
+  --accent-hover: #e8ab52;
+  --accent-wash: rgba(217, 154, 61, 0.12);
+  --accent-line: rgba(217, 154, 61, 0.35);
 
-  /* Semantic — desaturated so they never compete with the accent.
-     Values are the text-safe steps: all ≥4.5:1 on both card and bg. */
-  --ok: #6cab80;
-  --ok-wash: rgba(95, 158, 115, 0.12);
-  --warn: #cbaa55;
-  --warn-wash: rgba(194, 160, 74, 0.12);
-  --bad: #cc7770;
-  --bad-wash: rgba(181, 96, 90, 0.12);
-  --info: #6b8ba8;
-  --info-wash: rgba(107, 139, 168, 0.12);
+  /* Semantic — desaturated, all ≥4.5:1 on bg/surface (Agent 2 measured). */
+  --ok: #82b47c;
+  --ok-wash: rgba(130, 180, 124, 0.12);
+  --warn: #d8bc66;
+  --warn-wash: rgba(216, 188, 102, 0.12);
+  --bad: #d98173;
+  --bad-wash: rgba(217, 129, 115, 0.12);
+  --info: #84a3bd;
+  --info-wash: rgba(132, 163, 189, 0.12);
 
   /* Ink on a saturated fill (badges, primary buttons). */
-  --ink: #0d0f11;
-  --on-accent: #17130c;
+  --ink: #1b1916;
+  --on-accent: #1b1409;
 
   /* Radius — tight. This is an instrument, not a mobile app. */
   --r-1: 4px;
@@ -60,8 +63,9 @@
   --s-9: 48px;
 
   /* Type — one family, fixed scale, ratio ≈1.125 */
-  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  /* System stack (no webfont is loaded; names below only match if the OS provides them). */
+  --font-sans: system-ui, -apple-system, "Segoe UI", "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Noto Sans Mono", Menlo, Consolas, monospace;
 
   --t-2xs: 10px; /* metadata, table headers */
   --t-xs: 11px; /* labels, badges */
@@ -87,11 +91,18 @@
   --sidebar-w: 232px;
   --topbar-h: 52px;
 
-  /* Semantic z-index scale — never an arbitrary 999. */
+  /* Semantic z-index scale — never an arbitrary 999. Monotonic:
+     sticky 10 < dropdown 20 < expanded 28 < palette 32 < scrim 40
+     < drawer 41 < modal 50 < toast 60. Every overlay that must be seen
+     (modal, toast) sits above every backdrop (scrim, expanded workspace). */
   --z-sticky: 10;
   --z-dropdown: 20;
-  --z-modal: 30;
-  --z-toast: 40;
+  --z-expanded: 28;
+  --z-palette: 32;
+  --z-scrim: 40;
+  --z-drawer: 41; /* mobile sidebar drawer: above its scrim, below modal */
+  --z-modal: 50;
+  --z-toast: 60;
 }
 
 * {
@@ -117,13 +128,58 @@ body {
 }
 
 /* Form controls do not inherit type by default, which leaves buttons in the
-   browser's UI font while the rest of the app is Inter. Make every control
+   browser's UI font while the rest of the app uses the sans stack. Make every control
    inherit the surrounding type so the instrument reads as one surface. */
 button,
 input,
 select,
 textarea {
   font-family: inherit;
+}
+
+/* Global button reset: <button> without an explicit background renders the
+   UA face (bright white on Linux/Windows) - the palette glare bug. Every
+   button starts transparent/borderless; components opt back in. */
+button {
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 15px;
+  height: 15px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-1);
+  background: var(--surface-3);
+  vertical-align: middle;
+  cursor: pointer;
+  position: relative;
+  flex: none;
+}
+input[type="checkbox"]:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+input[type="checkbox"]:checked::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--on-accent);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+input[type="radio"] {
+  accent-color: var(--accent);
 }
 
 ::selection {

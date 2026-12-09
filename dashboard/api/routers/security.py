@@ -19,6 +19,7 @@ router = APIRouter(prefix="/api", tags=["security"])
 @router.get("/security")
 def security_overview(request: Request) -> dict:
     require_session(request)
+    rate_limit(request, 30, window=60)
     chain_ok, broken_at, chain_state = security.verify_audit_chain()
     return {
         "sessions": security.list_sessions(),
@@ -132,6 +133,14 @@ def totp_setup(body: TotpSetupBody, request: Request) -> dict:
     if not admin:
         raise HTTPException(403, "No administrator")
 
+    if not security.totp_encryption_configured():
+        # Clean refusal instead of a 500 from _totp_encrypt's fail-closed raise.
+        raise HTTPException(
+            503,
+            "Two-factor enrollment is disabled: DASHBOARD_TOTP_KEY is not "
+            "configured on this deployment. Set a 32-byte key and restart.",
+        )
+
     secret = security.new_totp_secret()
     uri = security.totp_provisioning_uri(secret, admin["username"])
 
@@ -224,6 +233,7 @@ def recovery_verify(body: RecoveryVerifyBody, request: Request) -> dict:
 @router.get("/security/audit/verify")
 def audit_verify(request: Request) -> dict:
     require_session(request)
+    rate_limit(request, 10, window=60)
     ok, broken_at, state = security.verify_audit_chain()
     return {
         "ok": ok,

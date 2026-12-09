@@ -2,6 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import { NAV } from "./Sidebar";
 
+/* Shared navigation flag: set by go() before onGo so the close-cleanup
+   knows focus belongs to the destination page, not the palette trigger. */
+const navigatedShared = { current: false };
+
 /* Ctrl+K. One box over the page — not a modal, the workspace stays as it is and
    a press anywhere else closes it. Type to filter the pages, arrow keys to move,
    Enter to go. */
@@ -18,28 +22,61 @@ export default function Palette({
   const [i, setI] = useState(0);
   const box = useRef<HTMLInputElement>(null);
 
+  // Destinations PLUS the top actions chat users reach for - the palette
+  // earns its place beyond duplicating the sidebar list.
+  const ACTIONS = [
+    { id: "chat", label: "Chat — new session", action: "new-session" },
+    { id: "chat", label: "Chat — open terminal", action: "new-terminal" },
+    { id: "system", label: "System — run doctor", action: "doctor" },
+  ];
   const items = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    if (!needle) return NAV.map((n) => ({ id: n.id, label: n.label }));
-    return NAV
-      .filter((n) => n.label.toLowerCase().includes(needle) || n.id.includes(needle))
-      .map((n) => ({ id: n.id, label: n.label }));
+    const pages = NAV.map((n) => ({ id: n.id, label: n.label, action: "" as string }));
+    const all = [...ACTIONS.map((a) => ({ ...a })), ...pages];
+    if (!needle) return all;
+    return all.filter(
+      (n) => n.label.toLowerCase().includes(needle) || n.id.includes(needle),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q]);
 
   useEffect(() => {
     if (!open) return;
+    // Remember where focus was BEFORE the palette stole it - but never
+    // restore blindly: after Enter-navigation the new page owns focus, and
+    // restoring to a stale element (often the palette trigger's sibling
+    // that is about to re-render) swallowed the next Ctrl+K toggle.
+    const prevFocus = document.activeElement as HTMLElement | null;
+    const navigated = navigatedShared;
     setQ("");
     setI(0);
     const t = setTimeout(() => box.current?.focus(), 20);
-    return () => clearTimeout(t);
-  }, [open]);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    navigated.current = false;
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener("keydown", onKey);
+      if (!navigated.current) prevFocus?.focus?.();
+    };
+  }, [open, onClose]);
 
   useEffect(() => setI(0), [q]);
 
   if (!open) return null;
 
-  const go = (id: string) => {
-    onGo(id);
+  const goTo = (it: { id: string; action?: string }) => {
+    navigatedShared.current = true;
+    if (it.action) {
+      try {
+        sessionStorage.setItem("atlas.palette-action", it.action);
+      } catch {
+        /* best-effort */
+      }
+    }
+    onGo(it.id);
     onClose();
   };
 
@@ -50,9 +87,14 @@ export default function Palette({
     >
       <div className="palette" role="dialog" aria-modal="true" aria-label="Command palette">
         <div className="palette-input">
-          <Search size={14} />
+          <Search size={14} strokeWidth={1.5} />
           <input
             ref={box}
+            role="combobox"
+            aria-expanded={true}
+            aria-controls="palette-listbox"
+            aria-activedescendant={items[i] ? `palette-opt-${items[i].id}-${(items[i] as any).action || "page"}` : undefined}
+            aria-label="Go to a page"
             value={q}
             placeholder="Go to a page…"
             onChange={(e) => setQ(e.target.value)}
@@ -66,11 +108,11 @@ export default function Palette({
                 e.preventDefault();
                 setI((x) => (x - 1 + items.length) % Math.max(1, items.length));
               }
-              if (e.key === "Enter" && items[i]) go(items[i].id);
+              if (e.key === "Enter" && items[i]) goTo(items[i]);
             }}
           />
         </div>
-        <div className="palette-list">
+        <div className="palette-list" role="listbox" id="palette-listbox">
           {items.length === 0 && (
             <div className="palette-empty">Nothing matches “{q}”</div>
           )}
@@ -78,12 +120,16 @@ export default function Palette({
             const Icon = NAV.find((x) => x.id === it.id)?.icon;
             return (
               <button
-                key={it.id}
+                key={`${it.id}-${(it as any).action || "page"}`}
+                id={`palette-opt-${it.id}-${(it as any).action || "page"}`}
+                role="option"
+                aria-selected={n === i}
+                tabIndex={-1}
                 className={`palette-row ${n === i ? "active" : ""}`}
                 onMouseEnter={() => setI(n)}
-                onClick={() => go(it.id)}
+                onClick={() => goTo(it)}
               >
-                {Icon && <Icon size={13} />}
+                {Icon && <Icon size={13} strokeWidth={1.5} aria-hidden="true" />}
                 <span>{it.label}</span>
               </button>
             );

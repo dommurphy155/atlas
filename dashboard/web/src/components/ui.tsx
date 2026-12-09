@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useRef } from "react";
+import { ReactNode, useEffect, useId, useRef } from "react";
 
 /* Shared primitives. Everything here is graphite + amber, hairline borders,
    tight radii. No gradients, no glow, no drop-shadow cards. */
@@ -15,7 +15,7 @@ export function PageHead({
   return (
     <div className="page-head">
       <div>
-        <div className="page-title">{title}</div>
+        <h1 className="page-title">{title}</h1>
         {sub && <div className="page-sub">{sub}</div>}
       </div>
       {actions && <div className="page-actions">{actions}</div>}
@@ -40,7 +40,7 @@ export function Card({
     <div className="card" style={style}>
       {(title || sub) && (
         <div className="card-head">
-          {title && <div className="card-title">{title}</div>}
+          {title && <h2 className="card-title">{title}</h2>}
           {sub && <div className="card-sub">{sub}</div>}
           {link}
         </div>
@@ -134,6 +134,40 @@ export function Empty({ icon, children }: { icon?: ReactNode; children: ReactNod
   );
 }
 
+/** Full-page load failure shown ONLY when no data has ever loaded. Pages
+ *  keep rendering their last good data through transient poll failures and
+ *  surface those as a stale banner instead (see StaleBanner). */
+export function LoadError({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry: () => void;
+}) {
+  return (
+    <Card>
+      <Empty icon={null}>
+        <div role="alert">
+          <div>Could not load this page.</div>
+          <div style={{ marginTop: 8 }}>{message}</div>
+          <button type="button" className="btn" style={{ marginTop: 12 }} onClick={onRetry}>
+            Retry
+          </button>
+        </div>
+      </Empty>
+    </Card>
+  );
+}
+
+/** Non-blocking "showing last good data" strip for transient poll failures. */
+export function StaleBanner({ message }: { message: string }) {
+  return (
+    <div className="stale-banner" role="status">
+      Showing the last loaded data — the latest refresh failed ({message}).
+    </div>
+  );
+}
+
 export function KV({ rows }: { rows: [string, ReactNode][] }) {
   return (
     <dl className="kv">
@@ -223,6 +257,21 @@ export function Modal({
 }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    // Move focus into the dialog on open; restore it on close. Without this
+    // keyboard users Tab through the page behind the scrim.
+    const prevFocus = document.activeElement as HTMLElement | null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const first = box.current?.querySelector<HTMLElement>(
+      'button, input, select, textarea, [href], [tabindex]:not([tabindex="-1"])',
+    );
+    first?.focus();
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      prevFocus?.focus?.();
+    };
+  }, []);
+  useEffect(() => {
     const h = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
       if (e.key !== "Tab") return;
@@ -273,11 +322,12 @@ export function PasswordField({
   onChange: (v: string) => void;
   label?: string;
 }) {
+  const inputId = useId();
   return (
     <div className="field">
-      <label htmlFor="atlas-password-field">{label}</label>
+      <label htmlFor={inputId}>{label}</label>
       <input
-        id="atlas-password-field"
+        id={inputId}
         className="input"
         type="password"
         value={value}
@@ -300,18 +350,6 @@ export function secs(ms: number | null | undefined): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-export function ago(ts: number): string {
-  const s = Math.floor(Date.now() / 1000) - ts;
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h`;
-  return `${Math.floor(s / 86400)}d`;
-}
-
-export function clock(ts: number): string {
-  return new Date(ts * 1000).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-}
+/* Canonical date helpers live in lib/dates (one dialect product-wide);
+   these re-exports keep existing page imports working. */
+export { relTime as ago, clockTime as clock, absTime, isoTime } from "../lib/dates";

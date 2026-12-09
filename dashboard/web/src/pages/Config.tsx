@@ -7,6 +7,7 @@ import {
   Modal,
   PasswordField,
   Badge,
+  LoadError,
 } from "../components/ui";
 import { useToast } from "../components/Toast";
 
@@ -26,7 +27,7 @@ export default function Config() {
       setD(c);
       setEnv(e);
       const v: Record<string, string> = {};
-      for (const it of e.items) v[it.key] = it.value ?? "";
+      for (const it of e.items || []) v[it.key] = it.value ?? "";
       setValues(v);
       setErr("");
     } catch (e: any) {
@@ -40,7 +41,14 @@ export default function Config() {
   async function doPreview() {
     setBusy(true);
     try {
-      setPreview(await api.previewEnv(values, pw));
+      const p = await api.previewEnv(values, pw);
+      if (!p.errors?.length && !p.count) {
+        // Nothing would change: say so inline instead of an empty dialog.
+        setPreview(null);
+        toast("No changes to apply — values match the current .env");
+        return;
+      }
+      setPreview(p);
     } catch (e: any) {
       toast(e.message, "bad");
     } finally {
@@ -63,12 +71,7 @@ export default function Config() {
     }
   }
 
-  if (err)
-    return (
-      <Card>
-        <Empty>{err}</Empty>
-      </Card>
-    );
+  if (err && (!d || !env)) return <LoadError message={err} onRetry={load} />;
   if (!d || !env) return <div className="skeleton" style={{ height: 420 }} />;
 
   const dirty = (preview?.count ?? 0) > 0;
@@ -80,15 +83,13 @@ export default function Config() {
         sub={`env file: ${env.file}${env.exists ? "" : " (not created yet)"}`}
         actions={
           <>
-            <button className="btn" disabled={busy || !pw} onClick={doPreview}>
-              Preview changes
-            </button>
             <button
               className="btn btn-primary"
-              disabled={busy || !pw || !dirty}
-              onClick={apply}
+              disabled={busy || !pw}
+              onClick={doPreview}
+              title={pw ? "Review changes, then apply from the dialog" : "Enter your password below to preview changes"}
             >
-              Apply
+              Preview changes
             </button>
           </>
         }
@@ -100,9 +101,9 @@ export default function Config() {
         style={{ marginBottom: 12 }}
       >
         <div className="grid grid-2">
-          {env.items.map((it: any) => (
+          {(env.items || []).map((it: any) => (
             <div className="field" key={it.key}>
-              <label>
+              <label htmlFor={`cfg-${it.key}`}>
                 {it.key}
                 {it.overridden ? (
                   <span style={{ color: "var(--accent)", marginLeft: 6 }}>•</span>
@@ -113,12 +114,15 @@ export default function Config() {
                 )}
               </label>
               <input
+                id={`cfg-${it.key}`}
                 className="input mono"
                 value={values[it.key] ?? ""}
                 placeholder={it.default}
-                onChange={(e) =>
-                  setValues((v) => ({ ...v, [it.key]: e.target.value }))
-                }
+                onChange={(e) => {
+                  setValues((v) => ({ ...v, [it.key]: e.target.value }));
+                  // Any edit invalidates a preview built from older values.
+                  setPreview(null);
+                }}
               />
               <div className="hint">
                 effective: <span className="mono">{it.effective || "—"}</span>
@@ -128,13 +132,19 @@ export default function Config() {
         </div>
         <div style={{ marginTop: 8 }}>
           <PasswordField value={pw} onChange={setPw} label="Confirm with your password to preview or apply" />
+          {!pw && (
+            <div className="hint" role="status">
+              Enter your password to enable Preview changes.
+            </div>
+          )}
         </div>
       </Card>
 
       <Card title="Resolved runtime config" sub="what the proxy actually loaded">
+        <div className="table-wrap">
         <table className="table">
           <tbody>
-            {Object.entries(d.resolved).map(([k, v]) => (
+            {Object.entries(d.resolved || {}).map(([k, v]) => (
               <tr key={k}>
                 <td style={{ color: "var(--text-3)", width: 220 }}>{k}</td>
                 <td className="mono" style={{ fontSize: 11 }}>
@@ -144,6 +154,7 @@ export default function Config() {
             ))}
           </tbody>
         </table>
+        </div>
       </Card>
 
       {preview && (
@@ -169,14 +180,14 @@ export default function Config() {
             </>
           }
         >
-          {preview.errors.length > 0 && (
+          {(preview.errors || []).length > 0 && (
             <div className="form-error">
               {preview.errors.map((e: string) => (
                 <div key={e}>{e}</div>
               ))}
             </div>
           )}
-          {preview.changes.length > 0 && (
+          {(preview.changes || []).length > 0 && (
             <table className="table">
               <thead>
                 <tr>

@@ -32,7 +32,9 @@ def sample_now() -> Dict[str, Any]:
         "healthy_keys": keys.get("healthy", 0),
         "avg_latency_ms": round(sum(lat) / len(lat), 1) if lat else None,
         "error_rate": round((total_err / total_req) * 100, 2) if total_req else 0.0,
-        "throughput": tail.get("avg_latency_ms"),
+        # Requests parsed per minute in the current tail window. (This column
+        # previously stored avg_latency_ms — a copy-paste error.)
+        "throughput": round(tail.get("total", 0) / 5.0, 2),
     }
     ts = db.now()
     with db.connect() as conn:
@@ -131,24 +133,36 @@ class Sampler(threading.Thread):
 
     def __init__(self) -> None:
         super().__init__(name="atlas-analytics", daemon=True)
-        self._stop = threading.Event()
+        self._stop_event = threading.Event()  # NOT _stop: Thread._stop() is a method
 
     def run(self) -> None:
-        # Sample immediately so the first chart has a point, then on interval.
-        try:
-            log_service.poll()
-            sample_now()
-        except Exception:  # noqa: BLE001
-            pass
-        while not self._stop.wait(_SAMPLE_INTERVAL):
+        import logging
+        log = logging.getLogger(__name__ + ".sampler")
+        failures = 0
+
+        def _tick() -> None:
+            nonlocal failures
             try:
                 log_service.poll()
                 sample_now()
-            except Exception:  # noqa: BLE001 — a sampler must never die
-                pass
+                if failures:
+                    log.info("analytics sampler recovered after %d failure(s)", failures)
+                    failures = 0
+            except Exception:  # noqa: BLE001 — a sampler must never die…
+                failures += 1
+                # …but a permanently broken DB/proxy must not fail silently
+                # forever: log the first failure and hourly repeats.
+                if failures == 1 or failures % 120 == 0:
+                    log.warning("analytics sampler failing (%d consecutive)",
+                                failures, exc_info=True)
+
+        # Sample immediately so the first chart has a point, then on interval.
+        _tick()
+        while not self._stop_event.wait(_SAMPLE_INTERVAL):
+            _tick()
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_event.set()
 
 
 _SAMPLER: Sampler | None = None

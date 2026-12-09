@@ -53,7 +53,10 @@ async function req<T>(path: string, opts: RequestInit = {},
     if (!res.ok) {
       let detail = res.statusText;
       try {
-        const j = await res.json();
+        // The body was already consumed as text above — parse THAT, never
+        // res.json() again (single-use stream; the old code threw here and
+        // every server error degraded to a bare statusText).
+        const j = raw ? JSON.parse(raw) : {};
         // Support both old format (detail) and new format (error.detail)
         detail = j.detail || j.error?.detail || detail;
       } catch {
@@ -68,7 +71,17 @@ async function req<T>(path: string, opts: RequestInit = {},
       err.status = res.status;
       throw err;
     }
-    return (raw ? JSON.parse(raw) : undefined) as T;
+    try {
+      return (raw ? JSON.parse(raw) : undefined) as T;
+    } catch {
+      throw new Error("The server returned an unreadable response.");
+    }
+  } catch (e: any) {
+    if (e && e.name === "AbortError") {
+      const err = new Error("The request timed out. Please try again.") as Error & { status?: number };
+      throw err;
+    }
+    throw e;
   } finally {
     clearTimeout(timeout);
   }

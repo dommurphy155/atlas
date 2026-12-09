@@ -10,6 +10,9 @@ import os
 import tempfile
 from pathlib import Path
 
+import fcntl
+from contextlib import contextmanager
+
 from .config_service import _proxy_config
 from ..config import REPO_ROOT
 
@@ -24,6 +27,28 @@ def _dead_file() -> Path:
         return Path(cfg.NV_DEAD_KEYS_FILE if cfg.PROVIDER == "nvidia" else cfg.FALLBACK_KEY_FILE)
     except Exception:
         return REPO_ROOT / "data" / "dead_keys.txt"
+
+
+@contextmanager
+def _key_file_lock():
+    """Exclusive advisory lock serializing key-file read-modify-write cycles.
+
+    Append (import) and atomic-replace (toggle/remove) run under the same
+    lock, re-reading under it, so an appended key can never be overwritten
+    by a concurrent replace built from a stale read.
+    """
+    p = _key_file()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = p.with_name(p.name + ".lock")
+    fh = open(lock_path, "a+")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            fh.close()
 
 
 def mask(key: str) -> str:
@@ -44,18 +69,39 @@ def _read_lines() -> list[str]:
 
 
 def list_keys(masked: bool = True) -> list[dict]:
-    """Return key metadata. Masked by default — never raw."""
+    """Return key metadata. Masked by default — never raw.
+
+    ``index`` is the raw file-line number (stable identity for mutations);
+    live proxy state joins on the *pool* index — the running count of
+    enabled, valid, deduped keys in file order, mirroring the proxy's own
+    loader — exposed as ``pool_index``. Joining on the raw line number put
+    every following key's state on the wrong row after any comment, blank,
+    duplicate, or disabled line.
+    """
+    if not masked:
+        raise ValueError("list_keys only returns masked metadata")
     cfg = _proxy_config()
     prefix = cfg.get_key_prefix()
     live = _live_by_index()
     out: list[dict] = []
+    pool_index = -1
+    seen_enabled: set[str] = set()
     for i, ln in enumerate(_read_lines()):
         s = ln.strip()
         if not s or not s.startswith(prefix):
             continue
-        d = live.get(i, {})
+        if s in seen_enabled:
+            # Proxy dedupes; a duplicate line has no pool slot of its own.
+            d = {}
+            this_pool = None
+        else:
+            seen_enabled.add(s)
+            pool_index += 1
+            this_pool = pool_index
+            d = live.get(this_pool, {})
         out.append({
             "index": i,
+            "pool_index": this_pool,
             "masked": mask(s),
             "fingerprint": fingerprint(s),
             "enabled": True,
@@ -72,7 +118,7 @@ def list_keys(masked: bool = True) -> list[dict]:
         s = ln.strip()
         if s.startswith("#") and s[1:].strip().startswith(prefix):
             out.append({
-                "index": j, "masked": mask(s[1:].strip()),
+                "index": j, "pool_index": None, "masked": mask(s[1:].strip()),
                 "fingerprint": fingerprint(s[1:].strip()), "enabled": False,
                 "state": "DISABLED", "in_flight": 0, "consecutive_errors": 0,
                 "total_requests": 0, "total_errors": 0, "last_status": None,
@@ -106,10 +152,17 @@ def set_enabled(fingerprint_to_toggle: str, enabled: bool) -> bool:
 
     The proxy's loader skips `#`-prefixed lines, so commenting is the native
     disable mechanism — no second source of truth is introduced.
+    Serialized under the key-file lock so a concurrent import cannot be
+    lost to the atomic replace.
     """
     p = _key_file()
     if not p.exists():
         return False
+    with _key_file_lock():
+        return _set_enabled_locked(p, fingerprint_to_toggle, enabled)
+
+
+def _set_enabled_locked(p: Path, fingerprint_to_toggle: str, enabled: bool) -> bool:
     lines = p.read_text(encoding="utf-8").splitlines(keepends=True)
     changed = False
     out = []
@@ -152,6 +205,11 @@ def _atomic_write(p: Path, text: str) -> None:
 
 def import_keys(raw_keys: list[str]) -> dict:
     """Append+dedupe new keys — identical semantics to the CLI."""
+    with _key_file_lock():
+        return _import_keys_locked(raw_keys)
+
+
+def _import_keys_locked(raw_keys: list[str]) -> dict:
     cfg = _proxy_config()
     prefix = cfg.get_key_prefix()
     p = _key_file()
@@ -194,12 +252,18 @@ def import_keys(raw_keys: list[str]) -> dict:
 def remove_key(fingerprint_to_remove: str) -> bool:
     """Remove a key by fingerprint (we never accept raw key removal).
 
-    For HF/NVIDIA providers this also appends to the dead-key file, matching
-    the existing retirement path.
+    The line is dropped from the key file under the key-file lock. (No
+    dead-key side file is written: earlier docs claimed one; the proxy's
+    own retirement path handles provider dead-key bookkeeping.)
     """
     p = _key_file()
     if not p.exists():
         return False
+    with _key_file_lock():
+        return _remove_key_locked(p, fingerprint_to_remove)
+
+
+def _remove_key_locked(p: Path, fingerprint_to_remove: str) -> bool:
     lines = p.read_text(encoding="utf-8").splitlines(keepends=True)
     kept, removed_key = [], None
     for ln in lines:

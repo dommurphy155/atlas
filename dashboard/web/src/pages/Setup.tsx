@@ -36,7 +36,13 @@ export default function Setup({ onDone }: { onDone: () => void }) {
 
   return (
     <div className="auth-wrap">
-      <div className="auth-card">
+      <form
+        className="auth-card"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (ready) void complete();
+        }}
+      >
         <div className="auth-logo">
           <div className="brand-mark">A</div>
           <div className="auth-title">Welcome to Atlas</div>
@@ -44,7 +50,11 @@ export default function Setup({ onDone }: { onDone: () => void }) {
         <div className="auth-sub">
           Set your administrator password. You'll use this to sign in.
         </div>
-        {err && <div className="form-error">{err}</div>}
+        {err && (
+          <div className="form-error" role="alert">
+            {err}
+          </div>
+        )}
         {needsToken && (
           <>
             <div className="hint" style={{ marginBottom: 12 }}>
@@ -53,9 +63,11 @@ export default function Setup({ onDone }: { onDone: () => void }) {
               it below — it is valid for 15 minutes and single use.
             </div>
             <div className="field">
-              <label>Setup token</label>
+              <label htmlFor="setup-token">Setup token</label>
               <input
+                id="setup-token"
                 className="input mono"
+                autoComplete="off"
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
                 placeholder="Paste the token from the server"
@@ -65,10 +77,12 @@ export default function Setup({ onDone }: { onDone: () => void }) {
           </>
         )}
         <div className="field">
-          <label>Password</label>
+          <label htmlFor="setup-password">Password</label>
           <input
+            id="setup-password"
             className="input"
             type="password"
+            autoComplete="new-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="Choose a password"
@@ -76,23 +90,24 @@ export default function Setup({ onDone }: { onDone: () => void }) {
           />
         </div>
         <div className="field">
-          <label>Confirm password</label>
+          <label htmlFor="setup-confirm">Confirm password</label>
           <input
+            id="setup-confirm"
             className="input"
             type="password"
+            autoComplete="new-password"
             value={confirm}
             onChange={(e) => setConfirm(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && ready && complete()}
           />
         </div>
         <button
           className="btn btn-primary btn-block"
+          type="submit"
           disabled={busy || !ready}
-          onClick={complete}
         >
           {busy ? "Creating…" : "Create password"}
         </button>
-      </div>
+      </form>
     </div>
   );
 }

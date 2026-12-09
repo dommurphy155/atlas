@@ -33,7 +33,6 @@ export const NAV = [
     label: "Chat",
     icon: MessageSquare,
     section: "Workspace",
-    beta: true,
   },
 ];
 
@@ -66,19 +65,15 @@ export default function Sidebar({
           return (
             <div key={n.id}>
               {showSection && <div className="nav-section">{n.section}</div>}
-              <div
+              <button
+                type="button"
                 className={`nav-item ${page === n.id ? "active" : ""}`}
+                aria-current={page === n.id ? "page" : undefined}
                 onClick={() => setPage(n.id)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) =>
-                  (e.key === "Enter" || e.key === " ") && setPage(n.id)
-                }
               >
-                <Icon />
+                <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
                 <span>{n.label}</span>
-                {(n as any).beta && <span className="nav-beta">BETA</span>}
-              </div>
+              </button>
             </div>
           );
         })}

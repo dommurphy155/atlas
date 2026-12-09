@@ -395,7 +395,9 @@ class TestOverflowResync:
         frames = []
         while not client.queue.empty():
             frames.append(client.queue.get_nowait())
-        assert frames == [{"t": "resync"}]
+        # Scoped contract: the marker always carries an sid key ("" = the
+        # whole socket must resync) so handlers never guess at missing keys.
+        assert frames == [{"t": "resync", "sid": ""}]
 
     def test_client_recovers_after_resync(self):
         client = ev.Client()

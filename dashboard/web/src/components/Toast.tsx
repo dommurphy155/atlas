@@ -34,9 +34,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <div className="toast-wrap" role="status" aria-live="polite">
         {items.map((t) => (
           <div className={`toast ${t.kind}`} key={t.id}>
-            {t.kind === "ok" && <CheckCircle2 size={15} />}
-            {t.kind === "warn" && <AlertTriangle size={15} />}
-            {t.kind === "bad" && <XCircle size={15} />}
+            {t.kind === "ok" && <CheckCircle2 size={15} strokeWidth={1.5} />}
+            {t.kind === "warn" && <AlertTriangle size={15} strokeWidth={1.5} />}
+            {t.kind === "bad" && <XCircle size={15} strokeWidth={1.5} />}
             <span>{t.msg}</span>
           </div>
         ))}

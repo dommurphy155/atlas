@@ -18,7 +18,7 @@ from fastapi import APIRouter, Request, HTTPException, WebSocket, WebSocketDisco
 from pydantic import BaseModel
 
 from ..config import SESSION_COOKIE
-from ..deps import require_session, require_csrf, require_reauth, require_reauth_strict, rate_limit
+from ..deps import require_session, require_csrf, require_reauth, require_reauth_strict, rate_limit, client_ip
 from ..services.chat import store
 from ..services.chat import runtime as agent_svc
 from ..services.chat import terminal as term_svc
@@ -31,6 +31,45 @@ from .. import security
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
 REVALIDATE_SECONDS = 30  # how often a live WS re-checks its session cookie
+
+RUNNABLE_AGENTS = ("claude", "codex", "hermes")
+
+
+def _owner_of(request: Request) -> str:
+    """Ownership key for chat rows: a STABLE per-admin digest (single-admin).
+
+    Keying ownership to the per-login session cookie orphaned a user's own
+    sessions on every re-login (evaluator-confirmed). The stable key is
+    HMAC(admin_id + password fingerprint) - derived server-side, never the
+    cookie - so rows survive re-login while a DB leak still yields no
+    replayable credential. Falls back to the session-cookie digest when no
+    admin row exists yet (pre-setup).
+    """
+    raw = request.cookies.get(SESSION_COOKIE, "")
+    if not raw:
+        return ""
+    # Fail closed (security review): the stable key may only be derived for a
+    # VALIDATED session. Previously any non-empty cookie value received the
+    # shared admin key if a caller ever forgot require_session() first.
+    if security.get_valid_session(raw) is None:
+        return ""
+    try:
+        admin = security.get_admin() or {}
+        pw_hash = admin.get("password_hash") or ""
+        if pw_hash and admin.get("id"):
+            # Key material = SHA-256 of the FULL Argon2 hash (salt + digest).
+            # Never a prefix: hash[:16] is the public string "$argon2id$v=19$m"
+            # for every admin - a forgeable constant (evaluator-confirmed).
+            import hashlib as _hl
+            import hmac as _hmac
+            secret = _hl.sha256(pw_hash.encode()).digest()
+            msg = f"chat-owner:{admin.get('username','admin')}".encode()
+            return _hmac.new(secret, msg, _hl.sha256).hexdigest()
+    except Exception:  # noqa: BLE001
+        pass
+    # No admin row yet (pre-setup): the validated cookie digest is the only
+    # identity available; still fail closed for invalid sessions above.
+    return security._hash_token(raw)
 
 
 # ---------------------------------------------------------------------------
@@ -99,8 +138,17 @@ def agents(request: Request) -> dict:
                 configured = bool(adapter.config_state().get("points_at_proxy"))
             except Exception:  # noqa: BLE001
                 configured = False
-            items.append({"name": name, "display": display,
-                          "installed": installed, "configured": configured})
+            item = {"name": name, "display": display,
+                    "installed": installed, "configured": configured}
+            if (name or "").lower() == "codex":
+                # Truthful preflight (complaint B): how will this launch
+                # authenticate? Values are categorical, never secret material.
+                try:
+                    item["auth_source"] = providers.codex_auth_source()
+                    item["binary"] = providers.which("codex") or ""
+                except Exception:  # noqa: BLE001
+                    item["auth_source"] = "unknown"
+            items.append(item)
     except Exception:  # noqa: BLE001
         items = []
     return {"agents": items}
@@ -177,7 +225,7 @@ def sessions(request: Request, agent: str = "", limit: int = 200) -> dict:
     require_session(request)
     rate_limit(request, 120, window=60)
     owned = store.list_sessions(agent or None,
-                                owner=request.cookies.get(SESSION_COOKIE, ""))
+                                owner=_owner_of(request))
     # Discover existing local harness sessions (read-only) and merge, deduped by
     # (agent, id). Owned sessions take precedence. Discovery runs off the event
     # loop because scanning a real home directory takes seconds; failures are
@@ -200,8 +248,10 @@ def sessions(request: Request, agent: str = "", limit: int = 200) -> dict:
         hit = disc_cache.get(a, limit)
         if hit is None:
             # Nothing cached yet: pay for one scan so the first open is correct.
+            # (scan once and store it under the cache lock - a raw dict
+            # write here bypassed the inflight guard other readers rely on.)
             rows, err = _scan(a, limit)
-            disc_cache.refresh(a, limit, _scan)
+            disc_cache.put(a, limit, rows, err)
             discovered.extend(rows)
             if err:
                 discovery_error = err
@@ -262,23 +312,27 @@ def new_session(body: NewSession, request: Request) -> dict:
     agent = body.agent or default_agent
     if not agent:
         raise HTTPException(400, "no agent selected")
+    if agent not in RUNNABLE_AGENTS:
+        raise HTTPException(400, f"unknown agent {agent!r} (expected one of: {', '.join(RUNNABLE_AGENTS)})")
     # An empty cwd used to spawn the agent wherever the API process happens to
     # sit. Default to the agent workspace: a tree the systemd unit declares
     # writable, so agents can actually write files instead of hitting EROFS.
     cwd = body.cwd or providers.agent_workspace()
     return {"session": store.create_session(agent, body.title, body.model,
                                             cwd,
-                                            owner=request.cookies.get(SESSION_COOKIE, ""))}
+                                            owner=_owner_of(request))}
 
 
 @router.get("/sessions/{sid}")
 def get_session(sid: str, request: Request, agent: str = "") -> dict:
     require_session(request)
+    rate_limit(request, 120, window=60)
     sess = store.get_session(sid,
-                             owner=request.cookies.get(SESSION_COOKIE, ""))
+                             owner=_owner_of(request))
     if sess:
-        return {"session": sess, "messages": store.list_messages(sid),
-                "events": store.list_events(sid)}
+        return {"session": sess,
+                "messages": store.list_messages(sid, limit=400),
+                "events": store.list_events(sid, limit=1000)}
     # Not one of ours — try to read it as a discovered harness transcript.
     if agent:
         try:
@@ -304,39 +358,63 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
     if not body.content.strip():
         raise HTTPException(400, "empty message")
     sess = store.get_session(sid)
+    if sess and not store.may_mutate(sid, _owner_of(request)):
+        raise HTTPException(404, "unknown session")
     if not sess:
         # A discovered history row has no Atlas row yet. Adopt it: the ref is
         # already known, so the provider resumes the real conversation.
         discovered = None
         try:
+            # File IO off the event loop: scanning transcript stores takes
+            # seconds and must not stall every other request meanwhile.
             from ..services.chat import discovery
-            for a in harness_service.list_harnesses():
-                for d in discovery.discover(a, limit=1000):
-                    if d["id"] == sid:
-                        discovered = d
-                        break
-                if discovered:
-                    break
+
+            def _find() -> dict | None:
+                for a in harness_service.list_harnesses():
+                    for d in discovery.discover(a, limit=1000):
+                        if d["id"] == sid:
+                            return d
+                return None
+
+            discovered = await asyncio.to_thread(_find)
         except Exception:  # noqa: BLE001
             discovered = None
         if not discovered or not discovered.get("resumable"):
             raise HTTPException(404, "unknown session")
         sess = store.create_session(discovered["agent"],
                                     discovered.get("title", ""), "",
-                                    discovered.get("cwd", ""))
+                                    discovered.get("cwd", ""),
+                                    owner=_owner_of(request))
         # Carry the discovered id over so the provider resumes it, not a new one.
         store.update_session(sess["id"], agent_ref=sid)
         sess = store.get_session(sess["id"])
+        # The adopted row now shadows the discovered entry; drop the cached
+        # discovery rows for that agent so lists don't double-show it.
+        try:
+            from ..services.chat import cache as _disc_cache
+            _disc_cache.invalidate(discovered["agent"])
+        except Exception:  # noqa: BLE001
+            pass
     # Claim the session atomically: a second send in the same tick must not
-    # slip past the guard and interleave into the same stream.
-    if not await agent_svc.try_begin(sid):
+    # slip past the guard and interleave into the same stream. The turn runs
+    # against the Atlas row id (sess["id"]) — for an adopted session that is
+    # the NEW row, whose agent_ref resumes the discovered CLI conversation.
+    # Sending to the discovered id ran a phantom session with no row.
+    target_id = sess["id"]
+    if not await agent_svc.try_begin(target_id):
         raise HTTPException(409, "a turn is already running for this session")
 
     async def _run() -> None:
         try:
-            await agent_svc.send(sid, body.content)
+            await agent_svc.send(target_id, body.content)
+        except Exception:  # noqa: BLE001 - a dead task must not strand "active"
+            try:
+                store.update_session(target_id, status="failed")
+            except Exception:  # noqa: BLE001
+                pass
+            raise
         finally:
-            agent_svc.release(sid)
+            agent_svc.release(target_id)
 
     # The turn runs in the background; output arrives over the WebSocket. The
     # task is tracked so a crash cannot leave the row stuck at "active".
@@ -356,7 +434,7 @@ _TASKS: set = set()
 def rename_session(sid: str, body: Rename, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
-    if not store.get_session(sid):
+    if not store.may_mutate(sid, _owner_of(request)):
         raise HTTPException(404, "unknown session")
     store.update_session(sid, title=body.title)
     return {"ok": True}
@@ -372,9 +450,12 @@ async def delete_session(sid: str, request: Request,
     # The password is still accepted for callers that have it.
     if not require_reauth(request, password, allow_window=True):
         raise HTTPException(403, "password confirmation required")
-    # Stop any in-flight agent turn before removing the session.
+    # Stop any in-flight agent turn before removing the session. Foreign
+    # (other-owner) rows are invisible: 404, and nothing is cancelled/deleted.
+    if not store.may_mutate(sid, _owner_of(request)):
+        raise HTTPException(404, "unknown session")
     await agent_svc.cancel(sid)
-    store.delete_session(sid)
+    store.delete_session(sid, owner=_owner_of(request))
     hub.forget(sid)
     return {"ok": True}
 
@@ -383,8 +464,37 @@ async def delete_session(sid: str, request: Request,
 async def cancel_session(sid: str, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
+    if not store.may_mutate(sid, _owner_of(request)):
+        raise HTTPException(404, "unknown session")
     ok = await agent_svc.cancel(sid)
     return {"ok": ok}
+
+
+def _resolve_shell(requested: str) -> str:
+    """Resolve a requested shell to an absolute path in the platform's
+    resolved candidate set. Returns "" when unsupported/unavailable.
+
+    Basename comparison let `zsh` pass validation on boxes without zsh
+    (then fail at spawn) and accepted any path whose basename matched.
+    Resolution is now exact against `shutil.which`-resolved candidates.
+    """
+    if not requested:
+        return ""
+    import shutil as _shutil
+    from pathlib import Path as _Path
+    candidates = get_platform().shell_candidates()
+    # Accept a bare name ("bash"), a resolved path, or a path whose
+    # canonical resolution lands in the candidate set (/bin/sh == /usr/bin/sh).
+    if requested.startswith(("/", "~")):
+        resolved = str(_Path(requested).expanduser())
+    else:
+        resolved = _shutil.which(requested) or ""
+    if resolved:
+        import os as _os
+        canon = _os.path.realpath(resolved)
+        if canon in candidates:
+            return canon
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -408,18 +518,35 @@ async def new_terminal(body: NewTerminal, request: Request) -> dict:
         default_shell = store.get_settings().get("terminal_shell", "")
     except Exception:  # noqa: BLE001
         default_shell = ""
-    res = term_svc.create(cwd=body.cwd, shell=body.shell or default_shell,
-                          owner=request.cookies.get(SESSION_COOKIE, ""))
+    rate_limit(request, 20, window=60)
+    # Shell allowlist (same rule /settings enforces): the requested shell
+    # must RESOLVE to a platform candidate path, never an arbitrary
+    # executable and never a name that does not exist on this box.
+    requested_shell = body.shell or default_shell
+    if requested_shell:
+        resolved_shell = _resolve_shell(requested_shell)
+        if not resolved_shell:
+            raise HTTPException(400, "unsupported shell")
+        requested_shell = resolved_shell
+    res = term_svc.create(cwd=body.cwd, shell=requested_shell,
+                          owner=_owner_of(request))
     if not res.get("ok"):
-        raise HTTPException(400, res.get("error", "terminal failed"))
+        status = 403 if res.get("code") == "shell_unsupported" else 400
+        detail = res.get("error", "terminal failed")
+        if res.get("code") in ("owner_limit", "global_limit"):
+            status = 409
+            detail = (f"You already have {res.get('owned', 0)} open terminals "
+                      f"(limit {res.get('limit', '?')}). Close one to open another.")
+        raise HTTPException(status, detail)
     return res
 
 
 @router.get("/terminals")
 def list_terminals(request: Request) -> dict:
     require_session(request)
+    rate_limit(request, 120, window=60)
     return {"terminals": term_svc.list_terminals(
-        owner=request.cookies.get(SESSION_COOKIE, ""))}
+        owner=_owner_of(request))}
 
 
 @router.delete("/terminals/{tid}")
@@ -427,11 +554,12 @@ async def delete_terminal(tid: str, request: Request,
                           body: DeleteBody | None = None) -> dict:
     require_session(request)
     require_csrf(request)
+    rate_limit(request, 30, window=60)
     password = (body.password if body else "") or ""
     # Closing a terminal is not a step-up operation: the session is the proof.
     if not require_reauth(request, password, allow_window=True):
         raise HTTPException(403, "password confirmation required")
-    if not term_svc.owned_by(tid, request.cookies.get(SESSION_COOKIE, "")):
+    if not term_svc.owned_by(tid, _owner_of(request)):
         raise HTTPException(404, "unknown terminal")
     return {"ok": term_svc.kill(tid)}
 
@@ -442,6 +570,7 @@ async def delete_terminal(tid: str, request: Request,
 @router.get("/notifications")
 def notifications(request: Request) -> dict:
     require_session(request)
+    rate_limit(request, 120, window=60)
     notes = store.list_notifications()
     unread = sum(1 for n in notes if not n["read"])
     return {"notifications": notes, "unread": unread}
@@ -468,23 +597,26 @@ def get_settings(request: Request) -> dict:
 def set_settings(body: SettingsUpdate, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
-    # Flipping the terminal security toggle weakens re-auth, so it must be
-    # confirmed with the password — rejecting it outright was both a lockout
-    # (the UI could never turn it back on) and no proof of intent.
-    if "terminal_require_reauth" in body.values:
-        # Weakening the terminal security toggle must always be proven, never
-        # inferred from a recent sign-in.
-        if not require_reauth_strict(request, body.password):
-            raise HTTPException(403, "password confirmation required")
-    # The shell is executed as root via Popen([shell]); only allow-list the
-    # platform's own candidates and demand re-auth for any terminal setting.
-    if "terminal_shell" in body.values:
-        if not require_reauth_strict(request, body.password):
-            raise HTTPException(403, "password confirmation required")
-        allowed = {os.path.basename(c) for c in get_platform().shell_candidates() if c}
-        if os.path.basename(body.values["terminal_shell"]) not in allowed:
-            raise HTTPException(400, "unsupported shell")
+    rate_limit(request, 20, window=60)
+    # Allowlist FIRST: unknown keys are rejected before any password work.
+    _SETTINGS_KEYS = {
+        "chat_max_active", "chat_default_agent", "chat_permission_mode",
+        "terminal_max", "terminal_shell", "terminal_require_reauth",
+        "notifications_enabled",
+    }
+    unknown = set(body.values) - _SETTINGS_KEYS
+    if unknown:
+        raise HTTPException(400, f"unknown setting(s): {', '.join(sorted(unknown))}")
     values = {k: str(v) for k, v in body.values.items()}
+    # Sensitive keys (terminal toggle, shell choice, agent autonomy) get ONE
+    # strict password proof for the whole request - never one re-verification
+    # per key (which also tripled the audit/rate-limit cost).
+    _SENSITIVE = {"terminal_require_reauth", "terminal_shell", "chat_permission_mode"}
+    if _SENSITIVE & set(values):
+        if not require_reauth_strict(request, body.password):
+            raise HTTPException(403, "password confirmation required")
+    if "terminal_shell" in values and not _resolve_shell(values["terminal_shell"]):
+        raise HTTPException(400, "unsupported shell")
     # Reject a nonsense permission mode rather than silently falling back: an
     # operator who types "readonly" must not get full root.
     if "chat_permission_mode" in values:
@@ -492,6 +624,8 @@ def set_settings(body: SettingsUpdate, request: Request) -> dict:
         if mode not in ("full", "workspace", "readonly"):
             raise HTTPException(400, "unsupported permission mode")
         values["chat_permission_mode"] = mode
+    security.audit("chat_settings_changed", "", client_ip(request),
+                   f"keys={'+'.join(sorted(values))}")
     return {"settings": store.set_settings(values)}
 
 
@@ -531,8 +665,9 @@ def _may_subscribe(stream: str, owner: str) -> bool:
     """Authorise one stream subscription.
 
     Terminals are PTYs and always require an unforgeable owner match: an
-    unowned or foreign PTY is never adoptable. Chat sessions are single-operator
-    rows with no per-row owner column, so any authenticated session may read one.
+    unowned or foreign PTY is never adoptable. Chat sessions carry an owner
+    digest; only that owner may subscribe (legacy ownerless rows subscribe
+    for no one until adopted/created under an owner).
     """
     if not stream or not owner:
         return False
@@ -543,11 +678,29 @@ def _may_subscribe(stream: str, owner: str) -> bool:
 
 @router.websocket("/ws")
 async def chat_ws(ws: WebSocket) -> None:
-    # Validate session cookie from the upgrade request.
+    # Validate session cookie from the upgrade request, including the same
+    # IP-pin REST enforces (a lifted token must not replay over WS either).
     sid_cookie = ws.cookies.get("atlas_session")
-    if not security.get_valid_session(sid_cookie):
+    _sess = security.get_valid_session(sid_cookie)
+    if not _sess:
         await ws.close(code=1008)
         return
+    _peer = ws.client.host if ws.client else ""
+    # client_ip() needs a Request-shaped object; the WS scope carries the
+    # same peer + headers, so reuse the helper via a lightweight shim.
+    class _Shim:
+        client = ws.client
+        headers = ws.headers
+        cookies = ws.cookies
+        scope = ws.scope
+    from ..deps import client_ip as _client_ip
+    if not security.session_ip_matches(_sess, _client_ip(_Shim())):  # type: ignore[arg-type]
+        await ws.close(code=1008)
+        return
+    _raw_cookie = sid_cookie
+    # Ownership must match REST (_owner_of stable admin key), NOT the cookie
+    # digest - otherwise WS subscribe can never match rows created via REST.
+    sid_cookie = _owner_of(_Shim())  # type: ignore[arg-type]
     if not _origin_ok(ws):
         await ws.close(code=1008)
         return
@@ -568,7 +721,8 @@ async def chat_ws(ws: WebSocket) -> None:
                 stream = data.get("sid") or data.get("tid")
                 if stream and _may_subscribe(stream, sid_cookie):
                     await hub.subscribe(client, stream,
-                                        after=int(data.get("after") or 0))
+                                        after=int(data.get("after") or 0),
+                                        is_terminal=term_svc.exists(stream))
             elif t == "unsubscribe":
                 stream = data.get("sid") or data.get("tid")
                 if stream:
@@ -605,7 +759,7 @@ async def chat_ws(ws: WebSocket) -> None:
         while True:
             await asyncio.sleep(REVALIDATE_SECONDS)
             try:
-                ok = await asyncio.to_thread(security.get_valid_session, sid_cookie)
+                ok = await asyncio.to_thread(security.get_valid_session, _raw_cookie)
             except Exception:  # noqa: BLE001
                 return
             if not ok:

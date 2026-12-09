@@ -10,18 +10,35 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
+
+def _env_int(name: str, default: str) -> int:
+    """Parse an int env var with a named, actionable error (never a bare
+    ValueError traceback at import)."""
+    raw = os.environ.get(name, default)
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        raise RuntimeError(
+            f"Environment variable {name}={raw!r} must be an integer "
+            f"(default {default}). Fix it in the service environment and restart."
+        ) from None
+
+
+def _env_bool(name: str, default: str = "0") -> bool:
+    return os.environ.get(name, default).strip().lower() in ("1", "true", "yes", "on")
+
 # The dashboard is a local admin surface. It always binds to loopback — a
 # wildcard or LAN bind would expose an RCE-capable console (chat agents and
 # real terminals) to the network. nginx on the same host proxies to it.
 APP_HOST = "127.0.0.1"
-APP_PORT = int(os.environ.get("DASHBOARD_PORT", "8080"))
+APP_PORT = _env_int("DASHBOARD_PORT", "8080")
 # Canonical address the UI and CLI should print/use.
 APP_URL = f"http://{APP_HOST}:{APP_PORT}"
 
 # Public TLS listener (reverse proxy / TLS termination target).
 PUBLIC_HOST = os.environ.get("DASHBOARD_PUBLIC_HOST", "0.0.0.0")
-PUBLIC_PORT = int(os.environ.get("DASHBOARD_PUBLIC_PORT", "8080"))
-PUBLIC_TLS = os.environ.get("DASHBOARD_PUBLIC_TLS", "0") in ("1", "true", "yes")
+PUBLIC_PORT = _env_int("DASHBOARD_PUBLIC_PORT", "8080")
+PUBLIC_TLS = _env_bool("DASHBOARD_PUBLIC_TLS", "0")
 TLS_CERT = os.environ.get("DASHBOARD_TLS_CERT", "")
 TLS_KEY = os.environ.get("DASHBOARD_TLS_KEY", "")
 
@@ -33,16 +50,16 @@ PROXY_BASE = os.environ.get("ATLAS_PROXY_URL", "http://127.0.0.1:8788")
 
 # Session policy
 SESSION_COOKIE = "atlas_session"
-SESSION_IDLE_SECONDS = int(os.environ.get("DASHBOARD_SESSION_IDLE", "1800"))       # 30 min
-SESSION_ABSOLUTE_SECONDS = int(os.environ.get("DASHBOARD_SESSION_ABS", "43200"))   # 12 h
+SESSION_IDLE_SECONDS = _env_int("DASHBOARD_SESSION_IDLE", "1800")       # 30 min
+SESSION_ABSOLUTE_SECONDS = _env_int("DASHBOARD_SESSION_ABS", "43200")   # 12 h
 
 # How long a successful password verification is trusted for step-up actions.
 # Sign in once, then ordinary administrative work does not re-prompt; changing
 # the password or revealing a credential still demands it every time.
-REAUTH_WINDOW_SECONDS = int(os.environ.get("DASHBOARD_REAUTH_WINDOW", "900"))      # 15 min
+REAUTH_WINDOW_SECONDS = _env_int("DASHBOARD_REAUTH_WINDOW", "900")      # 15 min
 
 # Setup token
-SETUP_TOKEN_TTL_SECONDS = int(os.environ.get("DASHBOARD_SETUP_TTL", "900"))       # 15 min
+SETUP_TOKEN_TTL_SECONDS = _env_int("DASHBOARD_SETUP_TTL", "900")       # 15 min
 
 # Frontend dist (served when built) — enables single-process prod deploy.
 WEB_DIST = Path(os.environ.get("DASHBOARD_WEB_DIST", str(REPO_ROOT / "dashboard" / "web" / "dist")))
@@ -57,23 +74,27 @@ ENV_EXAMPLE = REPO_ROOT / "proxy" / ".env.example"
 BACKUP_DIR = DATA_DIR / "backups"
 VERSION = "0.2.0"
 
-# Trusted hosts (Host header allowlist). Empty = allow all hosts; set
-# DASHBOARD_ALLOWED_HOSTS to a comma-separated list to restrict in production.
+# Trusted hosts (Host header allowlist). Defaults to loopback names derived
+# from the bind address; set DASHBOARD_ALLOWED_HOSTS to a comma-separated
+# list to restrict in production. Never allow-all: an empty value used to
+# silently disable the Host check.
 _ALLOWED_HOSTS_RAW = os.environ.get("DASHBOARD_ALLOWED_HOSTS", "")
-ALLOWED_HOSTS = [h.strip() for h in _ALLOWED_HOSTS_RAW.split(",") if h.strip()]
+ALLOWED_HOSTS = [h.strip().lower() for h in _ALLOWED_HOSTS_RAW.split(",") if h.strip()] or [
+    "localhost", "127.0.0.1", "::1",
+]
 
 # --- Security hardening additions -------------------------------------------
 # Session concurrency limit (revoke oldest when exceeded).
-MAX_CONCURRENT_SESSIONS = int(os.environ.get("DASHBOARD_MAX_SESSIONS", "5"))
+MAX_CONCURRENT_SESSIONS = _env_int("DASHBOARD_MAX_SESSIONS", "5")
 
 # Password history: reject reuse of the last N passwords.
-PASSWORD_HISTORY = int(os.environ.get("DASHBOARD_PASSWORD_HISTORY", "5"))
+PASSWORD_HISTORY = _env_int("DASHBOARD_PASSWORD_HISTORY", "5")
 
 # Lockout escalation: thresholds and durations (seconds).
 LOCKOUT_THRESHOLDS = {
-    1: int(os.environ.get("DASHBOARD_LOCKOUT_1", "900")),    #  5 fails → 15 min
-    2: int(os.environ.get("DASHBOARD_LOCKOUT_2", "3600")),   # 10 fails →  1 hr
-    3: int(os.environ.get("DASHBOARD_LOCKOUT_3", "86400")),  # 20 fails → 24 hr
+    1: _env_int("DASHBOARD_LOCKOUT_1", "900"),    #  5 fails → 15 min
+    2: _env_int("DASHBOARD_LOCKOUT_2", "3600"),   # 10 fails →  1 hr
+    3: _env_int("DASHBOARD_LOCKOUT_3", "86400"),  # 20 fails → 24 hr
 }
 LOCKOUT_LEVEL_COUNTS = {1: 5, 2: 10, 3: 20}
 
@@ -86,7 +107,7 @@ AUDIT_HMAC_KEY = os.environ.get("DASHBOARD_AUDIT_HMAC_KEY", "").encode()
 TOTP_ENCRYPTION_KEY = os.environ.get("DASHBOARD_TOTP_KEY", "").encode()
 
 # Request body limit (bytes).
-MAX_BODY_BYTES = int(os.environ.get("DASHBOARD_MAX_BODY", str(1024 * 1024)))
+MAX_BODY_BYTES = _env_int("DASHBOARD_MAX_BODY", str(1024 * 1024))
 
 # Trusted proxy CIDRs for X-Forwarded-For / X-Real-IP validation.
 #
@@ -103,8 +124,8 @@ TRUSTED_PROXIES = [
 ]
 
 # Rate limiting (requests per minute, per IP).
-RATE_LIMIT_LOGIN = int(os.environ.get("DASHBOARD_RATE_LOGIN", "5"))       # per minute
-RATE_LIMIT_API = int(os.environ.get("DASHBOARD_RATE_API", "120"))         # per minute
+RATE_LIMIT_LOGIN = _env_int("DASHBOARD_RATE_LOGIN", "5")       # per minute
+RATE_LIMIT_API = _env_int("DASHBOARD_RATE_API", "120")         # per minute
 
 # Security.txt contact.
 SECURITY_CONTACT = os.environ.get("DASHBOARD_SECURITY_CONTACT", "security@atlas.local")

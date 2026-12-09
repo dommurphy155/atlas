@@ -3,7 +3,7 @@
 // published brand asset, so it gets a neutral lucide glyph at lucide's stroke
 // weight rather than a hand-drawn approximation. Everything inherits
 // currentColor so a mark sits at the same optical weight as the rest of the UI.
-import { Terminal } from "lucide-react";
+import { Terminal, SquareCode } from "lucide-react";
 
 export default function AgentIcon({
   agent,
@@ -27,7 +27,7 @@ export default function AgentIcon({
         <path
           clipRule="evenodd"
           d="M20.998 10.949H24v3.102h-3v3.028h-1.487V20H18v-2.921h-1.487V20H15v-2.921H9V20H7.488v-2.921H6V20H4.487v-2.921H3V14.05H0V10.95h3V5h17.998v5.949zM6 10.949h1.488V8.102H6v2.847zm10.51 0H18V8.102h-1.49v2.847z"
-          fill="#D97757"
+          fill="currentColor"
           fillRule="evenodd"
         />
       </svg>
@@ -63,10 +63,11 @@ export default function AgentIcon({
   }
 
   if (a === "codex") {
-    // No published Codex mark; a neutral lucide glyph at lucide's own weight.
-    return <Terminal size={size} strokeWidth={2} aria-hidden="true" />;
+    // Distinct from the terminal glyph (previously identical - tabs were
+    // indistinguishable). SquareCode reads as "code execution".
+    return <SquareCode size={size} strokeWidth={1.5} aria-hidden="true" />;
   }
 
   // Terminals and unknown agents.
-  return <Terminal size={size} strokeWidth={2} aria-hidden="true" />;
+  return <Terminal size={size} strokeWidth={1.5} aria-hidden="true" />;
 }

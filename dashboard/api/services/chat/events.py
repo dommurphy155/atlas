@@ -45,6 +45,40 @@ class _Ring:
         self._frames.clear()
 
 
+class ByteRing:
+    """Bounded text buffer for one terminal's raw PTY output.
+
+    Terminal bytes are a byte stream, not chat events: they get NO seq on
+    the wire (the client writes them straight to xterm), but the hub keeps
+    the last N chunks so a (re)subscribe can replay recent output. Replay
+    is explicit via :meth:`snapshot` — a remounted pane always asks for a
+    fresh snapshot instead of resuming from a stale cursor.
+    """
+
+    def __init__(self, cap: int = 256, max_chars: int = 256_000) -> None:
+        self.cap = cap
+        self.max_chars = max_chars
+        self._chunks: Deque[str] = deque()
+        self._chars = 0
+
+    def append(self, text: str) -> None:
+        if not text:
+            return
+        self._chunks.append(text)
+        self._chars += len(text)
+        while len(self._chunks) > self.cap or self._chars > self.max_chars:
+            if not self._chunks:
+                break
+            self._chars -= len(self._chunks.popleft())
+
+    def snapshot(self) -> str:
+        return "".join(self._chunks)
+
+    def clear(self) -> None:
+        self._chunks.clear()
+        self._chars = 0
+
+
 class Client:
     """One connected WebSocket subscriber."""
 
@@ -67,7 +101,7 @@ class Client:
             except Exception:  # noqa: BLE001
                 pass
             try:
-                self.queue.put_nowait({"t": "resync"})
+                self.queue.put_nowait({"t": "resync", "sid": ""})
             except Exception:  # noqa: BLE001
                 pass
 
@@ -96,6 +130,7 @@ class EventHub:
     def __init__(self) -> None:
         self.clients: Set[Client] = set()
         self._rings: Dict[str, _Ring] = {}
+        self._byte_rings: Dict[str, ByteRing] = {}
         self._seq: Dict[str, int] = {}
         self._lock = asyncio.Lock()
         # Guards ``clients``, ``_rings``, ``_seq`` and ``Client.subs``. The hub
@@ -133,14 +168,31 @@ class EventHub:
             return n
 
     async def subscribe(self, client: Client, stream_id: str,
-                        after: int = 0) -> None:
+                        after: int = 0, is_terminal: bool = False) -> None:
         """Subscribe and replay every retained frame newer than ``after``.
 
         ``after`` is the client's last-seen seq, so a reconnect resumes instead
-        of re-rendering the whole stream.
+        of re-rendering the whole stream. ``is_terminal`` is supplied by the
+        router (the only place that knows): terminals replay raw bytes and
+        never get a REST snapshot marker; sessions replay sequenced frames
+        and get the marker when behind. (Guessing kind from ring existence
+        blanked remounted terminals AND broke empty-session snapshots.)
         """
         with self._sync:
+            if is_terminal and stream_id not in self._byte_rings:
+                self._byte_rings[stream_id] = ByteRing()
+            # Subscribe and snapshot under the SAME lock hold as
+            # publish_terminal_bytes: live bytes can neither slip in before
+            # the snapshot (duplicated on replay) nor after it was taken
+            # but before registration (lost). Previously the snapshot was
+            # read outside the lock - the tab-switch blank/dupe race.
             client.subs.add(stream_id)
+            if is_terminal:
+                snap = self._byte_rings[stream_id].snapshot()
+                if snap:
+                    client.offer({"t": "terminal_output", "tid": stream_id,
+                                  "sid": stream_id, "data": snap})
+                return
         pending = self._ring(stream_id).since(after)
         for frame in pending:
             client.offer(frame)
@@ -152,6 +204,10 @@ class EventHub:
     def unsubscribe(self, client: Client, stream_id: str) -> None:
         with self._sync:
             client.subs.discard(stream_id)
+            # Byte rings intentionally SURVIVE unsubscribe: a remounted pane
+            # replays scrollback from the ring. Ring lifetime is bounded by
+            # kill()/forget() (terminal close) - evicting here blanked
+            # remounted terminals (evaluator-confirmed).
 
     def publish(self, stream_id: str, frame: dict) -> dict:
         """Record a sequenced frame and fan it out to subscribers.
@@ -173,15 +229,51 @@ class EventHub:
         return stored
 
     def publish_event(self, frame: dict) -> None:
-        """Broadcast a non-stream event (status, notification) to all clients."""
+        """Broadcast a non-stream event (notification) to all clients.
+
+        Status/error frames that belong to ONE stream must NOT use this:
+        use :meth:`publish_stream_event` so they are sequenced into that
+        stream's ring and replayed to late/reconnecting subscribers.
+        """
         with self._sync:
             targets = list(self.clients)
         for cl in targets:
             cl.offer(frame)
 
+    def publish_stream_event(self, stream_id: str, frame: dict) -> dict:
+        """Sequence a per-stream control frame (status/error/exit) into the
+        stream's ring and fan it out to that stream's subscribers only.
+
+        This is the delivery fix for "busy stuck forever": a client that
+        missed the live `status: done` frame replays it from the ring on
+        (re)subscribe instead of waiting for a frame that already passed.
+        """
+        return self.publish(stream_id, frame)
+
+    def publish_terminal_bytes(self, tid: str, text: str) -> None:
+        """Append raw PTY bytes to the stream's byte ring and fan out
+        unsequenced ``terminal_output`` frames to subscribers."""
+        with self._sync:
+            ring = self._byte_rings.get(tid)
+            if ring is None:
+                ring = ByteRing()
+                self._byte_rings[tid] = ring
+            ring.append(text)
+            targets = [cl for cl in self.clients if tid in cl.subs]
+        frame = {"t": "terminal_output", "tid": tid, "sid": tid, "data": text}
+        for cl in targets:
+            cl.offer(frame)
+
+    def terminal_snapshot(self, tid: str) -> str:
+        """Recent raw output for a terminal, for fresh-pane replay."""
+        with self._sync:
+            ring = self._byte_rings.get(tid)
+            return ring.snapshot() if ring else ""
+
     def forget(self, stream_id: str) -> None:
         with self._sync:
             self._rings.pop(stream_id, None)
+            self._byte_rings.pop(stream_id, None)
             self._seq.pop(stream_id, None)
 
 

@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { usePolling } from "../lib/usePolling";
 import { api } from "../lib/api";
 import {
   Card,
@@ -87,22 +88,25 @@ export default function Harnesses() {
 
   // Poll only while an install is in flight — the transcript streams into
   // install_state, so the page shows real progress instead of a spinner.
-  useEffect(() => {
-    if (!install?.running) return;
-    const t = setInterval(async () => {
-      try {
-        const s = await api.installState();
-        setInstall(s);
-        if (!s.running) {
-          toast(s.ok ? "Harness configured" : "Install failed — see log", s.ok ? "ok" : "bad");
-          load();
-        }
-      } catch {
-        /* keep polling */
+  // Guarded by pane visibility + document state via usePolling semantics:
+  // a hidden pane must not hammer the endpoint or stack overlapping calls.
+  const installRunning = !!install?.running;
+  const tickRef = useRef<() => Promise<void>>(async () => {});
+  tickRef.current = async () => {
+    try {
+      const s = await api.installState();
+      setInstall(s);
+      if (!s.running) {
+        toast(s.ok ? "Harness configured" : "Install failed — see log", s.ok ? "ok" : "bad");
+        void load();
       }
-    }, 1500);
-    return () => clearInterval(t);
-  }, [install?.running]);
+    } catch {
+      /* keep polling */
+    }
+  };
+  usePolling(async () => {
+    if (installRunning) await tickRef.current();
+  }, installRunning ? 1500 : 0);
 
   async function showPlan(name: string) {
     setBusy(true);
@@ -163,11 +167,19 @@ export default function Harnesses() {
   const nextAction = (h: H) =>
     !h.installed ? "Install & configure" : !h.configured ? "Configure" : "Test";
 
+
+  // Accent budget: exactly ONE solid-amber action per view (the first
+  // harness that still needs configuring); the rest stay quiet outlines.
+  const primaryHarness =
+    items.find((h) => h.installed && !h.configured)?.name ||
+    items.find((h) => !h.installed)?.name ||
+    "";
+
   return (
     <>
       <PageHead
         title="Integrations"
-        sub={`${s.configured ?? 0} of ${s.total ?? 0} harnesses routed through Atlas`}
+        sub={`${s.configured ?? 0} of ${s.total ?? 0} integrations routed through Atlas`}
         actions={
           <>
             <button className="btn" disabled={busy} onClick={() => load(true)}>
@@ -183,7 +195,7 @@ export default function Harnesses() {
       <StatusBarLine ok={proxyOk} />
 
       <Card
-        title="Coding harnesses"
+        title="Your coding agents"
         sub="each row is the real detected state — nothing here is assumed"
         style={{ marginBottom: 12 }}
       >
@@ -201,7 +213,7 @@ export default function Harnesses() {
               </thead>
               <tbody>
                 {items.map((h) => (
-                  <tr key={h.name}>
+                  <tr key={h.name} className="harness-row">
                     <td>
                       <div style={{ fontWeight: 600 }}>{h.display}</div>
                       <div className="mono" style={{ fontSize: 10.5, color: "var(--text-3)" }}>
@@ -261,7 +273,7 @@ export default function Harnesses() {
                       ) : null}
                     </td>
                     <td className="num">
-                      <div className="row" style={{ gap: 6, justifyContent: "flex-end" }}>
+                      <div className="row harness-actions" style={{ gap: 6, justifyContent: "flex-end" }}>
                         <button
                           className="btn btn-sm"
                           disabled={busy}
@@ -270,7 +282,7 @@ export default function Harnesses() {
                           Plan
                         </button>
                         <button
-                          className={`btn btn-sm ${h.configured ? "" : "btn-primary"}`}
+                          className={`btn btn-sm ${h.name === primaryHarness ? "btn-primary" : ""}`}
                           disabled={busy || install?.running}
                           onClick={() => {
                             if (h.configured) runVerify(h.name);

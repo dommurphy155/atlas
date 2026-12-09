@@ -4,6 +4,9 @@ export type Agent = {
   display: string;
   installed: boolean;
   configured: boolean;
+  // Codex preflight (complaint B): how dashboard launches authenticate.
+  auth_source?: string; // "env_key+dummy" | "env-var" | "auth.json" | "proxy-provider"
+  binary?: string;
 };
 
 export type Session = {
@@ -31,7 +34,9 @@ export type Message = {
   session_id: string;
   role: string;
   content: string;
-  ts: number;
+  // Epoch seconds (owned rows) or ISO string (legacy history payloads);
+  // lib/dates coerces both - never multiply by 1000 unguarded.
+  ts: number | string;
 };
 
 // Normalised agent activity. Tool calls and results are never conversation.
@@ -98,10 +103,6 @@ export function statusLabel(status: string): string {
   }
 }
 
-export function relTime(ts: number): string {
-  const d = Math.max(0, Date.now() / 1000 - ts);
-  if (d < 60) return "just now";
-  if (d < 3600) return `${Math.floor(d / 60)}m ago`;
-  if (d < 86400) return `${Math.floor(d / 3600)}h ago`;
-  return `${Math.floor(d / 86400)}d ago`;
-}
+// Date dialects live in ONE module (lib/dates) - re-exported here so chat
+// imports stay local. Relative rows + absolute headers share the helpers.
+export { relTime, absTime, isoTime, shortDate } from "../../lib/dates";

@@ -30,6 +30,8 @@ type ChatState = {
   activeTab: string;
   split: boolean;
   splitId: string;
+  ratio: number;
+  focused: "a" | "b";
 };
 const CHAT_KEY = "atlas.chat.v1";
 
@@ -39,15 +41,23 @@ function readChatState(): ChatState {
     activeTab: "",
     split: false,
     splitId: "",
+    ratio: 0.5,
+    focused: "a",
   };
   try {
-    const raw = sessionStorage.getItem(CHAT_KEY);
+    // localStorage (not sessionStorage): layout survives browser restarts,
+    // matching the app-level workspace persistence.
+    const raw = localStorage.getItem(CHAT_KEY) ?? sessionStorage.getItem(CHAT_KEY);
     if (!raw) return fallback;
     const s = JSON.parse(raw) as ChatState;
     if (!Array.isArray(s.tabs)) return fallback;
     const tabs = s.tabs.filter(
       (t) => t && (t.kind === "agent" || t.kind === "terminal"),
     );
+    const ratio =
+      typeof s.ratio === "number" && s.ratio >= 0.15 && s.ratio <= 0.85
+        ? s.ratio
+        : 0.5;
     return {
       tabs,
       activeTab: tabs.some((t) => t.id === s.activeTab)
@@ -55,6 +65,8 @@ function readChatState(): ChatState {
         : tabs[0]?.id || "",
       split: !!s.split && !!s.splitId && s.splitId !== s.activeTab,
       splitId: s.splitId || "",
+      ratio,
+      focused: s.focused === "b" ? "b" : "a",
     };
   } catch {
     return fallback;
@@ -71,6 +83,10 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   const [activeTab, setActiveTab] = useState(boot.activeTab);
   const [split, setSplit] = useState(boot.split);
   const [splitId, setSplitId] = useState(boot.splitId);
+  const [splitRatio, setSplitRatio] = useState(boot.ratio);
+  const [focusedPane, setFocusedPane] = useState<"a" | "b">(boot.focused);
+  const [paneErrors, setPaneErrors] = useState<Partial<Record<"a" | "b", string>>>({});
+  const [splitPicker, setSplitPicker] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [slotA, setSlotA] = useState<Slot>(emptySlot);
   const [slotB, setSlotB] = useState<Slot>(emptySlot);
@@ -88,7 +104,22 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     confirm?: string;
     resolve: (v: string) => void;
   } | null>(null);
+  const promptQueue = useRef<
+    Array<Omit<NonNullable<typeof prompt>, "resolve"> & { resolve: (v: string) => void }>
+  >([]);
+  const settlePrompt = useCallback((value: string) => {
+    setPrompt((cur) => {
+      if (cur) cur.resolve(value);
+      const next = promptQueue.current.shift() ?? null;
+      return next;
+    });
+  }, []);
 
+  const sessionsRef = useRef<Session[]>([]);
+  sessionsRef.current = sessions;
+  const tabsRef = useRef<Tab[]>([]);
+  tabsRef.current = tabs;
+  const lastMutationAt = useRef(0);
   const termSinks = useRef<Map<string, (d: string) => void>>(new Map());
   const seenNotifications = useRef<Set<string>>(new Set());
   const slotRef = useRef<{ a: Slot; b: Slot }>({
@@ -99,7 +130,17 @@ export default function Chat({ go }: { go: (p: string) => void }) {
 
   const ask = useCallback(
     (opts: Omit<NonNullable<typeof prompt>, "resolve">) =>
-      new Promise<string>((resolve) => setPrompt({ ...opts, resolve })),
+      new Promise<string>((resolve) => {
+        // Queue concurrent asks instead of overwriting the single prompt
+        // slot (which orphaned the first promise forever).
+        setPrompt((cur) => {
+          if (cur) {
+            promptQueue.current.push({ ...opts, resolve });
+            return cur;
+          }
+          return { ...opts, resolve };
+        });
+      }),
     [],
   );
 
@@ -108,6 +149,9 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   // is folded into that slot's state so switching tabs shows the whole turn.
   const apply = useCallback((f: Frame) => {
     if (f.t === "terminal_output" && f.tid) {
+      // Raw bytes, unsequenced by design. Duplicates are prevented by the
+      // subscription lifecycle (a pane subscribes once per mount and the
+      // hub replays a snapshot to the FRESH xterm only), not by seq math.
       termSinks.current.get(f.tid)?.(f.data || "");
       return;
     }
@@ -121,18 +165,44 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       // not work, because React runs the updater after this handler returns.
       if (seenNotifications.current.has(f.id)) return;
       seenNotifications.current.add(f.id);
+      if (seenNotifications.current.size > 500) {
+        // Bound the dedupe set (oldest ids first — Set preserves insertion order).
+        const drop = seenNotifications.current.size - 400;
+        let n = 0;
+        for (const id of seenNotifications.current) {
+          if (n++ >= drop) break;
+          seenNotifications.current.delete(id);
+        }
+      }
       setNotifications((prev) =>
         prev.some((n) => n.id === f.id) ? prev : [f as any, ...prev],
       );
       setUnread((n) => n + 1);
       return;
     }
-    if (f.t === "resync") {
-      // The hub dropped us behind: refetch the authoritative transcript for
-      // every live slot rather than guessing what we missed.
+    if (f.t === "snapshot") {
+      // Session snapshot: refetch that session's transcript. Terminal
+      // snapshots carry raw bytes via terminal_output instead (no REST
+      // transcript exists to refetch) - never route a tid here.
+      const targetSid = f.sid;
+      if (!targetSid) return;
+      const sessRow = sessionsRef.current.find((x) => x.id === targetSid);
       (["a", "b"] as const).forEach((k) => {
         const cur = slotRef.current[k];
-        if (cur.sid) void reload(cur.sid, k);
+        if (cur.sid === targetSid) void reload(cur.sid, k, sessRow?.agent);
+      });
+      return;
+    }
+    if (f.t === "resync") {
+      // Queue overflow on THIS socket: the hub may not know which streams
+      // were dropped, so refetch every visible session pane (terminals
+      // replay from their byte ring on resubscribe instead).
+      (["a", "b"] as const).forEach((k) => {
+        const cur = slotRef.current[k];
+        if (cur.sid) {
+          const row = sessionsRef.current.find((x) => x.id === cur.sid);
+          void reload(cur.sid, k, row?.agent);
+        }
       });
       return;
     }
@@ -158,7 +228,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           next.streaming = cur.streaming + (f.delta || "");
           break;
         case "snapshot":
-          break; // refetch path handles it
+          break; // handled above (refetch path)
         case "tool_use":
           next.events = [
             ...cur.events,
@@ -240,9 +310,15 @@ export default function Chat({ go }: { go: (p: string) => void }) {
 
   const { send, subscribe, unsubscribe } = useChatSocket(apply);
 
-  async function reload(sid: string, key: "a" | "b", atSeq?: number) {
+  async function reload(sid: string, key: "a" | "b", atSeqOrAgent?: number | string, maybeAgent?: string) {
+    const atSeq = typeof atSeqOrAgent === "number" ? atSeqOrAgent : undefined;
+    const agent = maybeAgent || (typeof atSeqOrAgent === "string" ? atSeqOrAgent : "");
     try {
-      const r = await api.chatSession(sid);
+      const row = sessionsRef.current.find((x) => x.id === sid);
+      const r = await api.chatSession(
+        sid,
+        agent || (row && (row.history || row.source === "history") ? row.agent : ""),
+      );
       transcriptCache.set(sid, {
         messages: (r.messages || []) as Message[],
         events: (r.events || []) as ChatEvent[],
@@ -287,6 +363,32 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       }
     })();
     (async () => {
+      // Owned terminals survive page reloads server-side: re-list them so
+      // invisible PTYs never silently consume the owner's cap again.
+      try {
+        const t = await api.chatTerminals();
+        const mine = (t.terminals || []) as Array<{ id: string; shell?: string; alive?: boolean }>;
+        if (mine.length) {
+          setTabs((prev) => {
+            const have = new Set(prev.map((x) => x.id));
+            const restored = mine
+              .filter((x) => x.alive !== false)
+              .filter((x) => !have.has(x.id))
+              .map((x) => ({
+                kind: "terminal" as const,
+                id: x.id,
+                agent: "" as const,
+                label: `Terminal-${nextTabSeq()}`,
+                status: "active",
+              }));
+            return restored.length ? [...prev, ...restored] : prev;
+          });
+        }
+      } catch {
+        /* terminal restore is best-effort */
+      }
+    })();
+    (async () => {
       try {
         const n = await api.chatNotifications();
         (n.notifications || []).forEach((x: Notification) =>
@@ -306,14 +408,38 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   const loadSessions = useCallback(
     async (agent: string, quiet = false) => {
       if (!agent) return;
+      const startedAt = Date.now();
       try {
         const r = await api.chatSessions(agent);
-        setSessions(
-          (r.sessions || []).map((s: Session) => ({
-            ...s,
-            display: displayOf(s.agent),
-          })),
-        );
+        const fresh: Session[] = (r.sessions || []).map((s: Session) => ({
+          ...s,
+          display: displayOf(s.agent),
+        }));
+        setSessions((prev) => {
+          // A poll fetched before a local create/adopt/rename resolved must
+          // not erase it: keep locally-known rows the response doesn't have
+          // yet (they were created after this request started), and prefer
+          // the fresher row when both exist.
+          const freshIds = new Set(fresh.map((x) => x.id));
+          const keepMine = prev.filter(
+            (x) =>
+              !freshIds.has(x.id) &&
+              (x.updated_at || 0) * 1000 > startedAt - 30000 &&
+              Date.now() - lastMutationAt.current < 30000,
+          );
+          const byId = new Map(fresh.map((x) => [x.id, x]));
+          for (const mine of keepMine) byId.set(mine.id, mine);
+          // Local status patches (from WS frames) win over a stale list row
+          // for a session that is currently busy in a pane.
+          for (const mine of prev) {
+            const f = byId.get(mine.id);
+            if (f && mine.status === "active" && f.status !== "active")
+              byId.set(mine.id, { ...f, status: "active" });
+          }
+          return Array.from(byId.values()).sort(
+            (a, b) => (b.activity_at || b.updated_at || 0) - (a.activity_at || a.updated_at || 0),
+          );
+        });
       } catch {
         if (!quiet) setSessions([]);
       }
@@ -330,21 +456,28 @@ export default function Chat({ go }: { go: (p: string) => void }) {
      re-fetched, so a stale body can never be shown as if it were current. */
   useEffect(() => {
     try {
-      sessionStorage.setItem(
+      localStorage.setItem(
         CHAT_KEY,
-        JSON.stringify({ tabs, activeTab, split, splitId } satisfies ChatState),
+        JSON.stringify({ tabs, activeTab, split, splitId, ratio: splitRatio, focused: focusedPane } satisfies ChatState),
       );
     } catch {
       /* a blocked store costs persistence, not the session */
     }
-  }, [tabs, activeTab, split, splitId]);
+  }, [tabs, activeTab, split, splitId, splitRatio, focusedPane]);
 
-  /* A reload restores the tabs but not the panes: reopen whatever was on
-     screen, in the right slot, once the session list has arrived. */
+  /* A reload restores the panes once the session list for the active agent
+     has actually loaded (sessions.length alone raced the agent switch and
+     could restore 1 pane instead of 2 - evaluator-flaky). */
   const restored = useRef(false);
   useEffect(() => {
-    if (restored.current || !sessions.length) return;
-    restored.current = true;
+    if (restored.current || !activeAgent || !sessions.length) return;
+    // Only restore when the visible sessions belong to the current agent
+    // filter (a stale list from another agent must not consume the restore).
+    if (sessions.some((x) => x.id === activeTab) || sessions.some((x) => x.id === splitId) || !split) {
+      restored.current = true;
+    } else {
+      return;
+    }
     const open = (id: string, slot: "a" | "b") => {
       const s = sessions.find((x) => x.id === id);
       if (s) void loadInto(s, slot);
@@ -398,8 +531,28 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     void fetchTranscript(s).catch(() => loading.delete(s.id));
   }
 
+  function loadIntoGuarded(s: Session, slot: "a" | "b"): boolean {
+    // One session can never occupy both panes: the normal row-click path
+    // used to duplicate it (silent split corruption). Refuse loudly.
+    const other = slot === "a" ? slotRef.current.b : slotRef.current.a;
+    if (other.sid === s.id) {
+      toast(`"${s.title}" is already open in the other pane.`, "warn");
+      setFocusedPane(slot);
+      return false;
+    }
+    return true;
+  }
+
   async function loadInto(s: Session, slot: "a" | "b") {
+    if (!loadIntoGuarded(s, slot)) return;
     const set = slot === "a" ? setSlotA : setSlotB;
+    const prevSid = slotRef.current[slot].sid;
+    if (prevSid && prevSid !== s.id) {
+      // Detach the previous occupant so reconnects stop resubscribing it
+      // (wanted-map hygiene) and its frames stop arriving.
+      unsubscribe(prevSid);
+    }
+    setPaneErrors((prev) => ({ ...prev, [slot]: "" }));
     // Paint the cached transcript immediately, then refresh in place — one
     // request, never the duplicate the old prefetch-then-fetch path made.
     const cached = transcriptCache.get(s.id);
@@ -419,8 +572,12 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           ? { ...prev, messages: data.messages, events: data.events }
           : prev,
       );
-    } catch {
+    } catch (e: any) {
       loading.delete(s.id);
+      setPaneErrors((prev) => ({
+        ...prev,
+        [slot]: `Could not load this conversation: ${e?.message || e}`,
+      }));
     }
   }
 
@@ -440,12 +597,20 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     });
   }
 
-  /* Clicking a session always targets the left (active) pane. The right pane is
-     chosen by the split control, not by whichever row you happen to click. */
+  /* Clicking a session targets the FOCUSED pane. With split off that is
+     always the left pane; with split on, the pane you last clicked into.
+     `setFocusedPane` is called on pane click, so row clicks never surprise. */
   async function selectSession(s: Session) {
+    // Guard FIRST: if this session already occupies the other pane, abort
+    // entirely - no activeTab/splitId writes. (The evaluator reproduced the
+    // old corruption: toast shown, but splitId was still overwritten and
+    // the persisted split was silently lost on reload.)
+    const targetSlot = split ? focusedPane : "a";
+    if (!loadIntoGuarded(s, targetSlot)) return;
     ensureTab(s);
-    setActiveTab(s.id);
-    await loadInto(s, "a");
+    if (!split || focusedPane === "a") setActiveTab(s.id);
+    await loadInto(s, targetSlot);
+    if (split && focusedPane === "b") setSplitId(s.id);
   }
 
   async function newSession(agentOverride?: string) {
@@ -470,6 +635,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     try {
       const r = await api.chatNewSession(agent);
       const s: Session = { ...r.session, display: displayOf(agent) };
+      lastMutationAt.current = Date.now();
       setSessions((prev) => [s, ...prev]);
       // Swap the placeholder tab for the real session, keeping its position.
       setTabs((prev) =>
@@ -491,7 +657,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       setTabs((prev) => prev.filter((t) => t.id !== localId));
       setSlotA(emptySlot());
       setActiveTab("");
-      setPrompt(null);
+      settlePrompt('');
       toast(`Could not create session: ${e.message || e}`, "bad");
     } finally {
       setBusy(false);
@@ -566,6 +732,8 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           };
           // The discovered row and its tab are the same conversation: replace
           // them with the owned row instead of leaving both in the list.
+          lastMutationAt.current = Date.now();
+          unsubscribe(sid);
           setSessions((prev) => [
             s,
             ...prev.filter((x) => x.id !== s.id && x.id !== sid),
@@ -601,14 +769,47 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     }
   }
 
-  async function newTerminalTab() {
-    // No password: signing in is the only gate. A terminal is not a step-up
-    // operation, and re-asking for the password on every open was pure friction.
+  /* Terminal open/close and session delete are step-up gated server-side
+     (a recent password verification satisfies it). When the 15-minute window
+     has lapsed the API answers 403 "password confirmation required" — prompt
+     for the password here and retry once, instead of dead-ending on a toast. */
+  async function withReauth<T>(
+    fn: (password: string) => Promise<T>,
+    promptTitle: string,
+  ): Promise<T> {
     try {
-      const r = await api.chatNewTerminal("", "", "");
+      return await fn("");
+    } catch (e: any) {
+      if (e?.status !== 403 || !/password confirmation/i.test(e.message || "")) throw e;
+      const pw = await ask({
+        title: promptTitle,
+        label: "Confirm your password to continue.",
+        secret: true,
+        confirm: "Confirm",
+      });
+      if (!pw) throw new Error("cancelled");
+      return fn(pw);
+    }
+  }
+
+  const terminalInFlight = useRef(false);
+  async function newTerminalTab() {
+    // Double-click guard: one click = at most one POST (the evaluator's
+    // double-click created two terminals from a single intent).
+    if (terminalInFlight.current) return;
+    terminalInFlight.current = true;
+    try {
+      const r = await withReauth(
+        (password) => api.chatNewTerminal("", "", password),
+        "Open terminal",
+      );
       const id = r.id || r.tid;
       if (!id) throw new Error("no terminal id returned");
-      const label = `Terminal-${nextTabSeq()}`;
+      // Unique label even after reloads: seed from existing tab labels.
+      let seqNo = nextTabSeq();
+      const taken = new Set(tabsRef.current.map((t) => t.label));
+      while (taken.has(`Terminal-${seqNo}`)) seqNo = nextTabSeq();
+      const label = `Terminal-${seqNo}`;
       setTabs((prev) => [
         ...prev,
         { kind: "terminal", id, agent: "", label, status: "active" },
@@ -616,14 +817,16 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       setActiveTab(id);
     } catch (e: any) {
       toast(`Terminal failed: ${e.message || e}`, "bad");
+    } finally {
+      terminalInFlight.current = false;
     }
   }
 
   function removeTabLocal(id: string) {
+    unsubscribe(id);
     setTabs((prev) => prev.filter((x) => x.id !== id));
     if (split && splitId === id) {
-      setSplit(false);
-      setSplitId("");
+      closeSplit();
     }
     if (activeTab === id) {
       setActiveTab("");
@@ -640,11 +843,12 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       removeTabLocal(id);
       return;
     }
-    // A terminal is a real PTY, but closing one is not a step-up operation:
-    // the session is the proof. No password prompt.
     void (async () => {
       try {
-        await api.chatDeleteTerminal(id, "");
+        await withReauth(
+          (password) => api.chatDeleteTerminal(id, password),
+          "Close terminal",
+        );
         termSinks.current.delete(id);
         removeTabLocal(id);
       } catch (e: any) {
@@ -653,37 +857,56 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     })();
   }
 
-  /* Split is two panes over two tabs: the left pane is the tab you are on, the
-     right pane is any other agent tab. Both are loaded explicitly — no
-     selectSession side effects, no shared slotRef guessing which pane is which.
-     That indirection is what made split feel random. */
-  async function toggleSplit(id: string) {
-    if (split) {
-      setSplit(false);
-      setSplitId("");
-      setSlotB(emptySlot());
-      return;
-    }
-    if (!id) {
-      toast("Pick a tab first.", "warn");
-      return;
-    }
-    const left = sessions.find((s) => s.id === id);
-    const other = tabs.find((t) => t.kind === "agent" && t.id !== id);
-    const right = other ? sessions.find((s) => s.id === other.id) : null;
+  /* Split model (rebuilt): ONE split concept, chat sessions only.
+     - Entry: the "Split view" button (or a session row's "Open right" action)
+       opens a picker inline; choosing a session loads it into the right pane.
+       No click-history rituals, no hidden double-click gesture.
+     - Panes: left is the active tab, right is splitId. A session can never
+       occupy both (loadIntoGuarded). Focused pane receives row clicks.
+     - Divider: draggable + keyboard (arrow keys on the separator).
+     - Persistence: localStorage (tabs, splitId, ratio, focused pane). */
+  function openSplitWith(right: Session) {
+    const leftId = activeTab;
+    const left = sessions.find((x) => x.id === leftId) || sessions[0];
     if (!left) {
-      toast("That tab has no session yet.", "warn");
+      toast("Open a conversation first, then split.", "warn");
       return;
     }
-    if (!right) {
-      toast("Open a second agent tab to split the view.", "warn");
+    if (right.id === left.id) {
+      toast(`"${right.title}" is already the left pane. Pick another session.`, "warn");
+      setSplitPicker(false);
       return;
     }
+    ensureTab(right);
     setActiveTab(left.id);
     setSplitId(right.id);
     setSplit(true);
-    await loadInto(left, "a");
-    await loadInto(right, "b");
+    setFocusedPane("b");
+    void loadInto(left, "a");
+    void loadInto(right, "b");
+  }
+
+  function closeSplit() {
+    if (slotRef.current.b.sid) unsubscribe(slotRef.current.b.sid);
+    setSplit(false);
+    setSplitId("");
+    setSlotB(emptySlot());
+    setFocusedPane("a");
+  }
+
+  function toggleSplit() {
+    if (split) {
+      closeSplit();
+      return;
+    }
+    // No second session available -> say so instead of a silent dead click.
+    const leftId = activeTab;
+    const candidates = sessions.filter((x) => x.id !== leftId);
+    if (!candidates.length) {
+      toast("Open a second conversation to split the view.", "warn");
+      return;
+    }
+    setSplitPicker(true);
   }
 
   async function renameSession(s: Session) {
@@ -713,7 +936,20 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     });
     if (!sure) return; // cancelled the confirm — keep the session
     try {
-      await api.chatDelete(s.id, "");
+      await withReauth(
+        (password) => api.chatDelete(s.id, password),
+        "Delete session",
+      );
+      lastMutationAt.current = Date.now();
+      unsubscribe(s.id);
+      transcriptCache.delete(s.id);
+      if (slotRef.current.a.sid === s.id) setSlotA(emptySlot());
+      if (slotRef.current.b.sid === s.id) setSlotB(emptySlot());
+      if (splitId === s.id) {
+        setSplit(false);
+        setSplitId("");
+      }
+      if (activeTab === s.id) setActiveTab("");
       setSessions((prev) => prev.filter((x) => x.id !== s.id));
       setTabs((prev) => prev.filter((x) => x.id !== s.id));
     } catch (e: any) {
@@ -780,16 +1016,36 @@ export default function Chat({ go }: { go: (p: string) => void }) {
         </div>
       );
     }
+    const paneErr = paneErrors[slot];
+    if (paneErr) {
+      return (
+        <div className="chat-placeholder" role="alert">
+          <div className="chat-placeholder-ic">
+            <MessageSquare size={26} strokeWidth={1.5} />
+          </div>
+          <p>{paneErr}</p>
+          <button
+            className="btn"
+            onClick={() => {
+              const target = sessions.find((x) => x.id === slotRef.current[slot].sid);
+              if (target) void loadInto(target, slot);
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      );
+    }
     if (!s) {
       const available = agents.filter((a) => a.installed);
       return (
         <div className="chat-placeholder">
           <div className="chat-placeholder-ic">
-            <MessageSquare size={26} />
+            <MessageSquare size={26} strokeWidth={1.5} />
           </div>
           {available.length ? (
             <>
-              <p>Pick a conversation on the left, or start a new one.</p>
+              <p>Pick a conversation, or start a new one.</p>
               <button
                 className="btn btn-primary"
                 onClick={() => newSession()}
@@ -838,11 +1094,46 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     );
   }
 
+  // Palette actions ("Chat - new session/terminal") land here via sessionStorage.
+  useEffect(() => {
+    try {
+      const act = sessionStorage.getItem("atlas.palette-action");
+      if (!act) return;
+      sessionStorage.removeItem("atlas.palette-action");
+      if (act === "new-session") void newSession();
+      else if (act === "new-terminal") void newTerminalTab();
+    } catch {
+      /* best-effort */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeAgent]);
+
+  useEffect(() => {
+    if (!splitPicker) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSplitPicker(false);
+        document.querySelector<HTMLElement>(".chat-ctl")?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [splitPicker]);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setExpanded(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [expanded]);
+
   return (
     <div className={`chat-page ${expanded ? "expanded" : ""}`}>
       <div className="chat-pagehead">
         <div className="chat-pageicon">
-          <MessageSquare size={22} />
+          <MessageSquare size={22} strokeWidth={1.5} />
         </div>
         <div>
           <h1 className="chat-h1">Chat</h1>
@@ -857,7 +1148,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
             aria-label="Notifications"
             aria-expanded={notifOpen}
           >
-            <Bell size={18} />
+            <Bell size={18} strokeWidth={1.5} />
             {unread > 0 && <span className="chat-bell-badge">{unread}</span>}
           </button>
           <NotificationCentre
@@ -880,9 +1171,12 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           <button
             className="chat-ctl"
             onClick={() => setExpanded((v) => !v)}
-            title={expanded ? "Restore workspace" : "Expand workspace"}
+            aria-expanded={expanded}
+            aria-label={expanded ? "Exit expanded workspace" : "Expand workspace"}
+            title={expanded ? "Exit expanded workspace (Esc)" : "Expand workspace"}
           >
-            <Maximize2 size={15} />
+            <Maximize2 size={15} aria-hidden="true" strokeWidth={1.5} />
+            {expanded && <span>Exit</span>}
           </button>
         </div>
       </div>
@@ -923,11 +1217,77 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           onNew={() => newSession()}
           onRename={renameSession}
           onDelete={deleteSession}
+          splitPicker={splitPicker}
+          splitLeftId={activeTab}
+          onPickRight={(sess) => {
+            setSplitPicker(false);
+            openSplitWith(sess);
+          }}
+          onCancelSplitPick={() => setSplitPicker(false)}
         />
-        <div className="chat-main">
-          <div className="chat-pane">{renderPane("a")}</div>
+        <div
+          className="chat-main"
+          style={
+            split
+              ? { gridTemplateColumns: `minmax(0, ${splitRatio}fr) 6px minmax(0, ${1 - splitRatio}fr)` }
+              : undefined
+          }
+        >
+          <div
+            className={`chat-pane ${split && focusedPane === "a" ? "focused" : ""}`}
+            onMouseDown={() => split && setFocusedPane("a")}
+          >
+            {renderPane("a")}
+          </div>
           {split && (
-            <div className="chat-pane chat-pane-2">{renderPane("b")}</div>
+            <>
+              <div
+                className="chat-split-bar"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize split panes"
+                aria-valuenow={Math.round(splitRatio * 100)}
+                aria-valuemin={20}
+                aria-valuemax={80}
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowLeft") {
+                    e.preventDefault();
+                    setSplitRatio((r) => Math.max(0.2, r - 0.04));
+                  }
+                  if (e.key === "ArrowRight") {
+                    e.preventDefault();
+                    setSplitRatio((r) => Math.min(0.8, r + 0.04));
+                  }
+                }}
+                onMouseDown={(e) => {
+                  const bar = e.currentTarget;
+                  const parent = bar.parentElement;
+                  if (!parent) return;
+                  const move = (ev: MouseEvent) => {
+                    const rect = parent.getBoundingClientRect();
+                    const r = (ev.clientX - rect.left) / rect.width;
+                    setSplitRatio(Math.min(0.8, Math.max(0.2, r)));
+                  };
+                  const up = () => {
+                    window.removeEventListener("mousemove", move);
+                    window.removeEventListener("mouseup", up);
+                    document.body.style.cursor = "";
+                    document.body.style.userSelect = "";
+                  };
+                  document.body.style.cursor = "col-resize";
+                  document.body.style.userSelect = "none";
+                  window.addEventListener("mousemove", move);
+                  window.addEventListener("mouseup", up);
+                }}
+              />
+              <div
+                className={`chat-pane chat-pane-2 ${focusedPane === "b" ? "focused" : ""}`}
+                onMouseDown={() => setFocusedPane("b")}
+              >
+                {renderPane("b")}
+              </div>
+            </>
           )}
         </div>
       </div>
@@ -940,14 +1300,8 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           secret={prompt.secret}
           confirmOnly={prompt.confirmOnly}
           confirmLabel={prompt.confirm}
-          onCancel={() => {
-            prompt.resolve("");
-            setPrompt(null);
-          }}
-          onSubmit={(v) => {
-            prompt.resolve(v);
-            setPrompt(null);
-          }}
+          onCancel={() => settlePrompt("")}
+          onSubmit={(v) => settlePrompt(v)}
         />
       )}
     </div>

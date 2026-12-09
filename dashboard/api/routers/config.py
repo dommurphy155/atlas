@@ -14,6 +14,7 @@ router = APIRouter(prefix="/api", tags=["config"])
 @router.get("/config")
 def get_config(request: Request) -> dict:
     require_session(request)
+    rate_limit(request, 60, window=60)
     return {
         "resolved": config_service.resolved(),
         "runtime_provider": config_service.read_runtime_provider(),
@@ -24,6 +25,7 @@ def get_config(request: Request) -> dict:
 @router.get("/config/env")
 def get_env(request: Request) -> dict:
     require_session(request)
+    rate_limit(request, 60, window=60)
     return config_service.read_env()
 
 

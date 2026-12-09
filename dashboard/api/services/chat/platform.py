@@ -59,7 +59,24 @@ class PosixPlatform(Platform):
     name = "posix"
 
     def shell_candidates(self) -> List[str]:
-        return [os.environ.get("SHELL", ""), "bash", "zsh", "sh"]
+        # Resolved absolute paths only (plus bare fallback names that
+        # resolve): the route allowlist compares RESOLVED paths, so a
+        # candidate that does not exist on this box (e.g. zsh when only
+        # bash is installed) can never pass validation and fail at spawn.
+        raw = [os.environ.get("SHELL", ""), "bash", "zsh", "sh", "fish"]
+        out: List[str] = []
+        for c in raw:
+            if not c:
+                continue
+            resolved = shutil.which(c) or (c if os.path.isabs(c) and os.path.isfile(c) else None)
+            if resolved:
+                # Canonicalise: /bin/sh and /usr/bin/sh are the same shell
+                # on merged-/usr systems; without this the route rejected
+                # a perfectly valid candidate spelled the other way.
+                canon = os.path.realpath(resolved)
+                if canon not in out:
+                    out.append(canon)
+        return out
 
     def spawn_pty(self, shell: str, cwd: str, cols: int, rows: int) -> PtyHandle:
         import fcntl

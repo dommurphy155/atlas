@@ -378,7 +378,7 @@ def _read_claude(session_id: str) -> List[Dict[str, Any]]:
                 {
                     "role": role,
                     "content": text,
-                    "ts": record.get("timestamp") or "",
+                    "ts": _parse_ts(record.get("timestamp")),
                 }
             )
     except OSError:
@@ -545,7 +545,7 @@ def _read_codex(session_id: str) -> List[Dict[str, Any]]:
             if not text:
                 continue
             out.append(
-                {"role": role, "content": text, "ts": record.get("timestamp") or ""}
+                {"role": role, "content": text, "ts": _parse_ts(record.get("timestamp"))}
             )
     except OSError:
         return []
@@ -691,7 +691,7 @@ def _read_hermes(session_id: str) -> List[Dict[str, Any]]:
     data = _hermes_load(target)
     if data is None:
         return []
-    ts = data.get("timestamp") or ""
+    ts = _parse_ts(data.get("timestamp"))
     out: List[Dict[str, Any]] = []
     for message in _hermes_messages(data):
         role = message.get("role")

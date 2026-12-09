@@ -8,6 +8,8 @@ import {
   Bar,
   Spark,
   KV,
+  LoadError,
+  StaleBanner,
   fmt,
 } from "../components/ui";
 
@@ -30,13 +32,14 @@ export default function Analytics() {
     }
   }
   usePolling(load, 15000);
+  // Range changes fetch now — waiting up to 15s for the next tick made the
+  // control look dead.
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hours]);
 
-  if (err)
-    return (
-      <Card>
-        <Empty>{err}</Empty>
-      </Card>
-    );
+  if (err && !d) return <LoadError message={err} onRetry={load} />;
   if (!d) return <div className="skeleton" style={{ height: 420 }} />;
 
   const s: any[] = d.series || [];
@@ -45,6 +48,7 @@ export default function Analytics() {
 
   return (
     <>
+      {err && d && <StaleBanner message={err} />}
       <PageHead
         title="Analytics"
         sub={`sampled every ${d.interval_seconds}s · ${d.samples} buckets retained · nothing fabricated`}

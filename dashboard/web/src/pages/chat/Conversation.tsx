@@ -7,7 +7,8 @@ import {
   SquareTerminal,
   ArrowLeftRight,
 } from "lucide-react";
-import { Agent, Message, Session, ChatEvent, statusColor, statusLabel } from "./types";
+import { Agent, Message, Session, ChatEvent, statusColor, statusLabel, absTime, isoTime } from "./types";
+import { toEpochSeconds } from "../../lib/dates";
 import AgentIcon from "./AgentIcon";
 import Composer from "./Composer";
 import ActivityRow, { ErrorRow, Call } from "./ActivityRow";
@@ -24,7 +25,7 @@ function ToolStack({ calls }: { calls: Call[] }) {
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
       >
-        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        {open ? <ChevronDown size={13} strokeWidth={1.5} /> : <ChevronRight size={13} strokeWidth={1.5} />}
         <span className="chat-stack-label">
           {calls.length} tool {calls.length === 1 ? "call" : "calls"}
         </span>
@@ -114,16 +115,20 @@ export default function Conversation({
   // Only the trailing window is rendered; older turns load on demand.
   const hidden = Math.max(0, messages.length - shown);
   const visible = hidden > 0 ? messages.slice(hidden) : messages;
-  const firstTs = visible.length ? visible[0].ts || 0 : 0;
+  const firstTs = visible.length ? toEpochSeconds(visible[0].ts) || 0 : 0;
   // Messages and activity in one stream, tool calls already folded with their
   // results, so a call reads once and a finished call never says "running".
   const items = useMemo(
     () =>
       buildTrail(
         visible,
-        events.filter((e) => (e.ts || 0) >= firstTs),
+        events.filter((e) => (toEpochSeconds(e.ts) || 0) >= firstTs),
       ),
-    [visible.length, events.length, streaming, firstTs],
+    // Keyed on the arrays themselves, not their lengths: a same-length
+    // replacement (reload/snapshot) must re-render, and streaming must not
+    // rebuild the whole trail per token.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [visible, events, firstTs],
   );
 
   const rendered = useMemo(
@@ -140,6 +145,15 @@ export default function Conversation({
               <div className="chat-bubble">
                 <Markdown text={it.msg.content} />
               </div>
+              {it.msg.ts ? (
+                <time
+                  className="chat-msg-time"
+                  dateTime={isoTime(it.msg.ts)}
+                  title={absTime(it.msg.ts)}
+                >
+                  {absTime(it.msg.ts)}
+                </time>
+              ) : null}
             </div>
           );
         if (it.kind === "stack") return <ToolStack key={it.key} calls={it.calls} />;
@@ -174,6 +188,24 @@ export default function Conversation({
           <div className="chat-conv-sub">
             {session.model || "default model"}
             {session.history && " · continuing from history"}
+            {(session.created_at || session.updated_at) ? (
+              <>
+                {" · "}
+                {session.created_at ? (
+                  <time dateTime={isoTime(session.created_at)} title={absTime(session.created_at)}>
+                    Created {absTime(session.created_at)}
+                  </time>
+                ) : null}
+                {session.updated_at && session.updated_at !== session.created_at ? (
+                  <>
+                    {" · last active "}
+                    <time dateTime={isoTime(session.updated_at)} title={absTime(session.updated_at)}>
+                      {absTime(session.updated_at)}
+                    </time>
+                  </>
+                ) : null}
+              </>
+            ) : null}
           </div>
         </div>
         <div className="chat-conv-actions">
@@ -185,7 +217,7 @@ export default function Conversation({
               aria-haspopup="menu"
               aria-expanded={sessionMenu}
             >
-              <MoreHorizontal size={16} />
+              <MoreHorizontal size={16} strokeWidth={1.5} />
             </button>
             <Menu
               open={sessionMenu}
@@ -207,7 +239,7 @@ export default function Conversation({
       <div
         className="chat-messages"
         role="log"
-        aria-live="polite"
+        aria-live="off"
         ref={scroller}
         onScroll={onScroll}
       >
@@ -223,7 +255,7 @@ export default function Conversation({
         )}
         {rendered}
         {streaming && (
-          <div className="chat-msg assistant">
+          <div className="chat-msg assistant" aria-hidden="true">
             <div className="chat-avatar">
               <AgentIcon agent={session.agent} size={16} />
             </div>
@@ -262,7 +294,7 @@ export default function Conversation({
                 title="Open a new terminal"
                 aria-label="Open a new terminal"
               >
-                <SquareTerminal size={14} /> <span>Terminal</span>
+                <SquareTerminal size={14} strokeWidth={1.5} /> <span>Terminal</span>
               </button>
               <div className="chat-menu-wrap">
                 <button
@@ -272,7 +304,7 @@ export default function Conversation({
                   aria-haspopup="menu"
                   aria-expanded={agentMenu}
                 >
-                  <ArrowLeftRight size={14} /> <span>New agent</span>
+                  <ArrowLeftRight size={14} strokeWidth={1.5} /> <span>New agent</span>
                 </button>
                 <Menu
                   open={agentMenu}
@@ -321,7 +353,7 @@ export default function Conversation({
                   disabled={!draft.trim() || readOnly}
                   title={readOnly ? "This transcript is read-only" : "Send"}
                 >
-                  <Send size={16} />
+                  <Send size={16} strokeWidth={1.5} />
                 </button>
               )}
             </div>

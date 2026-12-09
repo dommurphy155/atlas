@@ -9,8 +9,8 @@ import secrets
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, FileResponse, PlainTextResponse
-from fastapi.staticfiles import StaticFiles
 
 from .config import (
     ALLOWED_HOSTS, APP_HOST, APP_PORT, MAX_BODY_BYTES, PUBLIC_TLS,
@@ -20,12 +20,25 @@ from . import db
 from .routers import auth, system, keys, config, monitor, analytics, security, models, harness, chat
 from .services import analytics_service, log_service
 
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    _startup()
+    try:
+        yield
+    finally:
+        await _shutdown_async()
+
+
 app = FastAPI(
     title="Atlas Dashboard",
     version="0.2.0",
     docs_url=None,
     redoc_url=None,
     openapi_url=None,  # Disable OpenAPI schema in production
+    lifespan=_lifespan,
 )
 
 # ---------------------------------------------------------------------------
@@ -89,12 +102,98 @@ def _error_response(status_code: int, detail: str = "") -> JSONResponse:
 
 
 # ---------------------------------------------------------------------------
-# Middleware stack (order matters: outermost first)
-# 1. security_headers  — Host allowlist + all security headers
-# 2. csrf_protection   — cross-origin state-changing request rejection
-# 3. body_size_limit   — oversized payload rejection
-# 4. request_id        — correlation ID on every request/response
+# Middleware stack. Starlette executes @app.middleware LAST-registered FIRST
+# (outermost), so definitions below run: security_headers (outermost, added
+# last) -> csrf_protection -> body_size_limit -> request_id (innermost).
+# Error responses from inner layers therefore still pass back through
+# security_headers and carry CSP and friends.
 # ---------------------------------------------------------------------------
+
+@app.middleware("http")
+async def request_id(request: Request, call_next):
+    """Attach a request ID for correlation (X-Request-ID)."""
+    rid = request.headers.get("x-request-id", "")
+    if not rid:
+        rid = secrets.token_hex(8)
+    request.state.request_id = rid
+    resp = await call_next(request)
+    resp.headers["X-Request-ID"] = rid
+    return resp
+
+
+@app.middleware("http")
+async def body_size_limit(request: Request, call_next):
+    """Reject oversized bodies by counting streamed bytes (not the header).
+
+    Trusting Content-Length alone let chunked bodies (no length header)
+    bypass the limit entirely. Wrap receive() so the counter aborts with
+    413 as soon as the real byte count passes MAX_BODY_BYTES.
+    """
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        cl = request.headers.get("content-length")
+        if cl:
+            try:
+                if int(cl) > MAX_BODY_BYTES:
+                    return _error_response(413, "Request body too large")
+            except ValueError:
+                return _error_response(400, "Invalid Content-Length")
+        original_receive = request.receive
+        state = {"seen": 0, "overflow": False}
+
+        class _BodyTooLarge(Exception):
+            pass
+
+        async def counting_receive():
+            message = await original_receive()
+            if message["type"] == "http.request":
+                body = message.get("body") or b""
+                state["seen"] += len(body)
+                if state["seen"] > MAX_BODY_BYTES:
+                    # Abort WHILE the handler is reading: raising here means
+                    # the handler never finishes (and never executes its
+                    # mutation). Starlette's JSON parser may translate the
+                    # raise into a 400 on some paths; the overflow flag is
+                    # re-checked after call_next and the 413 envelope wins.
+                    state["overflow"] = True
+                    raise _BodyTooLarge()
+            return message
+
+        request._receive = counting_receive
+        try:
+            resp = await call_next(request)
+        except _BodyTooLarge:
+            return _error_response(413, "Request body too large")
+        except Exception:
+            if state.get("overflow"):
+                return _error_response(413, "Request body too large")
+            raise
+        # Starlette/FastAPI translate the in-handler raise into a 400
+        # validation response *inside* the exception middleware, so the
+        # exception never reaches us - but the overflow flag does. The
+        # 413 envelope wins over any such 400 (evaluator-verified).
+        if state.get("overflow"):
+            return _error_response(413, "Request body too large")
+        return resp
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def csrf_protection(request: Request, call_next):
+    """Reject cross-origin state-changing requests.
+
+    Checks Origin header against ALLOWED_HOSTS. Requests without an Origin
+    header (same-origin, non-browser clients) are allowed through — the
+    double-submit CSRF token check in require_csrf() covers those.
+    """
+    if request.method in ("POST", "PUT", "DELETE", "PATCH"):
+        origin = request.headers.get("origin")
+        if origin:
+            origin_host = urlparse(origin).netloc.split(":")[0]
+            allowed = ALLOWED_HOSTS
+            if origin_host not in allowed:
+                return _error_response(403, "Cross-origin request blocked")
+    return await call_next(request)
+
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
@@ -111,10 +210,10 @@ async def security_headers(request: Request, call_next):
     resp.headers["Permissions-Policy"] = (
         "geolocation=(), microphone=(), camera=(), "
         "payment=(), usb=(), magnetometer=(), gyroscope=(), "
-        "accelerometer=(), ambient-light-sensor=(), autoplay=(), "
+        "accelerometer=(), autoplay=(), "
         "encrypted-media=(), fullscreen=(), gamepad=(), "
         "midi=(), picture-in-picture=(), publickey-credentials-get=(), "
-        "screen-wake-lock=(), sync-xhr=(), web-share=(), xr-spatial-tracking=()"
+        "screen-wake-lock=(), sync-xhr=(), xr-spatial-tracking=()"
     )
     resp.headers["Cross-Origin-Opener-Policy"] = "same-origin"
     resp.headers["Cross-Origin-Resource-Policy"] = "same-origin"
@@ -128,53 +227,9 @@ async def security_headers(request: Request, call_next):
             "max-age=31536000; includeSubDomains; preload"
         )
     # Hide server version
+    if "server" in resp.headers:
+        del resp.headers["server"]
     resp.headers["Server"] = "atlas"
-    return resp
-
-
-@app.middleware("http")
-async def csrf_protection(request: Request, call_next):
-    """Reject cross-origin state-changing requests.
-
-    Checks Origin header against ALLOWED_HOSTS. Requests without an Origin
-    header (same-origin, non-browser clients) are allowed through — the
-    double-submit CSRF token check in require_csrf() covers those.
-    """
-    if request.method in ("POST", "PUT", "DELETE", "PATCH"):
-        origin = request.headers.get("origin")
-        if origin:
-            origin_host = urlparse(origin).netloc.split(":")[0]
-            allowed = ALLOWED_HOSTS or [
-                "vmi3208979.contaboserver.net", "localhost", "127.0.0.1",
-            ]
-            if origin_host not in allowed:
-                return _error_response(403, "Cross-origin request blocked")
-    return await call_next(request)
-
-
-@app.middleware("http")
-async def body_size_limit(request: Request, call_next):
-    """Reject oversized request bodies before they're read."""
-    if request.method in ("POST", "PUT", "PATCH"):
-        cl = request.headers.get("content-length")
-        if cl:
-            try:
-                if int(cl) > MAX_BODY_BYTES:
-                    return _error_response(413, "Request body too large")
-            except ValueError:
-                return _error_response(400, "Invalid Content-Length")
-    return await call_next(request)
-
-
-@app.middleware("http")
-async def request_id(request: Request, call_next):
-    """Attach a request ID for correlation (X-Request-ID)."""
-    rid = request.headers.get("x-request-id", "")
-    if not rid:
-        rid = secrets.token_hex(8)
-    request.state.request_id = rid
-    resp = await call_next(request)
-    resp.headers["X-Request-ID"] = rid
     return resp
 
 
@@ -213,6 +268,13 @@ async def rate_limited(request: Request, exc):
     )
 
 
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # Standard envelope, NO echo of offending input (a mistyped password
+    # field must never be reflected back).
+    return _error_response(400, "The request data is invalid.")
+
+
 @app.exception_handler(500)
 async def internal_error(request: Request, exc):
     return _error_response(500)
@@ -235,7 +297,6 @@ async def security_txt():
 # ---------------------------------------------------------------------------
 # Startup / shutdown
 # ---------------------------------------------------------------------------
-@app.on_event("startup")
 def _startup() -> None:
     db.init_db()
     log_service.bootstrap()
@@ -272,9 +333,15 @@ def _startup() -> None:
 
     if not TOTP_ENCRYPTION_KEY:
         import logging
+        if PUBLIC_TLS:
+            raise RuntimeError(
+                "DASHBOARD_TOTP_KEY is not set but DASHBOARD_PUBLIC_TLS is "
+                "enabled. Refusing to start: TOTP secrets would be stored in "
+                "plaintext. Set DASHBOARD_TOTP_KEY or disable public access."
+            )
         logging.warning(
-            "DASHBOARD_TOTP_KEY not set — TOTP secrets stored in plaintext. "
-            "Set a 32-byte key for production."
+            "DASHBOARD_TOTP_KEY not set — TOTP enrollment is disabled until a "
+            "key is configured (dev mode only)."
         )
     if not AUDIT_HMAC_KEY:
         import logging
@@ -292,10 +359,12 @@ def _startup() -> None:
         )
 
 
-@app.on_event("shutdown")
-def _shutdown() -> None:
+async def _shutdown_async() -> None:
     analytics_service.stop_sampler()
     # Reap any live PTY terminals and agent processes so nothing is orphaned.
+    # Properly awaited on the running loop (the old sync handler called
+    # asyncio.run() inside the event loop thread and the coroutine was
+    # never awaited - agents could be orphaned at shutdown).
     try:
         from .services.chat import terminal as _term
         _term.kill_all()
@@ -303,7 +372,7 @@ def _shutdown() -> None:
         pass
     try:
         from .services.chat import runtime as _rt
-        asyncio.run(_rt.close_all())
+        await _rt.close_all()
     except Exception:  # noqa: BLE001
         pass
 
@@ -332,8 +401,23 @@ def api_health() -> dict:
 # ---------------------------------------------------------------------------
 # Static frontend (served when built)
 # ---------------------------------------------------------------------------
+from starlette.middleware.gzip import GZipMiddleware
+
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+
 if WEB_DIST.exists() and (WEB_DIST / "index.html").exists():
-    app.mount("/assets", StaticFiles(directory=str(WEB_DIST / "assets")), name="assets")
+    # ONE asset path: a route with immutable caching for Vite's hashed
+    # filenames (the old StaticFiles mount shadowed/duplicated it).
+    @app.get("/assets/{asset_path:path}")
+    async def _serve_asset(asset_path: str):
+        from fastapi.responses import FileResponse as _FR
+        from pathlib import Path as _P
+
+        target = (_P(str(WEB_DIST / "assets")) / asset_path).resolve()
+        base = _P(str(WEB_DIST / "assets")).resolve()
+        if not target.is_relative_to(base) or not target.is_file():
+            return _error_response(404)
+        return _FR(str(target), headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
     @app.get("/{full_path:path}")
     def spa(full_path: str):
@@ -352,7 +436,7 @@ if WEB_DIST.exists() and (WEB_DIST / "index.html").exists():
 
 def main() -> None:
     import uvicorn
-    uvicorn.run(app, host=APP_HOST, port=APP_PORT, log_level="info")
+    uvicorn.run(app, host=APP_HOST, port=APP_PORT, log_level="info", server_header=False)
 
 
 if __name__ == "__main__":

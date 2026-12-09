@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { api } from "./lib/api";
 import Sidebar, { NAV } from "./components/Sidebar";
 import TopBar from "./components/TopBar";
-import TabBar from "./components/TabBar";
 import Palette from "./components/Palette";
 import PaneBoundary from "./components/PaneBoundary";
 import Overview from "./pages/Overview";
@@ -17,10 +16,11 @@ import Security from "./pages/Security";
 import Setup from "./pages/Setup";
 import Login from "./pages/Login";
 import Harnesses from "./pages/Harnesses";
-import Chat from "./pages/chat/Chat";
+/* Chat (xterm + markdown) is the heavy chunk: load it on first visit. */
+const Chat = lazy(() => import("./pages/chat/Chat"));
 import { ToastProvider } from "./components/Toast";
 import { ActiveCtx, usePageAwake } from "./lib/usePolling";
-import { Tab, useWorkspace } from "./lib/workspace";
+import { useWorkspace } from "./lib/workspace";
 
 type Phase = "loading" | "setup" | "login" | "app";
 
@@ -47,7 +47,15 @@ function Page({ page, go }: { page: string; go: (p: string) => void }) {
     case "security":
       return <Security />;
     case "chat":
-      return <Chat go={go} />;
+      return (
+        <Suspense
+          fallback={
+            <div className="skeleton" style={{ height: 420 }} aria-busy="true" />
+          }
+        >
+          <Chat go={go} />
+        </Suspense>
+      );
     default:
       return null;
   }
@@ -59,7 +67,6 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [palette, setPalette] = useState(false);
   const ws = useWorkspace();
-  const splitRef = useRef<HTMLDivElement>(null);
 
   usePageAwake();
 
@@ -80,63 +87,47 @@ export default function App() {
   }, []);
 
   const go = useCallback((p: string) => ws.open(p), [ws.open]);
+  /* Hidden panes stay mounted (state survives) but must not be focusable:
+     display:none alone still leaves their controls in the tab order in some
+     engines and announced under aria-hidden. inert removes them properly. */
+  useEffect(() => {
+    document
+      .querySelectorAll<HTMLElement>(".pane[aria-hidden='true']")
+      .forEach((el) => el.setAttribute("inert", ""));
+    document
+      .querySelectorAll<HTMLElement>(".pane[aria-hidden='false']")
+      .forEach((el) => el.removeAttribute("inert"));
+  }, [ws.page, ws.visited]);
 
-  /* Keys: Ctrl/Cmd+K the palette, Ctrl+Shift+Enter the split, Ctrl+Tab the
-     next tab. Bound once — the workspace setters are stable. */
-  const { setSplit, cycle } = ws;
+
+  /* Keys: Ctrl/Cmd+K toggles the palette - the one global accelerator,
+     advertised by the TopBar search trigger. (Workspace tabs and the global
+     page-split were removed in the nav consolidation; browser tab cycling
+     stays with the browser.) */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
-      if (!mod) return;
-      if (e.key.toLowerCase() === "k") {
+      if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPalette((v) => !v);
-      } else if (e.key === "Enter" && e.shiftKey) {
-        e.preventDefault();
-        setSplit(true);
-      } else if (e.key === "Tab") {
-        e.preventDefault();
-        cycle(e.shiftKey ? -1 : 1);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [setSplit, cycle]);
+  }, []);
 
-  /* Drag the divider to give either pane more room. */
-  const setRatio = ws.setRatio;
-  const splitOn = ws.split.on;
+  /* Mobile drawer: Escape closes and returns focus to the menu button. */
   useEffect(() => {
-    const el = splitRef.current;
-    if (!el || !splitOn) return;
-    let dragging = false;
-    const move = (e: MouseEvent) => {
-      if (!dragging) return;
-      const r = el.getBoundingClientRect();
-      setRatio((e.clientX - r.left) / r.width);
+    if (!sidebarOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSidebarOpen(false);
+        document.querySelector<HTMLElement>(".mobile-menu")?.focus();
+      }
     };
-    const up = () => {
-      dragging = false;
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-    };
-    const down = (evt: Event) => {
-      const e = evt as MouseEvent;
-      dragging = true;
-      document.body.style.cursor = "col-resize";
-      document.body.style.userSelect = "none";
-      e.preventDefault();
-    };
-    const bar = el.querySelector(".split-bar");
-    bar?.addEventListener("mousedown", down);
-    window.addEventListener("mousemove", move);
-    window.addEventListener("mouseup", up);
-    return () => {
-      bar?.removeEventListener("mousedown", down);
-      window.removeEventListener("mousemove", move);
-      window.removeEventListener("mouseup", up);
-    };
-  }, [splitOn, setRatio]);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sidebarOpen]);
 
   if (phase === "loading")
     return (
@@ -147,32 +138,25 @@ export default function App() {
   if (phase === "setup") return <Setup onDone={boot} />;
   if (phase === "login") return <Login onDone={boot} />;
 
-  /* One flat list of panes, always in the same order and keyed by tab id, so a
-     tab keeps its state whether it is on screen, in the other pane, or hidden.
-     The split is pure CSS: the panes are placed into grid columns, the bar into
-     the middle one, and every other tab is display:none but still mounted. */
-  const left = ws.tabs.find((t) => t.id === ws.active);
-  const right = splitOn ? ws.tabs.find((t) => t.id === ws.split.second) : undefined;
-
-  const pane = (tab: Tab) => {
-    const isLeft = tab.id === left?.id;
-    const isRight = !!right && tab.id === right.id;
-    const visible = isLeft || isRight;
-    const style: React.CSSProperties = splitOn
-      ? visible
-        ? { gridColumn: isLeft ? 1 : 3, gridRow: 1 }
-        : { display: "none" }
-      : visible
-        ? {}
-        : { display: "none" };
+  /* Visited pages stay mounted (state survives); only the current page is
+     visible/focusable. Hidden panes are inert + aria-hidden. */
+  const pane = (pageId: string) => {
+    const visible = pageId === ws.page;
     return (
-      <div className="pane" key={tab.id} style={style} aria-hidden={!visible}>
+      <section
+        className="pane"
+        key={pageId}
+        id={`pane-${pageId}`}
+        aria-label={pageId}
+        aria-hidden={!visible}
+        style={visible ? undefined : { display: "none" }}
+      >
         <PaneBoundary>
           <ActiveCtx.Provider value={visible}>
-            <Page page={tab.page} go={go} />
+            <Page page={pageId} go={go} />
           </ActiveCtx.Provider>
         </PaneBoundary>
-      </div>
+      </section>
     );
   };
 
@@ -182,37 +166,22 @@ export default function App() {
         {sidebarOpen && (
           <div className="scrim" onClick={() => setSidebarOpen(false)} />
         )}
-        <Sidebar page={left?.page || ""} setPage={go} user={user} open={sidebarOpen} />
+        <Sidebar
+          page={ws.page}
+          setPage={(p) => {
+            go(p);
+            setSidebarOpen(false);
+          }}
+          user={user}
+          open={sidebarOpen}
+        />
         <div className="main">
-          <TopBar page={left?.page || ""} onMenu={() => setSidebarOpen(true)} />
-          <TabBar
-            tabs={ws.tabs}
-            active={ws.active}
-            onFocus={ws.focus}
-            onClose={ws.close}
-            onSplit={() => setSplit(!splitOn)}
-            splitOn={splitOn}
-            onOpen={() => setPalette(true)}
+          <TopBar
+            page={ws.page}
+            onMenu={() => setSidebarOpen(true)}
+            onPalette={() => setPalette(true)}
           />
-          <div
-            className={splitOn ? "split" : "content"}
-            ref={splitRef}
-            style={
-              splitOn
-                ? { gridTemplateColumns: `${ws.split.ratio}fr 4px ${1 - ws.split.ratio}fr` }
-                : undefined
-            }
-          >
-            {ws.tabs.map(pane)}
-            {splitOn && (
-              <div
-                className="split-bar"
-                role="separator"
-                aria-orientation="vertical"
-                style={{ gridColumn: 2, gridRow: 1 }}
-              />
-            )}
-          </div>
+          <div className="content">{ws.visited.map(pane)}</div>
         </div>
       </div>
       <Palette open={palette} onClose={() => setPalette(false)} onGo={go} />

@@ -17,13 +17,14 @@ router = APIRouter(prefix="/api", tags=["system"])
 @router.get("/overview")
 def overview(request: Request) -> dict:
     require_session(request)
+    rate_limit(request, 120, window=60)
     log_service.poll()
     live = proxy_client.live_summary()
     cfg = config_service.resolved()
     rt = runtime_service.status()
     rp = config_service.read_runtime_provider()
 
-    detail = proxy_client.key_health().get("keys", []) or []
+    detail = (proxy_client.key_health() or {}).get("keys", []) or []
     latencies = [d.get("last_latency_ms") for d in detail if d.get("last_latency_ms")]
     avg_latency = round(sum(latencies) / len(latencies), 1) if latencies else None
 
@@ -56,6 +57,7 @@ def overview(request: Request) -> dict:
 @router.get("/system/status")
 def system_status(request: Request) -> dict:
     require_session(request)
+    rate_limit(request, 120, window=60)
     unit = system_service.proxy_unit_status()
     return {
         "runtime": runtime_service.status(),
@@ -72,18 +74,21 @@ def system_status(request: Request) -> dict:
 @router.get("/system/diagnostics")
 def diagnostics(request: Request) -> dict:
     require_session(request)
+    rate_limit(request, 30, window=60)
     return system_service.diagnostics()
 
 
 @router.get("/system/updates")
 def updates(request: Request) -> dict:
     require_session(request)
+    rate_limit(request, 6, window=60)
     return system_service.check_updates()
 
 
 @router.get("/system/backups")
 def backups(request: Request) -> dict:
     require_session(request)
+    rate_limit(request, 60, window=60)
     return {"backups": system_service.list_backups()}
 
 
@@ -99,6 +104,7 @@ def doctor(request: Request) -> dict:
 def update_info(request: Request) -> dict:
     """Update availability via the CLI's own updater detection. Read-only."""
     require_session(request)
+    rate_limit(request, 30, window=60)
     return system_service.update_available()
 
 
@@ -119,7 +125,7 @@ def apply_update(body: UpdateBody, request: Request) -> dict:
     security.audit("atlas_updated", "", client_ip(request),
                    (res.get("output") or "").strip().splitlines()[-1:] or "")
     if not res.get("ok"):
-        raise HTTPException(502, (res.get("output") or "update failed")[-400:])
+        raise HTTPException(502, "Update failed. See the dashboard log for details.")
     return res
 
 

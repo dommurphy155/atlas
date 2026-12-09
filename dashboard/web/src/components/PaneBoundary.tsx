@@ -25,7 +25,7 @@ export default class PaneBoundary extends Component<Props, State> {
       <div className="card" style={{ margin: "var(--s-5)" }}>
         <div className="card-head">
           <div className="card-title">
-            <AlertTriangle size={14} /> This page stopped responding
+            <AlertTriangle size={14} strokeWidth={1.5} /> This page stopped responding
           </div>
         </div>
         <div style={{ padding: "var(--s-4)", color: "var(--text-2)", fontSize: 12 }}>

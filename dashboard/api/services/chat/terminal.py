@@ -52,14 +52,13 @@ class Terminal:
                 text = chunk.decode("utf-8", "replace")
                 try:
                     loop.call_soon_threadsafe(
-                        hub.publish, self.id,
-                        {"t": "terminal_output", "tid": self.id, "data": text})
+                        hub.publish_terminal_bytes, self.id, text)
                 except RuntimeError:
                     break  # loop closed
             self.alive = False
             try:
                 loop.call_soon_threadsafe(
-                    hub.publish_event,
+                    hub.publish_stream_event, self.id,
                     {"t": "terminal_exit", "tid": self.id,
                      "code": self.platform.poll(self.handle) or 0})
             except RuntimeError:
@@ -98,10 +97,45 @@ def _settings_cap() -> int:
         return 6
 
 
+def _reap_dead_locked() -> int:
+    """Drop registry entries whose process already exited. Caller holds _lock.
+
+    Without this, shells that exited on their own (user typed `exit`, or the
+    reader observed EOF) stayed in the registry forever, consuming cap.
+    """
+    dead = [tid for tid, t in _terminals.items() if not t.alive]
+    for tid in dead:
+        _terminals.pop(tid, None)
+    return len(dead)
+
+
+def owned_count(owner: str) -> int:
+    with _lock:
+        _reap_dead_locked()
+        return sum(1 for t in _terminals.values() if t.owner == owner)
+
+
 def create(cwd: str = "", shell: str = "", owner: str = "") -> Dict[str, Any]:
     with _lock:
-        if len(_terminals) >= _settings_cap():
-            return {"ok": False, "error": "terminal limit reached"}
+        _reap_dead_locked()
+        cap = _settings_cap()
+        # Per-owner cap: one operator's leaked/foreign PTYs must never block
+        # this owner from opening a terminal (the shipped +Terminal bug).
+        # A hard global ceiling twice the per-owner cap still bounds total
+        # processes on the box.
+        mine = sum(1 for t in _terminals.values() if t.owner == owner)
+        if owner and mine >= cap:
+            return {"ok": False, "error": "terminal limit reached",
+                    "code": "owner_limit", "limit": cap, "owned": mine}
+        if len(_terminals) >= cap * 2:
+            return {"ok": False, "error": "terminal limit reached",
+                    "code": "global_limit", "limit": cap * 2,
+                    "owned": mine}
+        if not owner:
+            # An unowned PTY could never be authorised, so do not create one.
+            # (Checked BEFORE spawn: previously a shell was spawned and then
+            # killed - wasted process, leaked fd window.)
+            return {"ok": False, "error": "terminal owner is required"}
         plat = get_platform()
         chosen = shell or plat.default_shell()
         if not chosen:
@@ -112,13 +146,6 @@ def create(cwd: str = "", shell: str = "", owner: str = "") -> Dict[str, Any]:
                                     cols=80, rows=24)
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
-        if not owner:
-            # An unowned PTY could never be authorised, so do not create one.
-            try:
-                plat.kill(handle)
-            except Exception:  # noqa: BLE001
-                pass
-            return {"ok": False, "error": "terminal owner is required"}
         term = Terminal(tid, chosen, cwd, handle, plat)
         term.owner = owner
         _terminals[tid] = term
@@ -188,6 +215,7 @@ def list_terminals(owner: str = "") -> list[Dict[str, Any]]:
     the id/shell/cwd of a shell someone else opened is not the caller's to see.
     """
     with _lock:
+        _reap_dead_locked()
         terms = list(_terminals.values())
     if owner:
         terms = [t for t in terms if t.owner == owner]

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { CheckCircle2, Info, XCircle, BellOff } from "lucide-react";
 import { Notification, relTime } from "./types";
 
@@ -19,6 +20,23 @@ export default function NotificationCentre({
   onReadAll: () => void;
   onOpenSession: (agent: string, sessionId: string) => void;
 }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const prevFocus = document.activeElement as HTMLElement | null;
+    boxRef.current
+      ?.querySelector<HTMLElement>("button")
+      ?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      prevFocus?.focus?.();
+    };
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const icon = (kind: string) => {
@@ -30,7 +48,7 @@ export default function NotificationCentre({
   return (
     <>
       <div className="chat-notif-backdrop" onClick={onClose} />
-      <div className="chat-notif-pop" role="dialog" aria-label="Notifications">
+      <div className="chat-notif-pop" role="dialog" aria-label="Notifications" ref={boxRef}>
         <div className="chat-notif-head">
           <span>Notifications</span>
           <button className="chat-link" onClick={onReadAll}>
@@ -40,7 +58,7 @@ export default function NotificationCentre({
         <div className="chat-notif-list">
           {notifications.length === 0 && (
             <div className="chat-notif-empty">
-              <BellOff size={20} />
+              <BellOff size={20} strokeWidth={1.5} />
               <span>You're all caught up.</span>
             </div>
           )}

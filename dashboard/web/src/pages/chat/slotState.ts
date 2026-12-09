@@ -21,11 +21,25 @@ export type Slot = {
 export const PAGE = 40;
 
 // Last-loaded transcript per session id, so reopening or switching back is
-// instant while the fresh copy loads behind it.
-export const transcriptCache = new Map<
-  string,
-  { messages: Message[]; events: ChatEvent[] }
->();
+// instant while the fresh copy loads behind it. Bounded: an unbounded
+// module-global cache grew for the life of the page.
+const CACHE_CAP = 24;
+class BoundedCache extends Map<string, { messages: Message[]; events: ChatEvent[] }> {
+  override set(
+    key: string,
+    value: { messages: Message[]; events: ChatEvent[] },
+  ) {
+    if (this.has(key)) this.delete(key);
+    super.set(key, value);
+    while (this.size > CACHE_CAP) {
+      const oldest = this.keys().next().value;
+      if (oldest === undefined) break;
+      this.delete(oldest);
+    }
+    return this;
+  }
+}
+export const transcriptCache = new BoundedCache();
 
 // Ids with a load in flight, so hover-prefetch and click don't double-fetch.
 export const loading = new Set<string>();

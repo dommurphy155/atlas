@@ -171,8 +171,13 @@ def apply(harness: str, install_missing: bool = True) -> Dict[str, Any]:
             "harness": harness}
 
 
-def start_install(harness: str) -> Dict[str, Any]:
-    """Kick off an install in a worker thread. Returns immediately."""
+def start_install(harness: str, install_missing: bool = True) -> Dict[str, Any]:
+    """Kick off an install in a worker thread. Returns immediately.
+
+    ``install_missing=False`` configures an already-installed harness only
+    (the UI's "configure without installing" path); the flag was previously
+    accepted by the route and silently dropped here.
+    """
     if harness not in list_harnesses():
         return {"ok": False, "error": f"unknown harness '{harness}'"}
     with _INSTALL_LOCK:
@@ -188,7 +193,7 @@ def start_install(harness: str) -> Dict[str, Any]:
 
     def _worker() -> None:
         import time
-        res = apply(harness)
+        res = apply(harness, install_missing=install_missing)
         _INSTALL_STATE.update({
             "running": False, "ok": res.get("ok"),
             "log": res.get("log", ""), "finished": time.time(),

@@ -23,9 +23,13 @@ _inflight: set = set()
 
 
 def get(agent: str, limit: int) -> Optional[Tuple[List[Dict[str, Any]], str, bool]]:
-    """Return ``(sessions, error, stale)`` or None when nothing is cached."""
+    """Return ``(sessions, error, stale)`` or None when nothing is cached.
+
+    Keyed by (agent, limit): rows scanned at limit=50 must not satisfy a
+    limit=1000 request by silent truncation.
+    """
     with _lock:
-        hit = _cache.get(agent)
+        hit = _cache.get((agent, limit))
     if hit is None:
         return None
     ts, rows, err = hit
@@ -34,27 +38,35 @@ def get(agent: str, limit: int) -> Optional[Tuple[List[Dict[str, Any]], str, boo
 
 def refresh(agent: str, limit: int, scan: Callable[[str, int], Tuple[List, str]]) -> None:
     """Scan in the caller's thread and store the result."""
+    key = (agent, limit)
     with _lock:
-        if agent in _inflight:
+        if key in _inflight:
             return
-        _inflight.add(agent)
+        _inflight.add(key)
     try:
         rows, err = scan(agent, limit)
     except Exception as e:  # noqa: BLE001
         rows, err = [], str(e)
     finally:
         with _lock:
-            _inflight.discard(agent)
+            _inflight.discard(key)
     with _lock:
-        _cache[agent] = (time.time(), rows, err)
+        _cache[key] = (time.time(), rows, err)
+
+
+def put(agent: str, limit: int, rows: List[Dict[str, Any]], err: str) -> None:
+    """Store a scan result under the cache lock (the only write path)."""
+    with _lock:
+        _cache[(agent, limit)] = (time.time(), rows, err)
 
 
 def invalidate(agent: str = "") -> None:
     with _lock:
         if agent:
-            _cache.pop(agent, None)
+            for key in [k for k in _cache if k[0] == agent]:
+                _cache.pop(key, None)
         else:
             _cache.clear()
 
 
-__all__ = ["get", "refresh", "invalidate", "TTL_SECONDS"]
+__all__ = ["get", "refresh", "invalidate", "put", "TTL_SECONDS"]

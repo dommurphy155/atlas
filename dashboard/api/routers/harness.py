@@ -79,7 +79,7 @@ def harness_apply(harness: str, body: ApplyBody, request: Request) -> dict:
     if not require_reauth_strict(request, body.password):
         raise HTTPException(403, "Reauthentication failed")
 
-    res = harness_service.start_install(harness)
+    res = harness_service.start_install(harness, install_missing=body.install_missing)
     if not res.get("ok"):
         raise HTTPException(409, res.get("error", "install already running"))
     security.audit("harness_apply_started", "", client_ip(request), harness)
@@ -90,4 +90,5 @@ def harness_apply(harness: str, body: ApplyBody, request: Request) -> dict:
 def install_state(request: Request) -> dict:
     """Progress of the in-flight install (single-slot). Read-only."""
     require_session(request)
+    rate_limit(request, 120, window=60)  # frontend polls at 1.5s while installing
     return harness_service.install_state()

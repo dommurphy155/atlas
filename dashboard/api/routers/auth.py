@@ -184,12 +184,18 @@ def login(body: LoginBody, request: Request, response: Response) -> dict:
 
 @router.post("/auth/logout")
 def logout(request: Request, response: Response) -> dict:
+    # Rate-limited, and the revoke+audit only happen for a session that
+    # actually existed: previously any unauthenticated caller could flood
+    # the audit log with logout rows for arbitrary strings. Cookies are
+    # always cleared so an expired-session logout still works from the UI.
+    rate_limit(request, 10, window=60)
     sid = request.cookies.get(SESSION_COOKIE)
-    if sid:
-        security.revoke_session(sid)
+    if sid and security.revoke_session(sid):
         security.audit("logout", "", client_ip(request))
-    response.delete_cookie(SESSION_COOKIE)
-    response.delete_cookie(CSRF_COOKIE)
+    response.delete_cookie(SESSION_COOKIE, secure=COOKIE_SECURE,
+                           samesite="strict", httponly=True)
+    response.delete_cookie(CSRF_COOKIE, secure=COOKIE_SECURE,
+                           samesite="strict", httponly=False)
     return {"ok": True}
 
 

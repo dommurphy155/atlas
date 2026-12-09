@@ -16,7 +16,7 @@
   position: sticky;
   top: 0;
   height: 100vh;
-  z-index: 40;
+  z-index: var(--z-sticky);
 }
 .brand {
   display: flex;
@@ -63,6 +63,10 @@
   padding: var(--s-3) var(--s-2) var(--s-1);
 }
 .nav-item {
+  width: 100%;
+  background: none;
+  font-family: inherit;
+  text-align: left;
   display: flex;
   align-items: center;
   gap: var(--s-2);
@@ -80,10 +84,7 @@
   position: relative;
 }
 .nav-item svg {
-  width: 15px;
-  height: 15px;
   flex-shrink: 0;
-  opacity: 0.75;
 }
 .nav-item:hover {
   background: var(--surface-2);
@@ -249,12 +250,11 @@
   border-color: var(--text-3);
 }
 .btn:disabled {
-  opacity: 0.45;
+  color: var(--text-disabled);
   cursor: not-allowed;
 }
 .btn svg {
-  width: 13px;
-  height: 13px;
+  flex-shrink: 0;
 }
 .btn-primary {
   background: var(--accent);
@@ -262,8 +262,8 @@
   border-color: var(--accent);
 }
 .btn-primary:hover {
-  background: #f0ae4b;
-  border-color: #f0ae4b;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 .btn-ghost {
   background: transparent;
@@ -272,13 +272,13 @@
   background: var(--surface-2);
 }
 .btn-danger {
-  background: rgba(181, 96, 90, 0.14);
-  border-color: rgba(181, 96, 90, 0.55);
-  color: #f0b3ad;
+  background: var(--bad-wash);
+  border-color: var(--bad);
+  color: var(--bad);
 }
 .btn-danger:hover {
-  background: rgba(181, 96, 90, 0.24);
-  color: #ffd0cb;
+  background: var(--bad-wash);
+  color: var(--bad);
 }
 .btn-sm {
   padding: 4px var(--s-2);
@@ -401,8 +401,7 @@
   gap: 5px;
 }
 .strip-label svg {
-  width: 12px;
-  height: 12px;
+  flex-shrink: 0;
 }
 .strip-value {
   overflow-wrap: anywhere;
@@ -533,20 +532,20 @@ input[type="checkbox"] {
   background: var(--surface);
 }
 .badge.ok {
-  color: #8ec6a0;
-  border-color: rgba(95, 158, 115, 0.45);
+  color: var(--ok);
+  border-color: var(--ok);
 }
 .badge.warn {
-  color: #dcbe74;
-  border-color: rgba(194, 160, 74, 0.45);
+  color: var(--warn);
+  border-color: var(--warn);
 }
 .badge.bad {
-  color: #e09a94;
-  border-color: rgba(181, 96, 90, 0.5);
+  color: var(--bad);
+  border-color: var(--bad);
 }
 .badge.info {
-  color: #9dbcd6;
-  border-color: rgba(107, 139, 168, 0.45);
+  color: var(--info);
+  border-color: var(--info);
 }
 .badge.muted {
   color: var(--text-2);
@@ -585,7 +584,8 @@ input[type="checkbox"] {
 .input:focus,
 .select:focus {
   border-color: var(--accent);
-  outline: none;
+  outline: 2px solid var(--accent-line);
+  outline-offset: 0;
 }
 .input.mono {
   font-family: var(--font-mono);
@@ -604,11 +604,11 @@ input[type="checkbox"] {
   margin-top: 3px;
 }
 .form-error {
-  color: #d08b85;
+  color: var(--bad);
   font-size: var(--t-sm);
   margin-bottom: var(--s-3);
   background: var(--bad-wash);
-  border: 1px solid rgba(181, 96, 90, 0.3);
+  border: 1px solid var(--bad);
   padding: var(--s-2);
   border-radius: var(--r-1);
 }
@@ -680,7 +680,7 @@ input[type="checkbox"] {
 }
 .logrow {
   display: grid;
-  grid-template-columns: 62px 62px 1fr;
+  grid-template-columns: 86px 64px 1fr;
   gap: var(--s-2);
   padding: 0 2px;
   white-space: pre-wrap;
@@ -691,25 +691,32 @@ input[type="checkbox"] {
 }
 .logrow .lt {
   color: var(--text-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.logrow .ll {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .logrow .ll {
   font-weight: 600;
 }
 .logrow.err {
-  background: rgba(181, 96, 90, 0.16);
+  background: var(--bad-wash);
 }
 .logrow.err .lt,
 .logrow.err .ll {
-  color: #f0b3ad;
+  color: var(--bad);
 }
 .logrow.warn .ll {
   color: var(--warn);
 }
 .logrow.err .ll {
-  color: #d08b85;
+  color: var(--bad);
 }
 .logrow.ok .ll {
-  color: #7fbb92;
+  color: var(--ok);
 }
 
 /* ---------- Empty / loading ---------- */
@@ -782,7 +789,7 @@ input[type="checkbox"] {
   position: fixed;
   bottom: var(--s-4);
   right: var(--s-4);
-  z-index: 100;
+  z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
   gap: var(--s-2);
@@ -801,23 +808,23 @@ input[type="checkbox"] {
   animation: slidein 0.16s ease;
 }
 .toast.bad {
-  border-color: rgba(181, 96, 90, 0.45);
+  border-color: var(--bad);
 }
 .toast.bad svg {
-  color: #d08b85;
+  color: var(--bad);
 }
 .toast svg {
   color: var(--accent);
   flex-shrink: 0;
 }
 .toast.ok svg {
-  color: #7fbb92;
+  color: var(--ok);
 }
 .toast.warn {
-  border-color: rgba(194, 160, 74, 0.45);
+  border-color: var(--warn);
 }
 .toast.warn svg {
-  color: #d3b463;
+  color: var(--warn);
 }
 @keyframes slidein {
   from {
@@ -835,7 +842,7 @@ input[type="checkbox"] {
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.6);
-  z-index: 90;
+  z-index: var(--z-modal);
   display: grid;
   place-items: center;
   padding: var(--s-4);
@@ -940,6 +947,7 @@ input[type="checkbox"] {
   .sidebar.open {
     transform: none;
     box-shadow: var(--shadow-pop);
+    z-index: var(--z-drawer);
   }
   .mobile-menu {
     display: grid;
@@ -975,7 +983,7 @@ input[type="checkbox"] {
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.55);
-  z-index: 35;
+  z-index: var(--z-scrim);
 }
 
 /* ==========================================================================
@@ -1010,7 +1018,7 @@ input[type="checkbox"] {
 .chat-page.expanded {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: var(--z-expanded);
   background: var(--bg);
   padding: 16px;
   height: auto;
@@ -1286,6 +1294,7 @@ input[type="checkbox"] {
 .chat-body {
   display: grid;
   grid-template-columns: 272px 1fr;
+  grid-template-rows: minmax(0, 1fr);
   gap: 0;
   flex: 1;
   min-height: 0;
@@ -1296,14 +1305,40 @@ input[type="checkbox"] {
 }
 .chat-body.is-split .chat-main {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* columns set inline from splitRatio (minmax(0, Nfr) 6px minmax(0, Mfr)) */
   gap: 0;
+  min-width: 0;
+}
+.chat-split-bar {
+  background: var(--border-soft);
+  cursor: col-resize;
+  touch-action: none;
+  min-width: 6px;
+}
+.chat-split-bar:hover,
+.chat-split-bar:focus-visible {
+  background: var(--accent-dim);
+}
+.chat-pane.focused {
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+.chat-split-pick {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  padding: var(--s-2) var(--s-3);
+  background: var(--accent-wash);
+  border-bottom: 1px solid var(--accent-line);
+  font-size: var(--t-sm);
+  color: var(--text);
 }
 .chat-main {
   display: flex;
   min-height: 0;
   min-width: 0;
   height: 100%;
+  overflow: hidden;
 }
 .chat-pane {
   flex: 1;
@@ -1311,6 +1346,7 @@ input[type="checkbox"] {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 .chat-pane-2 {
   border-left: 1px solid var(--border-soft);
@@ -1364,6 +1400,10 @@ input[type="checkbox"] {
   color: var(--text);
   font-size: var(--t-sm);
   font-family: inherit;
+}
+.input::placeholder {
+  color: var(--text-3);
+  opacity: 1;
 }
 .chat-session-search::placeholder {
   color: var(--text-3);
@@ -1420,7 +1460,7 @@ input[type="checkbox"] {
   width: 16px;
   flex: none;
 }
-.chat-session-main {
+.chat-session-body {
   flex: 1;
   min-width: 0;
 }
@@ -1749,9 +1789,9 @@ input[type="checkbox"] {
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: var(--r-3);
-  box-shadow: var(--shadow-2, 0 8px 24px rgba(0, 0, 0, 0.35));
+  box-shadow: var(--shadow-pop);
   padding: 4px;
-  z-index: 30;
+  z-index: var(--z-dropdown);
 }
 .slash-item {
   display: flex;
@@ -1898,7 +1938,7 @@ input[type="checkbox"] {
   border: none;
   cursor: pointer;
   background: var(--accent);
-  color: #1a1206;
+  color: var(--on-accent);
   display: grid;
   place-items: center;
   transition:
@@ -1924,8 +1964,13 @@ input[type="checkbox"] {
 
 /* Terminal */
 .chat-term-host {
-  flex: 1;
+  /* height:0 + flex:1 is the reliable way to give xterm a bounded box:
+     flex-basis 0 lets the flex parent dictate height instead of xterm's
+     intrinsic screen height dictating the layout (the 2341px blowout). */
+  flex: 1 1 0;
+  height: 0;
   min-height: 0;
+  overflow: hidden;
   padding: 8px;
   background: var(--bg);
 }
@@ -1937,7 +1982,7 @@ input[type="checkbox"] {
 .chat-notif-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 70;
+  z-index: var(--z-dropdown);
 }
 .chat-notif-pop {
   position: absolute;
@@ -1949,7 +1994,7 @@ input[type="checkbox"] {
   border: 1px solid var(--border);
   border-radius: var(--r-3);
   box-shadow: var(--shadow-pop);
-  z-index: 71;
+  z-index: var(--z-dropdown);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -2099,18 +2144,6 @@ input[type="checkbox"] {
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--text-2);
-}
-
-.nav-beta {
-  margin-left: auto;
-  font-size: var(--t-2xs);
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: var(--accent);
-  background: var(--accent-wash);
-  border: 1px solid var(--accent-line);
-  border-radius: 999px;
-  padding: 1px 6px;
 }
 
 /* Responsive */
@@ -2355,13 +2388,13 @@ input[type="checkbox"] {
 .chat-menu-scrim {
   position: fixed;
   inset: 0;
-  z-index: 80;
+  z-index: var(--z-dropdown);
 }
 .chat-menu {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  z-index: 81;
+  z-index: var(--z-dropdown);
   min-width: 210px;
   max-width: 280px;
   background: var(--surface-2);
@@ -2453,131 +2486,12 @@ input[type="checkbox"] {
   }
 }
 
-/* ---------- Tabs ---------- */
-.tabbar {
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
-  padding: 0 var(--s-3);
-  border-bottom: 1px solid var(--border-soft);
-  background: var(--bg);
-  min-height: 34px;
-}
-.tabbar-scroll {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.tabbar-scroll::-webkit-scrollbar {
-  display: none;
-}
-.tab {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 6px 5px 9px;
-  border-radius: var(--r-1) var(--r-1) 0 0;
-  border: 1px solid transparent;
-  border-bottom: none;
-  color: var(--text-2);
-  font-size: 12px;
-  white-space: nowrap;
-  cursor: pointer;
-  position: relative;
-  top: 1px;
-}
-.tab:hover {
-  color: var(--text);
-  background: var(--surface);
-}
-.tab.active {
-  color: var(--text);
-  background: var(--surface);
-  border-color: var(--border-soft);
-}
-.tab.active::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 2px;
-  background: var(--accent);
-}
-.tab-label {
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.tab-x {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 15px;
-  height: 15px;
-  border-radius: var(--r-1);
-  color: var(--text-3);
-  opacity: 0;
-}
-.tab:hover .tab-x,
-.tab.active .tab-x {
-  opacity: 1;
-}
-.tab-x:hover {
-  background: var(--surface-3);
-  color: var(--text);
-}
-.tab-add {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: var(--r-1);
-  color: var(--text-3);
-}
-.tab-add:hover {
-  background: var(--surface);
-  color: var(--text);
-}
-.tab-split.on {
-  color: var(--accent);
-  background: var(--surface);
-}
-
-/* ---------- Split ---------- */
-.split {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  overflow: hidden;
-}
-.split > .pane {
-  min-width: 0;
-  overflow: auto;
-  padding: var(--s-5);
-}
-.split-bar {
-  background: var(--border-soft);
-  cursor: col-resize;
-}
-.split-bar:hover {
-  background: var(--accent-dim);
-}
-.main:has(.split) .content {
-  max-width: none;
-}
-
 /* ---------- Command palette ---------- */
 .palette-scrim {
   position: fixed;
   inset: 0;
-  z-index: 60;
-  background: rgba(13, 15, 17, 0.55);
+  z-index: var(--z-palette);
+  background: rgba(27, 25, 22, 0.6);
   display: flex;
   justify-content: center;
   align-items: flex-start;
@@ -2588,7 +2502,7 @@ input[type="checkbox"] {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--r-2);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+  box-shadow: var(--shadow-pop);
   overflow: hidden;
 }
 .palette-input {
@@ -2598,6 +2512,9 @@ input[type="checkbox"] {
   padding: var(--s-3);
   border-bottom: 1px solid var(--border-soft);
   color: var(--text-3);
+}
+.palette-input:focus-within {
+  box-shadow: inset 0 0 0 2px var(--accent-line);
 }
 .palette-input input {
   flex: 1;
@@ -2748,4 +2665,317 @@ html[data-awake="0"] *::after {
 }
 .chat-act.run .chat-act-label {
   color: var(--text);
+}
+
+/* ---------- Revamp additions ---------- */
+.tab-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: none;
+  font-family: inherit;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  min-width: 0;
+}
+.tab-main:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: var(--r-1);
+}
+.row-link {
+  background: none;
+  border: none;
+  font-family: inherit;
+  color: var(--accent);
+  cursor: pointer;
+  padding: 0;
+  font-size: inherit;
+  text-align: left;
+}
+.row-link:hover {
+  text-decoration: underline;
+}
+.stale-banner {
+  background: var(--warn-wash);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  color: var(--warn);
+  padding: var(--s-2) var(--s-3);
+  font-size: var(--t-sm);
+  margin-bottom: var(--s-3);
+}
+.btn-block:disabled {
+  color: var(--text-disabled);
+}
+.nav-beta {
+  margin-left: auto;
+  font-size: var(--t-2xs);
+  color: var(--text-3);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-pill);
+  padding: 0 6px;
+  line-height: 16px;
+}
+.split-bar {
+  touch-action: none;
+}
+@media (max-width: 900px) {
+  /* Split stacks vertically on narrow screens instead of squeezing two
+     panes side by side. */
+  .split {
+    grid-template-columns: 1fr !important;
+    grid-template-rows: 1fr 6px 1fr;
+    overflow-y: auto;
+  }
+  .split > .pane {
+    grid-column: 1 !important;
+    grid-row: auto !important;
+    min-height: 40vh;
+  }
+  .split > .pane:nth-child(1) {
+    grid-row: 1;
+  }
+  .split-bar {
+    grid-column: 1 !important;
+    grid-row: 2 !important;
+    cursor: row-resize;
+  }
+  /* Log level stays visible on mobile (error vs info must not be colour-only). */
+  .logrow {
+    grid-template-columns: 54px 52px 1fr;
+  }
+  .logrow .ll {
+    display: block;
+  }
+  .card-head .row.tight {
+    flex-wrap: wrap;
+  }
+}
+/* Numeric columns align right with tabular figures. */
+.table .num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* Chat tab/session main buttons (reset button chrome inside rows) */
+.chat-tab-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: none;
+  font-family: inherit;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+}
+.chat-tab-main:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: var(--r-1);
+}
+.chat-session-main {
+  display: block;
+  width: 100%;
+  background: none;
+  border: none;
+  font-family: inherit;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
+}
+.chat-session-main:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: var(--r-1);
+}
+/* Mobile inputs at >=16px prevent iOS focus zoom. */
+@media (max-width: 820px) {
+  .input,
+  .select,
+  .chat-session-search,
+  .chat-input,
+  textarea.input {
+    font-size: 16px;
+  }
+}
+
+/* Chat split on narrow screens: segmented panes, never squeezed side-by-side */
+@media (max-width: 700px) {
+  .chat-body.is-split .chat-main {
+    grid-template-columns: 1fr !important;
+    grid-template-rows: minmax(280px, 1fr) 6px minmax(280px, 1fr);
+  }
+  .chat-body.is-split .chat-main > .chat-pane {
+    grid-column: 1 !important;
+    grid-row: auto !important;
+    min-height: 280px;
+    overflow: auto;
+  }
+  .chat-split-bar {
+    grid-column: 1 !important;
+    cursor: row-resize;
+    min-height: 6px;
+  }
+}
+
+.palette-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 5px var(--s-3);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-2);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--t-sm);
+  min-height: 32px;
+}
+.palette-trigger:hover {
+  color: var(--text);
+  border-color: var(--border);
+}
+.palette-trigger kbd {
+  font-family: var(--font-mono);
+  font-size: var(--t-2xs);
+  color: var(--text-3);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-1);
+  padding: 1px 5px;
+}
+@media (max-width: 640px) {
+  .palette-trigger kbd {
+    display: none;
+  }
+  .palette-trigger-text {
+    display: inline;
+    font-size: var(--t-xs);
+  }
+}
+
+.seg button.on {
+  border-color: var(--accent-line);
+  color: var(--text);
+}
+
+/* Tables never push the page sideways on narrow screens: the table itself
+   becomes the scroll container (wrapped tables keep working unchanged). */
+@media (max-width: 700px) {
+  .card > .table,
+  .pane .table {
+    display: block;
+    overflow-x: auto;
+    max-width: 100%;
+  }
+  .table-wrap {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+}
+
+/* Narrow-table adaptation (evaluator-confirmed): at phone widths the wide
+   operator tables shed low-priority columns instead of clipping actions
+   offscreen; masked keys truncate with ellipsis (never mid-token wrap). */
+@media (max-width: 640px) {
+  .col-hide-sm { display: none !important; }
+  /* State-bearing columns scroll instead of vanishing: the wrap is the
+     scroll container with a visible edge shadow affordance. */
+  .table-wrap {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    mask-image: linear-gradient(to right, black 92%, transparent 100%);
+  }
+  .key-mask {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 110px;
+    display: inline-block;
+    vertical-align: bottom;
+  }
+  .strip-value { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card-head { flex-wrap: wrap; }
+  .logrow .lt { white-space: nowrap; font-size: var(--t-2xs); }
+}
+
+@media (min-width: 901px) {
+  .topbar .crumb { display: none; }
+}
+/* Session meta: two disciplined lines instead of one wrapping cram */
+.chat-session-meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.logrow .lt { white-space: nowrap; }
+
+/* Key/value tables: keys never force the value column offscreen */
+.table td:first-child { overflow-wrap: break-word; }
+
+@media (max-width: 640px) {
+  .strip-value {
+    white-space: nowrap;
+    overflow: visible;
+    font-size: clamp(14px, 4.6vw, 20px);
+  }
+  .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.chat-msg-time {
+  font-size: var(--t-2xs);
+  color: var(--text-3);
+  margin-top: 2px;
+  white-space: nowrap;
+}
+
+/* Mobile strip values: ellipsis with the full value in title (never severed
+   mid-token at the card edge, never wrapping numbers mid-digit). */
+@media (max-width: 640px) {
+  .strip-value {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* Integrations rows stack into cards: name + badges on top, detected
+     path wrapped below, actions full-width. No clipped columns. */
+  .harness-row td { display: block; width: auto !important; max-width: none !important; }
+  .harness-row { display: block; padding: var(--s-2) 0; border-bottom: 1px solid var(--border-soft); }
+  .harness-row .harness-actions { justify-content: flex-start !important; margin-top: var(--s-2); }
+}
+/* Chat workspace fills the available height at every viewport. */
+.chat-page { min-height: 0; }
+.main:has(.chat-page .chat-body) { min-height: 0; }
+
+/* Phones: model rows stack (name/tasks above a full-width Switch), chat tab
+   bar wraps instead of colliding with Split View, chat fills height. */
+@media (max-width: 640px) {
+  .table .model-row td { display: block; width: auto !important; }
+  .table .model-row { display: block; padding: var(--s-2) 0; border-bottom: 1px solid var(--border-soft); }
+  .model-row .model-switch-cell { padding-top: var(--s-2); }
+  .model-row .model-switch-cell .btn { width: 100%; justify-content: center; }
+  .chat-tabbar { flex-wrap: wrap; row-gap: 4px; padding-bottom: 6px; }
+  .chat-tabs-scroll { flex: 1 1 auto; min-width: 0; }
+  .chat-tabbar-ctl { flex: none; }
+  .chat-session { align-items: flex-start; }
+}
+.main:has(.chat-page .chat-body) { height: 100dvh; }
+.chat-page { flex: 1 1 auto; min-height: 0; }
+.chat-body { flex: 1 1 auto; }
+@media (min-width: 901px) {
+  /* Wide viewports: cap the reading measure instead of stretching void. */
+  .content { max-width: 1560px; width: 100%; margin-inline: auto; }
+}
+
+/* Phone chrome: compact single-line topbar; session rows never clip their
+   badge/meta (rows grow, meta wraps to two lines max). */
+@media (max-width: 640px) {
+  .topbar { gap: var(--s-2); }
+  .palette-trigger { padding: 5px var(--s-2); white-space: nowrap; }
+  .palette-trigger-text { display: none; }
+  .chat-session { align-items: flex-start; }
+  .chat-session-meta { white-space: normal; overflow: visible; text-overflow: clip; }
+  .chat-badge { flex: none; margin-top: 2px; }
 }

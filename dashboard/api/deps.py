@@ -193,9 +193,22 @@ def _reauth_recent(request: Request) -> bool:
 
 
 def rate_limit(request: Request, limit: int, window: int = 60) -> None:
-    """Enforce per-IP rate limit. Raises 429 if exceeded."""
+    """Enforce per-IP rate limit. Raises 429 if exceeded.
+
+    Buckets are keyed per route + limit + window, NOT per-IP alone: a single
+    shared counter let polling reads (60/min) exhaust the budget a strict
+    mutation (login 5/min) was then compared against, 429-ing the first
+    legitimate login of the minute.
+    """
     ip = client_ip(request)
-    allowed, remaining = security.rate_limit_check(f"rl:{ip}", limit, window)
+    # Bucket by route TEMPLATE ("/api/chat/sessions/{sid}") when available so
+    # parameterized routes share one honest budget instead of minting a fresh
+    # bucket per id; fall back to the concrete path pre-routing.
+    scope = getattr(request, "scope", {}) or {}
+    route = scope.get("route")
+    route_key = getattr(route, "path", None) or scope.get("path", "") or ""
+    bucket = f"rl:{ip}:{route_key}:{limit}:{window}"
+    allowed, remaining = security.rate_limit_check(bucket, limit, window)
     request.state.rate_remaining = remaining
     if not allowed:
         raise HTTPException(

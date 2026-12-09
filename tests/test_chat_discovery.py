@@ -158,7 +158,10 @@ def test_read_history_returns_user_and_assistant_text(fake_home: Path):
 
     assert [m["role"] for m in history] == ["user", "assistant"]
     assert [m["content"] for m in history] == ["hello there", "hi dom"]
-    assert history[0]["ts"] == "2026-01-01T10:00:00Z"
+    # Epoch seconds int (same shape as owned SQLite rows) - ISO strings here
+    # produced "Invalid Date" in the chat UI (revamp regression).
+    assert history[0]["ts"] == 1767261600
+    assert isinstance(history[0]["ts"], int)
 
 
 def test_read_history_unknown_session_is_empty(fake_home: Path):
@@ -222,7 +225,7 @@ def test_malformed_lines_do_not_crash(fake_home: Path):
 
     history = discovery.read_history("claude", "s3")
     assert history == [
-        {"role": "user", "content": "survivor", "ts": "2026-01-01T10:00:00Z"}
+        {"role": "user", "content": "survivor", "ts": 1767261600}
     ]
 
 

@@ -17,10 +17,14 @@ def store(tmp_path, monkeypatch):
 
 def test_session_is_stamped_with_owner(store):
     s = store.create_session("claude", owner="alice")
-    assert s["owner"] == "alice"
+    # The owner digest must never be serialized back to clients: routers
+    # return these dicts verbatim, and the owner is derived from the
+    # session cookie. Matching still works at the store layer.
+    assert "owner" not in s
     assert store.owned_by(s["id"], "alice") is True
     assert store.owned_by(s["id"], "bob") is False
     assert store.owned_by(s["id"], "") is False
+    assert all("owner" not in r for r in store.list_sessions(owner="alice"))
 
 
 def test_get_session_hides_foreign_rows(store):

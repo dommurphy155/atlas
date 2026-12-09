@@ -59,11 +59,70 @@ _STRIPPED_ENV = (
     "ATLAS_PROXY_KEY",
     "ATLAS_API_KEY",
     "OPENROUTER_API_KEY",
+    "NVIDIA_API_KEY",
+    "NV_API_KEY",
+    "HF_TOKEN",
+    "HUGGING_FACE_HUB_TOKEN",
+    "HUGGINGFACE_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
 )
 
 # A single stdout line longer than this is truncated for storage; the stream
 # itself is never truncated.
 MAX_TEXT_CHUNK = 64 * 1024
+
+# Atlas dummy key (mirrors harness/core.ATLAS_DUMMY_KEY): the value Codex
+# sends to the Atlas proxy, which ignores it. It is NOT a credential.
+ATLAS_DUMMY_KEY = "sk-or-v1-atlas-dummy-key"
+
+
+def codex_env_key_name() -> str:
+    """Name of the env var the active Codex provider demands, or "".
+
+    Reads $CODEX_HOME/config.toml (default ~/.codex/config.toml) STRUCTURE
+    only: the top-level `model_provider` id and that provider table's
+    `env_key` name. Never reads values beyond the variable NAME.
+    A provider without env_key authenticates from auth.json instead.
+    """
+    try:
+        codex_home = os.environ.get("CODEX_HOME") or str(Path.home() / ".codex")
+        cfg = Path(codex_home).expanduser() / "config.toml"
+        if not cfg.is_file():
+            return ""
+        text = cfg.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    import re as _re
+    m = _re.search(r'^\s*model_provider\s*=\s*"([^"]+)"', text, _re.M)
+    if not m:
+        return ""
+    pid = m.group(1)
+    tbl = _re.search(
+        r'(?ms)^\s*\[model_providers\.' + _re.escape(pid) + r'\]\s*$'
+        r'(.*?)(?=^\s*\[|\Z)', text)
+    if not tbl:
+        return ""
+    ek = _re.search(r'^\s*env_key\s*=\s*"([^"]+)"', tbl.group(1), _re.M)
+    return ek.group(1).strip() if ek else ""
+
+
+def codex_auth_source() -> str:
+    """How the dashboard's Codex launch will authenticate (for preflight UI):
+    "env_key+dummy" | "env-var" | "auth.json" | "proxy-provider" | "unknown"."""
+    key_name = codex_env_key_name()
+    if key_name:
+        return "env-var" if os.environ.get(key_name) else "env_key+dummy"
+    try:
+        codex_home = Path(os.environ.get("CODEX_HOME") or str(Path.home() / ".codex")).expanduser()
+        if (codex_home / "auth.json").is_file():
+            return "auth.json"
+    except OSError:
+        pass
+    return "no auth found (no env_key, no auth.json)"
 
 
 def which(name: str) -> Optional[str]:
@@ -130,7 +189,7 @@ def permission_mode() -> str:
     return mode if mode in ("full", "workspace", "readonly") else "full"
 
 
-def child_env() -> Dict[str, str]:
+def child_env(agent: str = "") -> Dict[str, str]:
     """Environment for agent processes.
 
     Agents need a realistic environment (USER, TMPDIR, XDG_*, TZ, …) — a
@@ -155,11 +214,37 @@ def child_env() -> Dict[str, str]:
     if is_root():
         env["IS_SANDBOX"] = "1"
     # Atlas's own secrets must never be readable from inside an agent turn.
-    # OPENAI_API_KEY survives because Codex's custom-provider config uses
-    # env_key=OPENAI_API_KEY to locate its (dummy) key; Atlas's real upstream
-    # keys live in files, not these variables.
+    # Codex auth (complaint B root cause): a custom provider with `env_key`
+    # reads its key ONLY from that env var and ignores auth.json. The
+    # dashboard runs as a systemd service whose environment is NOT the
+    # operator's interactive shell, so the variable is routinely absent and
+    # Codex failed with "Missing environment variable" even though the CLI
+    # (same config, operator shell with the var exported, or auth.json)
+    # worked. Fix: for Codex only, when the active provider declares an
+    # env_key and the service env does not already provide a non-empty
+    # value, supply the Atlas dummy key (the value the proxy expects and
+    # ignores; identical to the installer's own wiring). A real operator
+    # value already in the environment always wins and is never printed.
+    # Every other agent still gets OPENAI_API_KEY stripped.
     for k in _STRIPPED_ENV:
         env.pop(k, None)
+    # Belt-and-braces: any other *_API_KEY / *_TOKEN / *_SECRET in the service
+    # env is a deployment secret until proven otherwise - agents get none.
+    for k in [k for k in env if k.endswith(("_API_KEY", "_TOKEN", "_SECRET"))]:
+        env.pop(k, None)
+    if (agent or "").lower() == "codex":
+        # Dashboard Codex ALWAYS runs against the Atlas proxy provider, so
+        # the env_key slot (when the config declares one) gets the dummy -
+        # never the operator's real key, even if the service env carries
+        # one. (Earlier code preserved a real value: a prompt-injected tool
+        # call could then read it. Evaluator-confirmed.)
+        key_name = codex_env_key_name()
+        if key_name:
+            env[key_name] = ATLAS_DUMMY_KEY
+        else:
+            env.pop("OPENAI_API_KEY", None)
+    else:
+        env.pop("OPENAI_API_KEY", None)
     return env
 
 

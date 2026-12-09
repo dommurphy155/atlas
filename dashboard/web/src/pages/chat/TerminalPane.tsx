@@ -24,17 +24,21 @@ export default function TerminalPane({
 
   useEffect(() => {
     if (!hostRef.current) return;
+    // xterm needs literal colors: read the design tokens at mount so the
+    // terminal tracks the warm-graphite system instead of a frozen copy.
+    const cssVar = (name: string, fallback: string) =>
+      getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
     const term = new XTerm({
       cursorBlink: true,
       cursorStyle: "bar",
       scrollback: 5000,
-      fontFamily: "JetBrains Mono, ui-monospace, monospace",
+      fontFamily: cssVar("--font-mono", "ui-monospace, monospace"),
       fontSize: 13,
       theme: {
-        background: "#0d0f11",
-        foreground: "#e8eaed",
-        cursor: "#e8a33d",
-        selectionBackground: "rgba(232,163,61,0.3)",
+        background: cssVar("--bg", "#1b1916"),
+        foreground: cssVar("--text", "#ede8df"),
+        cursor: cssVar("--accent", "#d99a3d"),
+        selectionBackground: "rgba(217,154,61,0.3)",
       },
     });
     const fit = new FitAddon();
@@ -57,9 +61,34 @@ export default function TerminalPane({
       try {
         term.write(data);
       } catch {
-        /* renderer not ready; the next chunk will catch up */
+        // Renderer not initialized yet ("reading 'dimensions'"): re-buffer
+        // instead of dropping bytes — flushed after fit/open settles.
+        pending.push(data);
+        scheduleFlush();
       }
     };
+
+    let flushRaf = 0;
+    const scheduleFlush = () => {
+      if (flushRaf || !opened) return;
+      flushRaf = requestAnimationFrame(() => {
+        flushRaf = 0;
+        if (!pending.length) return;
+        const queued = pending.splice(0).join("");
+        try {
+          term.write(queued);
+        } catch {
+          pending.unshift(queued);
+          scheduleFlush();
+        }
+      });
+    };
+
+    // Attach the sink immediately and buffer until open(): frames that
+    // arrive before first layout must not be dropped (the server ring is
+    // capped, so early bytes may never replay). write() itself stays safe —
+    // it buffers while closed and only touches xterm after open().
+    off = registerOutput(tid, write);
 
     const open = () => {
       const el = hostRef.current;
@@ -70,24 +99,39 @@ export default function TerminalPane({
       } catch {
         return false; // still no layout; the observer will call us again
       }
-      // Attach the byte pipe only now: a write before open is what kills the
-      // viewport, and subscribing replays the server's ring buffer anyway.
-      off = registerOutput(tid, write);
       subscribe(tid);
-      if (pending.length) {
-        const queued = pending.splice(0).join("");
-        if (queued) write(queued);
+      scheduleFlush();
+      // Focus so the user can type immediately (the #1 terminal papercut:
+      // an opened pane that ignores keystrokes until clicked).
+      try {
+        term.focus();
+      } catch {
+        /* focus is best-effort */
       }
       return true;
     };
 
+    let lastFitW = 0;
+    let lastFitH = 0;
     const fitNow = () => {
+      const el = hostRef.current;
+      if (!el) return;
+      // Guard the resize feedback loop: fit() changes the terminal size,
+      // the server echoes a SIGWINCH redraw, ResizeObserver fires again.
+      // Only refit when the host box actually changed size.
+      if (el.clientWidth === lastFitW && el.clientHeight === lastFitH && opened) {
+        scheduleFlush();
+        return;
+      }
+      lastFitW = el.clientWidth;
+      lastFitH = el.clientHeight;
       if (!opened && !open()) return;
       try {
         fit.fit();
       } catch {
         /* container not sized yet */
       }
+      scheduleFlush();
     };
     fitNow();
     termRef.current = term;
@@ -96,9 +140,19 @@ export default function TerminalPane({
     const onData = term.onData((d) =>
       send({ t: "terminal_input", tid, data: d }),
     );
-    const onResize = term.onResize(({ cols, rows }) =>
-      send({ t: "terminal_resize", tid, cols, rows }),
-    );
+    let lastCols = 0;
+    let lastRows = 0;
+    let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+    const onResize = term.onResize(({ cols, rows }) => {
+      if (cols === lastCols && rows === lastRows) return;
+      lastCols = cols;
+      lastRows = rows;
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(
+        () => send({ t: "terminal_resize", tid, cols, rows }),
+        60,
+      );
+    });
 
     const ro = new ResizeObserver(() => {
       fitNow();
@@ -106,6 +160,8 @@ export default function TerminalPane({
     ro.observe(hostRef.current);
 
     return () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      if (flushRaf) cancelAnimationFrame(flushRaf);
       ro.disconnect();
       onData.dispose();
       onResize.dispose();

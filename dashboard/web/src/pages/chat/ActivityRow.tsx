@@ -35,9 +35,9 @@ export default function ActivityRow({ call }: { call: Call }) {
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
       >
-        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        {open ? <ChevronDown size={13} strokeWidth={1.5} /> : <ChevronRight size={13} strokeWidth={1.5} />}
         <span className="chat-act-ic">
-          {running ? iconFor(call.name) : failed ? <X size={13} /> : <Check size={13} />}
+          {running ? iconFor(call.name) : failed ? <X size={13} strokeWidth={1.5} /> : <Check size={13} strokeWidth={1.5} />}
         </span>
         <span className="chat-act-label">{toolLabel(call.name)}</span>
         {call.arg && <span className="chat-act-arg mono">{call.arg}</span>}
@@ -88,7 +88,7 @@ export function ErrorRow({ ev }: { ev: ChatEvent }) {
   return (
     <div className="chat-act bad">
       <div className="chat-act-head static">
-        <X size={13} />
+        <X size={13} strokeWidth={1.5} />
         <span className="chat-act-label">Turn failed</span>
       </div>
       {text && (
@@ -102,12 +102,12 @@ export function ErrorRow({ ev }: { ev: ChatEvent }) {
 
 function iconFor(name: string) {
   const n = name.toLowerCase();
-  if (n.includes("read")) return <Search size={12} />;
+  if (n.includes("read")) return <Search size={12} strokeWidth={1.5} />;
   if (n.includes("edit") || n.includes("write") || n.includes("patch"))
-    return <Pencil size={12} />;
+    return <Pencil size={12} strokeWidth={1.5} />;
   if (n.includes("bash") || n.includes("command") || n.includes("terminal"))
-    return <Terminal size={12} />;
-  return <Info size={12} />;
+    return <Terminal size={12} strokeWidth={1.5} />;
+  return <Info size={12} strokeWidth={1.5} />;
 }
 
 function toolLabel(name: string): string {

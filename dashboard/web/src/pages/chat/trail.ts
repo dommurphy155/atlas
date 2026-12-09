@@ -1,4 +1,5 @@
 import { ChatEvent, Message } from "./types";
+import { toEpochSeconds } from "../../lib/dates";
 import { Call } from "./ActivityRow";
 
 /* The conversation is a sequence of things that happened, in the order they
@@ -27,10 +28,14 @@ export function buildTrail(messages: Message[], events: ChatEvent[]): Item[] {
   type Raw = { t: "msg"; msg: Message; at: number } | { t: "ev"; ev: ChatEvent; at: number };
 
   const raw: Raw[] = [
-    ...messages.map((msg) => ({ t: "msg" as const, msg, at: msg.ts || 0 })),
+    ...messages.map((msg) => ({
+      t: "msg" as const,
+      msg,
+      at: toEpochSeconds(msg.ts) || 0,
+    })),
     ...events
       .filter((e) => e.kind !== "raw")
-      .map((ev) => ({ t: "ev" as const, ev, at: ev.ts || 0 })),
+      .map((ev) => ({ t: "ev" as const, ev, at: toEpochSeconds(ev.ts) || 0 })),
   ].sort((a, b) => a.at - b.at);
 
   // Fold tool_use + tool_result into calls, keeping first-seen order.

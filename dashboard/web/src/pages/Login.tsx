@@ -15,9 +15,9 @@ export default function Login({ onDone }: { onDone: () => void }) {
       await api.login(needs2fa ? { password, code } : { password });
       onDone();
     } catch (e: any) {
-      // 428 = password accepted, second factor required. Switch the form
-      // rather than showing it as a credentials error.
-      if (/second factor/i.test(e.message)) {
+      // 428 = password accepted, second factor required. Branch on the HTTP
+      // status (api.ts attaches it), not on message text.
+      if (e.status === 428 || /second factor/i.test(e.message)) {
         setNeeds2fa(true);
         setErr("");
       } else {
@@ -30,7 +30,13 @@ export default function Login({ onDone }: { onDone: () => void }) {
 
   return (
     <div className="auth-wrap">
-      <div className="auth-card">
+      <form
+        className="auth-card"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
         <div className="auth-logo">
           <div className="brand-mark">A</div>
           <div className="auth-title">Atlas</div>
@@ -40,12 +46,18 @@ export default function Login({ onDone }: { onDone: () => void }) {
             ? "Enter the 6-digit code from your authenticator."
             : "Enter your password to access the control centre."}
         </div>
-        {err && <div className="form-error">{err}</div>}
+        {err && (
+          <div className="form-error" role="alert">
+            {err}
+          </div>
+        )}
         <div className="field">
-          <label>Password</label>
+          <label htmlFor="login-password">Password</label>
           <input
+            id="login-password"
             className="input"
             type="password"
+            autoComplete="current-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && submit()}
@@ -55,8 +67,9 @@ export default function Login({ onDone }: { onDone: () => void }) {
         </div>
         {needs2fa && (
           <div className="field">
-            <label>Authentication code</label>
+            <label htmlFor="login-code">Authentication code</label>
             <input
+              id="login-code"
               className="input"
               inputMode="numeric"
               autoComplete="one-time-code"
@@ -69,12 +82,12 @@ export default function Login({ onDone }: { onDone: () => void }) {
         )}
         <button
           className="btn btn-primary btn-block"
+          type="submit"
           disabled={busy || !password || (needs2fa && !code)}
-          onClick={submit}
         >
           {busy ? "Signing in…" : "Sign in"}
         </button>
-      </div>
+      </form>
     </div>
   );
 }

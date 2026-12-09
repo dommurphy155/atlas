@@ -31,7 +31,7 @@ def _make_console() -> Console:
 
 CONSOLE = _make_console()
 
-SERVICE = "atlas-dashboard.service"
+SERVICE = os.environ.get("ATLAS_SERVICE_NAME", "atlas-dashboard.service")
 
 
 def _repo_root() -> Path:
@@ -240,8 +240,12 @@ def cmd_change_password(args) -> int:
         CONSOLE.print("[red]Passwords do not match.[/red]")
         return 1
 
-    # Confirm
-    if not Confirm.ask("  Change password? (revokes all other sessions)", default=False):
+    # Confirm (EOF/pipe-safe: declining is the default outcome)
+    try:
+        confirmed = Confirm.ask("  Change password? (revokes all other sessions)", default=False)
+    except (EOFError, KeyboardInterrupt):
+        confirmed = False
+    if not confirmed:
         CONSOLE.print("[yellow]Cancelled.[/yellow]")
         return 0
 
@@ -288,69 +292,75 @@ def cmd_change_password(args) -> int:
 
 
 def cmd_change_port(args) -> int:
-    """Change the dashboard listen port (updates .env and restarts if running)."""
+    """Change the dashboard listen port (updates .env and restarts if running).
+
+    Persistence delegates to ports_cli (line-preserving, atomic, 0600 .env
+    write via _write_env_port + ports_state.json sync) — the previous
+    implementation rewrote .env from a parsed dict, destroying comments and
+    formatting, with no confirmation and no occupancy check.
+    """
     import sys
 
-    def _read_env() -> dict:
-        env_file = _repo_root() / ".env"
-        if not env_file.exists():
-            return {}
-        data = {}
-        for line in env_file.read_text().splitlines():
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, v = line.split("=", 1)
-                data[k.strip()] = v.strip()
-        return data
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import ports_cli
+    except Exception as e:
+        CONSOLE.print(f"[red]ports helpers unavailable: {e}[/red]")
+        return 1
 
-    def _write_env(data: dict) -> None:
-        env_file = _repo_root() / ".env"
-        lines = [f"{k}={v}" for k, v in data.items()]
-        env_file.write_text("\n".join(lines) + "\n")
-
-    def _read_input(prompt: str, default: str = "") -> str:
-        """Read input from stdin - works in all environments."""
-        if sys.stdin.isatty():
-            from rich.prompt import Prompt
-            return Prompt.ask(prompt, default=default)
-        # Fallback: read directly from stdin
-        if default:
-            CONSOLE.print(f"  {prompt} [{default}]: ", end="")
-        else:
-            CONSOLE.print(f"  {prompt}: ", end="")
-        try:
-            val = sys.stdin.readline().rstrip("\n")
-            return val if val else default
-        except Exception:
-            return default
+    from rich.prompt import Confirm
 
     CONSOLE.print("[bold]Dashboard — change port[/bold]")
     CONSOLE.print()
 
-    # Show current
-    env = _read_env()
-    current = env.get("DASHBOARD_PORT", "8080")
+    try:
+        current = ports_cli.get_dashboard_port()
+    except Exception:
+        current = 8080
     CONSOLE.print(f"  Current port: [cyan]{current}[/cyan]")
 
-    new_port = _read_input("  New port", default=current)
+    # Prompt (TTY or piped stdin both handled; EOF aborts cleanly).
+    if sys.stdin.isatty():
+        from rich.prompt import Prompt
+        raw = Prompt.ask("  New port", default=str(current))
+    else:
+        CONSOLE.print(f"  New port [{current}]: ", end="")
+        try:
+            raw = sys.stdin.readline().rstrip("\n") or str(current)
+        except Exception:
+            raw = str(current)
     try:
-        port = int(new_port)
+        port = int(raw)
         if not (1 <= port <= 65535):
             raise ValueError
     except ValueError:
         CONSOLE.print("[red]Invalid port (1-65535).[/red]")
         return 1
 
-    if str(port) == current:
+    if port == current:
         CONSOLE.print("[yellow]Port unchanged.[/yellow]")
         return 0
 
-    # Update .env
-    env["DASHBOARD_PORT"] = str(port)
-    _write_env(env)
+    if ports_cli.is_port_occupied(port) and not _running_on_port(port):
+        CONSOLE.print(f"[red]Port {port} is already in use.[/red]")
+        return 1
+
+    try:
+        if not Confirm.ask(f"  Set DASHBOARD_PORT={port}? The dashboard will restart.",
+                           default=False):
+            CONSOLE.print("[yellow]Cancelled.[/yellow]")
+            return 0
+    except (EOFError, KeyboardInterrupt):
+        CONSOLE.print("[yellow]Cancelled.[/yellow]")
+        return 0
+
+    ports_cli._write_env_port("DASHBOARD_PORT", port)
+    try:
+        ports_cli._update_state(new_dashboard_port=port)
+    except Exception:
+        pass  # state sync is best-effort; .env is the source of truth
     CONSOLE.print(f"[green]✓ Updated .env: DASHBOARD_PORT={port}[/green]")
 
-    # If running via systemd, restart
     if _systemd():
         CONSOLE.print("  Restarting dashboard via systemd...")
         rc, out = _systemctl("restart")
@@ -364,9 +374,12 @@ def cmd_change_port(args) -> int:
         CONSOLE.print("  atlas dashboard stop && atlas dashboard start")
     else:
         CONSOLE.print("[dim]Dashboard not running — new port takes effect on next start.[/dim]")
-
     return 0
 
+
+def _running_on_port(port: int) -> bool:
+    """True when the known dashboard pidfile process exists (best effort)."""
+    return _running()
 
 DASHBOARD_SUBCOMMANDS = {
     "start": cmd_start,

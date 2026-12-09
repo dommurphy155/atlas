@@ -54,18 +54,38 @@ def _pyotp():
 # ---------------------------------------------------------------------------
 # TOTP secret encryption (envelope: AES-GCM if key present, else plaintext)
 # ---------------------------------------------------------------------------
+def _aes_key() -> bytes:
+    """Derive the 32-byte AES key from the configured secret.
+
+    SHA-256 of the configured value — never a ``[:32]`` slice, which silently
+    discarded key material past byte 32 and crashed on shorter keys.
+    """
+    import hashlib as _hashlib
+    return _hashlib.sha256(TOTP_ENCRYPTION_KEY).digest()
+
+
+def totp_encryption_configured() -> bool:
+    """True when a usable TOTP encryption key is configured."""
+    return bool(TOTP_ENCRYPTION_KEY)
+
+
 def _totp_encrypt(plaintext: str) -> str:
-    """Encrypt TOTP secret at rest. Returns base64 or plaintext (dev)."""
+    """Encrypt TOTP secret at rest. Returns base64 or plaintext (dev).
+
+    Fails closed: with no key configured, or cryptography missing, this
+    RAISES rather than silently storing the secret in plaintext. The legacy
+    plaintext read path lives in :func:`_totp_decrypt` for migration.
+    """
     if not TOTP_ENCRYPTION_KEY:
-        return plaintext  # dev mode — warn at startup
-    try:
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-        aes = AESGCM(TOTP_ENCRYPTION_KEY[:32])
-        nonce = os.urandom(12)
-        ct = aes.encrypt(nonce, plaintext.encode(), None)
-        return "enc:" + base64.b64encode(nonce + ct).decode()
-    except ImportError:
-        return plaintext  # cryptography not installed — dev fallback
+        raise RuntimeError(
+            "DASHBOARD_TOTP_KEY is not set — refusing to store a TOTP secret "
+            "in plaintext. Configure a key before enrolling 2FA."
+        )
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    aes = AESGCM(_aes_key())
+    nonce = os.urandom(12)
+    ct = aes.encrypt(nonce, plaintext.encode(), None)
+    return "enc:" + base64.b64encode(nonce + ct).decode()
 
 
 def _totp_decrypt(stored: str) -> Optional[str]:
@@ -78,8 +98,15 @@ def _totp_decrypt(stored: str) -> Optional[str]:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         raw = base64.b64decode(stored[4:])
         nonce, ct = raw[:12], raw[12:]
-        aes = AESGCM(TOTP_ENCRYPTION_KEY[:32])
-        return aes.decrypt(nonce, ct, None).decode()
+        # Current key first, then legacy [:32] slice key so secrets enrolled
+        # before the SHA-256 derivation still decrypt (re-encrypted on next
+        # enrollment/rotation). Encryption always uses the current key.
+        for key in (_aes_key(), TOTP_ENCRYPTION_KEY[:32]):
+            try:
+                return AESGCM(key).decrypt(nonce, ct, None).decode()
+            except Exception:
+                continue
+        return None
     except Exception:
         return None
 
@@ -414,14 +441,25 @@ def get_valid_session(sid: str) -> Optional[dict]:
         if row["expires_at"] < ts or (ts - row["last_seen"]) > SESSION_IDLE_SECONDS:
             conn.execute("UPDATE sessions SET revoked = 1 WHERE id = ?", (_hash_token(sid),))
             return None
-        conn.execute("UPDATE sessions SET last_seen = ? WHERE id = ?",
-                     (ts, _hash_token(sid)))
+        # Touch at most once a minute: every authenticated request otherwise
+        # pays a SQLite write txn (serialized against audit/chat writers).
+        # Idle-expiry precision of 60s is immaterial at a 30min idle limit.
+        if ts - (row["last_seen"] or 0) >= 60:
+            conn.execute("UPDATE sessions SET last_seen = ? WHERE id = ?",
+                         (ts, _hash_token(sid)))
     return dict(row)
 
 
-def revoke_session(sid: str) -> None:
+def revoke_session(sid: str) -> bool:
+    """Revoke one session. Returns True when a live row was actually revoked."""
+    if not sid:
+        return False
     with db.connect() as conn:
-        conn.execute("UPDATE sessions SET revoked = 1 WHERE id = ?", (_hash_token(sid),))
+        cur = conn.execute(
+            "UPDATE sessions SET revoked = 1 WHERE id = ? AND revoked = 0",
+            (_hash_token(sid),),
+        )
+        return (cur.rowcount or 0) > 0
 
 
 def revoke_all_sessions(except_sid: str = "") -> int:
@@ -546,7 +584,9 @@ def anchor_audit_chain() -> None:
 
 def audit(event: str, actor: str = "", ip: str = "", detail: str = "") -> None:
     ts = db.now()
-    with db.connect() as conn:
+    # write_lock serializes head-read + insert: two concurrent audits must
+    # not fork the HMAC chain by both reading the same prev head.
+    with db.write_lock() as conn:
         last = conn.execute(
             "SELECT id, hmac FROM audit_log ORDER BY id DESC LIMIT 1"
         ).fetchone()
@@ -759,7 +799,9 @@ def rate_limit_check(key: str, limit: int, window: int = 60) -> tuple[bool, int]
     """
     ts = db.now()
     window_start = ts - (ts % window)
-    with db.connect() as conn:
+    # write_lock makes check-and-increment atomic: concurrent first-in-window
+    # requests can no longer both read "no row" and both write count=1.
+    with db.write_lock() as conn:
         row = conn.execute(
             "SELECT count FROM rate_limit WHERE key = ? AND window_start = ?",
             (key, window_start),

@@ -8,10 +8,13 @@ import {
   Empty,
   Modal,
   PasswordField,
+  LoadError,
+  StaleBanner,
   fmt,
   secs,
 } from "../components/ui";
 import { useToast } from "../components/Toast";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 
 type K = {
   index: number;
@@ -29,6 +32,7 @@ type K = {
 };
 
 const stateTone = (s: string): any => {
+  if (!s) return "muted";
   if (s.startsWith("HEALTHY")) return "ok";
   if (s === "COOLING") return "warn";
   if (s === "SUSPENDED" || s === "DISABLED") return "bad";
@@ -61,10 +65,16 @@ export default function Keypool() {
     }
   }
   usePolling(load, 6000);
+  // Page changes fetch now (the pager otherwise appeared broken for up to
+  // one 6s poll interval).
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page]);
 
   const rows = useMemo(() => {
     let ks: K[] = d?.keys || [];
-    if (filter === "healthy") ks = ks.filter((k) => k.state.startsWith("HEALTHY"));
+    if (filter === "healthy") ks = ks.filter((k) => (k.state || "").startsWith("HEALTHY"));
     if (filter === "cooling") ks = ks.filter((k) => k.state === "COOLING");
     if (filter === "disabled") ks = ks.filter((k) => !k.enabled);
     if (q.trim()) {
@@ -98,19 +108,15 @@ export default function Keypool() {
     }
   }
 
-  if (err)
-    return (
-      <Card>
-        <Empty>Could not load keypool: {err}</Empty>
-      </Card>
-    );
+  if (err && !d) return <LoadError message={err} onRetry={load} />;
   if (!d) return <div className="skeleton" style={{ height: 400 }} />;
 
-  const p = d.pool;
+  const p = d.pool || { total: 0, enabled: 0, disabled: 0 };
   const s = d.summary || {};
 
   return (
     <>
+      {err && d && <StaleBanner message={err} />}
       <PageHead
         title="Keypool"
         sub={`${fmt(p.total)} keys on disk · ${fmt(p.enabled)} enabled · ${fmt(p.disabled)} disabled`}
@@ -172,14 +178,16 @@ export default function Keypool() {
               className="input"
               style={{ width: 190, padding: "3px 8px", fontSize: 12 }}
               placeholder="search masked / fp / index"
+              aria-label="Search keys on this page"
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
-            <div className="seg">
+            <div className="seg" role="group" aria-label="Key state filter">
               {(["all", "healthy", "cooling", "disabled"] as const).map((f) => (
                 <button
                   key={f}
                   className={filter === f ? "on hot" : ""}
+                  aria-pressed={filter === f}
                   onClick={() => setFilter(f)}
                 >
                   {f}
@@ -189,16 +197,18 @@ export default function Keypool() {
             <button
               className="btn btn-sm"
               disabled={page === 0}
+              aria-label="Previous page"
               onClick={() => setPage((n) => n - 1)}
             >
-              ‹
+              <ChevronLeft size={14} strokeWidth={1.5} aria-hidden="true" />
             </button>
             <button
               className="btn btn-sm"
               disabled={(page + 1) * PAGE >= p.total}
+              aria-label="Next page"
               onClick={() => setPage((n) => n + 1)}
             >
-              ›
+              <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
             </button>
           </div>
         }
@@ -209,14 +219,14 @@ export default function Keypool() {
               <thead>
                 <tr>
                   <th style={{ width: 24 }} />
-                  <th className="num">#</th>
+                  <th className="num col-hide-sm">#</th>
                   <th>Key</th>
                   <th>State</th>
-                  <th className="num">In flight</th>
-                  <th className="num">Requests</th>
-                  <th className="num">Errors</th>
-                  <th className="num">Last</th>
-                  <th className="num">Latency</th>
+                  <th className="num col-hide-sm">In flight</th>
+                  <th className="num col-hide-sm">Requests</th>
+                  <th className="num col-hide-sm">Errors</th>
+                  <th className="num col-hide-sm">Last</th>
+                  <th className="num col-hide-sm">Latency</th>
                   <th>Actions</th>
                 </tr>
               </thead>
@@ -226,6 +236,7 @@ export default function Keypool() {
                     <td>
                       <input
                         type="checkbox"
+                        aria-label={`Select key ${k.masked}`}
                         checked={sel.has(k.fingerprint)}
                         onChange={(e) => {
                           const n = new Set(sel);
@@ -234,26 +245,26 @@ export default function Keypool() {
                         }}
                       />
                     </td>
-                    <td className="num" style={{ color: "var(--text-3)" }}>
+                    <td className="num col-hide-sm" style={{ color: "var(--text-3)" }}>
                       {k.index}
                     </td>
                     <td className="mono" style={{ fontSize: 11 }}>
-                      {k.masked}
+                      <span className="key-mask" title={k.masked}>{k.masked}</span>
                     </td>
                     <td>
                       <Badge tone={stateTone(k.state)}>{k.state}</Badge>
                     </td>
-                    <td className="num">{k.in_flight}</td>
-                    <td className="num">{fmt(k.total_requests)}</td>
-                    <td className="num">
+                    <td className="num col-hide-sm">{k.in_flight}</td>
+                    <td className="num col-hide-sm">{fmt(k.total_requests)}</td>
+                    <td className="num col-hide-sm">
                       {k.total_errors ? (
                         <span style={{ color: "var(--bad)" }}>{k.total_errors}</span>
                       ) : (
                         "0"
                       )}
                     </td>
-                    <td className="num">{k.last_status ?? "—"}</td>
-                    <td className="num">
+                    <td className="num col-hide-sm">{k.last_status ?? "—"}</td>
+                    <td className="num col-hide-sm">
                       {secs(k.last_latency_ms)}
                     </td>
                     <td>
@@ -319,8 +330,9 @@ export default function Keypool() {
           }
         >
           <div className="field">
-            <label>Keys — one per line, or comma separated</label>
+            <label htmlFor="keypool-import-keys">Keys — one per line, or comma separated</label>
             <textarea
+              id="keypool-import-keys"
               className="input mono"
               rows={8}
               value={bulk}

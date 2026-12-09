@@ -73,7 +73,7 @@ class Session:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
-            env=providers.child_env(),
+            env=providers.child_env(self._agent()),
             cwd=cwd,
         )
         return argv
@@ -125,8 +125,9 @@ class Session:
         self.streamed = False
         self.busy = True
         store.update_session(self.id, status="active", turn_id=turn_id)
-        hub.publish_event({"t": "status", "sid": self.id, "status": "active",
-                           "turn": turn_id})
+        hub.publish_stream_event(self.id,
+                                 {"t": "status", "sid": self.id, "status": "active",
+                                  "turn": turn_id})
 
         # Persist the user's message verbatim — it is the only user bubble.
         store.add_message(self.id, "user", prompt)
@@ -245,8 +246,9 @@ class Session:
             log.exception("chat turn failed sid=%s turn=%s", self.id, turn_id)
             # Persist the reason: without it the UI can only say "failed".
             store.add_event(self.id, "error", text=error_text, turn_id=turn_id)
-            hub.publish_event({"t": "error", "sid": self.id, "turn": turn_id,
-                               "message": error_text})
+            hub.publish_stream_event(self.id,
+                                     {"t": "error", "sid": self.id, "turn": turn_id,
+                                      "message": error_text})
         finally:
             # A persistent (stream-json input) process stays alive to serve the
             # next turn — closing stdin here would end the conversation. It is
@@ -271,8 +273,9 @@ class Session:
             store.touch(self.id)
             store.update_session(self.id, status=status, agent_ref=ref_seen,
                                  turn_id="")
-            hub.publish_event({"t": "status", "sid": self.id, "status": status,
-                               "turn": turn_id})
+            hub.publish_stream_event(self.id,
+                                     {"t": "status", "sid": self.id, "status": status,
+                                      "turn": turn_id})
             self._notify(status, assistant or error_text)
 
         return {"ok": status == "done", "status": status,

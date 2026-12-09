@@ -19,7 +19,7 @@ export default function TabBar({
   split: boolean;
   splitId: string;
   onActivate: (id: string) => void;
-  onSplit: (id: string) => void;
+  onSplit: () => void;
   onClose: (id: string) => void;
   onNewTab: () => void;
 }) {
@@ -32,40 +32,49 @@ export default function TabBar({
           return (
             <div
               key={t.id}
-              role="tab"
-              aria-selected={isActive}
-              tabIndex={isActive ? 0 : -1}
               className={`chat-tab ${isActive ? "on" : ""} ${isSplit ? "split" : ""}`}
-              onClick={() => onActivate(t.id)}
-              onDoubleClick={() => onSplit(t.id)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  onActivate(t.id);
-                }
-              }}
             >
-              {t.kind === "terminal" ? (
-                <AgentIcon agent="terminal" size={13} />
-              ) : (
-                <AgentIcon agent={t.agent} size={13} />
-              )}
-              <span className="chat-tab-label">{t.label}</span>
-              <span
-                className="chat-dot"
-                title={statusLabel(t.status || "")}
-                aria-label={statusLabel(t.status || "")}
-                style={{ background: statusColor(t.status || "") }}
-              />
               <button
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                tabIndex={isActive ? 0 : -1}
+                className="chat-tab-main"
+                onClick={() => onActivate(t.id)}
+                
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onActivate(t.id);
+                  }
+                }}
+              >
+                {t.kind === "terminal" ? (
+                  <AgentIcon agent="terminal" size={13} />
+                ) : (
+                  <AgentIcon agent={t.agent} size={13} />
+                )}
+                <span className="chat-tab-label">{t.label}</span>
+                <span
+                  className="chat-dot"
+                  title={statusLabel(t.status || "")}
+                  role="img"
+                  aria-label={statusLabel(t.status || "")}
+                  style={{ background: statusColor(t.status || "") }}
+                />
+              </button>
+              <button
+                type="button"
                 className="chat-tab-x"
+                tabIndex={isActive ? 0 : -1}
                 onClick={(e) => {
                   e.stopPropagation();
                   onClose(t.id);
                 }}
-                aria-label="Close tab"
+                onKeyDown={(e) => e.stopPropagation()}
+                aria-label={`Close ${t.label}`}
               >
-                <X size={12} />
+                <X size={12} strokeWidth={1.5} aria-hidden="true" />
               </button>
             </div>
           );
@@ -75,17 +84,17 @@ export default function TabBar({
           onClick={onNewTab}
           title="New terminal tab"
         >
-          <Plus size={13} /> Terminal
+          <Plus size={13} strokeWidth={1.5} /> Terminal
         </button>
       </div>
       <div className="chat-tabbar-ctl">
         <button
           className={`chat-ctl ${split ? "on" : ""}`}
-          onClick={() => onSplit(activeId)}
-          title="Toggle split view"
-          disabled={!activeId}
+          onClick={() => onSplit()}
+          title={split ? "Close split view" : "Split view — pick a second conversation"}
+          disabled={!activeId && !tabs.some((t) => t.kind === "agent")}
         >
-          <Columns2 size={14} /> Split View
+          <Columns2 size={14} strokeWidth={1.5} /> Split View
         </button>
       </div>
     </div>

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
-import { Card, PageHead, Badge, Empty, KV, Modal, ago } from "../components/ui";
+import { Card, PageHead, Badge, Empty, KV, Modal, LoadError, ago } from "../components/ui";
+import { absTime, absTimeSec, isoTime } from "../lib/dates";
+import { AlertTriangle, Check } from "lucide-react";
 import { useToast } from "../components/Toast";
 
 export default function Security() {
@@ -47,14 +49,10 @@ export default function Security() {
     }
   }
 
-  if (err)
-    return (
-      <Card>
-        <Empty>{err}</Empty>
-      </Card>
-    );
+  if (err && !d) return <LoadError message={err} onRetry={load} />;
   if (!d) return <div className="skeleton" style={{ height: 420 }} />;
 
+  const sessions: any[] = d.sessions || [];
   const current = d.current;
   const chainOk = d.audit_chain_ok !== false;
   const chainUnconfigured = d.audit_chain_state === "unconfigured";
@@ -92,9 +90,9 @@ export default function Security() {
       <div className="grid grid-2">
         <Card
           title="Active sessions"
-          sub={`${d.sessions.filter((s: any) => !s.revoked).length} live`}
+          sub={`${sessions.filter((s: any) => !s.revoked).length} live`}
         >
-          {d.sessions.length ? (
+          {sessions.length ? (
             <table className="table">
               <thead>
                 <tr>
@@ -105,11 +103,11 @@ export default function Security() {
                 </tr>
               </thead>
               <tbody>
-                {d.sessions.map((s: any) => (
+                {sessions.map((s: any) => (
                   <tr key={s.id}>
                     <td className="mono" style={{ fontSize: 11 }}>
-                      {s.id.slice(0, 8)}
-                      {s.id.slice(0, 8) === current && (
+                      {(s.id || "").slice(0, 8)}
+                      {(s.id || "").slice(0, 8) === current && (
                         <span style={{ color: "var(--accent)", marginLeft: 6 }}>
                           this one
                         </span>
@@ -155,7 +153,7 @@ export default function Security() {
                   : chainAnchorInvalid
                     ? "ANCHOR INVALID"
                     : chainOk
-                      ? "verified ✓"
+                      ? "verified"
                       : "BROKEN",
               ],
               ["Setup", "closed (admin exists)"],
@@ -174,12 +172,19 @@ export default function Security() {
         style={{ marginTop: 12 }}
       >
         {(!chainOk || chainUnconfigured) && (
-          <div className="form-error" style={{ marginBottom: 12 }}>
+          <div className="form-error" style={{ marginBottom: 12 }} role="alert">
+            <AlertTriangle size={14} strokeWidth={1.5} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }} />
             {chainAnchorInvalid
-              ? "⚠ Audit anchor is unreadable — tail truncation cannot be ruled out. Restore data/audit_anchor.json from backup."
+              ? "Audit anchor is unreadable — tail truncation cannot be ruled out. Restore data/audit_anchor.json from backup."
               : !chainOk
-                ? "⚠ Audit chain integrity check FAILED — possible tampering detected."
-                : "⚠ Audit chain is not configured — set DASHBOARD_AUDIT_HMAC_KEY to make the log tamper-evident."}
+                ? "Audit chain integrity check failed — possible tampering detected."
+                : "Audit chain is not configured — set DASHBOARD_AUDIT_HMAC_KEY to make the log tamper-evident."}
+          </div>
+        )}
+        {chainOk && !chainUnconfigured && (
+          <div className="hint" style={{ marginBottom: 8 }}>
+            <Check size={13} strokeWidth={1.5} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 4 }} />
+            Audit chain verified
           </div>
         )}
         {d.audit?.length ? (
@@ -201,7 +206,7 @@ export default function Security() {
                       className="mono"
                       style={{ fontSize: 11, color: "var(--text-3)" }}
                     >
-                      {new Date(a.ts * 1000).toLocaleString()}
+                      <time dateTime={isoTime(a.ts)} title={absTimeSec(a.ts)}>{absTime(a.ts)}</time>
                     </td>
                     <td>
                       <span
@@ -264,8 +269,9 @@ export default function Security() {
           {modal === "password" ? (
             <>
               <div className="field">
-                <label>Current password</label>
+                <label htmlFor="sec-current-password">Current password</label>
                 <input
+                  id="sec-current-password"
                   className="input"
                   type="password"
                   value={cur}
@@ -274,8 +280,9 @@ export default function Security() {
                 />
               </div>
               <div className="field">
-                <label>New password</label>
+                <label htmlFor="sec-new-password">New password</label>
                 <input
+                  id="sec-new-password"
                   className="input"
                   type="password"
                   value={next}

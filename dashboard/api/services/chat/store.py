@@ -78,6 +78,47 @@ def init_chat_tables() -> None:
         if "owner" not in cols:
             conn.execute("ALTER TABLE chat_session ADD COLUMN owner TEXT "
                          "NOT NULL DEFAULT ''")
+        # One-time migration: owners used to be the RAW session cookie;
+        # they are now SHA-256 digests (see routers/chat._owner_of). Hash any
+        # legacy non-digest owner in place so existing sessions stay visible
+        # to their owner instead of being orphaned by the upgrade.
+        try:
+            import hashlib as _hl
+            rows = conn.execute(
+                "SELECT id, owner FROM chat_session WHERE owner != ''").fetchall()
+            # Stable admin ownership key (mirrors routers/chat._owner_of):
+            # single-admin system - every existing row belongs to the admin,
+            # whatever cookie-era digest stamped it. Re-stamp digest owners
+            # that are not the stable key so nothing orphans on upgrade.
+            stable = ""
+            try:
+                from ... import security as _sec
+                admin = _sec.get_admin() or {}
+                pw_hash = admin.get("password_hash") or ""
+                if pw_hash and admin.get("id"):
+                    # Mirror routers/chat._owner_of exactly: SHA-256(full hash)
+                    # as HMAC key - never a public prefix slice.
+                    import hmac as _hmac
+                    secret = _hl.sha256(pw_hash.encode()).digest()
+                    msg = f"chat-owner:{admin.get('username', 'admin')}".encode()
+                    stable = _hmac.new(secret, msg, _hl.sha256).hexdigest()
+            except Exception:  # noqa: BLE001
+                stable = ""
+            for r in rows:
+                stored = r["owner"] or ""
+                is_digest = len(stored) == 64 and all(
+                    c in "0123456789abcdef" for c in stored.lower())
+                if not is_digest:
+                    target = stable or _hl.sha256(stored.encode()).hexdigest()
+                    conn.execute(
+                        "UPDATE chat_session SET owner=? WHERE id=?",
+                        (target, r["id"]))
+                elif stable and stored != stable:
+                    conn.execute(
+                        "UPDATE chat_session SET owner=? WHERE id=?",
+                        (stable, r["id"]))
+        except Exception:
+            pass
 
 
 def _uid() -> str:
@@ -117,7 +158,30 @@ def get_session(sid: str, owner: str = "") -> Optional[Dict[str, Any]]:
                                (sid, owner)).fetchone()
         else:
             row = conn.execute("SELECT * FROM chat_session WHERE id=?", (sid,)).fetchone()
-    return dict(row) if row else None
+    if not row:
+        return None
+    out = dict(row)
+    out.pop("owner", None)  # never echo the (hashed) owner back to clients
+    return out
+
+
+def may_mutate(sid: str, owner: str) -> bool:
+    """True when ``owner`` may mutate this row via the API.
+
+    Rows stamped with an owner are protected: only that owner may mutate.
+    Legacy ownerless rows (created before ownership, or by tests/internal
+    callers) remain operable by any authenticated admin — this is a
+    single-admin system, and WS subscribability stays stricter (owned_by).
+    """
+    if not sid or not owner:
+        return False
+    with db.connect() as conn:
+        row = conn.execute("SELECT owner FROM chat_session WHERE id=?",
+                           (sid,)).fetchone()
+    if row is None:
+        return False
+    stored = (row["owner"] or "").strip()
+    return stored == "" or stored == owner
 
 
 def owned_by(sid: str, owner: str) -> bool:
@@ -144,7 +208,12 @@ def list_sessions(agent: Optional[str] = None,
         else:
             rows = conn.execute(
                 "SELECT * FROM chat_session ORDER BY updated_at DESC").fetchall()
-    return [dict(r) for r in rows]
+    out = []
+    for r in rows:
+        d = dict(r)
+        d.pop("owner", None)
+        out.append(d)
+    return out
 
 
 def touch(sid: str, ts: Optional[int] = None) -> None:
@@ -180,11 +249,23 @@ def update_session(sid: str, **fields: Any) -> None:
                      (*fields.values(), sid))
 
 
-def delete_session(sid: str) -> None:
+def delete_session(sid: str, owner: str = "") -> bool:
+    """Delete one session. With ``owner``, only that owner's row is removed.
+
+    Returns True when a session row was deleted."""
     with db.write_lock() as conn:
+        if owner:
+            cur = conn.execute(
+                "DELETE FROM chat_session WHERE id=? AND (owner=? OR owner='')",
+                (sid, owner))
+        else:
+            cur = conn.execute(
+                "DELETE FROM chat_session WHERE id=?", (sid,))
+        if not (cur.rowcount or 0):
+            return False
         conn.execute("DELETE FROM chat_message WHERE session_id=?", (sid,))
         conn.execute("DELETE FROM chat_event WHERE session_id=?", (sid,))
-        conn.execute("DELETE FROM chat_session WHERE id=?", (sid,))
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -205,11 +286,19 @@ def add_message(session_id: str, role: str, content: str) -> Dict[str, Any]:
             "content": content, "ts": ts}
 
 
-def list_messages(session_id: str) -> List[Dict[str, Any]]:
+def list_messages(session_id: str, limit: int = 0) -> List[Dict[str, Any]]:
+    """Messages oldest-first. limit>0 returns the most recent `limit` rows
+    (still oldest-first) - the transcript endpoint's tail bound."""
     with db.connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM chat_message WHERE session_id=? ORDER BY ts ASC",
-            (session_id,)).fetchall()
+        if limit and limit > 0:
+            rows = conn.execute(
+                "SELECT * FROM (SELECT * FROM chat_message WHERE session_id=? "
+                "ORDER BY rowid DESC LIMIT ?) ORDER BY rowid ASC",
+                (session_id, limit)).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM chat_message WHERE session_id=? ORDER BY rowid ASC",
+                (session_id,)).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -221,24 +310,26 @@ def delete_messages(session_id: str, role: str) -> None:
 
 
 def dedupe_messages(session_id: str) -> int:
-    """Collapse identical consecutive rows, keeping the earliest.
+    """Collapse identical CONSECUTIVE rows, keeping the earliest.
 
-    A turn that is retried (or a history row adopted twice) can persist the same
-    user prompt more than once; the transcript must show it once.
+    A retried turn can persist the same prompt twice in a row; the
+    transcript must show it once. The previous version deduped globally by
+    (role, content), deleting legitimate repeats ("yes" in two different
+    turns) forever. Consecutive-only scope fixes that.
     """
     removed = 0
     with db.write_lock() as conn:
         rows = conn.execute(
             "SELECT id, role, content FROM chat_message WHERE session_id=? "
-            "ORDER BY ts ASC, id ASC", (session_id,)).fetchall()
-        seen: set = set()
+            "ORDER BY rowid ASC", (session_id,)).fetchall()
+        prev_key = None
         for r in rows:
             key = (r["role"], r["content"])
-            if key in seen:
+            if key == prev_key:
                 conn.execute("DELETE FROM chat_message WHERE id=?", (r["id"],))
                 removed += 1
             else:
-                seen.add(key)
+                prev_key = key
     return removed
 
 
@@ -271,12 +362,19 @@ def add_event(session_id: str, kind: str, text: str = "", name: str = "",
             "meta": meta, "seq": seq, "ts": ts}
 
 
-def list_events(session_id: str, after_seq: int = 0) -> List[Dict[str, Any]]:
+def list_events(session_id: str, after_seq: int = 0,
+                limit: int = 0) -> List[Dict[str, Any]]:
     with db.connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM chat_event WHERE session_id=? AND seq>? "
-            "ORDER BY seq ASC",
-            (session_id, after_seq)).fetchall()
+        if limit and limit > 0:
+            rows = conn.execute(
+                "SELECT * FROM chat_event WHERE session_id=? AND seq>? "
+                "ORDER BY seq ASC LIMIT ?",
+                (session_id, after_seq, limit)).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM chat_event WHERE session_id=? AND seq>? "
+                "ORDER BY seq ASC",
+                (session_id, after_seq)).fetchall()
     return [dict(r) for r in rows]
 
 

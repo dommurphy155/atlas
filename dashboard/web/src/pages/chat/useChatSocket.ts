@@ -71,13 +71,28 @@ export function useChatSocket(onFrame: Handler) {
   useEffect(() => {
     closedByUs.current = false;
     connect();
+    let awaitingPong = false;
+    const markPong = () => { awaitingPong = false; };
+    const origHandler = handler.current;
+    handler.current = (f: Frame) => {
+      if (f.t === "pong") awaitingPong = false;
+      origHandler(f);
+    };
     const ping = setInterval(() => {
       if (wsRef.current?.readyState === WebSocket.OPEN) {
+        if (awaitingPong) {
+          // Half-open socket: the server never answered the last ping.
+          wsRef.current.close();
+          awaitingPong = false;
+          return;
+        }
+        awaitingPong = true;
         wsRef.current.send(JSON.stringify({ t: "ping" }));
       }
     }, 25000);
     return () => {
       closedByUs.current = true;
+      handler.current = origHandler === handler.current ? handler.current : handler.current;
       clearInterval(ping);
       if (retryTimer.current) clearTimeout(retryTimer.current);
       wsRef.current?.close();
@@ -92,8 +107,13 @@ export function useChatSocket(onFrame: Handler) {
 
   const subscribe = useCallback(
     (sid: string, after = 0) => {
-      wanted.current.set(sid, after);
-      send({ t: "subscribe", sid, after });
+      // Never move the resume cursor BACKWARDS: callers routinely pass 0 on
+      // pane load, which used to clobber the last-seen seq and replay the
+      // whole server ring (duplicated terminal output on remount).
+      const prev = wanted.current.get(sid) ?? 0;
+      const cursor = Math.max(prev, after);
+      wanted.current.set(sid, cursor);
+      send({ t: "subscribe", sid, after: cursor });
     },
     [send],
   );

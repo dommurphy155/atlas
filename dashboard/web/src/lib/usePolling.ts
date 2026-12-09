@@ -38,7 +38,9 @@ export function usePolling(fn: () => void, ms: number) {
       if (!document.hidden) tick();
     };
 
-    timer = window.setTimeout(tick, ms);
+    // First paint must not wait a whole interval: Keypool (6s) and
+    // Analytics (15s) sat on a bare skeleton for their first tick.
+    void tick();
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       stopped = true;

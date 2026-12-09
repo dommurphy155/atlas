@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
-import { Card, PageHead, Badge, Empty, KV, fmt, secs, clock } from "../components/ui";
+import { Card, PageHead, Badge, Empty, KV, LoadError, StaleBanner, Modal, fmt, secs, clock } from "../components/ui";
+import { absTime, absTimeSec, isoTime } from "../lib/dates";
 
 export default function Live() {
   const [d, setD] = useState<any>(null);
@@ -23,12 +24,7 @@ export default function Live() {
   }
   usePolling(load, 3000);
 
-  if (err)
-    return (
-      <Card>
-        <Empty>{err}</Empty>
-      </Card>
-    );
+  if (err && !d) return <LoadError message={err} onRetry={load} />;
   if (!d) return <div className="skeleton" style={{ height: 420 }} />;
 
   let reqs: any[] = d.requests || [];
@@ -36,23 +32,25 @@ export default function Live() {
   if (q.trim()) {
     const s = q.trim().toLowerCase();
     reqs = reqs.filter(
-      (r) => r.id.includes(s) || (r.model || "").toLowerCase().includes(s),
+      (r) => (r.id || "").toLowerCase().includes(s) || (r.model || "").toLowerCase().includes(s),
     );
   }
-  const p = d.proxy;
+  const p = d.proxy || {};
+  const summary = d.summary || {};
 
   return (
     <>
+      {err && d && <StaleBanner message={err} />}
       <PageHead
         title="Live Requests"
-        sub={`${d.summary.total} parsed · ${d.summary.failed} failed · ${fmt(p.keys?.in_flight)} in flight`}
+        sub={`${summary.total ?? 0} parsed · ${summary.failed ?? 0} failed · ${fmt(p.keys?.in_flight)} in flight`}
       />
 
       <div className="strip">
         {[
           ["In flight", fmt(p.keys?.in_flight)],
           ["Keys healthy", `${fmt(p.keys?.healthy)}/${fmt(p.keys?.total)}`],
-          ["Session avg latency", secs(d.summary.avg_latency_ms)],
+          ["Session avg latency", secs(summary.avg_latency_ms)],
           ["Proxy", p.reachable ? "reachable" : "down"],
         ].map(([l, v]) => (
           <div className="strip-item" key={l}>
@@ -71,18 +69,21 @@ export default function Live() {
               className="input"
               style={{ width: 160, padding: "3px 8px", fontSize: 12 }}
               placeholder="filter id / model"
+              aria-label="Filter by id or model"
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
-            <div className="seg">
+            <div className="seg" role="group" aria-label="Request state filter">
               <button
                 className={!onlyErr ? "on" : ""}
+                aria-pressed={!onlyErr}
                 onClick={() => setOnlyErr(false)}
               >
                 all
               </button>
               <button
                 className={onlyErr ? "on hot" : ""}
+                aria-pressed={onlyErr}
                 onClick={() => setOnlyErr(true)}
               >
                 failed
@@ -117,7 +118,17 @@ export default function Live() {
                       {clock(r.ts)}
                     </td>
                     <td className="mono" style={{ fontSize: 11 }}>
-                      {r.id}
+                      <button
+                        type="button"
+                        className="row-link"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setInsp(r);
+                        }}
+                        aria-label={`Inspect request ${r.id}`}
+                      >
+                        {r.id}
+                      </button>
                     </td>
                     <td className="mono" style={{ fontSize: 11 }}>
                       {r.model || "—"}
@@ -183,12 +194,18 @@ export default function Live() {
       </Card>
 
       {insp && (
-        <div className="modal-scrim" onClick={() => setInsp(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-title">Request {insp.id}</div>
+        <Modal
+          title={`Request ${insp.id}`}
+          onClose={() => setInsp(null)}
+          actions={
+            <button className="btn" onClick={() => setInsp(null)}>
+              Close
+            </button>
+          }
+        >
             <KV
               rows={[
-                ["Time", new Date(insp.ts * 1000).toLocaleString()],
+                ["Time", absTimeSec(insp.ts)],
                 ["Provider", insp.provider || "—"],
                 ["Model", insp.model || "—"],
                 ["Stream", insp.stream ? "yes" : "no"],
@@ -219,13 +236,7 @@ export default function Live() {
                 </pre>
               </div>
             )}
-            <div className="modal-actions">
-              <button className="btn" onClick={() => setInsp(null)}>
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
+        </Modal>
       )}
     </>
   );

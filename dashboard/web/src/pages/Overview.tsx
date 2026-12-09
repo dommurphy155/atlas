@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
-import { Card, Strip, StatusBar, Badge, Empty, KV, Bar, Spark, PageHead, fmt, secs, ago, clock } from "../components/ui";
+import { Card, Strip, StatusBar, Badge, Empty, KV, Bar, Spark, PageHead, LoadError, StaleBanner, fmt, secs, ago, clock } from "../components/ui";
 import { useToast } from "../components/Toast";
 
 export default function Overview({ go }: { go: (p: string) => void }) {
@@ -22,12 +22,7 @@ export default function Overview({ go }: { go: (p: string) => void }) {
   }
   usePolling(load, 5000);
 
-  if (err)
-    return (
-      <Card>
-        <Empty>Could not reach the API: {err}</Empty>
-      </Card>
-    );
+  if (err && !d) return <LoadError message={err} onRetry={load} />;
   if (!d)
     return (
       <>
@@ -37,8 +32,8 @@ export default function Overview({ go }: { go: (p: string) => void }) {
       </>
     );
 
-  const { live, runtime, config, metrics } = d;
-  const k = live.keys;
+  const { live = {}, runtime = {}, config = {}, metrics = {} } = d ?? {};
+  const k = live.keys || { total: 0, healthy: 0, suspended: 0, cooling: 0, in_flight: 0 };
   const healthyPct = k.total ? (k.healthy / k.total) * 100 : 0;
   const healthOk = live.reachable && healthyPct > 90;
   const series: number[] = (d.series || []).map((s: any) => s.active_reqs ?? 0);
@@ -46,6 +41,7 @@ export default function Overview({ go }: { go: (p: string) => void }) {
 
   return (
     <>
+      {err && d && <StaleBanner message={err} />}
       <PageHead
         title="Overview"
         sub={`${live.service || "Atlas"} · ${config.provider} · ${config.default_model}`}
@@ -156,7 +152,7 @@ export default function Overview({ go }: { go: (p: string) => void }) {
       {hs?.harnesses?.length ? (
         <Card
           title="Integrations"
-          sub={`${hs.summary.configured}/${hs.summary.total} harnesses routed through Atlas`}
+          sub={`${hs.summary.configured}/${hs.summary.total} integrations routed through Atlas`}
           link={
             <button className="card-link" onClick={() => go("harnesses")}>
               manage →

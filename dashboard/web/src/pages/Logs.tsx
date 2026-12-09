@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
 import { Card, PageHead, Empty, clock } from "../components/ui";
+import { useToast } from "../components/Toast";
 
 const TONE: Record<string, string> = {
   ERROR: "err",
@@ -16,6 +17,7 @@ export default function Logs() {
   const [live, setLive] = useState(true);
   const [err, setErr] = useState("");
   const box = useRef<HTMLDivElement>(null);
+  const toast = useToast();
 
   async function load() {
     try {
@@ -26,9 +28,15 @@ export default function Logs() {
       setErr(e.message);
     }
   }
-  useEffect(() => {
-    load();
-  }, [live, level, q]);
+  // Fetch on level change immediately; q is debounced so typing doesn't
+    // fire an effect fetch AND a poll fetch per keystroke.
+    useEffect(() => {
+      load();
+    }, [live, level]);
+    useEffect(() => {
+      const t = window.setTimeout(() => void load(), 350);
+      return () => window.clearTimeout(t);
+    }, [q]);
 
   usePolling(load, live ? 2000 : 0);
 
@@ -47,10 +55,12 @@ export default function Logs() {
               className="input"
               style={{ width: 200, padding: "3px 8px", fontSize: 12 }}
               placeholder="search text"
+              aria-label="Search log text"
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
             <select
+              aria-label="Log level"
               className="select"
               style={{ width: 130, padding: "3px 8px", fontSize: 12 }}
               value={level}
@@ -64,6 +74,8 @@ export default function Logs() {
               ))}
             </select>
             <button
+              type="button"
+              aria-pressed={live}
               className={`btn ${live ? "btn-primary" : ""}`}
               onClick={() => setLive((v) => !v)}
             >
@@ -75,23 +87,31 @@ export default function Logs() {
 
       <Card
         title="Stream"
-        sub={`${lines.length} lines`}
+        sub={`${lines.length} ${lines.length === 1 ? "line" : "lines"}`}
         link={
-          <span
-            className="card-link"
-            onClick={() => {
+          <button
+            type="button"
+            className="card-link btn-ghost"
+            onClick={async () => {
               const txt = lines
                 .map((l) => `${clock(l.ts)} ${l.level} ${l.msg}`)
                 .join("\n");
-              navigator.clipboard?.writeText(txt);
+              try {
+                await navigator.clipboard.writeText(txt);
+                toast("Log lines copied");
+              } catch {
+                toast("Copy failed — clipboard unavailable", "bad");
+              }
             }}
           >
             copy
-          </span>
+          </button>
         }
       >
-        {err ? (
-          <Empty>{err}</Empty>
+        {err && !lines.length ? (
+          <Empty>
+            <span role="alert">{err}</span>
+          </Empty>
         ) : lines.length ? (
           <div className="logview" ref={box}>
             {lines.map((l, i) => (

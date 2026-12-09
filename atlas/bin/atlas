@@ -103,7 +103,32 @@ def _want_force_color() -> bool:
 
 
 CONSOLE = Console(force_terminal=_want_force_color() or None, highlight=False)
+# Errors go to stderr so stdout stays machine-readable (status/config are
+# routinely piped). Same styling/color policy as CONSOLE.
+ERR_CONSOLE = Console(stderr=True, force_terminal=_want_force_color() or None, highlight=False)
 VERSION = "1.0.0"
+
+
+def _quiet_proxy_config_import():
+    """Import proxy.config without its import-time INFO log polluting stdout.
+
+    proxy/logger.py installs a stdout handler on the root logger and
+    proxy/config.py logs at import ("Loaded system prompt override…"), so
+    every CLI command that imports it printed a stray line to stdout.
+    Raise the root level to WARNING for the import only; restore afterwards
+    so genuine warnings still surface. Returns the imported module.
+    """
+    import logging
+    # proxy.logger resets the root level/handlers at import, so setLevel
+    # alone loses. logging.disable() is global and survives that: nothing
+    # at INFO or below is emitted during the import, whatever the module
+    # configures. Restored immediately after.
+    logging.disable(logging.WARNING)
+    try:
+        import proxy.config as _cfg
+        return _cfg
+    finally:
+        logging.disable(logging.NOTSET)
 
 # ---------------------------------------------------------------------------
 # Styling helpers
@@ -135,13 +160,13 @@ def _run(cmd, check=True, capture=False, timeout=30, env=None):
             timeout=timeout, env=env,
         )
     except FileNotFoundError:
-        CONSOLE.print(red(f"ERR: command not found: {cmd[0]}"))
+        ERR_CONSOLE.print(red(f"ERR: command not found: {cmd[0]}"))
         sys.exit(1)
     except subprocess.TimeoutExpired:
-        CONSOLE.print(red(f"ERR: command timed out: {' '.join(cmd)}"))
+        ERR_CONSOLE.print(red(f"ERR: command timed out: {' '.join(cmd)}"))
         sys.exit(1)
     except subprocess.CalledProcessError as e:
-        CONSOLE.print(red(f"ERR: command failed (exit {e.returncode}): {' '.join(cmd)}"))
+        ERR_CONSOLE.print(red(f"ERR: command failed (exit {e.returncode}): {' '.join(cmd)}"))
         if e.stderr and capture:
             CONSOLE.print(dim(e.stderr.strip()))
         sys.exit(e.returncode)
@@ -162,11 +187,17 @@ def _resolve_listen() -> tuple[str, int]:
     """
     sys.path.insert(0, str(REPO_ROOT))
     try:
-        from proxy.config import LISTEN_HOST, LISTEN_PORT
-        return LISTEN_HOST, LISTEN_PORT
+        _cfg = _quiet_proxy_config_import()
+        return _cfg.LISTEN_HOST, _cfg.LISTEN_PORT
     except Exception:
-        h = os.environ.get("LISTEN_HOST", "0.0.0.0")
-        p = int(os.environ.get("LISTEN_PORT", "8000"))
+        # Sane defaults matching the shipped proxy defaults — never the old
+        # silent 0.0.0.0:8000 fallback that made status probe the wrong place.
+        h = os.environ.get("LISTEN_HOST", "127.0.0.1")
+        raw_port = os.environ.get("LISTEN_PORT", "8788")
+        try:
+            p = int(raw_port)
+        except ValueError:
+            p = 8788
         return h, p
 
 
@@ -180,7 +211,7 @@ def _current_runtime():
         from bin.runtime import get_runtime
         return get_runtime(REPO_ROOT, VENV_PY, SERVICE_NAME)
     except Exception as e:
-        CONSOLE.print(red(f"runtime detection failed: {e}"))
+        ERR_CONSOLE.print(red(f"runtime detection failed: {e}"))
         sys.exit(1)
 
 
@@ -361,9 +392,8 @@ def cmd_switch(args) -> int:
         from bin.switch import cmd_switch as _switch_impl
         return _switch_impl(args)
     except Exception as e:
-        CONSOLE.print(red(f"switch failed: {e}"))
-        import traceback
-        CONSOLE.print(traceback.format_exc())
+        ERR_CONSOLE.print(red(f"switch failed: {e}"))
+        ERR_CONSOLE.print(dim("Run with a terminal for the interactive picker, or check `atlas doctor`."))
         return 1
 
 
@@ -463,7 +493,7 @@ def _installer_cmd(action: str, dry_run: bool = False) -> list[str]:
     if platform.system().lower().startswith("win"):
         script = REPO_ROOT / "install.ps1"
         if not script.exists():
-            CONSOLE.print(red(f"ERR: installer not found at {script}"))
+            ERR_CONSOLE.print(red(f"ERR: installer not found at {script}"))
             return []
         if action == "install":
             flag = "-Install"
@@ -478,7 +508,7 @@ def _installer_cmd(action: str, dry_run: bool = False) -> list[str]:
             or shutil.which("powershell.exe")
         )
         if not powershell:
-            CONSOLE.print(red("ERR: PowerShell was not found (pwsh or powershell.exe)."))
+            ERR_CONSOLE.print(red("ERR: PowerShell was not found (pwsh or powershell.exe)."))
             return []
         cmd = [powershell, "-NoProfile", "-NonInteractive",
                "-ExecutionPolicy", "ByPass", "-File", str(script), flag]
@@ -487,7 +517,7 @@ def _installer_cmd(action: str, dry_run: bool = False) -> list[str]:
         return cmd
     script = REPO_ROOT / "install.sh"
     if not script.exists():
-        CONSOLE.print(red(f"ERR: installer not found at {script}"))
+        ERR_CONSOLE.print(red(f"ERR: installer not found at {script}"))
         return []
     if action == "install":
         flag = ""
@@ -515,13 +545,14 @@ def cmd_config(args) -> int:
     section("Atlas proxy — config")
     sys.path.insert(0, str(REPO_ROOT))
     try:
-        from proxy.config import (
-            LISTEN_HOST, LISTEN_PORT, PROVIDER, get_default_model,
-            KEY_FILE, RUNTIME_PROVIDER_FILE,
-            SYSTEM_PROMPT_OVERRIDE_FILE, PAYLOAD_DIR, MAX_CONNECTIONS,
-        )
+        _cfg = _quiet_proxy_config_import()
+        LISTEN_HOST, LISTEN_PORT = _cfg.LISTEN_HOST, _cfg.LISTEN_PORT
+        PROVIDER, get_default_model = _cfg.PROVIDER, _cfg.get_default_model
+        KEY_FILE, RUNTIME_PROVIDER_FILE = _cfg.KEY_FILE, _cfg.RUNTIME_PROVIDER_FILE
+        SYSTEM_PROMPT_OVERRIDE_FILE = _cfg.SYSTEM_PROMPT_OVERRIDE_FILE
+        PAYLOAD_DIR, MAX_CONNECTIONS = _cfg.PAYLOAD_DIR, _cfg.MAX_CONNECTIONS
     except Exception as e:
-        CONSOLE.print(red(f"ERR: could not import proxy.config: {e}"))
+        ERR_CONSOLE.print(red(f"ERR: could not import proxy.config: {e}"))
         return 1
 
     table = Table(box=box.SIMPLE, show_header=False, title=f"resolved at {time.strftime('%H:%M:%S')}")
@@ -546,7 +577,7 @@ def cmd_config(args) -> int:
 def cmd_version(args) -> int:
     CONSOLE.print(f"atlas (proxy CLI) v{VERSION}")
     CONSOLE.print(dim(f"  repo: {REPO_ROOT}"))
-    CONSOLE.print(dim(f"  python: {sys.executable.split('/')[-3:][-1] if '/.venv' in sys.executable else sys.version.split()[0]}"))
+    CONSOLE.print(dim(f"  python: {sys.version.split()[0]} ({sys.executable})"))
     return 0
 
 
@@ -617,10 +648,9 @@ def _resolve_key_file() -> Path:
     """
     sys.path.insert(0, str(REPO_ROOT))
     try:
-        from proxy.config import KEY_FILE  # noqa: WPS433
-        return Path(KEY_FILE)
+        return Path(_quiet_proxy_config_import().KEY_FILE)
     except Exception as e:
-        CONSOLE.print(red(f"ERR: could not import proxy.config: {e}"))
+        ERR_CONSOLE.print(red(f"ERR: could not import proxy.config: {e}"))
         raise SystemExit(1)
 
 
@@ -717,7 +747,7 @@ def cmd_import_key_file(args) -> int:
     """Import keys from a file (one key per line; # comments + blank lines OK)."""
     path = Path(args.path).expanduser()
     if not path.exists():
-        CONSOLE.print(red(f"ERR: file not found: {path}"))
+        ERR_CONSOLE.print(red(f"ERR: file not found: {path}"))
         return 1
     raw = path.read_text(encoding="utf-8", errors="replace").splitlines()
     return _do_import_keys(raw, args.dry_run, label=str(path))
@@ -883,10 +913,10 @@ examples:
     sp_ikf.add_argument("--dry-run", action="store_true", dest="dry_run",
                         help="Preview what would be added without writing")
 
-    # dashboard <start|stop|restart|status|setup-token|change-password|change-port>
+    # dashboard <start|stop|restart|status|logs|setup-token|change-password|change-port>
     sp_dash = sub.add_parser("dashboard", help="Manage the Atlas web dashboard")
     dash_sub = sp_dash.add_subparsers(dest="dashboard_command")
-    for dname in ("start", "stop", "restart", "status", "setup-token", "change-password", "change-port"):
+    for dname in ("start", "stop", "restart", "status", "logs", "setup-token", "change-password", "change-port"):
         dash_sub.add_parser(dname, help=f"dashboard {dname}")
     sp_dash.set_defaults(_atlas_cmd=cmd_dashboard)
 
@@ -921,25 +951,37 @@ def main() -> int:
     if sys.argv[1] in ("--version", "-v"):
         return cmd_version(None)
 
+    # Fuzzy pre-parse: argparse exits 2 on unknown commands before any
+    # post-parse suggestion code could run, so resolve typos HERE, before
+    # parse_args, with an explicit confirm (declining/EOF aborts cleanly).
+    _first = sys.argv[1]
+    if _first not in SUBCOMMANDS and not _first.startswith("-"):
+        # `dashboard <sub>` typos are handled by its own subparser; only
+        # top-level command typos get the fuzzy treatment.
+        _suggestion = _fuzzy_command(_first)
+        if _suggestion:
+            ERR_CONSOLE.print(yellow(f"Unknown command '{_first}' — did you mean '{_suggestion}'?"))
+            try:
+                _run_it = Confirm.ask("Run it?", default=True)
+            except (EOFError, KeyboardInterrupt):
+                _run_it = False
+            if _run_it:
+                sys.argv[1] = _suggestion
+            else:
+                return 2
+
     parser = build_parser()
     args = parser.parse_args(sys.argv[1:])
     handler = getattr(args, "_atlas_cmd", None) or SUBCOMMANDS.get(args.command)
-    if handler is None and hasattr(args, "command"):
-        # Fuzzy match
-        suggestion = _fuzzy_command(args.command)
-        if suggestion:
-            CONSOLE.print(yellow(f"Unknown command '{args.command}' — did you mean '{suggestion}'?"))
-            if Confirm.ask("Run it?", default=True):
-                handler = SUBCOMMANDS[suggestion]
     if handler is None:
-        CONSOLE.print(red(f"Unknown command: {sys.argv[1]}"))
-        CONSOLE.print(dim("Run 'atlas --help' for the command list."))
+        ERR_CONSOLE.print(red(f"Unknown command: {sys.argv[1]}"))
+        ERR_CONSOLE.print(dim("Run 'atlas --help' for the command list."))
         return 2
     try:
         return handler(args)
     except KeyboardInterrupt:
         CONSOLE.print()
-        CONSOLE.print(yellow("interrupted"))
+        ERR_CONSOLE.print(yellow("interrupted"))
         return 130
 
 

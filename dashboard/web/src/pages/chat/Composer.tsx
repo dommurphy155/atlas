@@ -89,6 +89,13 @@ export default function Composer({
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (open && e.key === "Enter" && !e.shiftKey && !shown.length) {
+      // Menu open but nothing matches: Enter must not send the raw "/query"
+      // as a message. Close the menu and keep the text for editing.
+      e.preventDefault();
+      setOpen(false);
+      return;
+    }
     if (open && shown.length) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -120,11 +127,13 @@ export default function Composer({
   return (
     <div className="chat-composer-wrap">
       {open && shown.length > 0 && (
-        <div className="slash-menu" ref={listRef} role="listbox">
+        <div className="slash-menu" ref={listRef} role="listbox" id="chat-slash-menu">
           {shown.map((it, i) => (
             <button
               key={`${it.kind}-${it.name}`}
+              id={`slash-${i}`}
               data-i={i}
+              tabIndex={-1}
               role="option"
               aria-selected={i === sel}
               className={`slash-item ${i === sel ? "on" : ""}`}
@@ -144,6 +153,13 @@ export default function Composer({
       )}
       <textarea
         ref={inputRef}
+        role="combobox"
+        aria-expanded={open}
+        aria-controls="chat-slash-menu"
+        aria-activedescendant={
+          open && shown[sel] ? `slash-${sel}` : undefined
+        }
+        aria-label="Message"
         className="chat-input"
         rows={1}
         value={value}

@@ -193,11 +193,40 @@ def version_info() -> Dict[str, Any]:
     }
 
 
+_UPDATES_CACHE: Dict[str, Any] = {"at": 0.0, "value": None}
+
+
 def check_updates() -> Dict[str, Any]:
+    # 60s server-side cache: the System page polls this, and each uncached
+    # call shells out to `git fetch`. Failures are cached too (ok:false is
+    # preserved verbatim - never upgraded to "up to date" by the cache).
+    import time as _time
+    now = _time.monotonic()
+    cached = _UPDATES_CACHE.get("value")
+    if cached is not None and now - _UPDATES_CACHE["at"] < 60:
+        return dict(cached)
+    value = _check_updates_uncached()
+    _UPDATES_CACHE.update({"at": now, "value": value})
+    return dict(value)
+
+
+def _check_updates_uncached() -> Dict[str, Any]:
     rc, out = _run(["git", "-C", str(ATLAS_ROOT), "fetch", "--dry-run"], timeout=30)
+    if rc != 0:
+        # A failed fetch must never masquerade as "up to date".
+        return {"available": False, "behind": 0, "ok": False,
+                "detail": f"update check failed (git fetch exit {rc})"}
     behind = _run(["git", "-C", str(ATLAS_ROOT), "rev-list", "--count", "HEAD..@{u}"])
-    n = int(behind[1].strip() or 0) if behind[0] == 0 else 0
-    return {"available": n > 0, "behind": n, "detail": out if rc else "up to date"}
+    if behind[0] != 0:
+        return {"available": False, "behind": 0, "ok": False,
+                "detail": "update check failed (no upstream comparison)"}
+    try:
+        n = int(behind[1].strip() or 0)
+    except ValueError:
+        return {"available": False, "behind": 0, "ok": False,
+                "detail": "update check failed (unparseable git output)"}
+    return {"available": n > 0, "behind": n, "ok": True,
+            "detail": "update available" if n > 0 else "up to date"}
 
 
 def backup_config(label: str = "") -> Dict[str, Any]:

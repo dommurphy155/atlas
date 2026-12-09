@@ -16,13 +16,19 @@ router = APIRouter(prefix="/api", tags=["keys"])
 @router.get("/keys")
 def list_keys(request: Request, limit: int = 400, offset: int = 0) -> dict:
     require_session(request)
+    rate_limit(request, 120, window=60)
     live = proxy_client.key_health() or {}
     keys = key_service.list_keys()
     total = len(keys)
-    # The table renders a bounded page; shipping 1000+ key records per poll is
-    # waste. /keys?limit=0 returns everything for export-style use.
-    limit = max(0, min(int(limit), 2000))
-    window = keys if limit == 0 else keys[int(offset):int(offset) + limit]
+    # Bounded page. limit=0 historically meant "everything" (an unbounded
+    # export on every poll); it now means the default page. Negative values
+    # clamp to a sane page instead of producing nonsense slices.
+    limit = int(limit)
+    if limit <= 0:
+        limit = 400
+    limit = min(limit, 2000)
+    offset = max(0, int(offset))
+    window = keys[offset:offset + limit]
     return {
         "keys": window,
         "summary": live.get("summary", {}),
@@ -38,6 +44,7 @@ def list_keys(request: Request, limit: int = 400, offset: int = 0) -> dict:
 @router.get("/keys/utilisation")
 def key_utilisation(request: Request) -> dict:
     require_session(request)
+    rate_limit(request, 60, window=60)
     return {"keys": analytics_service.key_utilisation(15)}
 
 

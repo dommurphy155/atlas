@@ -9,6 +9,8 @@ import {
   KV,
   Modal,
   PasswordField,
+  LoadError,
+  StaleBanner,
   ago,
 } from "../components/ui";
 import { useToast } from "../components/Toast";
@@ -70,6 +72,12 @@ export default function System() {
   }, []);
 
   usePolling(load, 5000);
+  // Diagnostics/updates/backups were loaded once and went stale forever
+  // while only /system/status polled. Routed through usePolling so a hidden
+  // pane (or backgrounded browser tab) stops the 30s git-fetch cadence.
+  usePolling(() => {
+    void loadMore();
+  }, 30000);
 
   async function run() {
     if (!modal) return;
@@ -100,12 +108,7 @@ export default function System() {
     }
   }
 
-  if (err)
-    return (
-      <Card>
-        <Empty>{err}</Empty>
-      </Card>
-    );
+  if (err && !d) return <LoadError message={err} onRetry={load} />;
   if (!d) return <div className="skeleton" style={{ height: 420 }} />;
 
   const unit = d.proxy_unit || {};
@@ -114,6 +117,7 @@ export default function System() {
 
   return (
     <>
+      {err && d && <StaleBanner message={err} />}
       <PageHead
         title="System"
         sub={`dashboard ${d.version?.dashboard} · commit ${d.version?.commit}`}

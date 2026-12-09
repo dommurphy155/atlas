@@ -1,5 +1,5 @@
 import { CheckCircle2, XCircle, Plus, Pencil } from "lucide-react";
-import { Session, statusColor, statusLabel, relTime } from "./types";
+import { Session, statusColor, statusLabel, relTime, absTime, shortDate, isoTime } from "./types";
 import AgentIcon from "./AgentIcon";
 
 function StatusGlyph({ status }: { status: string }) {
@@ -22,6 +22,10 @@ export default function SessionSidebar({
   onNew,
   onRename,
   onDelete,
+  splitPicker = false,
+  splitLeftId = "",
+  onPickRight,
+  onCancelSplitPick,
 }: {
   sessions: Session[];
   activeId: string;
@@ -32,6 +36,10 @@ export default function SessionSidebar({
   onNew: () => void;
   onRename: (s: Session) => void;
   onDelete: (s: Session) => void;
+  splitPicker?: boolean;
+  splitLeftId?: string;
+  onPickRight?: (s: Session) => void;
+  onCancelSplitPick?: () => void;
 }) {
   const shown = query
     ? sessions.filter((s) =>
@@ -41,10 +49,18 @@ export default function SessionSidebar({
 
   return (
     <aside className="chat-sessions">
+      {splitPicker && (
+        <div className="chat-split-pick" role="status">
+          <span>Choose the right pane</span>
+          <button type="button" className="chat-link" onClick={onCancelSplitPick}>
+            Cancel
+          </button>
+        </div>
+      )}
       <div className="chat-sessions-head">
-        <span className="chat-sessions-title">Sessions</span>
+        <span className="chat-sessions-title">{splitPicker ? "Open right" : "Sessions"}</span>
         <button className="chat-new-session" onClick={onNew}>
-          <Plus size={13} /> New Session
+          <Plus size={13} strokeWidth={1.5} /> New Session
         </button>
       </div>
       <input
@@ -69,42 +85,55 @@ export default function SessionSidebar({
             <div
               key={s.id}
               className={`chat-session ${activeId === s.id ? "on" : ""}`}
-              role="button"
-              tabIndex={0}
-              aria-current={activeId === s.id}
-              onClick={() => onSelect(s)}
               onMouseEnter={() => onPrefetch?.(s)}
-              onFocus={() => onPrefetch?.(s)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  onSelect(s);
-                }
-              }}
+              onFocusCapture={() => onPrefetch?.(s)}
             >
+              <button
+                type="button"
+                className="chat-session-main"
+                aria-current={activeId === s.id ? "true" : undefined}
+                aria-label={`${s.title}, ${statusLabel(s.status)}`}
+                disabled={splitPicker && s.id === splitLeftId}
+                onClick={() => (splitPicker ? onPickRight?.(s) : onSelect(s))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    if (splitPicker) onPickRight?.(s);
+                    else onSelect(s);
+                  }
+                }}
+              >
               <div className="chat-session-tl">
                 <StatusGlyph status={s.status} />
               </div>
-              <div className="chat-session-main">
+              <div className="chat-session-body">
                 <div className="chat-session-title">
                   <AgentIcon agent={s.agent} size={13} />
                   <span>{s.title}</span>
                 </div>
                 <div className="chat-session-meta">
-                  {s.source === "history" ? (
-                    <span
-                      className="chat-hist-tag"
-                      title="From local harness history"
-                    >
-                      history{s.project ? ` · ${s.project}` : ""}
-                    </span>
-                  ) : s.resumable === false ? (
-                    <>{statusLabel(s.status)} · read-only</>
-                  ) : (
-                    <>
-                      {statusLabel(s.status)} · {relTime(s.activity_at || s.updated_at)}
-                    </>
-                  )}
+                  {(() => {
+                    const act = s.activity_at || s.updated_at || s.created_at || 0;
+                    const when = act ? (
+                      <time dateTime={isoTime(act)} title={absTime(act)}>
+                        {relTime(act)} · {shortDate(act)}
+                      </time>
+                    ) : null;
+                    return (
+                      <>
+                        <span>
+                          {statusLabel(s.status)}
+                          {s.source === "history" && (
+                            <span className="chat-hist-tag" title="From local harness history">
+                              {" "}· history{s.project ? ` · ${s.project}` : ""}
+                            </span>
+                          )}
+                          {s.resumable === false && " · read-only"}
+                        </span>
+                        {when && <span className="chat-session-when"> · {when}</span>}
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
               {badge ? (
@@ -116,26 +145,29 @@ export default function SessionSidebar({
                   <i />
                 </span>
               ) : null}
+              </button>
               <div className="chat-session-actions">
                 <button
-                  aria-label="Rename"
+                  aria-label={`Rename ${s.title}`}
                   title="Rename"
                   onClick={(e) => {
                     e.stopPropagation();
                     onRename(s);
                   }}
+                  onKeyDown={(e) => e.stopPropagation()}
                 >
-                  <Pencil size={12} />
+                  <Pencil size={12} aria-hidden="true" strokeWidth={1.5} />
                 </button>
                 <button
-                  aria-label="Delete"
+                  aria-label={`Delete ${s.title}`}
                   title="Delete"
                   onClick={(e) => {
                     e.stopPropagation();
                     onDelete(s);
                   }}
+                  onKeyDown={(e) => e.stopPropagation()}
                 >
-                  <XCircle size={13} />
+                  <XCircle size={13} aria-hidden="true" strokeWidth={1.5} />
                 </button>
               </div>
             </div>

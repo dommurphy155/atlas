@@ -32,7 +32,7 @@ def live_errors(request: Request) -> dict:
 @router.get("/logs")
 def logs(request: Request, level: str = "", q: str = "", limit: int = 200) -> dict:
     require_session(request)
-    rate_limit(request, 30, window=60)  # 30 req/min for log queries
+    rate_limit(request, 45, window=60)  # live poll is 2s (=30/min); headroom above the gate
     log_service.poll()
     limit = max(10, min(int(limit), 500))
     return {
