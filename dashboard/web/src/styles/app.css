@@ -1649,10 +1649,18 @@ input[type="checkbox"] {
   flex: 1;
   overflow-y: auto;
   padding: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+  /* NOT display:flex: Chromium refuses native touch scrolling on a
+     flex-container scroller (proven live: block scrolls, flex freezes).
+     Layout lives on the inner wrapper instead. */
+  display: block;
 }
+.chat-messages-inner {
+  /* display:block is LOAD-BEARING (bisect-proven live): Chromium refuses
+     native touch scrolling when the scroller's content box is a flex
+     container (wheel works, touch freezes). Spacing via child margins. */
+  display: block;
+}
+.chat-messages-inner > * + * { margin-top: 14px; }
 .chat-msg {
   display: flex;
   gap: 9px;
@@ -3019,7 +3027,8 @@ html[data-awake="0"] *::after {
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   touch-action: pan-y;
-  scrollbar-gutter: stable;
+  /* NO scrollbar-gutter: stable here - bisect-proven to disable native
+     touch scrolling in Chromium (swipes produce zero scroll events). */
 }
 /* Composer is pinned by layout (flex:none sibling below the scroller), never
    by scroll position - it stays reachable at every scroll offset. */

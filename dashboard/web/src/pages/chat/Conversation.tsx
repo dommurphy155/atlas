@@ -296,6 +296,10 @@ export default function Conversation({
         ref={scroller}
         onScroll={onScroll}
       >
+        {/* Inner flex column: the OUTER box must stay display:block - Chromium
+            does not touch-scroll a flex-container scroller (user-confirmed
+            frozen swipes; wheel worked, touch did not). */}
+        <div className="chat-messages-inner">
         {messages.length === 0 && !streaming && events.length === 0 && (
           <div className="chat-empty">
             Message {session.display || session.agent} to begin.
@@ -336,6 +340,7 @@ export default function Conversation({
             <span className="chat-spin" /> {activity || "Thinking…"}
           </div>
         )}
+        </div>
       </div>
 
       <div className="chat-composer">

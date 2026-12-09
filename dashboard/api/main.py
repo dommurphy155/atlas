@@ -431,7 +431,14 @@ if WEB_DIST.exists() and (WEB_DIST / "index.html").exists():
             and target.is_relative_to(WEB_DIST.resolve())
         ):
             return FileResponse(str(target))
-        return FileResponse(str(WEB_DIST / "index.html"))
+        # The HTML shell must revalidate every load: it references the
+        # current hashed bundles. Without this, a long-lived phone tab can
+        # keep running a stale JS bundle forever (assets are immutable,
+        # the shell must not be). User-confirmed: stale bundle = frozen chat.
+        return FileResponse(
+            str(WEB_DIST / "index.html"),
+            headers={"Cache-Control": "no-cache, must-revalidate"},
+        )
 
 
 def main() -> None:
