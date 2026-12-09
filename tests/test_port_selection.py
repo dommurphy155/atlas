@@ -64,7 +64,11 @@ class TestFindAvailablePort:
 
 class TestEnsurePorts:
     def test_writes_env_on_collision(self, tmp_path, monkeypatch):
+        # ensure_proxy_port() sets os.environ["LISTEN_PORT"] by design;
+        # isolate it so the ephemeral fallback port cannot leak into
+        # later tests that resolve the proxy URL from the environment.
         monkeypatch.delenv("LISTEN_PORT", raising=False)
+        monkeypatch.setenv("LISTEN_PORT", "")
         s = _hold(0)
         port = s.getsockname()[1]
         try:
@@ -77,6 +81,7 @@ class TestEnsurePorts:
 
     def test_no_env_when_free(self, tmp_path, monkeypatch):
         monkeypatch.delenv("LISTEN_PORT", raising=False)
+        monkeypatch.setenv("LISTEN_PORT", "")
         s = _hold(0)
         port = s.getsockname()[1]
         s.close()
