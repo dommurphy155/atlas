@@ -4,6 +4,7 @@ import type { ChatEvent, Message, Session } from "./types";
 import { emptySlot, loading, transcriptCache, type Slot } from "./slotState";
 
 export type SlotOpsDeps = {
+  sessionsRef: MutableRefObject<Session[]>;
   setSlotA: Dispatch<SetStateAction<Slot>>;
   setSlotB: Dispatch<SetStateAction<Slot>>;
   setPaneErrors: Dispatch<SetStateAction<Partial<Record<"a" | "b", string>>>>;
@@ -15,7 +16,7 @@ export type SlotOpsDeps = {
 };
 
 export function useSlotOps(d: SlotOpsDeps) {
-  const { setSlotA, setSlotB, setPaneErrors, slotRef, subscribe, unsubscribe, toast, setFocusedPane } = d;
+  const { sessionsRef, setSlotA, setSlotB, setPaneErrors, slotRef, subscribe, unsubscribe, toast, setFocusedPane } = d;
   async function fetchTranscript(s: Session) {
     // Discovered transcripts live on disk, not in Atlas's DB, so the backend
     // needs the agent name to find them. `source` is what the list carries;
@@ -90,5 +91,40 @@ export function useSlotOps(d: SlotOpsDeps) {
   }
 
 
-  return { fetchTranscript, prefetch, loadIntoGuarded, loadInto };
+
+  async function reload(sid: string, key: "a" | "b", atSeqOrAgent?: number | string, maybeAgent?: string) {
+    const atSeq = typeof atSeqOrAgent === "number" ? atSeqOrAgent : undefined;
+    const agent = maybeAgent || (typeof atSeqOrAgent === "string" ? atSeqOrAgent : "");
+    try {
+      const row = sessionsRef.current.find((x) => x.id === sid);
+      const r = await api.chatSession(
+        sid,
+        agent || (row && (row.history || row.source === "history") ? row.agent : ""),
+      );
+      transcriptCache.set(sid, {
+        messages: (r.messages || []) as Message[],
+        events: (r.events || []) as ChatEvent[],
+      });
+      const set = key === "a" ? setSlotA : setSlotB;
+      set((prev) => {
+        const cur = prev;
+        if (cur.sid !== sid) return prev;
+        // A frame newer than the status that triggered this refetch already
+        // landed: keep its buffer rather than clobbering it with the DB view.
+        if (atSeq !== undefined && cur.after > atSeq) return prev;
+        return {
+          ...cur,
+          after: Math.max(cur.after, atSeq ?? 0),
+          messages: (r.messages || []) as Message[],
+          events: (r.events || []) as ChatEvent[],
+          streaming: "",
+          busy: false,
+        };
+      });
+    } catch {
+      /* keep what we have */
+    }
+  }
+
+  return { fetchTranscript, prefetch, loadIntoGuarded, loadInto, reload };
 }

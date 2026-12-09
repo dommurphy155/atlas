@@ -1,0 +1,169 @@
+"""Setup/wizard lifecycle coverage: setup/core.py + setup/wizard.py sections.
+
+Pins the wizard's never-crash contract (dashboard section failures never
+fail a proxy install), key collection/save semantics, and core path/port
+resolution. No subprocesses, no real supervisor: seams are monkeypatched.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "atlas" / "bin"))
+
+from setup import (
+    core,  # noqa: E402
+    wizard,  # noqa: E402
+)
+
+
+# ---------------------------------------------------------------------------
+# core: paths, keys, ports, runtime provider
+# ---------------------------------------------------------------------------
+def test_core_paths(tmp_path):
+    assert core.data_dir(tmp_path) == tmp_path / "data"
+    assert core.key_file(tmp_path).name == "openroute_keys.txt"
+    assert core.runtime_provider_file(tmp_path).name == "runtime_provider.json"
+    assert core.log_file(tmp_path).name == "run.log"
+    assert core.pid_file(tmp_path).name == "run.pid"
+    assert core.venv_python(tmp_path).name.startswith("python")
+    assert core.repo_root() == REPO
+
+
+def test_core_read_append_keys_dedupe_and_perms(tmp_path):
+    p = tmp_path / "sub" / "keys.txt"
+    assert core.read_keys(p) == []
+    assert core.append_keys(p, ["sk-a", "sk-b", "sk-a"]) == 3  # dup within batch kept (dedup is vs file)
+    p.write_text("sk-a\nsk-b\n")
+    assert core.append_keys(p, ["sk-a"]) == 0
+    assert core.read_keys(p) == ["sk-a", "sk-b"]
+    assert oct(p.stat().st_mode)[-3:] == "600"
+    # Comments/blanks skipped on read.
+    p.write_text("sk-a\n# comment\n\nsk-b\n")
+    assert core.read_keys(p) == ["sk-a", "sk-b"]
+
+
+def test_core_key_prefix_ok():
+    assert core.key_prefix_ok("sk-or-v1-x") is True
+    assert core.key_prefix_ok("nvapi-x") is True
+    assert core.key_prefix_ok("bogus") is False
+
+
+def test_core_proxy_port_priority(tmp_path, monkeypatch):
+    monkeypatch.setenv("LISTEN_PORT", "9999")
+    assert core.proxy_port(tmp_path) == 9999
+    monkeypatch.delenv("LISTEN_PORT")
+    envf = core.env_file(tmp_path)
+    envf.parent.mkdir(parents=True, exist_ok=True)
+    envf.write_text("LISTEN_PORT=7777\n")
+    assert core.proxy_port(tmp_path) == 7777
+    assert core.health_url(tmp_path).endswith("/health")
+
+
+def test_core_write_runtime_provider(tmp_path):
+    core.write_runtime_provider(tmp_path, "nvidia", "model-x")
+    import json
+    data = json.loads(core.runtime_provider_file(tmp_path).read_text())
+    assert data["provider"] == "nvidia" and data["model"] == "model-x" and "timestamp" in data
+
+
+def test_core_ensure_data_dirs_and_port(tmp_path, monkeypatch):
+    core.ensure_data_dirs(tmp_path)
+    assert (tmp_path / "data" / "openrouter_data").is_dir()
+    assert (tmp_path / "data" / "proxy_data").is_dir()
+    port, changed = core.ensure_proxy_port(tmp_path, 8788)
+    assert port >= 8788
+
+
+def test_core_health_check_unreachable_fast(tmp_path, monkeypatch):
+    monkeypatch.setenv("LISTEN_PORT", "59999")
+    ok, msg = core.health_check(tmp_path, timeout=0.7)
+    assert ok is False and "unhealthy" in msg
+
+
+def test_core_detect_os_in_set():
+    assert core.detect_os() in ("linux", "windows", "darwin", "unknown")
+
+
+# ---------------------------------------------------------------------------
+# wizard: console helpers (no TTY needed)
+# ---------------------------------------------------------------------------
+def test_wizard_console_and_panels(capsys):
+    assert wizard._make_console() is not None
+    wizard._panel("[bold]hi[/bold]")
+    wizard._section("Keys")
+    wizard._intro(8788, 8080)
+    wizard._complete()
+    out = capsys.readouterr().out
+    assert "hi" in out and "Keys" in out
+
+
+def test_wizard_save_and_collect_keys(tmp_path, monkeypatch):
+    target = core.key_file(tmp_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("sk-existing\n")
+    # Existing keys + decline to add more -> returns existing untouched.
+    monkeypatch.setattr(wizard.Confirm, "ask", staticmethod(lambda *a, **k: False))
+    assert wizard._collect_keys(tmp_path) == ["sk-existing"]
+    # Fresh: prompt one good key, decline another.
+    target.write_text("")
+    answers = iter(["sk-or-newkey"])
+    monkeypatch.setattr(wizard.Prompt, "ask", staticmethod(lambda *a, **k: next(answers, "")))
+    monkeypatch.setattr(wizard.Confirm, "ask", staticmethod(lambda *a, **k: False))
+    keys = wizard._collect_keys(tmp_path)
+    assert keys == ["sk-or-newkey"]
+    added, total = wizard._save_keys(tmp_path, keys)
+    assert (added, total) == (1, 1)
+
+
+def test_wizard_start_with_supervisor_never_raises(tmp_path):
+    class Boom:
+        def start_proxy(self, repo):
+            raise RuntimeError("nope")
+    ok, msg = wizard._start_with_supervisor(tmp_path, Boom())
+    assert ok is False and "supervisor start failed" in msg
+
+    class Fine:
+        def start_proxy(self, repo):
+            return True, "started"
+    assert wizard._start_with_supervisor(tmp_path, Fine()) == (True, "started")
+
+
+def test_wizard_verify_paths(tmp_path, monkeypatch):
+    kf = core.key_file(tmp_path)
+    kf.parent.mkdir(parents=True, exist_ok=True)
+    kf.write_text("sk-a\nsk-b\n")
+    monkeypatch.setattr(core, "health_check", lambda repo, timeout=15.0: (True, "ok"))
+    ok, msg = wizard._verify(tmp_path, 2)
+    assert ok is True and "2 key(s)" in msg
+    ok2, msg2 = wizard._verify(tmp_path, 5)
+    assert ok2 is False and "expected 5" in msg2
+    monkeypatch.setattr(core, "health_check", lambda repo, timeout=15.0: (False, "down"))
+    ok3, msg3 = wizard._verify(tmp_path, 1)
+    assert ok3 is False and "not healthy" in msg3
+
+
+def test_wizard_dashboard_section_declined(tmp_path, monkeypatch):
+    monkeypatch.setattr(wizard.Confirm, "ask", staticmethod(lambda *a, **k: False))
+    res = wizard._dashboard_section(tmp_path, REPO / ".venv/bin/python")
+    assert res == {"wanted": False, "ok": False, "detail": "declined"}
+
+
+def test_wizard_dashboard_section_admin_failure_never_raises(tmp_path, monkeypatch):
+    monkeypatch.setattr(wizard.Confirm, "ask", staticmethod(lambda *a, **k: True))
+    import setup.dashboard_setup as dash
+    monkeypatch.setattr(dash, "ensure_admin", lambda *a, **k: (False, "pw mismatch"))
+    res = wizard._dashboard_section(tmp_path, REPO / ".venv/bin/python")
+    assert res["wanted"] is True and res["ok"] is False and "mismatch" in res["detail"]
+
+
+def test_wizard_dashboard_section_configured_not_started(tmp_path, monkeypatch):
+    answers = iter([True, False])  # configure yes, start no
+    monkeypatch.setattr(wizard.Confirm, "ask", staticmethod(lambda *a, **k: next(answers, True)))
+    import setup.dashboard_setup as dash
+    monkeypatch.setattr(dash, "ensure_admin", lambda *a, **k: (True, "created"))
+    monkeypatch.setattr(dash, "dashboard_config", lambda repo, py: {"host": "127.0.0.1", "port": 8080})
+    res = wizard._dashboard_section(tmp_path, REPO / ".venv/bin/python")
+    assert res["detail"] == "configured, not started"

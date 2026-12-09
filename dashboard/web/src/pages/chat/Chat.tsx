@@ -16,11 +16,10 @@ import { useSend } from "./useSend";
 import { useSessionOps } from "./useSessionOps";
 import { useFrameApply } from "./useFrameApply";
 import PaneView from "./PaneView";
-import { Agent, Session, Message, ChatEvent, Notification, Tab } from "./types";
+import { Agent, Session, Notification, Tab } from "./types";
 import {
   Slot,
   emptySlot,
-  transcriptCache,
   nextTabSeq,
 } from "./slotState";
 
@@ -129,6 +128,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   const lastMutationAt = useRef(0);
   const termSinks = useRef<Map<string, (d: string) => void>>(new Map());
   const subscribeRef = useRef<(sid: string, after: number) => void>(() => {});
+  const reloadRef = useRef<(sid: string, key: "a" | "b", atSeqOrAgent?: number | string, maybeAgent?: string) => Promise<void>>(async () => {});
   const terminalInFlight = useRef(false);
   const seenNotifications = useRef<Set<string>>(new Set());
   const slotRef = useRef<{ a: Slot; b: Slot }>({
@@ -156,40 +156,6 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   // All frames for a stream are applied to whichever slot owns it. Nothing is
   // dropped because a session is not one of the two visible panes: the event
   // is folded into that slot's state so switching tabs shows the whole turn.
-  async function reload(sid: string, key: "a" | "b", atSeqOrAgent?: number | string, maybeAgent?: string) {
-    const atSeq = typeof atSeqOrAgent === "number" ? atSeqOrAgent : undefined;
-    const agent = maybeAgent || (typeof atSeqOrAgent === "string" ? atSeqOrAgent : "");
-    try {
-      const row = sessionsRef.current.find((x) => x.id === sid);
-      const r = await api.chatSession(
-        sid,
-        agent || (row && (row.history || row.source === "history") ? row.agent : ""),
-      );
-      transcriptCache.set(sid, {
-        messages: (r.messages || []) as Message[],
-        events: (r.events || []) as ChatEvent[],
-      });
-      const set = key === "a" ? setSlotA : setSlotB;
-      set((prev) => {
-        const cur = prev;
-        if (cur.sid !== sid) return prev;
-        // A frame newer than the status that triggered this refetch already
-        // landed: keep its buffer rather than clobbering it with the DB view.
-        if (atSeq !== undefined && cur.after > atSeq) return prev;
-        return {
-          ...cur,
-          after: Math.max(cur.after, atSeq ?? 0),
-          messages: (r.messages || []) as Message[],
-          events: (r.events || []) as ChatEvent[],
-          streaming: "",
-          busy: false,
-        };
-      });
-    } catch {
-      /* keep what we have */
-    }
-  }
-
   useEffect(() => {
     (async () => {
       try {
@@ -262,14 +228,15 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   const apply = useFrameApply({
     termSinks, seenNotifications, setNotifications, setUnread, sessionsRef,
     slotRef, setSlotA, setSlotB, setSessions, setTabs, loadSessions,
-    activeAgentRef, reload, streamBufHasContent, subscribe: (sid, after) => subscribeRef.current(sid, after),
+    activeAgentRef, reload: (sid: string, key: "a" | "b", a?: number | string) => reloadRef.current(sid, key, a), streamBufHasContent, subscribe: (sid, after) => subscribeRef.current(sid, after),
   });
 
   const { send, subscribe, unsubscribe } = useChatSocket(apply);
   subscribeRef.current = subscribe;
-  const { prefetch, loadIntoGuarded, loadInto } = useSlotOps({
-    setSlotA, setSlotB, setPaneErrors, slotRef, subscribe, unsubscribe, toast, setFocusedPane,
+  const { prefetch, loadIntoGuarded, loadInto, reload } = useSlotOps({
+    sessionsRef, setSlotA, setSlotB, setPaneErrors, slotRef, subscribe, unsubscribe, toast, setFocusedPane,
   });
+  reloadRef.current = reload;
 
   const { selectSession, closeTab, openSplitWith, toggleSplit } = useTabs({
     tabs, setTabs, activeTab, setActiveTab, split, splitId, setSplitId,
