@@ -256,3 +256,80 @@ def test_switch_pick_provider_and_restart(tmp_path, monkeypatch):
     monkeypatch.setattr(_sp, "run", lambda cmd, **kw: calls.append(cmd) or R())
     sw._do_restart()
     assert [c[1] for c in calls] == ["stop", "start"]
+
+
+# ---------------------------------------------------------------------------
+# switch interactive picker (Prompt mocked; no TTY)
+# ---------------------------------------------------------------------------
+def _answer_seq(values):
+    it = iter(values)
+    return staticmethod(lambda *a, **k: next(it, "q"))
+
+
+def test_switch_picker_pick_blank_and_number(tmp_path, monkeypatch):
+    import bin.switch as sw
+    from bin.models import Model
+    monkeypatch.setattr(sw, "PREFS_FILE", tmp_path / "prefs.json")
+    models = [Model(id=f"p/m{i}", name=f"M{i}", provider="openrouter") for i in range(3)]
+    import rich.prompt
+    monkeypatch.setattr(rich.prompt.Prompt, "ask", _answer_seq(["", ""]))
+    assert sw._pick_model_interactive(models, "OpenRouter") == "p/m0"
+    monkeypatch.setattr(rich.prompt.Prompt, "ask", _answer_seq(["3"]))
+    assert sw._pick_model_interactive(models, "OpenRouter") == "p/m2"
+    monkeypatch.setattr(rich.prompt.Prompt, "ask", _answer_seq(["99", "q"]))
+    assert sw._pick_model_interactive(models, "OpenRouter") is None
+
+
+def test_switch_picker_quit_refresh_search_favourite(tmp_path, monkeypatch):
+    import bin.switch as sw
+    from bin.models import Model
+    monkeypatch.setattr(sw, "PREFS_FILE", tmp_path / "prefs.json")
+    models = [Model(id=f"p/m{i}", name=f"M{i}", provider="openrouter") for i in range(25)]
+    import rich.prompt
+    monkeypatch.setattr(rich.prompt.Prompt, "ask", _answer_seq(["q"]))
+    assert sw._pick_model_interactive(models, "OpenRouter") is None
+    monkeypatch.setattr(rich.prompt.Prompt, "ask", _answer_seq(["r"]))
+    assert sw._pick_model_interactive(models, "OpenRouter") == ("__refresh__",)
+    # Search narrows, then pick first match; favourite toggles row 1 then picks.
+    monkeypatch.setattr(rich.prompt.Prompt, "ask", _answer_seq(["/m24", ""]))
+    assert sw._pick_model_interactive(models, "OpenRouter") == "p/m24"
+    monkeypatch.setattr(rich.prompt.Prompt, "ask", _answer_seq(["f1", "q"]))
+    assert sw._pick_model_interactive(models, "OpenRouter") is None
+    assert sw._load_favourites() >= {"p/m0"}
+
+
+def test_switch_picker_paging(tmp_path, monkeypatch):
+    import bin.switch as sw
+    from bin.models import Model
+    monkeypatch.setattr(sw, "PREFS_FILE", tmp_path / "prefs.json")
+    models = [Model(id=f"p/m{i}", name=f"M{i}", provider="openrouter") for i in range(45)]
+    import rich.prompt
+    monkeypatch.setattr(rich.prompt.Prompt, "ask", _answer_seq(["n", "n", "p", ""]))
+    # page1 -> n(page2) -> n(page3) -> p(page2) -> blank picks first of page2 (m20)
+    assert sw._pick_model_interactive(models, "OpenRouter") == "p/m20"
+
+
+def test_switch_cmd_flow_happy_and_back(tmp_path, monkeypatch):
+    import bin.switch as sw
+    from bin.models import Model
+    monkeypatch.setattr(sw, "RUNTIME_PROVIDER_FILE", tmp_path / "rp.json")
+    monkeypatch.setattr(sw, "_pick_provider", lambda: "OpenRouter")
+
+    async def fake_fetch(slug):
+        return [Model(id="p/m1", name="M1", provider="openrouter")]
+
+    monkeypatch.setattr(sw, "_fetch_for_provider", fake_fetch)
+    monkeypatch.setattr(sw, "_pick_model_interactive", lambda models, label: "p/m1")
+    monkeypatch.setattr(sw, "_do_restart", lambda: None)
+    import rich.prompt
+    monkeypatch.setattr(rich.prompt.Confirm, "ask", staticmethod(lambda *a, **k: True))
+    assert sw.cmd_switch(_args()) == 0
+    assert (tmp_path / "rp.json").exists()
+    # Back out at picker -> 0, nothing saved anew.
+    monkeypatch.setattr(sw, "_pick_model_interactive", lambda models, label: None)
+    assert sw.cmd_switch(_args()) == 0
+    # No models -> 1.
+    async def empty(slug):
+        return []
+    monkeypatch.setattr(sw, "_fetch_for_provider", empty)
+    assert sw.cmd_switch(_args()) == 1
