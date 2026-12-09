@@ -264,12 +264,19 @@ def verify_totp(secret: str | None, code: str | None) -> bool:
     try:
         totp = _pyotp().TOTP(secret)
         clean = code.strip()
-        if not totp.verify(clean, valid_window=TOTP_WINDOW):
-            return False
-        step = totp.timecode(datetime.now(timezone.utc))
+        # Claim the timestep that MATCHED, not the current one: claiming
+        # "now" would let a code from the previous step replay one step
+        # later (still inside valid_window) by claiming the new current
+        # step. Walk the window and compare each candidate OTP in
+        # constant time against the submitted code.
+        now_step = totp.timecode(datetime.now(timezone.utc))
+        for offset in range(-TOTP_WINDOW, TOTP_WINDOW + 1):
+            candidate_step = now_step + offset
+            if hmac.compare_digest(str(totp.generate_otp(candidate_step)), clean):
+                return _claim_totp_step(candidate_step)
+        return False
     except Exception:
         return False
-    return _claim_totp_step(step)
 
 
 def _claim_totp_step(step: int) -> bool:

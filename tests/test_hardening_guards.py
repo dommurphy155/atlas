@@ -103,3 +103,24 @@ def test_tarball_ships_frontend():
     assert any(n.endswith("dashboard/web/dist/index.html") for n in names), \
         "npm tarball is missing the built dashboard frontend (dist/index.html)"
     assert not any("node_modules/" in n for n in names), "tarball must not ship node_modules"
+
+
+def test_totp_previous_step_replay_rejected_next_step(tmp_path, monkeypatch):
+    """The flagged bypass: a code from step N replayed at step N+1 (still
+    inside valid_window) must be rejected — acceptance binds to the
+    MATCHED step, so claiming N+1 for an N-code is impossible."""
+    monkeypatch.setenv("DASHBOARD_DATA_DIR", str(tmp_path))
+    from dashboard.api import db, security
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "atlas.db", raising=False)
+    db.init_db()
+    secret = security.new_totp_secret()
+    totp = security._pyotp().TOTP(secret)
+    from datetime import datetime, timedelta, timezone
+    prev_step_time = datetime.now(timezone.utc) - timedelta(seconds=30)
+    prev_code = totp.at(prev_step_time)
+    # First use of the previous-step code: accepted, claims prev step.
+    assert security.verify_totp(secret, prev_code) is True
+    # Immediate replay: rejected.
+    assert security.verify_totp(secret, prev_code) is False
+    # Current-step code still works after that.
+    assert security.verify_totp(secret, totp.now()) is True
