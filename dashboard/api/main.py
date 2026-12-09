@@ -12,8 +12,9 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, FileResponse, PlainTextResponse
 
+from . import config as _config
 from .config import (
-    ALLOWED_HOSTS, APP_HOST, APP_PORT, MAX_BODY_BYTES, PUBLIC_TLS,
+    ALLOWED_HOSTS, APP_HOST, APP_PORT, PUBLIC_TLS,
     SECURITY_CONTACT, WEB_DIST,
 )
 from . import db
@@ -127,13 +128,13 @@ async def body_size_limit(request: Request, call_next):
 
     Trusting Content-Length alone let chunked bodies (no length header)
     bypass the limit entirely. Wrap receive() so the counter aborts with
-    413 as soon as the real byte count passes MAX_BODY_BYTES.
+    413 as soon as the real byte count passes the configured limit.
     """
     if request.method in ("POST", "PUT", "PATCH", "DELETE"):
         cl = request.headers.get("content-length")
         if cl:
             try:
-                if int(cl) > MAX_BODY_BYTES:
+                if int(cl) > _config.MAX_BODY_BYTES:
                     return _error_response(413, "Request body too large")
             except ValueError:
                 return _error_response(400, "Invalid Content-Length")
@@ -148,7 +149,7 @@ async def body_size_limit(request: Request, call_next):
             if message["type"] == "http.request":
                 body = message.get("body") or b""
                 state["seen"] += len(body)
-                if state["seen"] > MAX_BODY_BYTES:
+                if state["seen"] > _config.MAX_BODY_BYTES:
                     # Abort WHILE the handler is reading: raising here means
                     # the handler never finishes (and never executes its
                     # mutation). Starlette's JSON parser may translate the

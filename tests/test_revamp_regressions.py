@@ -17,17 +17,25 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # ---------------------------------------------------------------------------
 # Body cap must abort before execution
 # ---------------------------------------------------------------------------
-def test_oversized_chunked_body_never_reaches_handler(tmp_path, monkeypatch):
+def test_oversized_body_never_reaches_handler(tmp_path, monkeypatch):
+    """Hermetic body-cap test: patch the live config value, never purge modules."""
     monkeypatch.setenv("DASHBOARD_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("DASHBOARD_MAX_BODY", "1024")
-    # Fresh import of the app so MAX_BODY_BYTES reflects the env.
-    _saved = {k: v for k, v in sys.modules.items() if k.startswith("dashboard")}
-    for mod in list(_saved):
-        del sys.modules[mod]
     from fastapi.testclient import TestClient
+    from dashboard.api import config as api_config
+    from dashboard.api import db
     from dashboard.api.main import app
-    from dashboard.api import db, security
 
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "atlas.db", raising=False)
+    monkeypatch.setattr(api_config, "MAX_BODY_BYTES", 1024)
+    # Hermetic vs ambient service env: TestClient runs lifespan _startup(),
+    # which fail-closes when PUBLIC_TLS=1 (service env) lacks keys. Pin the
+    # config-module values the startup path actually reads.
+    monkeypatch.setattr(api_config, "PUBLIC_TLS", False, raising=False)
+    monkeypatch.setattr(api_config, "TOTP_ENCRYPTION_KEY", b"test-totp-key-for-tests-only-32b", raising=False)
+    monkeypatch.setattr(api_config, "AUDIT_HMAC_KEY", b"test-audit-key-for-tests-only", raising=False)
+    from dashboard.api import security as _sec
+    monkeypatch.setattr(_sec, "TOTP_ENCRYPTION_KEY", b"test-totp-key-for-tests-only-32b", raising=False)
+    monkeypatch.setattr(_sec, "AUDIT_HMAC_KEY", b"test-audit-key-for-tests-only", raising=False)
     db.init_db()
     marker = {"ran": False}
 
@@ -41,16 +49,15 @@ def test_oversized_chunked_body_never_reaches_handler(tmp_path, monkeypatch):
         return {"ok": True}
 
     big = {"data": "x" * 5000}
-    with TestClient(app) as client:
+    with TestClient(app, raise_server_exceptions=False) as client:
         r = client.post("/_test_mutate", json=big)
-    assert r.status_code == 413
+    assert r.status_code == 413, r.text
     assert marker["ran"] is False  # handler body never executed
     with db.connect() as conn:
         row = conn.execute(
             "SELECT COUNT(*) AS n FROM audit_log WHERE event='should_not_exist'"
         ).fetchone()
     assert row["n"] == 0
-    sys.modules.update(_saved)  # restore pre-test module graph for later tests
 
 
 # ---------------------------------------------------------------------------
@@ -212,20 +219,21 @@ def test_codex_authjson_shape_needs_no_injection(monkeypatch, tmp_path):
 
 
 def test_chunked_oversized_body_aborts_with_413(tmp_path, monkeypatch):
-    """True chunked encoding (no Content-Length): the streamed counter must
-    abort with the 413 envelope, not a parser 400 (evaluator-confirmed gap)."""
+    """True chunked-style streamed body (no Content-Length): the streamed
+    counter must abort with the 413 envelope, not a parser 400, and must not
+    reach the handler. Hermetic: patch the live config value only."""
     monkeypatch.setenv("DASHBOARD_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("DASHBOARD_MAX_BODY", "1024")
-    _saved2 = {k: v for k, v in sys.modules.items() if k.startswith("dashboard")}
-    for mod in list(_saved2):
-        del sys.modules[mod]
-    import socket
-    from dashboard.api.main import app
+    from dashboard.api import config as api_config
     from dashboard.api import db
+    from dashboard.api.main import app
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "atlas.db", raising=False)
+    monkeypatch.setattr(api_config, "MAX_BODY_BYTES", 1024)
+    monkeypatch.setattr(api_config, "PUBLIC_TLS", False, raising=False)
+    monkeypatch.setattr(api_config, "TOTP_ENCRYPTION_KEY", b"test-totp-key-for-tests-only-32b", raising=False)
+    monkeypatch.setattr(api_config, "AUDIT_HMAC_KEY", b"test-audit-key-for-tests-only", raising=False)
     db.init_db()
 
-    # Drive the ASGI app directly with a chunked-style receive stream:
-    # two body chunks, the second pushing past the 1024-byte cap.
     import asyncio
 
     sent = {"status": None}
@@ -250,7 +258,6 @@ def test_chunked_oversized_body_aborts_with_413(tmp_path, monkeypatch):
         "client": ("testclient", 50000), "root_path": "",
     }
     asyncio.run(app(scope, receive, send))
-    sys.modules.update(_saved2)
     assert sent["status"] == 413, sent
 
 

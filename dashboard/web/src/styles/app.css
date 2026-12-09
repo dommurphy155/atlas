@@ -109,16 +109,6 @@
   background: var(--accent);
   border-radius: 2px;
 }
-.nav-badge {
-  margin-left: auto;
-  font-size: var(--t-2xs);
-  padding: 0 5px;
-  border-radius: var(--r-1);
-  background: var(--surface);
-  color: var(--text-3);
-  border: 1px solid var(--border);
-  font-family: var(--font-mono);
-}
 
 .sidebar-foot {
   padding: var(--s-2);
@@ -304,23 +294,11 @@
 .grid-2 {
   grid-template-columns: 1fr 1fr;
 }
-.grid-3 {
-  grid-template-columns: repeat(3, 1fr);
-}
-.grid-4 {
-  grid-template-columns: repeat(4, 1fr);
-}
 .grid-2-wide {
   grid-template-columns: 1.7fr 1fr;
 }
 @media (max-width: 1180px) {
-  .grid-4 {
-    grid-template-columns: repeat(2, 1fr);
-  }
-  .grid-3 {
-    grid-template-columns: 1fr 1fr;
-  }
-  .grid-2,
+      .grid-2,
   .grid-2-wide {
     grid-template-columns: 1fr;
   }
@@ -958,8 +936,6 @@ input[type="checkbox"] {
   .strip {
     grid-template-columns: 1fr 1fr;
   }
-  .grid-4,
-  .grid-3,
   .grid-2,
   .grid-2-wide {
     grid-template-columns: 1fr;
@@ -1553,24 +1529,6 @@ input[type="checkbox"] {
   color: var(--text);
   background: var(--surface-3);
 }
-.chat-sessions-foot {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 10px;
-  border-top: 1px solid var(--border-soft);
-  background: none;
-  border-left: none;
-  border-right: none;
-  border-bottom: none;
-  color: var(--text-3);
-  cursor: pointer;
-  font-size: var(--t-sm);
-}
-.chat-sessions-foot:hover {
-  color: var(--accent);
-}
 
 /* Conversation */
 .chat-conv {
@@ -1703,29 +1661,6 @@ input[type="checkbox"] {
   border-radius: 0;
   padding: 2px 0 0;
   max-width: 100%;
-}
-.chat-prose .chat-line,
-.chat-prose .chat-li {
-  white-space: pre-wrap;
-}
-.chat-prose .chat-h {
-  font-weight: 650;
-  margin: 6px 0 2px;
-}
-.chat-prose .chat-h1 {
-  font-size: var(--t-md);
-}
-.chat-prose .chat-h2 {
-  font-size: var(--t-base);
-}
-.chat-prose .chat-h3 {
-  font-size: var(--t-base);
-}
-.chat-prose .chat-li {
-  padding-left: 4px;
-}
-.chat-prose .chat-gap {
-  height: 6px;
 }
 .chat-code {
   position: relative;
@@ -1879,21 +1814,6 @@ input[type="checkbox"] {
   align-items: center;
   gap: 8px;
   margin-top: 4px;
-}
-.chat-cicon {
-  background: none;
-  border: none;
-  color: var(--text-3);
-  cursor: pointer;
-  padding: 4px;
-  border-radius: var(--r-1);
-}
-.chat-cicon:hover {
-  color: var(--text);
-}
-.chat-cicon:disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
 }
 .chat-quick {
   display: flex;
@@ -2098,22 +2018,6 @@ input[type="checkbox"] {
 .chat-view-btn:hover {
   background: var(--accent-wash);
 }
-.chat-notif-foot {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 11px;
-  border: none;
-  border-top: 1px solid var(--border-soft);
-  background: none;
-  color: var(--text-3);
-  cursor: pointer;
-  font-size: var(--t-sm);
-}
-.chat-notif-foot:hover {
-  color: var(--accent);
-}
 
 .chat-empty,
 .chat-empty-sm {
@@ -2157,14 +2061,12 @@ input[type="checkbox"] {
 /* Responsive */
 @media (max-width: 1100px) {
   .chat-body {
-    grid-template-columns: 240px 1fr;
+    grid-template-columns: 220px minmax(0, 1fr);
   }
+  /* Split stays side-by-side down to the 700px stack point: each pane keeps
+     a usable minimum width instead of compressing into a void. */
   .chat-body.is-split .chat-main {
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
-  .chat-pane-2 {
-    border-left: none;
+    grid-template-columns: minmax(240px, 1fr) 6px minmax(240px, 1fr);
   }
 }
 @media (max-width: 820px) {
@@ -2693,23 +2595,6 @@ html[data-awake="0"] *::after {
 }
 
 /* ---------- Revamp additions ---------- */
-.tab-main {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  background: none;
-  border: none;
-  font-family: inherit;
-  color: inherit;
-  cursor: pointer;
-  padding: 0;
-  min-width: 0;
-}
-.tab-main:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-  border-radius: var(--r-1);
-}
 .row-link {
   background: none;
   border: none;
@@ -2735,50 +2620,6 @@ html[data-awake="0"] *::after {
 .btn-block:disabled {
   color: var(--text-disabled);
 }
-.nav-beta {
-  margin-left: auto;
-  font-size: var(--t-2xs);
-  color: var(--text-3);
-  border: 1px solid var(--border-soft);
-  border-radius: var(--r-pill);
-  padding: 0 6px;
-  line-height: 16px;
-}
-.split-bar {
-  touch-action: none;
-}
-@media (max-width: 900px) {
-  /* Split stacks vertically on narrow screens instead of squeezing two
-     panes side by side. */
-  .split {
-    grid-template-columns: 1fr !important;
-    grid-template-rows: 1fr 6px 1fr;
-    overflow-y: auto;
-  }
-  .split > .pane {
-    grid-column: 1 !important;
-    grid-row: auto !important;
-    min-height: 40vh;
-  }
-  .split > .pane:nth-child(1) {
-    grid-row: 1;
-  }
-  .split-bar {
-    grid-column: 1 !important;
-    grid-row: 2 !important;
-    cursor: row-resize;
-  }
-  /* Log level stays visible on mobile (error vs info must not be colour-only). */
-  .logrow {
-    grid-template-columns: 54px 52px 1fr;
-  }
-  .logrow .ll {
-    display: block;
-  }
-  .card-head .row.tight {
-    flex-wrap: wrap;
-  }
-}
 /* Numeric columns align right with tabular figures. */
 .table .num {
   font-variant-numeric: tabular-nums;
@@ -2799,6 +2640,12 @@ html[data-awake="0"] *::after {
   min-width: 0;
   flex: 1;
   text-align: left;
+}
+@media (max-width: 900px) {
+  /* Log level stays visible on mobile (error vs info must not be colour-only). */
+  .logrow { grid-template-columns: 54px 52px 1fr; }
+  .logrow .ll { display: block; }
+  .card-head .row.tight { flex-wrap: wrap; }
 }
 .chat-tab-main:focus-visible {
   outline: 2px solid var(--accent);
@@ -3067,7 +2914,7 @@ html[data-awake="0"] *::after {
 @media (max-width: 820px) {
   .chat-new-session { white-space: nowrap; flex: none; }
   .chat-sessions-head { gap: 6px; }
-  .chat-sessions-title-btn { min-width: 0; }
+  .chat-sessions-toggle { min-width: 0; }
   .chat-session-search { font-size: 16px; }
 }
 
@@ -3112,7 +2959,7 @@ html[data-awake="0"] *::after {
 @media (max-width: 820px) {
   .chat-new-session { white-space: nowrap; flex: none; }
   .chat-new-session svg { flex: none; }
-  .chat-sessions-search { width: auto; }
+  .chat-session-search { width: auto; }
 }
 
 /* Sidebar stability (user-confirmed wobble): the rail width is owned by the
@@ -3176,4 +3023,56 @@ html[data-awake="0"] *::after {
   .chat-composer-bar { padding-top: 2px; }
   .chat-conv-head { padding: 6px 12px; }
   .chat-conv-sub { display: none; }
+}
+
+/* Final phone-table/sidebar polish (fresh 390px captures):
+   stacked tables must not retain a desktop header row, and the narrow
+   sessions rail must keep its controls fully inside the card. */
+@media (max-width: 640px) {
+  .table-wrap:has(.harness-row) thead,
+  .table-wrap:has(.model-row) thead { display: none; }
+  .table-wrap:has(.harness-row),
+  .table-wrap:has(.model-row) { overflow-x: hidden; }
+  .harness-row .harness-actions { flex-wrap: wrap; }
+  .harness-row .harness-actions .btn { flex: 1 1 120px; justify-content: center; }
+  .strip-value {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .chat-sessions-search { min-width: 0; width: auto; }
+  .chat-new-session { max-width: 100%; }
+}
+
+/* Phone tables, final form (evaluator-confirmed clipping):
+   - Integrations: rows stack (header hidden, actions full-width, nothing
+     requires horizontal scroll to reach Plan/Configure).
+   - Config resolved values + Security audit detail wrap anywhere.
+   - Security sessions: IP column sheds on phones. */
+@media (max-width: 640px) {
+  .harness-row { display: block; }
+  .harness-row td { display: block; width: auto !important; max-width: none !important; padding: 4px var(--s-2); }
+  .table .harness-row + .harness-row { border-top: 1px solid var(--border-soft); }
+  .harness-table thead { display: none; }
+  .harness-actions .btn { flex: 1; justify-content: center; }
+  .kv-table td:last-child { overflow-wrap: anywhere; }
+  .audit-detail { overflow-wrap: anywhere; }
+}
+
+/* Split at tablet widths: sessions rail yields width to the panes. */
+@media (max-width: 1100px) {
+  .chat-body.is-split { grid-template-columns: 44px minmax(0, 1fr); }
+  .chat-body.is-split .chat-sessions .chat-sessions-list,
+  .chat-body.is-split .chat-sessions .chat-session-search,
+  .chat-body.is-split .chat-sessions .chat-new-session { display: none; }
+  .chat-body.is-split .chat-sessions-title { display: none; }
+}
+/* Narrow rail (portrait landscape pattern): title/toggle/New use the full
+   160px without truncating the primary action. */
+@media (max-width: 640px) {
+  .chat-sessions-head { gap: 4px; padding-inline: 8px; }
+  .chat-sessions-title { font-size: var(--t-sm); }
+  .chat-sessions-toggle { width: 28px; height: 28px; flex: none; }
+  .chat-new-session { padding: 4px 7px; font-size: var(--t-xs); }
 }
