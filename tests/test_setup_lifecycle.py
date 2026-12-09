@@ -13,10 +13,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "atlas" / "bin"))
 
-from setup import (
-    core,  # noqa: E402
-    wizard,  # noqa: E402
-)
+from setup import core, wizard  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
