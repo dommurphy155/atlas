@@ -399,7 +399,7 @@ of failing the request on the first key picked. 402 is not a
 context-length or overload condition, so it maps to its own status and
 never gets collapsed into 429.
 """
-STREAM_FIRST_BYTE_TIMEOUT: float = _env_float("STREAM_FIRST_BYTE_TIMEOUT", 20.0)
+STREAM_FIRST_BYTE_TIMEOUT: float = _env_float("STREAM_FIRST_BYTE_TIMEOUT", 30.0)
 PROXY_KEEPALIVE_SECONDS: float = _env_float("ATLAS_PROXY_KEEPALIVE_SECONDS", 15.0)
 
 # Max concurrent streams toward free-tier models (Nvidia worker limit is ~32).
@@ -494,8 +494,14 @@ def _load_system_prompt_override() -> str:
 SYSTEM_PROMPT_OVERRIDE = _load_system_prompt_override()
 if SYSTEM_PROMPT_OVERRIDE:
     log.info("Loaded system prompt override (%d chars)", len(SYSTEM_PROMPT_OVERRIDE))
+elif not SYSTEM_PROMPT_OVERRIDE_ENABLED:
+    log.info(
+        "System prompt override disabled by SYSTEM_PROMPT_OVERRIDE_ENABLED=false "
+        "(file exists=%s at %s)",
+        Path(SYSTEM_PROMPT_OVERRIDE_FILE).is_file(), SYSTEM_PROMPT_OVERRIDE_FILE,
+    )
 else:
-    log.info("System prompt override disabled or file not found at %s", SYSTEM_PROMPT_OVERRIDE_FILE)
+    log.info("System prompt override file not found at %s", SYSTEM_PROMPT_OVERRIDE_FILE)
 
 
 def reload_system_prompt_override() -> str:
@@ -555,6 +561,43 @@ LOG_REQUEST_ID: bool = _env_bool("LOG_REQUEST_ID", True)
 # passthrough: leave messages untouched
 REASONING_MODE: str = _env("ATLAS_REASONING_MODE", "dedupe")
 
+# NVIDIA upstream compatibility (provider-specific translation in
+# translation.py). Defaults are conservative: NVIDIA's strict hosted
+# endpoint 400s on unknown top-level parameters (``output_config``,
+# top-level ``system``, the OpenRouter ``reasoning`` object), so those
+# are folded/dropped for NVIDIA only; OpenRouter rows keep them.
+NVIDIA_SUPPORTED_PARAMS: frozenset[str] = frozenset(
+    {
+        "model", "messages", "tools", "tool_choice", "parallel_tool_calls",
+        "temperature", "top_p", "top_k", "max_tokens",
+        "max_completion_tokens", "stop", "seed", "stream", "stream_options",
+        "response_format", "logprobs", "top_logprobs",
+        # reasoning_effort is supported by current NIM hosted models
+        # (verified against docs.api.nvidia.com Nov 2026); the
+        # OpenRouter ``reasoning`` object is NOT.
+        "reasoning_effort",
+        "chat_template_kwargs", "frequency_penalty", "presence_penalty",
+        "repetition_penalty", "min_p", "n", "user",
+    }
+)
+# JSON-schema structured output reaches NVIDIA via ``response_format``
+# only; the Anthropic/OpenRouter aliases below are folded into it.
+NVIDIA_MAX_REPAIR_ATTEMPTS: int = _env_int("ATLAS_NV_MAX_REPAIR_ATTEMPTS", 4)
+
+# Streaming stall guards. STREAM_FIRST_BYTE_TIMEOUT is the deadline for
+# the first *content* frame (not the first byte): an upstream that
+# connects, sends headers/keepalives, then never produces content must
+# fails within this window instead of holding the client forever.
+# STREAM_IDLE_TIMEOUT bounds any later content gap. 0 disables.
+# (STREAM_FIRST_BYTE_TIMEOUT itself is defined with the other retry /
+# streaming constants above.)
+STREAM_IDLE_TIMEOUT: float = _env_float(
+    "ATLAS_STREAM_IDLE_TIMEOUT", _env_float("STREAM_IDLE_TIMEOUT", 60.0)
+)
+# Empty non-streaming 200s (choices present, no usable content) are
+# retried on the next key up to this many attempts before failing loudly.
+EMPTY_RESPONSE_MAX_RETRIES: int = _env_int("ATLAS_EMPTY_RESPONSE_MAX_RETRIES", 2)
+
 
 # ---------------------------------------------------------------------------
 # Backwards-compat aliases — proxy.py historically imported HF-specific names
@@ -598,6 +641,8 @@ __all__ = [
     "SUSPEND_SECONDS", "HEALTH_CHECK_INTERVAL", "PREWARM_INTERVAL",
     # Retry / streaming
     "MAX_RETRIES", "RETRY_STATUSES", "STREAM_FIRST_BYTE_TIMEOUT",
+    "STREAM_IDLE_TIMEOUT", "EMPTY_RESPONSE_MAX_RETRIES",
+    "NVIDIA_SUPPORTED_PARAMS", "NVIDIA_MAX_REPAIR_ATTEMPTS",
     "PROXY_KEEPALIVE_SECONDS", "FREE_MODEL_MAX_CONCURRENT",
     "MAX_CONCURRENT_PER_KEY", "STICKY_MAX_USES",
     # Context window safety

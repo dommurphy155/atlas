@@ -53,30 +53,67 @@ VERBOSE = os.environ.get("ATLAS_LOG_VERBOSE", "").strip().lower() in (
 )
 
 # ---------------------------------------------------------------------------
-# Colour palette
+# Colour palette — smart status colours (green=good, orange=medium, red=bad)
+# plus per-field colours for the two-line request lifecycle.
 # ---------------------------------------------------------------------------
 def _use_color() -> bool:
-    if COLOR_MODE == "always":
-        return True
-    if COLOR_MODE == "never":
-        return False
+    """Auto-detect ANSI colour support. Never raises; defaults to plain.
+
+    Precedence (highest first):
+      ATLAS_LOG_COLOR=always|never  (explicit config override)
+      NO_COLOR (any value, incl. empty)          -> off
+      CLICOLOR=0                                -> off
+      FORCE_COLOR / CLICOLOR_FORCE (non-"0")    -> on
+      TERM=dumb                                 -> off
+      stdout is a TTY                           -> on
+      JOURNAL_STREAM set (systemd)              -> on
+      otherwise                                 -> off (files, pipes, CI)
+
+    Windows console hosts without ANSI VT processing (cmd.exe, legacy
+    conhost) are handled by colorama when present; if it is unavailable we
+    still emit raw ANSI only when a TTY/force says so — callers can always
+    force plain output with ATLAS_LOG_COLOR=never / NO_COLOR=1.
+    """
     try:
-        is_tty = bool(getattr(sys.stdout, "isatty", lambda: False)())
-    except (OSError, ValueError):
-        is_tty = False
-    return is_tty or bool(os.environ.get("JOURNAL_STREAM"))
+        mode = (COLOR_MODE or "auto").strip().lower()
+        if mode == "always":
+            return True
+        if mode == "never":
+            return False
+        if "NO_COLOR" in os.environ:
+            return False
+        if os.environ.get("CLICOLOR", "").strip() == "0":
+            return False
+        for var in ("FORCE_COLOR", "CLICOLOR_FORCE"):
+            v = os.environ.get(var, "").strip()
+            if v and v != "0":
+                return True
+        if os.environ.get("TERM", "").strip().lower() == "dumb":
+            return False
+        try:
+            is_tty = bool(getattr(sys.stdout, "isatty", lambda: False)())
+        except (OSError, ValueError):
+            is_tty = False
+        if is_tty:
+            return True
+        return bool(os.environ.get("JOURNAL_STREAM", "").strip())
+    except Exception:
+        return False
 
 
 USE_COLOR = _use_color()
 
 C_RESET = "\033[0m" if USE_COLOR else ""
 C_DIM = "\033[2m" if USE_COLOR else ""
-C_GREEN = "\033[38;5;46m" if USE_COLOR else ""
-C_ORANGE = "\033[38;5;208m" if USE_COLOR else ""
-C_RED = "\033[38;5;196m" if USE_COLOR else ""
-C_BLUE = "\033[38;5;75m" if USE_COLOR else ""
-C_GREY = "\033[38;5;245m" if USE_COLOR else ""
+C_GREEN = "\033[38;5;82m" if USE_COLOR else ""       # bright-but-clean green
+C_ORANGE = "\033[38;5;214m" if USE_COLOR else ""     # warm orange (medium)
+C_RED = "\033[38;5;203m" if USE_COLOR else ""        # soft bright red
+C_CYAN = "\033[38;5;45m" if USE_COLOR else ""
+C_MAGENTA = "\033[38;5;168m" if USE_COLOR else ""    # ANTHROPIC tag / OUT tokens
 C_WHITE = "\033[97m" if USE_COLOR else ""
+C_GREY = "\033[38;5;245m" if USE_COLOR else ""
+C_BLUE = C_CYAN
+C_YELLOW = C_ORANGE
 
 DOT_GOOD = f"{C_GREEN}●{C_RESET}"
 DOT_WARN = f"{C_ORANGE}●{C_RESET}"
@@ -156,19 +193,169 @@ def paint(cls: str, text: str) -> str:
 
 
 def status_mark(status: int) -> Tuple[str, str]:
-    """(glyph, colour-class) for an HTTP status."""
+    """(glyph, colour-class) for an HTTP status.
+
+    Smart colour semantics: 2xx = green/good, 3xx-4xx = orange/medium,
+    5xx = red/bad. 429 (rate limit) is shown orange, not red.
+    """
+    if status < 200:
+        return "·", "medium"
     if status < 300:
         return "✓", "good"
+    if status < 400:
+        return "↪", "medium"
+    if status == 429:
+        return "⚠", "medium"
     if status < 500:
         return "⚠", "medium"
     return "✗", "bad"
 
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+# Broader escape sequences a hostile upstream/model/error string could
+# smuggle into a log line: OSC (ESC]...BEL/ST), CSI non-SGR, single-char
+# ESC sequences, and bare ESC. SGR-only stripping left all of these.
+_ANSI_ANY_RE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"  # OSC ... BEL or ESC\
+    r"|\x1b\[[0-?]*[ -/]*[@-~]"          # CSI final-byte range
+    r"|\x1b[@-Z\\-_]"                    # single-char ESC sequences
+    r"|\x1b"
+)
+# C0/C1 controls except tab (kept); CR/LF become spaces so an embedded
+# newline cannot forge a second log line.
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def strip_ansi(text: str) -> str:
+    """Remove ANSI SGR sequences. Used for the plain-text file mirror."""
+    return _ANSI_RE.sub("", text or "")
+
+
+def sanitize_log_text(text: Any) -> str:
+    """Make untrusted text safe to embed in a single log line.
+
+    Strips every ANSI/OSC/CSI escape sequence and all C0/C1 control
+    characters (tab excepted), and collapses CR/LF to spaces. Applied to
+    model/error/phase/note fields and to whole record messages in both
+    formatters, so upstream- or client-controlled strings cannot inject
+    terminal escapes or forge log entries. prettylog's own colour codes
+    are added *after* sanitization via _paint(), never through it.
+    """
+    s = "" if text is None else str(text)
+    s = _ANSI_ANY_RE.sub("", s)
+    s = _CTRL_RE.sub(" ", s)
+    s = s.replace("\r", " ").replace("\n", " ")
+    return s
+
+
+def _paint(code: str, text: str) -> str:
+    return f"{code}{text}{C_RESET}" if code else text
+
+
+def _protocol_tag(provider: str) -> str:
+    """Coloured OPENAI/ANTHROPIC protocol tag from the client endpoint."""
+    p = (provider or "").strip().lower()
+    if p in ("anthropic", "messages"):
+        return _paint(C_MAGENTA, "ANTHROPIC")
+    if p in ("openai", "chat/completions", "completions", "responses"):
+        return _paint(C_GREEN, "OPENAI")
+    return provider_tag(p)
+
+
+def _status_color(status: int) -> str:
+    if 200 <= status < 300:
+        return C_GREEN
+    if 300 <= status < 400:
+        return C_CYAN
+    if 400 <= status < 500:
+        return C_ORANGE
+    return C_RED
+
+
+def compute_tps(
+    output_tokens: Optional[int],
+    total_seconds: Optional[float],
+    ttft_seconds: Optional[float] = None,
+    *,
+    stream: bool = False,
+    complete: bool = True,
+) -> Optional[float]:
+    """Generation throughput (tokens/sec), or None when it cannot be known.
+
+    Streaming: tokens divided by generation time (total − TTFT).
+    Non-streaming: tokens divided by total duration.
+    Never divides by zero; never invents a value from missing usage;
+    never reports throughput for an incomplete/interrupted stream.
+    """
+    try:
+        if output_tokens is None or total_seconds is None:
+            return None
+        out = int(output_tokens)
+        if out <= 0 or not complete:
+            return None
+        total = float(total_seconds)
+        if total <= 0:
+            return None
+        if stream:
+            if ttft_seconds is None:
+                return None
+            gen = total - float(ttft_seconds)
+            if gen <= 1e-6:
+                return None
+            return out / gen
+        return out / total
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def extract_usage(data: Any) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+    """(prompt, completion, total) from an OpenAI or Anthropic usage dict.
+
+    Handles both wire formats, cached-token sub-objects, and malformed
+    shapes without raising. Missing values stay None — they are never
+    silently converted to 0.
+    """
+    try:
+        if not isinstance(data, dict):
+            return (None, None, None)
+        usage = data.get("usage")
+        if not isinstance(usage, dict):
+            # Anthropic message_start nests usage under `message`.
+            msg = data.get("message")
+            if isinstance(msg, dict) and isinstance(msg.get("usage"), dict):
+                usage = msg["usage"]
+            else:
+                return (None, None, None)
+
+        def _int(*names: str) -> Optional[int]:
+            for n in names:
+                v = usage.get(n)
+                if isinstance(v, bool):
+                    continue
+                if isinstance(v, int):
+                    return v
+                if isinstance(v, float) and v.is_integer():
+                    return int(v)
+            return None
+
+        prompt = _int("prompt_tokens", "input_tokens")
+        completion = _int("completion_tokens", "output_tokens")
+        total = _int("total_tokens")
+        if total is None and prompt is not None and completion is not None:
+            total = prompt + completion
+        return (prompt, completion, total)
+    except Exception:
+        return (None, None, None)
+
+
 _PROVIDER_SHORT = {
     "openai": "OPENAI",
     "anthropic": "ANTHROPIC",
-    "openrouter": "OPENROUTER",
-    "nvidia": "NV",
+    "openrouter": "OPENAI",
+    "nvidia": "OPENAI",
+    "messages": "ANTHROPIC",
+    "chat/completions": "OPENAI",
+    "responses": "OPENAI",
 }
 
 
@@ -215,13 +402,20 @@ class PrettyFormatter(logging.Formatter):
             msg = record.getMessage()
         except Exception:
             msg = record.msg
+        # Sanitize untrusted message text (upstream/client-controlled
+        # fields reach here via `record.getMessage()`), then add our own
+        # level/timestamp colours around it. Embedded CR/LF/ESC/C1 from
+        # the message cannot forge lines or drive the terminal. Trace
+        # lines carry prettylog's own SGR codes inside `msg`; those are
+        # stripped here and the level colour still applies.
+        msg = sanitize_log_text(msg)
         msg = _RE_KEY.sub(r"\1…", _RE_EMPTY_PAYLOAD_PATH.sub("", _RE_RID.sub(r"req=\1", msg)))
         lvl = f"{colour}{label:<7}{C_RESET}" if colour else f"{label:<7}"
         line = f"{C_DIM}{ts}{C_RESET}  {lvl} {msg}"
         if record.exc_info:
             if record.levelno >= logging.ERROR or LOG_LEVEL == "DEBUG":
                 tail = self.formatException(record.exc_info).splitlines()[-3:]
-                line += "\n" + "\n".join(f"{C_GREY}{l}{C_RESET}" for l in tail)
+                line += "\n" + "\n".join(f"{C_GREY}{sanitize_log_text(l)}{C_RESET}" for l in tail)
         return line
 
 
@@ -250,7 +444,12 @@ LOG_FILE_BACKUPS = int(os.environ.get("ATLAS_LOG_FILE_BACKUPS", "3"))
 
 
 class _PlainFormatter(logging.Formatter):
-    """ANSI-free twin of PrettyFormatter for file output."""
+    """ANSI-free twin of PrettyFormatter for file output.
+
+    Strips any colour codes embedded in the message itself (request-trace
+    lines are built with colour codes), so the file mirror stays clean
+    ASCII even when the terminal handler is coloured.
+    """
 
     def format(self, record: logging.LogRecord) -> str:
         ts = self.formatTime(record, "%H:%M:%S")
@@ -258,11 +457,13 @@ class _PlainFormatter(logging.Formatter):
             msg = record.getMessage()
         except Exception:
             msg = record.msg
+        msg = sanitize_log_text(strip_ansi(msg))
         msg = _RE_KEY.sub(r"\1…", _RE_EMPTY_PAYLOAD_PATH.sub("", _RE_RID.sub(r"req=\1", msg)))
-        line = f"{ts}  {record.levelname:<7} {msg}"
+        level = {"SUCCESS": "SUCCESS", "WARNING": "WARN"}.get(record.levelname, record.levelname)
+        line = f"{ts}  {level:<7} {msg}"
         if record.exc_info and (record.levelno >= logging.ERROR or LOG_LEVEL == "DEBUG"):
             tail = self.formatException(record.exc_info).splitlines()[-3:]
-            line += "\n" + "\n".join(tail)
+            line += "\n" + "\n".join(sanitize_log_text(l) for l in tail)
         return line
 
 
@@ -298,13 +499,23 @@ def mirror_file(path: Optional[Path] = None) -> bool:
 # Request lifecycle tracing
 # ---------------------------------------------------------------------------
 class RequestTrace:
-    """Per-request telemetry recorder. Purely observational."""
+    """Per-request telemetry recorder. Purely observational.
+
+    Emits exactly two lifecycle lines (see spec):
+      ▶ <rid6>  ANTHROPIC  <model>
+      ✓ <rid6>  200  1.42s  │ IN 1,240 │ OUT 386 │ TOTAL 1,626 │ 48 tok/s
+    Failures keep the same one-line completion shape (✗/⚠ + status), with an
+    appended error/phase suffix. Retries emit a single dim `↻ retry` line and
+    never re-emit the start line. Internal TTFT/upstream timing is still
+    recorded for tok/s computation but not printed, except at DEBUG/verbose
+    or on error, where a compact detail suffix is appended.
+    """
 
     __slots__ = (
         "rid", "provider", "model", "endpoint", "stream", "key_idx",
         "payload_path", "t_start", "t_sent", "t_upstream", "t_first_byte",
         "chunks", "bytes_out", "prompt_tokens", "completion_tokens",
-        "total_tokens", "_finished", "_lock",
+        "total_tokens", "cached_tokens", "_finished", "_lock",
     )
 
     def __init__(self, rid: str) -> None:
@@ -324,6 +535,7 @@ class RequestTrace:
         self.prompt_tokens: Optional[int] = None
         self.completion_tokens: Optional[int] = None
         self.total_tokens: Optional[int] = None
+        self.cached_tokens: Optional[int] = None
         self._finished = False
         self._lock = threading.Lock()
 
@@ -337,20 +549,29 @@ class RequestTrace:
         payload_path: str = "",
     ) -> None:
         self.provider = provider or ""
-        self.model = str(model) if model is not None else "?"
+        # Model strings come from the request/upstream: strip escapes
+        # and controls before they are painted into the start line.
+        self.model = sanitize_log_text(str(model)) if model is not None else "?"
         self.endpoint = endpoint or ""
         self.stream = bool(stream)
         self.payload_path = payload_path or ""
-        tag = provider_tag(self.provider)
-        bits = [
-            f"{C_BLUE}▶{C_RESET} {short_rid(self.rid)}",
-            tag,
-            self.model,
-            "STREAM" if self.stream else "",
-        ]
-        if self.payload_path:
-            bits.append(f"{C_GREY}payload={os.path.basename(self.payload_path)}{C_RESET}")
-        _emit(logging.INFO, " ".join(b for b in bits if b))
+        try:
+            msg = (
+                f"{_paint(C_CYAN, '▶')} {_paint(C_WHITE, short_rid(self.rid))}  "
+                f"{_protocol_tag(self.provider or self.endpoint)}  "
+                f"{_paint(C_WHITE, self.model)}"
+            )
+            _emit(logging.INFO, msg)
+        except Exception:
+            pass  # logging must never break request handling
+
+    def retry(self, attempt: int = 0, note: str = "") -> None:
+        """One dim retry line. Does not finish the trace or re-emit start."""
+        try:
+            suffix = f"  {sanitize_log_text(note)[:80]}" if note else ""
+            _emit(logging.INFO, f"{_paint(C_DIM, '↻')} {_paint(C_DIM, short_rid(self.rid))}  retry attempt={attempt}{suffix}")
+        except Exception:
+            pass
 
     def sent(self, key_idx: Optional[int] = None) -> None:
         """Request bytes handed to the OS socket (start of upstream phase)."""
@@ -384,11 +605,42 @@ class RequestTrace:
         prompt_tokens: Optional[int] = None,
         completion_tokens: Optional[int] = None,
         total_tokens: Optional[int] = None,
+        cached_tokens: Optional[int] = None,
     ) -> None:
-        with self._lock:
-            self.prompt_tokens = prompt_tokens
-            self.completion_tokens = completion_tokens
-            self.total_tokens = total_tokens
+        try:
+            with self._lock:
+                # Keep the last non-None value per field; streaming usage
+                # often arrives split across message_start / message_delta.
+                if prompt_tokens is not None:
+                    self.prompt_tokens = prompt_tokens
+                if completion_tokens is not None:
+                    self.completion_tokens = completion_tokens
+                if total_tokens is not None:
+                    self.total_tokens = total_tokens
+                if cached_tokens is not None:
+                    self.cached_tokens = cached_tokens
+        except Exception:
+            pass
+
+    def observe_usage(self, data: Any) -> None:
+        """Feed a decoded JSON payload (chunk/response) into usage tracking."""
+        prompt, completion, total = extract_usage(data)
+        cached: Optional[int] = None
+        try:
+            if isinstance(data, dict):
+                u = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+                details = u.get("prompt_tokens_details") if isinstance(u, dict) else None
+                if isinstance(details, dict):
+                    v = details.get("cached_tokens")
+                    if isinstance(v, int) and not isinstance(v, bool):
+                        cached = v
+                cc = u.get("cache_read_input_tokens") if isinstance(u, dict) else None
+                if isinstance(cc, int) and not isinstance(cc, bool):
+                    cached = cc
+        except Exception:
+            cached = None
+        if prompt is not None or completion is not None or total is not None or cached is not None:
+            self.usage(prompt, completion, total, cached)
 
     @property
     def ttft_s(self) -> Optional[float]:
@@ -410,6 +662,68 @@ class RequestTrace:
         return time.perf_counter() - self.t_start
 
     # -- completion ----------------------------------------------------------
+    def _completion_line(self, status: int, *, error: str = "", phase: str = "", complete: bool = True) -> Tuple[str, int]:
+        """Build the one-line completion entry. Returns (message, log_level)."""
+        glyph, cls = status_mark(status)
+        rid = short_rid(self.rid)
+        total = self.total_s
+        ttft = self.ttft_s
+        tps = compute_tps(
+            self.completion_tokens, total, ttft,
+            stream=self.stream, complete=complete,
+        )
+
+        def _fmt(v: Optional[int]) -> str:
+            return tok(v) if v is not None else "—"
+
+        in_tok = _fmt(self.prompt_tokens)
+        out_tok_s = _fmt(self.completion_tokens)
+        total_tok_s = _fmt(self.total_tokens)
+        tps_s = f"{tps:.0f} tok/s" if tps is not None else "N/A"
+
+        # Smart duration colour: green fast, orange slow, red very slow.
+        dur_cls = span_class(total) if total is not None else "medium"
+        dur_colour = {"good": C_GREEN, "medium": C_ORANGE, "bad": C_RED}.get(dur_cls, C_WHITE)
+
+        line = (
+            f"{_paint(_status_color(status), glyph)} {_paint(C_WHITE, rid)}  "
+            f"{_paint(_status_color(status), str(status))}  "
+            f"{_paint(dur_colour, dur(total))}  │ "
+            f"{_paint(C_CYAN, 'IN')} {_paint(C_CYAN, in_tok)} │ "
+            f"{_paint(C_MAGENTA, 'OUT')} {_paint(C_MAGENTA, out_tok_s)} │ "
+            f"{_paint(C_WHITE, 'TOTAL')} {_paint(C_WHITE, total_tok_s)} │ "
+            f"{_paint(C_GREEN if tps is not None else C_GREY, tps_s)}"
+        )
+        if self.cached_tokens:
+            line += f"  │ {_paint(C_GREY, f'cached {tok(self.cached_tokens)}')}"
+        if phase:
+            line += f"  {_paint(C_GREY, sanitize_log_text(str(phase))[:40])}"
+        if error:
+            line += f"  {_paint(C_RED, sanitize_log_text(str(error))[:120])}"
+
+        verbose_extra = ""
+        if VERBOSE or LOG_LEVEL == "DEBUG":
+            bits = []
+            if ttft is not None:
+                bits.append(f"ttft={dur(ttft)}")
+            if self.stream and self.chunks:
+                bits.append(f"chunks={self.chunks}")
+            if self.stream and self.bytes_out:
+                bits.append(f"bytes={tok(self.bytes_out)}")
+            if bits:
+                verbose_extra = "  " + " ".join(bits)
+        line += verbose_extra
+
+        if status >= 500 or error:
+            level = logging.ERROR
+        elif status >= 400:
+            level = logging.WARNING
+        elif status >= 300:
+            level = logging.INFO
+        else:
+            level = SUCCESS
+        return line, level
+
     def finish(
         self,
         status: int,
@@ -421,63 +735,11 @@ class RequestTrace:
             return
         with self._lock:
             self._finished = True
-        glyph, cls = status_mark(status)
-        rid = short_rid(self.rid)
-        total = self.total_s
-        ttft = self.ttft_s
-        up = self.upstream_s
-
-        head = f"{paint(cls, glyph)} {rid} {paint(cls, str(status))} {provider_tag(self.provider)}/{self.model}"
-
-        # throughput when we genuinely have output tokens + stream timing
-        tps: Optional[float] = None
-        out_tok = self.completion_tokens
-        if out_tok and self.stream and ttft is not None and total > ttft:
-            tps = out_tok / max(total - ttft, 1e-6)
-
-        metrics = []
-        if ttft is not None:
-            metrics.append(("ttft", dur(ttft), latency_class(ttft * 1000)))
-        if up is not None:
-            metrics.append(("upstream", dur(up), span_class(up)))
-
-        bad_total = span_class(total) == "bad"
-        medium_total = span_class(total) == "medium"
-
-        if self.stream:
-            if self.chunks:
-                metrics.append(("chunks", str(self.chunks), ""))
-            if self.bytes_out:
-                metrics.append(("bytes", tok(self.bytes_out), ""))
-        else:
-            metrics.append(("duration", dur(total), span_class(total)))
-
-        parts = [" ".join(f"{k}={paint(c, v)}" if c else f"{k}={v}" for k, v, c in metrics)]
-        if self.completion_tokens is not None:
-            parts.append(f"out={tok(self.completion_tokens)}tok")
-        elif self.total_tokens is not None:
-            parts.append(f"tokens={tok(self.total_tokens)}")
-        elif not self.stream:
-            parts.append(f"{C_GREY}usage=unavailable{C_RESET}")
-        if tps is not None:
-            parts.append(f"{paint(tps_class(tps), f'{tps:.0f}tok/s')}")
-        if error:
-            parts.append(f"{C_RED}error={error[:120]}{C_RESET}")
-        if phase:
-            parts.append(f"{C_GREY}phase={phase}{C_RESET}")
-
-        expand = bool(error or bad_total or VERBOSE or LOG_LEVEL == "DEBUG")
-        if expand:
-            body = "\n".join(
-                f"          {k:<10}{paint(c, v) if c else v}" for k, v, c in metrics
-            )
-            usage_lines = self._usage_block(out_tok, tps, status_ok=status < 400)
-            _emit(
-                logging.ERROR if error else (logging.WARNING if bad_total else logging.INFO),
-                f"{head}\n{body}\n{usage_lines}",
-            )
-        else:
-            _emit(SUCCESS if status < 400 else logging.WARNING, f"{head}  " + "  ".join(parts))
+        try:
+            line, level = self._completion_line(status, error=error, phase=phase, complete=True)
+            _emit(level, line)
+        except Exception:
+            pass  # logging must never break request handling
 
     def fail(
         self,
@@ -488,27 +750,23 @@ class RequestTrace:
         phase: str,
         error: str,
     ) -> None:
-        """Structured error block (connection failures, timeouts, upstream 5xx)."""
+        """One-line failure completion (same shape as finish, red/orange)."""
         if self._finished:
             return
         with self._lock:
             self._finished = True
-        glyph, cls = status_mark(status)
-        rid = short_rid(self.rid)
-        rows = [
-            ("status", str(status), cls),
-            ("provider", provider_tag(provider or self.provider), ""),
-            ("model", model or self.model, ""),
-            ("phase", phase, ""),
-            ("duration", dur(self.total_s), span_class(self.total_s)),
-            ("error", error[:200], "bad"),
-        ]
-        body = "\n".join(
-            f"          {k:<10}{paint(c, v) if c else v}" for k, v, c in rows
-        )
-        _emit(logging.ERROR, f"{C_RED}✗{C_RESET} REQ {rid}\n{body}")
+        try:
+            if provider:
+                self.provider = provider
+            if model:
+                self.model = model
+            line, _ = self._completion_line(status, error=error, phase=phase, complete=False)
+            _emit(logging.ERROR, line)
+        except Exception:
+            pass  # logging must never break request handling
 
     def _usage_block(self, out_tok: Optional[int], tps: Optional[float], status_ok: bool) -> str:
+        # Retained for backwards compatibility; finish() no longer expands.
         if self.prompt_tokens is None and self.completion_tokens is None and self.total_tokens is None:
             return "          usage     unavailable"
         lines = []
@@ -526,6 +784,38 @@ class RequestTrace:
 # Registry -------------------------------------------------------------------
 _traces: Dict[str, RequestTrace] = {}
 _registry_lock = threading.Lock()
+
+
+def observe_sse_frame(frame: Any, tr: RequestTrace) -> None:
+    """Observe one raw SSE frame for counters, TTFT and usage. Never raises.
+
+    Counts the frame, stamps first-byte time, and extracts any `usage`
+    object embedded in the frame's JSON payload (OpenAI chunk usage and
+    Anthropic message_start/message_delta usage alike). Malformed frames
+    are ignored. The frame itself is never modified.
+    """
+    try:
+        tr.observe_chunk(frame)
+        if not isinstance(frame, (bytes, bytearray)):
+            return
+        text = bytes(frame).decode("utf-8", errors="ignore")
+        for line in text.splitlines():
+            s = line.strip()
+            if not s.startswith("data:"):
+                continue
+            payload = s[5:].strip()
+            if not payload or payload == "[DONE]":
+                continue
+            try:
+                import json as _json
+
+                data = _json.loads(payload)
+            except Exception:
+                continue
+            if isinstance(data, dict):
+                tr.observe_usage(data)
+    except Exception:
+        pass
 
 
 def trace(rid: str) -> RequestTrace:
@@ -610,8 +900,11 @@ _req_logger = logging.getLogger("atlas.req")
 
 
 def _emit(level: int, message: str) -> None:
-    if _req_logger.isEnabledFor(level):
-        _req_logger.log(level, message)
+    try:
+        if _req_logger.isEnabledFor(level):
+            _req_logger.log(level, message)
+    except Exception:
+        pass
 
 
 __all__ = [
@@ -632,4 +925,11 @@ __all__ = [
     "status_mark",
     "provider_tag",
     "short_rid",
+    "strip_ansi",
+    "sanitize_log_text",
+    "compute_tps",
+    "extract_usage",
+    "observe_sse_frame",
+    "C_RESET", "C_DIM", "C_GREEN", "C_ORANGE", "C_RED", "C_CYAN",
+    "C_MAGENTA", "C_WHITE", "C_GREY", "USE_COLOR",
 ]

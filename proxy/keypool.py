@@ -316,13 +316,39 @@ class KeyPool:
             info.last_status = 200
             info.last_latency_ms = latency_ms
 
-    async def mark_error(self, index: int, status: int) -> None:
+    async def mark_error(self, index: int, status: int, *, count: bool = False) -> None:
         async with self._lock:
             info = self._keys[index]
-            info.consecutive_errors += 1
-            info.total_errors += 1
             info.total_requests += 1
             info.last_status = status
+
+            # Deterministic client/request validation failures are NOT
+            # key faults. A malformed payload 400s identically on every
+            # key in the pool; counting it toward suspension burns the
+            # whole pool for a translation bug (observed: 8x400 ->
+            # 600s suspension of otherwise healthy NVIDIA keys).
+            # 400/404/422 never increment consecutive_errors and never
+            # cool or suspend the key. The same carve-out applies to
+            # any status outside RETRY_STATUSES that is not a genuine
+            # auth failure (401) — see below.
+            if status in (400, 404, 422):
+                return
+            if not count and status not in RETRY_STATUSES and status != 401:
+                # Other 4xx (403 permission/gate, 413, ...) are request
+                # or account-scope problems, not evidence this key is
+                # bad by default. 403 needs body-aware classification:
+                # the caller passes count=True ONLY when it has already
+                # classified the 403 as a credential failure (auth) —
+                # a bare mark_error(idx, 403) stays a no-op so a
+                # permission/gate 403 can never suspend a healthy key.
+                # Previously that call silently no-oped even for the
+                # classified-auth path, so a genuinely dead key never
+                # cooled. The pool counts auth (401, or count=True) and
+                # retryable/transient statuses toward key health.
+                return
+
+            info.consecutive_errors += 1
+            info.total_errors += 1
 
             if info.consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
                 info.state = KeyState.SUSPENDED
@@ -334,7 +360,7 @@ class KeyPool:
                     info.consecutive_errors,
                     status,
                 )
-            elif status in RETRY_STATUSES:
+            elif status in RETRY_STATUSES or status == 401 or count or status >= 500:
                 backoff = min(
                     COOLDOWN_BASE_SECONDS * (2 ** (info.consecutive_errors - 1)),
                     COOLDOWN_MAX_SECONDS,

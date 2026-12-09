@@ -11,6 +11,8 @@ site-packages/
 
 # Atlas proxy API keys — keep credentials private
 openroute_keys.txt
+# NVIDIA key pool — same credential material as the OpenRouter keys above
+data/nvda_data/
 
 # Local environment file — holds machine-specific config and secrets
 .env
@@ -40,6 +42,10 @@ data/run.pid
 data/proxy_data/
 data/runtime.json
 data/startup.log
+data/ports_state.json
+
+# Updater safety snapshots of proxy sources (full duplicate .bak copies)
+proxy/backups/
 
 # Local caches
 .cache/

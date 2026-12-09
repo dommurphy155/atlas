@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json as _json
+import sys
 import time
-from typing import Any, AsyncIterator, Dict, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 import httpx
 from fastapi import Response
@@ -26,12 +27,18 @@ from .config import (
     PREWARM_INTERVAL,
     PROXY_KEEPALIVE_SECONDS,
     READ_TIMEOUT,
+    EMPTY_RESPONSE_MAX_RETRIES,
+    NVIDIA_MAX_REPAIR_ATTEMPTS,
+    PROVIDER,
     RETRY_STATUSES,
+    STREAM_FIRST_BYTE_TIMEOUT,
+    STREAM_IDLE_TIMEOUT,
     UPSTREAM_REFERER,
     UPSTREAM_TITLE,
     WRITE_TIMEOUT,
     get_default_model,
     get_logger,
+    provider_is_openai_compatible,
 )
 from .keypool import KeyPool
 from .utils import dumps, is_openai_done_frame, loads
@@ -46,6 +53,107 @@ def _is_agentic_harness_gate(status: int, body: bytes) -> bool:
         status == 403
         and b"only available on agentic harnesses" in body.lower()
     )
+
+
+def _classify_403(body: bytes) -> str:
+    """Body-aware 403 classification.
+
+    Returns ``"auth"`` only when the body says the credential itself
+    was rejected (invalid/expired key, bad authorization). Everything
+    else — NVIDIA's generic ``Authorization failed`` (model not
+    entitled / endpoint scope), permission denials, harness gates —
+    is ``"permission"``: the key is not proven bad, so it must not be
+    cooled/suspended for it. Callers rotate to the next key on
+    ``"auth"`` only; ``"permission"`` fails the request fast.
+    """
+    try:
+        text = body.decode("utf-8", errors="ignore").lower()
+    except Exception:
+        return "permission"
+    auth_markers = (
+        "invalid api key",
+        "invalid_api_key",
+        "invalid key",
+        "unauthorized",
+        "authentication failed",
+        "bad credentials",
+        "expired key",
+        "revoked",
+        "invalid authorization",
+    )
+    if any(m in text for m in auth_markers):
+        return "auth"
+    return "permission"
+
+
+def _is_empty_response_body(data: bytes) -> bool:
+    """True when a non-streaming 200 body carries no usable assistant output.
+
+    Reasoning-only (``reasoning_content``) and tool-call-only
+    (``tool_calls``) responses are *valid* output and return False.
+    Malformed/empty bodies return True so the caller can retry on the
+    next key / fail loudly instead of presenting an empty turn as a
+    successful completion.
+    """
+    if not data:
+        return True
+    try:
+        obj = loads(data)
+    except Exception:
+        return True
+    if not isinstance(obj, dict):
+        return True
+    choices = obj.get("choices")
+    if not choices:
+        # Anthropic-shaped or Responses-shaped bodies pass through
+        # untouched; only judge OpenAI chat shapes here.
+        if obj.get("type") == "message" or "output" in obj:
+            return False
+        return True
+    for ch in choices:
+        if not isinstance(ch, dict):
+            continue
+        msg = ch.get("message") or {}
+        if msg.get("tool_calls"):
+            return False
+        content = msg.get("content")
+        if isinstance(content, str) and content.strip():
+            return False
+        if isinstance(content, list) and content:
+            return False
+        for rk in ("reasoning_content", "reasoning", "thinking"):
+            v = msg.get(rk)
+            if isinstance(v, str) and v.strip():
+                return False
+        if ch.get("text"):
+            return False
+    return True
+
+
+def _unsupported_params_from_body(data: bytes) -> List[str]:
+    """Parse NVIDIA's ``Unsupported parameter(s): ...`` 400 message.
+
+    Returns the named offending fields so the repair pass removes
+    exactly those — never an identical resend. Falls back to an empty
+    list when the body has no parseable field list.
+    """
+    import re
+
+    try:
+        text = data.decode("utf-8", errors="ignore")
+    except Exception:
+        return []
+    m = re.search(r"Unsupported parameter\(s\)\s*:\s*([^\"]+)", text, re.I)
+    if not m:
+        m = re.search(r"[Uu]nsupported parameter\(s\)\s*:\s*([^\n}]+)", text)
+    if not m:
+        return []
+    raw = m.group(1)
+    fields: List[str] = []
+    for tok in re.findall(r"`?([A-Za-z_][A-Za-z0-9_]*)`?", raw):
+        if tok.lower() not in ("and", "or", "parameter", "parameters"):
+            fields.append(tok)
+    return fields
 
 
 async def _quiet_cleanup(fn, *args, what: str = "cleanup", rid: str = "") -> None:
@@ -93,6 +201,30 @@ def _enforce_default_model(body: Optional[bytes]) -> Optional[bytes]:
 # payload with suspected-incompatible fields progressively removed.  The
 # first attempt is always sent exactly as translated (no field removal).
 # ---------------------------------------------------------------------------
+def _repair_fields_for_status(body: Optional[bytes], error_body: bytes) -> List[str]:
+    """Fields to strip for the next repair attempt, in order.
+
+    NVIDIA names the offending fields in its 400 body
+    (``Unsupported parameter(s): reasoning, `output_config` ``) — strip
+    exactly those, cumulatively. When the body carries no parseable
+    field list, fall back to the conservative cumulative order below so
+    a repair is still *meaningfully different* from the last attempt.
+    """
+    named = _unsupported_params_from_body(error_body or b"")
+    if provider_is_openai_compatible():
+        max_steps = max(1, int(NVIDIA_MAX_REPAIR_ATTEMPTS))
+        fallback: List[str] = [
+            "output_config",
+            "reasoning",
+            "system",
+            "reasoning_effort",
+            "verbosity",
+            "structured_outputs",
+        ]
+        return (named or fallback)[:max_steps]
+    return named or list(_400_REPAIR_FIELDS)
+
+
 _400_REPAIR_FIELDS: tuple[str, ...] = (
     "reasoning",
     "reasoning_effort",
@@ -201,6 +333,26 @@ def _classify_sse_frame(frame: bytes) -> Optional[dict]:
         return any(w in hay for w in words)
 
     if _has(
+        "filtered due to the prompt", "content management policy",
+        "content policy", "content filtered", "policy_violation",
+        "policy violation",
+    ) or err_type in ("invalid_request_error", "content_policy_violation"):
+        # Deterministic prompt rejection: retrying keys can never help,
+        # and the key itself is healthy. Must be checked before the
+        # generic branches below (invalid_request_error alone is broad,
+        # but paired with a filter/policy message — or as the exact
+        # OpenRouter filter type — it is a prompt fault, not a key fault).
+        if _has(
+            "filtered due to the prompt", "content management policy",
+            "content policy", "content filtered", "policy_violation",
+            "policy violation",
+        ) or err_type == "content_policy_violation":
+            kind = "content_filtered"
+        elif err_type == "invalid_request_error":
+            kind = "content_filtered"
+        else:
+            kind = "generic_error"
+    elif _has(
         "context_length", "context length", "too many tokens",
         "maximum context", "prompt is too long", "input length",
         "token limit", "context_length_exceeded",
@@ -264,15 +416,40 @@ def _is_content_sse_frame(frame: bytes) -> bool:
         delta = obj.get("delta") or {}
         dt = delta.get("type", "")
         # text_delta carries visible text; input_json_delta carries
-        # partial tool-call arguments — both are assistant content.
-        return dt in ("text_delta", "input_json_delta")
+        # partial tool-call arguments; thinking_delta is valid
+        # reasoning-only output — all three are assistant content.
+        return dt in ("text_delta", "input_json_delta", "thinking_delta")
     if etype == "content_block_start":
         block = obj.get("content_block") or {}
         bt = block.get("type", "")
-        # text and tool_use blocks both represent assistant output
-        return bt in ("text", "tool_use")
+        # text, tool_use and thinking blocks all represent assistant output
+        return bt in ("text", "tool_use", "thinking")
     if etype == "message_start":
         return True
+    # OpenAI-shaped chunks (NVIDIA upstream passthrough on
+    # /v1/chat/completions): any chunk carrying content, reasoning or
+    # tool calls counts as produced output.
+    choices = obj.get("choices")
+    if isinstance(choices, list) and choices:
+        for ch in choices:
+            if not isinstance(ch, dict):
+                continue
+            delta = ch.get("delta") or {}
+            if delta.get("content") or delta.get("tool_calls"):
+                return True
+            if delta.get("reasoning_content") or delta.get("reasoning"):
+                return True
+            # Reasoning-only chunks (incl. encrypted reasoning_details) are
+            # produced output — mirrors _is_empty_response_body, which
+            # treats reasoning-only turns as valid. Without this, a
+            # thinking-only stream would be misclassified empty.
+            if delta.get("reasoning_details"):
+                return True
+            # NOTE: bare finish_reason is NOT content. Free upstreams
+            # intermittently close with an empty finish(stop) chunk
+            # (content="", reasoning=null, no tool_calls); counting that
+            # as content hid empty turns as clean successes (Hermes
+            # "No reply"). The finish chunk alone proves nothing.
     return False
 
 
@@ -287,8 +464,15 @@ _KIND_TO_STATUS: dict[str, int] = {
     "idle_timeout": 408,
     "overloaded": 503,
     "context_length": 400,
+    # Prompt-policy refusal: surface as 400 (request fault), never 502.
+    # Callers must not mark_error/retry keys for this kind.
+    "content_filtered": 400,
     "generic_error": 502,
 }
+
+# Kinds that are prompt/request faults, not key faults: deterministic for
+# the same body, so retrying on another key cannot succeed.
+_NON_RETRYABLE_PROMPT_KINDS = frozenset({"content_filtered", "context_length"})
 
 
 class ProxyCore:
@@ -395,6 +579,166 @@ class ProxyCore:
             h.update(extra)
         return h
 
+    async def _probe_empty_openai_stream(
+        self,
+        upstream: Any,
+        key_idx: int,
+        request_id: str,
+    ) -> Any:
+        """Pre-flight probe for OpenAI passthrough streams.
+
+        Reads ahead (bounded) until the first content-bearing frame or
+        EOF/[DONE]. If the upstream 200 yields no text/reasoning/tool
+        output at all, marks the key, releases the upstream, and returns
+        a plain 502 Response flagged ``_atlas_empty_stream`` so
+        ``forward()`` can retry on the next key — mirroring the
+        non-streaming empty-200 policy. Any other outcome returns an
+        iterator that replays the probed prefix verbatim, then continues
+        the live stream, so clients see identical bytes (just the first
+        chunk marginally later).
+
+        Anthropic ``/messages`` streams never come through here: their
+        empty-stream handling (error event + synthesized stop) is
+        unchanged, as is ``iter_upstream_sse`` (translation path).
+        """
+        probe_deadline = time.monotonic() + float(STREAM_FIRST_BYTE_TIMEOUT or 30.0)
+        buffered: list[bytes] = []
+        saw_content = False
+        saw_done = False
+        prompt_fault: Optional[dict] = None
+        raw_iter = upstream.aiter_raw()
+
+        async def _replay_then_live() -> AsyncIterator[bytes]:
+            for chunk in buffered:
+                yield chunk
+            async for chunk in raw_iter:
+                yield chunk
+
+        try:
+            while True:
+                remaining = probe_deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    raw = await asyncio.wait_for(
+                        raw_iter.__anext__(), timeout=remaining
+                    )
+                except StopAsyncIteration:
+                    break
+                except asyncio.TimeoutError:
+                    break
+                if not raw:
+                    continue
+                buffered.append(raw)
+                # Classify per complete SSE frame so a content chunk
+                # split across reads is still recognised; the trailing
+                # partial frame (if any) is classified whole below.
+                joined = b"".join(buffered)
+                frames = joined.split(b"\n\n")
+                for frame in frames[:-1]:
+                    ferr = _classify_sse_frame(frame)
+                    if ferr is not None and ferr["kind"] in _NON_RETRYABLE_PROMPT_KINDS:
+                        prompt_fault = ferr
+                    elif is_openai_done_frame(frame):
+                        saw_done = True
+                    elif _is_content_sse_frame(frame):
+                        saw_content = True
+                tail = frames[-1]
+                if tail.strip():
+                    terr = _classify_sse_frame(tail)
+                    if terr is not None and terr["kind"] in _NON_RETRYABLE_PROMPT_KINDS:
+                        prompt_fault = terr
+                if tail.strip() and _is_content_sse_frame(tail):
+                    saw_content = True
+                if saw_done and _is_content_sse_frame(tail):
+                    saw_content = True
+                if prompt_fault is not None:
+                    break
+                if saw_content or saw_done:
+                    # Need every frame up to [DONE] before deciding the
+                    # turn was empty; content already proves non-empty.
+                    if saw_content:
+                        break
+                    # saw_done without content: loop will hit EOF next
+                    # read (or deadline) — keep draining so a trailing
+                    # content frame after [DONE] is not missed.
+                    continue
+        except asyncio.CancelledError:
+            raise
+        except (httpx.ReadError, httpx.StreamError):
+            # Fall through to the normal generator, which classifies and
+            # handles the read error exactly as before.
+            pass
+        if prompt_fault is not None:
+            # Deterministic prompt rejection (e.g. upstream content-policy
+            # filter): same body will fail on every key. Fail fast as a
+            # 400 request fault, do NOT penalise the healthy key, and flag
+            # it so forward() returns immediately without key retries.
+            log.warning(
+                "req=%s key_idx=%d upstream filtered prompt kind=%s type=%s: %s",
+                request_id, key_idx, prompt_fault["kind"],
+                prompt_fault.get("raw_type"), prompt_fault.get("message", "")[:300],
+            )
+            try:
+                await upstream.aclose()
+            except Exception:
+                pass
+            await _quiet_cleanup(self.pool.release, key_idx, what="pool.release", rid=request_id)
+            await _quiet_cleanup(
+                self._free_sem.release, what="free_sem.release", rid=request_id
+            )
+            resp = JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": (
+                            "Upstream filtered this prompt under its content policy"
+                            if prompt_fault["kind"] == "content_filtered"
+                            else "Upstream rejected this prompt (context length)"
+                        ),
+                        "type": "invalid_request_error",
+                        "code": 400,
+                    }
+                },
+                headers={"x-request-id": request_id},
+            )
+            resp._atlas_prompt_fault = True  # type: ignore[attr-defined]
+            return resp
+        if saw_content:
+            return _replay_then_live()
+        # Empty turn: nothing usable was produced. Discard, penalise the
+        # key (502, same as non-streaming empty), signal retry upstream.
+        log.warning(
+            "req=%s key_idx=%d status=200 empty-content stream "
+            "(no text/reasoning/tool output before EOF)",
+            request_id, key_idx,
+        )
+        try:
+            await self.pool.mark_error(key_idx, 502)
+        except Exception:
+            pass
+        try:
+            await upstream.aclose()
+        except Exception:
+            pass
+        await _quiet_cleanup(self.pool.release, key_idx, what="pool.release", rid=request_id)
+        await _quiet_cleanup(
+            self._free_sem.release, what="free_sem.release", rid=request_id
+        )
+        resp = JSONResponse(
+            status_code=502,
+            content={
+                "error": {
+                    "message": "Upstream returned an empty response; retry the turn",
+                    "type": "proxy_error",
+                    "code": 502,
+                }
+            },
+            headers={"x-request-id": request_id},
+        )
+        resp._atlas_empty_stream = True  # type: ignore[attr-defined]
+        return resp
+
     async def forward(
         self,
         method: str,
@@ -438,16 +782,65 @@ class ProxyCore:
             try:
                 if stream:
                     result = await self._stream_forward(
-                        method, url, headers, body, key_idx, request_id, t0
+                        method, url, headers, body, key_idx, request_id, t0,
                     )
                     if isinstance(result, StreamingResponse):
                         return result
+                    # Deterministic prompt fault (content-policy filter /
+                    # context length): fail fast, no key retry, no 400-repair
+                    # resend — the same body will always be rejected.
+                    if getattr(result, "_atlas_prompt_fault", False):
+                        result.headers["x-request-id"] = request_id
+                        return result
+                    # Empty streamed turn (200, no content/reasoning/tools):
+                    # _stream_forward signals it as a plain 502 Response
+                    # before any client bytes, so retry on the next key —
+                    # bounded by EMPTY_RESPONSE_MAX_RETRIES, mirroring the
+                    # non-streaming empty-200 policy. Other pre-stream
+                    # failures keep their existing handling below.
+                    if (
+                        result.status_code == 502
+                        and getattr(result, "_atlas_empty_stream", False)
+                    ):
+                        # Budget is EMPTY_RESPONSE_MAX_RETRIES only — do not
+                        # fall through to the RETRY_STATUSES/MAX_RETRIES
+                        # path below, or empty turns would burn up to
+                        # MAX_RETRIES upstream calls per client turn.
+                        _empty_budget = max(0, int(EMPTY_RESPONSE_MAX_RETRIES))
+                        if attempt < _empty_budget:
+                            log.warning(
+                                "req=%s key_idx=%d stream empty-content attempt=%d — retrying on next key",
+                                request_id, key_idx, attempt + 1,
+                            )
+                            try:
+                                pl.trace(request_id).retry(attempt + 1, "empty stream")
+                            except Exception:
+                                pass
+                            last_status = 502
+                            continue
+                        log.warning(
+                            "req=%s key_idx=%d stream empty-content "
+                            "(retries exhausted) — returning 502",
+                            request_id, key_idx,
+                        )
+                        result.headers["x-request-id"] = request_id
+                        return result
                     # --- 400 repair-and-retry for streaming (pre-stream 400) ---
                     if result.status_code == 400:
-                        for repair_step in range(1, _400_REPAIR_MAX_ATTEMPTS):
-                            repair_fields = _400_REPAIR_FIELDS[:repair_step]
+                        _err_body = result.body if isinstance(result, Response) and hasattr(result, "body") else b""
+                        repair_fields_all = _repair_fields_for_status(body, _err_body)
+                        max_attempts = (
+                            max(1, int(NVIDIA_MAX_REPAIR_ATTEMPTS))
+                            if provider_is_openai_compatible()
+                            else _400_REPAIR_MAX_ATTEMPTS
+                        )
+                        for repair_step in range(1, max_attempts):
+                            repair_fields = tuple(repair_fields_all[:repair_step])
                             repaired_body = _strip_body_fields(body, repair_fields)
                             if repaired_body is None:
+                                continue
+                            # Never resend an identical payload.
+                            if repaired_body == body:
                                 break
                             log.warning(
                                 "req=%s attempt=%d/%d upstream HTTP 400 (stream) — "
@@ -457,6 +850,10 @@ class ProxyCore:
                                 _400_REPAIR_MAX_ATTEMPTS,
                                 ", ".join(repair_fields),
                             )
+                            try:
+                                pl.trace(request_id).retry(repair_step + 1, f"400 repair: drop {', '.join(repair_fields)}")
+                            except Exception:
+                                pass
                             key_r, key_idx_r, _ = self.pool.next_key()
                             headers_r = self._headers(key_r, extra_headers)
                             result_r = await self._stream_forward(
@@ -478,8 +875,20 @@ class ProxyCore:
                             result.status_code,
                             attempt + 1,
                         )
+                        try:
+                            pl.trace(request_id).retry(attempt + 1, f"stream status={result.status_code}")
+                        except Exception:
+                            pass
                         last_status = result.status_code
                         continue
+                    # Last repair attempt consumed — return the
+                    # final 400 verbatim (status from _stream_forward)
+                    # without penalising the key further.
+                    log.warning(
+                        "req=%s key_idx=%d status=400 validation failure — "
+                        "key not penalised (request fault)",
+                        request_id, key_idx,
+                    )
                     result.headers["x-request-id"] = request_id
                     return result
 
@@ -501,6 +910,10 @@ class ProxyCore:
                             status,
                             attempt + 1,
                         )
+                        try:
+                            pl.trace(request_id).retry(attempt + 1, f"status={status}")
+                        except Exception:
+                            pass
                         last_status = status
                         continue
 
@@ -508,11 +921,19 @@ class ProxyCore:
                     #     only on attempt 1 (the body was already sent untouched).
                     #     Repairs operate on a separate copy of the payload.
                     if status == 400 and attempt == 0:
-                        for repair_step in range(1, _400_REPAIR_MAX_ATTEMPTS):
-                            repair_fields = _400_REPAIR_FIELDS[:repair_step]
+                        repair_fields_all = _repair_fields_for_status(body, resp.content)
+                        max_attempts = (
+                            max(1, int(NVIDIA_MAX_REPAIR_ATTEMPTS))
+                            if provider_is_openai_compatible()
+                            else _400_REPAIR_MAX_ATTEMPTS
+                        )
+                        for repair_step in range(1, max_attempts):
+                            repair_fields = tuple(repair_fields_all[:repair_step])
                             repaired_body = _strip_body_fields(body, repair_fields)
                             if repaired_body is None:
-                                break  # identical payload -> do not resend
+                                continue  # identical payload -> do not resend
+                            if repaired_body == body:
+                                break
                             log.warning(
                                 "req=%s attempt=%d/%d upstream HTTP 400 — "
                                 "retrying without %s",
@@ -521,6 +942,10 @@ class ProxyCore:
                                 _400_REPAIR_MAX_ATTEMPTS,
                                 ", ".join(repair_fields),
                             )
+                            try:
+                                pl.trace(request_id).retry(repair_step + 1, f"400 repair: drop {', '.join(repair_fields)}")
+                            except Exception:
+                                pass
                             key_r, key_idx_r, _ = self.pool.next_key()
                             headers_r = self._headers(key_r, extra_headers)
                             await self.pool.acquire(key_idx_r)
@@ -552,14 +977,9 @@ class ProxyCore:
                                     _tr_r = pl.trace(request_id)
                                     _tr_r.upstream(key_idx_r, status_r)
                                     try:
-                                        _u = loads(data_r).get("usage") or {}
+                                        _tr_r.observe_usage(loads(data_r))
                                     except Exception:
-                                        _u = {}
-                                    _tr_r.usage(
-                                        prompt_tokens=_u.get("prompt_tokens"),
-                                        completion_tokens=_u.get("completion_tokens"),
-                                        total_tokens=_u.get("total_tokens"),
-                                    )
+                                        pass
                                     _tr_r.finish(status=status_r)
                                     log.info(
                                         "req=%s key_idx=%d status=%d "
@@ -608,8 +1028,61 @@ class ProxyCore:
                                 await self.pool.release(key_idx_r)
 
                     if status >= 400:
-                        await self.pool.mark_error(key_idx, status)
+                        # 400/404/422 are request faults, not key faults —
+                        # KeyPool.mark_error now no-ops for them, but skip
+                        # the call entirely so logs stay honest. 403 is
+                        # body-classified: only genuine auth failures
+                        # (_classify_403 == "auth") count against the key;
+                        # permission/gate 403s fail the request without
+                        # penalising the key.
+                        if status == 403:
+                            _cls = _classify_403(resp.content)
+                            if _cls == "auth":
+                                await self.pool.mark_error(key_idx, status, count=True)
+                            else:
+                                log.warning(
+                                    "req=%s key_idx=%d status=403 class=%s — "
+                                    "key not penalised (permission/gate, not auth)",
+                                    request_id, key_idx, _cls,
+                                )
+                        elif status not in (400, 404, 422):
+                            await self.pool.mark_error(key_idx, status)
                     else:
+                        # Empty 200 (no usable content) is a failed turn,
+                        # not a success: retry on the next key a bounded
+                        # number of times, then fail loudly with 502.
+                        _empty = _is_empty_response_body(resp.content)
+                        if _empty and attempt < max(0, int(EMPTY_RESPONSE_MAX_RETRIES)):
+                            log.warning(
+                                "req=%s key_idx=%d status=200 empty-content "
+                                "attempt=%d — retrying on next key",
+                                request_id, key_idx, attempt + 1,
+                            )
+                            try:
+                                pl.trace(request_id).retry(attempt + 1, "empty 200")
+                            except Exception:
+                                pass
+                            await self.pool.mark_error(key_idx, 502)
+                            last_status = 502
+                            continue
+                        if _empty:
+                            log.warning(
+                                "req=%s key_idx=%d status=200 empty-content "
+                                "(retries exhausted) — returning 502",
+                                request_id, key_idx,
+                            )
+                            await self.pool.mark_error(key_idx, 502)
+                            return JSONResponse(
+                                status_code=502,
+                                content={
+                                    "error": {
+                                        "message": "Upstream returned an empty response; retry the turn",
+                                        "type": "proxy_error",
+                                        "code": 502,
+                                    }
+                                },
+                                headers={"x-request-id": request_id},
+                            )
                         await self.pool.mark_success(key_idx, latency_ms)
 
                     out_headers = {
@@ -628,14 +1101,9 @@ class ProxyCore:
                     _tr = pl.trace(request_id)
                     _tr.upstream(key_idx, status)  # logging-only lifecycle trace
                     try:
-                        _u = loads(data).get("usage") or {}
+                        _tr.observe_usage(loads(data))
                     except Exception:
-                        _u = {}
-                    _tr.usage(
-                        prompt_tokens=_u.get("prompt_tokens"),
-                        completion_tokens=_u.get("completion_tokens"),
-                        total_tokens=_u.get("total_tokens"),
-                    )
+                        pass
                     _tr.finish(status=status)
                     log.info(
                         "req=%s key_idx=%d status=%d latency=%.0fms bytes=%d",
@@ -771,11 +1239,21 @@ class ProxyCore:
                 request_id, key_idx, status,
             )
             data = await upstream.aread()
-            if not (
-                self.provider == "openrouter"
-                and _is_agentic_harness_gate(status, data)
-            ):
-                await self.pool.mark_error(key_idx, status)
+            if status == 403:
+                if _classify_403(data) == "auth":
+                    await self.pool.mark_error(key_idx, status, count=True)
+                else:
+                    log.warning(
+                        "req=%s key_idx=%d status=403 class=permission — "
+                        "key not penalised",
+                        request_id, key_idx,
+                    )
+            elif status not in (400, 404, 422):
+                if not (
+                    self.provider == "openrouter"
+                    and _is_agentic_harness_gate(status, data)
+                ):
+                    await self.pool.mark_error(key_idx, status)
             try:
                 error_text = data.decode("utf-8", errors="replace")
                 try:
@@ -829,7 +1307,9 @@ class ProxyCore:
         """
         Open upstream SSE. Retry is handled by forward() only when we return
         a plain Response (failure before any client bytes). Once we return
-        StreamingResponse, chunks are flushed immediately and sanitized.
+        StreamingResponse, chunks are flushed immediately and sanitized —
+        except OpenAI passthrough, which briefly buffers pre-content
+        frames so an empty 200 can still be retried (see below).
         """
         result = await self._open_upstream_stream(
             method, url, headers, body, key_idx, request_id
@@ -837,6 +1317,15 @@ class ProxyCore:
         if isinstance(result, Response):
             return result
         upstream, key_idx, t0 = result
+        probed_iter = None
+        is_messages_url = "/messages" in url
+        if not is_messages_url:
+            probed = await self._probe_empty_openai_stream(
+                upstream, key_idx, request_id
+            )
+            if isinstance(probed, Response):
+                return probed
+            probed_iter = probed
 
         out_headers = {
             k: v
@@ -875,17 +1364,56 @@ class ProxyCore:
             yielded_any = False
             error_emitted = False
             is_messages = "/messages" in url
+            done_seen = False
+            first_content_at = None
+            last_content_at = time.monotonic()
+            stream_started_at = time.monotonic()
             try:
                 keepalive_interval = float(PROXY_KEEPALIVE_SECONDS) if PROXY_KEEPALIVE_SECONDS else 15.0
             except NameError:
                 keepalive_interval = 15.0
 
             try:
-                aiter = upstream.aiter_raw()
+                aiter = probed_iter if probed_iter is not None else upstream.aiter_raw()
                 while True:
                     try:
                         raw = await asyncio.wait_for(aiter.__anext__(), timeout=keepalive_interval)
                     except asyncio.TimeoutError:
+                        # Distinguish "no upstream response" (never
+                        # connected / no bytes) from "connected but no
+                        # content yet" (headers or keepalives only) and
+                        # from a mid-stream stall. Keepalives alone must
+                        # not satisfy the first-content deadline: a
+                        # reasoning model may take seconds to think, but
+                        # it must eventually emit content or fail.
+                        now = time.monotonic()
+                        fb = float(STREAM_FIRST_BYTE_TIMEOUT or 0)
+                        idle = float(STREAM_IDLE_TIMEOUT or 0)
+                        if first_content_at is None and fb > 0 and (now - stream_started_at) > fb:
+                            stream_error = True
+                            stream_error_reason = "first_byte_timeout"
+                            log.warning(
+                                "req=%s key_idx=%d stream first-content timeout "
+                                "after %.0fs (no content frame)",
+                                request_id, key_idx, fb,
+                            )
+                            try:
+                                await self.pool.mark_error(key_idx, 504)
+                            except Exception:
+                                pass
+                            break
+                        if first_content_at is not None and idle > 0 and (now - last_content_at) > idle:
+                            stream_error = True
+                            stream_error_reason = "idle_timeout"
+                            log.warning(
+                                "req=%s key_idx=%d stream idle timeout after %.0fs",
+                                request_id, key_idx, idle,
+                            )
+                            try:
+                                await self.pool.mark_error(key_idx, 504)
+                            except Exception:
+                                pass
+                            break
                         # No data from upstream → emit client keepalive and keep waiting
                         if not stream_error:
                             yield b": keepalive\n\n"
@@ -910,6 +1438,15 @@ class ProxyCore:
                         buf = buf[sep + (4 if crlf else 2):]
 
                         if is_openai_done_frame(frame):
+                            done_seen = True
+                            # Preserve [DONE] for OpenAI clients. It was
+                            # previously dropped for everyone, which
+                            # breaks strict OpenAI SSE consumers that
+                            # wait for the sentinel. Anthropic clients
+                            # still never see it.
+                            if not is_messages:
+                                yield b"data: [DONE]\n\n"
+                                yielded_any = True
                             continue
 
                         frame_error = _classify_sse_frame(frame)
@@ -929,24 +1466,42 @@ class ProxyCore:
                             # errors are not rate limits, and overload/idle
                             # are distinct upstream conditions.
                             err_status = _KIND_TO_STATUS.get(frame_error["kind"], 502)
-                            try:
-                                await self.pool.mark_error(key_idx, err_status)
-                            except Exception:
-                                pass
+                            # Prompt faults (content_filtered/context_length)
+                            # are deterministic for this body: do not penalise
+                            # a healthy key and do not suggest client retries.
+                            _prompt_fault = frame_error["kind"] in _NON_RETRYABLE_PROMPT_KINDS
+                            if not _prompt_fault:
+                                try:
+                                    await self.pool.mark_error(key_idx, err_status)
+                                except Exception:
+                                    pass
                             # Surface a normalized error to the downstream
                             # translator/client. Never turn a failed stream into
                             # a normal successful completion.
-                            message = "Upstream provider stream failed; retry the turn"
+                            message = (
+                                "Upstream filtered this prompt under its content policy"
+                                if frame_error["kind"] == "content_filtered"
+                                else "Upstream provider stream failed; retry the turn"
+                            )
                             if is_messages:
                                 error_frame = (
                                     b'event: error\n'
-                                    b'data: {"type":"error","error":{"type":"api_error",'
-                                    b'"message":"Upstream provider stream failed; retry the turn"}}\n\n'
+                                    b'data: {"type":"error","error":'
+                                    + _json.dumps({
+                                        "type": "invalid_request_error" if _prompt_fault else "api_error",
+                                        "message": message,
+                                    }).encode()
+                                    + b'}\n\n'
                                 )
                             else:
                                 error_frame = (
-                                    b'data: {"error":{"type":"upstream_error",'
-                                    b'"message":"Upstream provider stream failed; retry the turn"}}\n\n'
+                                    b'data: {"error":'
+                                    + _json.dumps({
+                                        "message": message,
+                                        "type": "invalid_request_error" if _prompt_fault else "upstream_error",
+                                        "code": 400 if _prompt_fault else 502,
+                                    }).encode()
+                                    + b'}\n\n'
                                 )
                             yield error_frame
                             error_emitted = True
@@ -957,16 +1512,88 @@ class ProxyCore:
                             saw_message_stop = True
                         if _is_content_sse_frame(frame):
                             saw_content = True
+                            if first_content_at is None:
+                                first_content_at = time.monotonic()
+                            last_content_at = time.monotonic()
+                        try:
+                            pl.observe_sse_frame(frame, pl.trace(request_id))
+                        except Exception:
+                            pass
                         yield frame + b"\n\n"
                         yielded_any = True
 
                 if buf.strip() and not is_openai_done_frame(buf):
                     if _is_content_sse_frame(buf):
                         saw_content = True
+                        if first_content_at is None:
+                            first_content_at = time.monotonic()
+                        last_content_at = time.monotonic()
                     if is_messages and b"message_stop" in buf:
                         saw_message_stop = True
+                    try:
+                        pl.observe_sse_frame(buf, pl.trace(request_id))
+                    except Exception:
+                        pass
                     yield buf if buf.endswith(b"\n\n") else buf + b"\n\n"
                     yielded_any = True
+
+                # Clean-EOF classification. A stream that ends with no
+                # content at all (HTTP 200, immediate EOF, no finish)
+                # — or content but no finish/[DONE]/message_stop —
+                # is a failed turn, not a success. Surface an explicit
+                # error instead of silently closing as if complete.
+                if not stream_error and not saw_content:
+                    stream_error = True
+                    stream_error_reason = "empty_stream"
+                    log.warning(
+                        "req=%s key_idx=%d stream ended with no content "
+                        "(empty_stream, done_seen=%s)",
+                        request_id, key_idx, done_seen,
+                    )
+                    try:
+                        await self.pool.mark_error(key_idx, 502)
+                    except Exception:
+                        pass
+                    if is_messages:
+                        yield (
+                            b"event: error\n"
+                            b'data: {"type":"error","error":{"type":"api_error",'
+                            b'"message":"Upstream produced no output; retry the turn"}}\n\n'
+                        )
+                        error_emitted = True
+                    else:
+                        yield (
+                            b'data: {"error":{"type":"upstream_error",'
+                            b'"message":"Upstream produced no output; retry the turn"}}\n\n'
+                        )
+                        error_emitted = True
+                    yielded_any = True
+                elif (
+                    not stream_error
+                    and saw_content
+                    and not is_messages
+                    and not done_seen
+                ):
+                    # OpenAI stream with content but no finish/[DONE]:
+                    # premature termination. Warn (do not fabricate a
+                    # finish_reason) so the client sees truncation.
+                    stream_error = True
+                    stream_error_reason = "premature_eof"
+                    log.warning(
+                        "req=%s key_idx=%d stream ended without finish "
+                        "(premature_eof, content seen)",
+                        request_id, key_idx,
+                    )
+                    try:
+                        await self.pool.mark_error(key_idx, 502)
+                    except Exception:
+                        pass
+                    if not error_emitted:
+                        yield (
+                            b'data: {"error":{"type":"upstream_error",'
+                            b'"message":"Upstream stream ended before completion; retry the turn"}}\n\n'
+                        )
+                        error_emitted = True
 
             except (httpx.ReadError, httpx.StreamError) as e:
                 stream_error = True
@@ -1135,8 +1762,15 @@ class ProxyCore:
 
         status = upstream.status_code
         if status in RETRY_STATUSES or status >= 400:
-            await self.pool.mark_error(key_idx, status)
             data = await upstream.aread()
+            # Same key-health policy as _open_upstream_stream: 400/404/422
+            # are request faults; 403 counts only on genuine auth
+            # failure. Never suspend a key for a validation error.
+            if status == 403:
+                if _classify_403(data) == "auth":
+                    await self.pool.mark_error(key_idx, status, count=True)
+            elif status not in (400, 404, 422):
+                await self.pool.mark_error(key_idx, status)
             await upstream.aclose()
             await self.pool.release(key_idx)
             self._free_sem.release()
@@ -1162,6 +1796,10 @@ class ProxyCore:
             buf = b""
             stream_error = False
             stream_error_reason = ""  # diagnostic: who caused the stream to fail
+            done_seen = False
+            first_content_at = None
+            last_content_at = time.monotonic()
+            stream_started_at = time.monotonic()
             try:
                 keepalive_interval = float(PROXY_KEEPALIVE_SECONDS) if PROXY_KEEPALIVE_SECONDS else 15.0
             except NameError:
@@ -1196,6 +1834,12 @@ class ProxyCore:
                         buf = buf[sep + (4 if crlf else 2):]
 
                         if is_openai_done_frame(frame):
+                            done_seen = True
+                            # iter_upstream_sse feeds the Anthropic
+                            # translator in routes.py, which filters
+                            # [DONE] itself; forward it so both
+                            # downstream shapes stay correct.
+                            yield b"data: [DONE]\n\n"
                             continue
 
                         frame_error = _classify_sse_frame(frame)
@@ -1210,12 +1854,15 @@ class ProxyCore:
                                 frame_error.get("raw_type"),
                                 frame[:300],
                             )
-                            # Map the structured error kind to a status
+                            # Map the structured error kind to a status.
+                            # Prompt faults are deterministic: never penalise
+                            # a healthy key for a filtered/oversized prompt.
                             err_status = _KIND_TO_STATUS.get(frame_error["kind"], 502)
-                            try:
-                                await self.pool.mark_error(key_idx, err_status)
-                            except Exception:
-                                pass
+                            if frame_error["kind"] not in _NON_RETRYABLE_PROMPT_KINDS:
+                                try:
+                                    await self.pool.mark_error(key_idx, err_status)
+                                except Exception:
+                                    pass
                             # Do NOT yield the error frame — terminate the stream
                             # cleanly so the next request rotates off this key via
                             # next_key()'s cooldown skip. Clients see a clean SSE
@@ -1223,9 +1870,17 @@ class ProxyCore:
                             # the finally block handles that).
                             return
 
+                        try:
+                            pl.observe_sse_frame(frame, pl.trace(request_id))
+                        except Exception:
+                            pass
                         yield frame + b"\n\n"
 
                 if buf.strip() and not is_openai_done_frame(buf):
+                    try:
+                        pl.observe_sse_frame(buf, pl.trace(request_id))
+                    except Exception:
+                        pass
                     yield buf if buf.endswith(b"\n\n") else buf + b"\n\n"
 
             except (httpx.ReadError, httpx.StreamError) as e:
