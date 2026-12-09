@@ -636,6 +636,11 @@ class TestRouteAuthGuards:
         assert r.status_code == 200, r.text
         assert store_env.get_session(s["id"]) is None
 
+    def test_terminal_requires_fresh_password_not_window(self, authed):
+        """Audit fix: login-minted reauth window alone must NOT spawn a PTY."""
+        r = authed.post("/api/chat/terminals", json={"cwd": "/tmp"})
+        assert r.status_code == 403
+
     def test_terminal_requires_password(self, fresh):
         r = fresh.post("/api/chat/terminals", json={"cwd": "/tmp"})
         assert r.status_code == 403

@@ -8,6 +8,7 @@ from ...deps import (
     rate_limit,
     require_csrf,
     require_reauth,
+    require_reauth_strict,
     require_session,
 )
 from ...services.chat import store
@@ -74,8 +75,9 @@ async def new_terminal(body: NewTerminal, request: Request) -> dict:
                                                        "true") != "false"
     except Exception:  # noqa: BLE001
         require_reauth_flag = True
-    if require_reauth_flag and not require_reauth(request, body.password,
-                                                  allow_window=True):
+    # Fresh password required (strict): a login-minted 15-min window must
+    # never be sufficient to spawn a shell — that was the audit finding.
+    if require_reauth_flag and not require_reauth_strict(request, body.password):
         raise HTTPException(403, "password confirmation required")
     try:
         default_shell = store.get_settings().get("terminal_shell", "")

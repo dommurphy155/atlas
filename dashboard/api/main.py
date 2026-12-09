@@ -369,6 +369,19 @@ def _startup() -> None:
             "DASHBOARD_TOTP_KEY not set — TOTP enrollment is disabled until a "
             "key is configured (dev mode only)."
         )
+    # TOTP enrollment is REQUIRED when publicly reachable: without it the
+    # dashboard is single-factor (8-char-min password) in front of a root
+    # terminal. Refuse to start under PUBLIC_TLS until 2FA is enrolled.
+    # (Enrollment itself happens via /security/totp/* after first login;
+    # this only blocks the steady-state un-enrolled deployment.)
+    _admin = security.get_admin()
+    if PUBLIC_TLS and _admin and not _admin.get("totp_enabled"):
+        raise RuntimeError(
+            "DASHBOARD_PUBLIC_TLS is enabled but TOTP 2FA is not enrolled. "
+            "Enroll TOTP (Security page) before exposing this dashboard; "
+            "single-factor access to agent/terminal control is refused."
+        )
+
     if not AUDIT_HMAC_KEY:
         import logging
         if PUBLIC_TLS:

@@ -621,8 +621,44 @@ def _dump_payload(rid: str, tag: str, body: Any) -> str:
     # simple ../ sequences.
     safe_rid = re.sub(r"[^A-Za-z0-9_-]", "", rid or "")[:64] or "unknown"
     safe_tag = re.sub(r"[^A-Za-z0-9_-]", "", tag or "")[:16]
-    os.makedirs(PAYLOAD_DIR, exist_ok=True)
+    # Payloads contain full request bodies (prompts + tool results). The
+    # directory was created with the umask default (0755), leaving every
+    # dump world-readable — 0600 files inside a world-traversable dir are
+    # still protected, but the dir itself must be owner-only so nothing
+    # about the dumps (names, counts, sizes) leaks and no other local
+    # user can plant/replace entries. Tighten an existing dir too.
+    try:
+        os.makedirs(PAYLOAD_DIR, mode=0o700, exist_ok=True)
+        os.chmod(PAYLOAD_DIR, 0o700)
+    except OSError:
+        pass
     path = os.path.join(PAYLOAD_DIR, f"payload_{safe_rid}{safe_tag}.json")
+    # Bound total dump size: prune oldest payloads past the cap so a
+    # long-lived debug session cannot fill the disk (observed: 15 GB).
+    try:
+        _cap = int(os.environ.get("ATLAS_PAYLOAD_MAX_BYTES", str(256 * 1024 * 1024)))
+        if _cap > 0:
+            _total = 0
+            _files = []
+            for _name in os.listdir(PAYLOAD_DIR):
+                if _name.startswith("payload_"):
+                    _fp = os.path.join(PAYLOAD_DIR, _name)
+                    try:
+                        _st = os.stat(_fp)
+                        _files.append((_st.st_mtime, _fp, _st.st_size))
+                        _total += _st.st_size
+                    except OSError:
+                        pass
+            for _mt, _fp, _sz in sorted(_files):
+                if _total <= _cap:
+                    break
+                try:
+                    os.unlink(_fp)
+                    _total -= _sz
+                except OSError:
+                    pass
+    except OSError:
+        pass
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:

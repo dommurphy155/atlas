@@ -49,7 +49,8 @@ ReadOnlyPaths=/root/atlas
 ReadWritePaths=/root/atlas/data /root/atlas/proxy/logs
 
 # Drop capabilities we don't need
-CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETGID CAP_SETUID
+# No ambient/bounding capabilities needed: loopback HTTP + local files only.
+CapabilityBoundingSet=
 AmbientCapabilities=
 
 # Restrict address families

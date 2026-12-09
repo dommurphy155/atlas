@@ -267,10 +267,7 @@ class ProxyCore(_StreamForwardMixin):
                 request_id, key_idx, prompt_fault["kind"],
                 prompt_fault.get("raw_type"), prompt_fault.get("message", "")[:300],
             )
-            try:
-                await upstream.aclose()
-            except Exception:
-                pass
+            await _quiet_cleanup(upstream.aclose, what="upstream.aclose", rid=request_id)
             await _quiet_cleanup(self.pool.release, key_idx, what="pool.release", rid=request_id)
             await _quiet_cleanup(
                 self._free_sem.release, what="free_sem.release", rid=request_id
@@ -301,14 +298,8 @@ class ProxyCore(_StreamForwardMixin):
             "(no text/reasoning/tool output before EOF)",
             request_id, key_idx,
         )
-        try:
-            await self.pool.mark_error(key_idx, 502)
-        except Exception:
-            pass
-        try:
-            await upstream.aclose()
-        except Exception:
-            pass
+        await _quiet_cleanup(self.pool.mark_error, key_idx, 502, what="mark_error", rid=request_id)
+        await _quiet_cleanup(upstream.aclose, what="upstream.aclose", rid=request_id)
         await _quiet_cleanup(self.pool.release, key_idx, what="pool.release", rid=request_id)
         await _quiet_cleanup(
             self._free_sem.release, what="free_sem.release", rid=request_id
@@ -402,8 +393,8 @@ class ProxyCore(_StreamForwardMixin):
                             )
                             try:
                                 pl.trace(request_id).retry(attempt + 1, "empty stream")
-                            except Exception:
-                                pass
+                            except Exception as _e:  # noqa: BLE001 — logging only
+                                log.debug("req=%s trace.retry failed: %s", request_id, _e)
                             last_status = 502
                             continue
                         log.warning(
@@ -440,8 +431,8 @@ class ProxyCore(_StreamForwardMixin):
                             )
                             try:
                                 pl.trace(request_id).retry(repair_step + 1, f"400 repair: drop {', '.join(repair_fields)}")
-                            except Exception:
-                                pass
+                            except Exception as _e:  # noqa: BLE001 — logging only
+                                log.debug("req=%s trace.retry failed: %s", request_id, _e)
                             key_r, key_idx_r, _ = self.pool.next_key()
                             headers_r = self._headers(key_r, extra_headers)
                             result_r = await self._stream_forward(
@@ -465,8 +456,8 @@ class ProxyCore(_StreamForwardMixin):
                         )
                         try:
                             pl.trace(request_id).retry(attempt + 1, f"stream status={result.status_code}")
-                        except Exception:
-                            pass
+                        except Exception as _e:  # noqa: BLE001 — logging only
+                            log.debug("req=%s trace.retry failed: %s", request_id, _e)
                         last_status = result.status_code
                         continue
                     # Last repair attempt consumed — return the
@@ -500,8 +491,8 @@ class ProxyCore(_StreamForwardMixin):
                         )
                         try:
                             pl.trace(request_id).retry(attempt + 1, f"status={status}")
-                        except Exception:
-                            pass
+                        except Exception as _e:  # noqa: BLE001 — logging only
+                            log.debug("req=%s trace.retry failed: %s", request_id, _e)
                         last_status = status
                         continue
 
@@ -532,8 +523,8 @@ class ProxyCore(_StreamForwardMixin):
                             )
                             try:
                                 pl.trace(request_id).retry(repair_step + 1, f"400 repair: drop {', '.join(repair_fields)}")
-                            except Exception:
-                                pass
+                            except Exception as _e:  # noqa: BLE001 — logging only
+                                log.debug("req=%s trace.retry failed: %s", request_id, _e)
                             key_r, key_idx_r, _ = self.pool.next_key()
                             headers_r = self._headers(key_r, extra_headers)
                             await self.pool.acquire(key_idx_r)
@@ -566,8 +557,8 @@ class ProxyCore(_StreamForwardMixin):
                                     _tr_r.upstream(key_idx_r, status_r)
                                     try:
                                         _tr_r.observe_usage(loads(data_r))
-                                    except Exception:
-                                        pass
+                                    except Exception as _e:  # noqa: BLE001 — logging only
+                                        log.debug("req=%s observe_usage failed: %s", request_id, _e)
                                     _tr_r.finish(status=status_r)
                                     log.info(
                                         "req=%s key_idx=%d status=%d "
@@ -648,8 +639,8 @@ class ProxyCore(_StreamForwardMixin):
                             )
                             try:
                                 pl.trace(request_id).retry(attempt + 1, "empty 200")
-                            except Exception:
-                                pass
+                            except Exception as _e:  # noqa: BLE001 — logging only
+                                log.debug("req=%s trace.retry failed: %s", request_id, _e)
                             await self.pool.mark_error(key_idx, 502)
                             last_status = 502
                             continue
@@ -690,8 +681,8 @@ class ProxyCore(_StreamForwardMixin):
                     _tr.upstream(key_idx, status)  # logging-only lifecycle trace
                     try:
                         _tr.observe_usage(loads(data))
-                    except Exception:
-                        pass
+                    except Exception as _e:  # noqa: BLE001 — logging only
+                        log.debug("req=%s observe_usage failed: %s", request_id, _e)
                     _tr.finish(status=status)
                     log.info(
                         "req=%s key_idx=%d status=%d latency=%.0fms bytes=%d",

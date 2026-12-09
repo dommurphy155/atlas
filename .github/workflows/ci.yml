@@ -48,16 +48,21 @@ jobs:
           pip install -r requirements.txt -r requirements-dev.txt
           python -m playwright install chromium
         shell: bash
-      - name: Python tests (with coverage)
-        run: python -m pytest tests/ -q -rs --cov=proxy --cov=dashboard/api --cov=atlas/bin --cov=setup --cov-report=term-missing:skip-covered --cov-report=xml --cov-fail-under=45 -p no:cacheprovider
-        shell: bash
-      - name: Frontend deps + build + unit tests
+      - name: Frontend deps + build (must precede pytest: SPA tests need dist/)
         working-directory: dashboard/web
         run: |
           npm install
           npm run build
           npm test
         shell: bash
+      - name: Create repo .venv (onboarding tests shell out to it)
+        run: python -m venv .venv && .venv/bin/python -m pip install -q -r requirements.txt -r requirements-dev.txt || python -m venv .venv
+        shell: bash
+      - name: Python tests (with coverage)
+        run: python -m pytest tests/ -q -rs --cov=proxy --cov=dashboard/api --cov=atlas/bin --cov=setup --cov-report=term-missing:skip-covered --cov-report=xml --cov-fail-under=45 -p no:cacheprovider
+        shell: bash
+        env:
+          SYSTEM_PROMPT_OVERRIDE_FILE: ${{ github.workspace }}/data/proxy_data/prompt_override.txt
       - name: Browser regressions (self-seeded sandbox, Linux only)
         if: runner.os == 'Linux'
         run: python dashboard/web/tests/browser_sandbox.py

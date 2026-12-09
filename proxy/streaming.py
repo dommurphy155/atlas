@@ -142,10 +142,7 @@ class _StreamForwardMixin:
                                 "after %.0fs (no content frame)",
                                 request_id, key_idx, fb,
                             )
-                            try:
-                                await self.pool.mark_error(key_idx, 504)
-                            except Exception:
-                                pass
+                            await _quiet_cleanup(self.pool.mark_error, key_idx, 504, what="mark_error", rid=request_id)
                             break
                         if first_content_at is not None and idle > 0 and (now - last_content_at) > idle:
                             stream_error = True
@@ -154,10 +151,7 @@ class _StreamForwardMixin:
                                 "req=%s key_idx=%d stream idle timeout after %.0fs",
                                 request_id, key_idx, idle,
                             )
-                            try:
-                                await self.pool.mark_error(key_idx, 504)
-                            except Exception:
-                                pass
+                            await _quiet_cleanup(self.pool.mark_error, key_idx, 504, what="mark_error", rid=request_id)
                             break
                         # No data from upstream → emit client keepalive and keep waiting
                         if not stream_error:
@@ -208,10 +202,7 @@ class _StreamForwardMixin:
                             # a healthy key and do not suggest client retries.
                             _prompt_fault = frame_error["kind"] in _NON_RETRYABLE_PROMPT_KINDS
                             if not _prompt_fault:
-                                try:
-                                    await self.pool.mark_error(key_idx, err_status)
-                                except Exception:
-                                    pass
+                                await _quiet_cleanup(self.pool.mark_error, key_idx, err_status, what="mark_error", rid=request_id)
                             # Surface a normalized error to the downstream
                             # translator/client. Never turn a failed stream into
                             # a normal successful completion.
@@ -254,8 +245,8 @@ class _StreamForwardMixin:
                             last_content_at = time.monotonic()
                         try:
                             pl.observe_sse_frame(frame, pl.trace(request_id))
-                        except Exception:
-                            pass
+                        except Exception as _e:  # noqa: BLE001 — logging only
+                            log.debug("req=%s observe_sse_frame failed: %s", request_id, _e)
                         yield frame + b"\n\n"
                         yielded_any = True
 
@@ -269,8 +260,8 @@ class _StreamForwardMixin:
                         saw_message_stop = True
                     try:
                         pl.observe_sse_frame(buf, pl.trace(request_id))
-                    except Exception:
-                        pass
+                    except Exception as _e:  # noqa: BLE001 — logging only
+                        log.debug("req=%s observe_sse_frame failed: %s", request_id, _e)
                     yield buf if buf.endswith(b"\n\n") else buf + b"\n\n"
                     yielded_any = True
 
@@ -287,10 +278,7 @@ class _StreamForwardMixin:
                         "(empty_stream, done_seen=%s)",
                         request_id, key_idx, done_seen,
                     )
-                    try:
-                        await self.pool.mark_error(key_idx, 502)
-                    except Exception:
-                        pass
+                    await _quiet_cleanup(self.pool.mark_error, key_idx, 502, what="mark_error", rid=request_id)
                     if is_messages:
                         yield (
                             b"event: error\n"
@@ -321,10 +309,7 @@ class _StreamForwardMixin:
                         "(premature_eof, content seen)",
                         request_id, key_idx,
                     )
-                    try:
-                        await self.pool.mark_error(key_idx, 502)
-                    except Exception:
-                        pass
+                    await _quiet_cleanup(self.pool.mark_error, key_idx, 502, what="mark_error", rid=request_id)
                     if not error_emitted:
                         yield (
                             b'data: {"error":{"type":"upstream_error",'
@@ -343,10 +328,7 @@ class _StreamForwardMixin:
                     saw_message_stop,
                     yielded_any,
                 )
-                try:
-                    await self.pool.mark_error(key_idx, 599)
-                except Exception:
-                    pass
+                await _quiet_cleanup(self.pool.mark_error, key_idx, 599, what="mark_error", rid=request_id)
             except asyncio.CancelledError:
                 stream_error = True
                 stream_error_reason = "client_cancelled"
@@ -356,10 +338,7 @@ class _StreamForwardMixin:
                 stream_error = True
                 stream_error_reason = f"mid_stream_error/{type(e).__name__}: {e}"
                 log.warning("req=%s stream mid-body error: %s", request_id, e)
-                try:
-                    await self.pool.mark_error(key_idx, 500)
-                except Exception:
-                    pass
+                await _quiet_cleanup(self.pool.mark_error, key_idx, 500, what="mark_error", rid=request_id)
             finally:
                 # For is_messages (Anthropic-format) streams, always terminate
                 # with a clean message_stop if we haven't already. This applies
@@ -389,8 +368,8 @@ class _StreamForwardMixin:
                     )
                     try:
                         yield tail
-                    except Exception:
-                        pass
+                    except Exception as _e:  # noqa: BLE001 — client may be gone
+                        log.debug("req=%s message_stop synth yield failed: %s", request_id, _e)
                 elif is_messages and not saw_message_stop and stream_error:
                     if not error_emitted and stream_error_reason != "client_cancelled":
                         err = (
@@ -401,8 +380,8 @@ class _StreamForwardMixin:
                         try:
                             yield err
                             error_emitted = True
-                        except Exception:
-                            pass
+                        except Exception as _e:  # noqa: BLE001 — client may be gone
+                            log.debug("req=%s error yield failed: %s", request_id, _e)
 
                 # OpenAI-compatible streams also need an explicit failure frame.
                 if (
@@ -418,8 +397,8 @@ class _StreamForwardMixin:
                     try:
                         yield err
                         error_emitted = True
-                    except Exception:
-                        pass
+                    except Exception as _e:  # noqa: BLE001 — client may be gone
+                        log.debug("req=%s error yield failed: %s", request_id, _e)
 
                 if not stream_error:
                     await _quiet_cleanup(
