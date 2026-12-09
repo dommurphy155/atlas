@@ -1,3 +1,9 @@
+> **Status:** historical design record (pre-implementation planning).
+> Shipped behaviour is defined by the code; where this document disagrees
+> with `dashboard/api/services/chat/*` + `dashboard/web/src/pages/chat/*`,
+> the code wins. `realtime-events.md` wire/delivery sections remain the
+> transport contract used by the WebSocket migration.
+
 # Implementation Roadmap
 
 Phases follow real dependencies. Each phase lists work, files touched,
@@ -114,6 +120,6 @@ Additive only. Router registered alongside existing ones; DB tables created
 - Windows ConPTY path implemented against `pywinpty`; not hardware-verified.
 - Terminal open in UI requires the password dialog; automation of that dialog
   is flaky in headless tests, though the underlying PTY is verified via API.
-- Hermes uses `-z` one-shot (no streaming JSON); Claude/Codex stream JSON.
+- Hermes: `-q` seeds + `--format stream-json` events (shipped; see providers.py)
 - Split View / Expand are functional toggles; deep multi-panel persistence is
   basic.

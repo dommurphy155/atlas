@@ -20,6 +20,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "atlas" / "bin"))
 
 import runtime  # noqa: E402
+from runtime_pkg import factory as _factory_mod  # noqa: E402
 
 
 def _env(**over):
@@ -44,24 +45,26 @@ def _repo(tmp_path, mode=None):
 def test_systemd_mode_never_auto_detected(tmp_path):
     """Fresh env (tmux present, systemd PID 1): candidates exclude systemd."""
     assert "systemd" not in runtime._candidate_modes(_env())
-    assert runtime.choose_mode(_env()) == "tmux"
+    # Auto-detection order (choose_mode was deleted as dead code; the live
+    # ordered candidates are the contract): systemd-user off -> tmux first.
+    assert runtime._candidate_modes(_env())[0] == "tmux"
     assert _env().systemd_system_usable is False
 
 
 def test_systemd_optin_requires_installed_unit(tmp_path, monkeypatch):
-    monkeypatch.setattr(runtime, "_systemd_system_installed", lambda name: False)
+    monkeypatch.setattr(_factory_mod, "_systemd_system_installed", lambda name: False)
     assert runtime._mode_usable("systemd", _env(), "atlas-proxy.service") is False
 
 
 def test_systemd_optin_rejected_without_pid1_or_systemctl(monkeypatch):
-    monkeypatch.setattr(runtime, "_systemd_system_installed", lambda name: True)
+    monkeypatch.setattr(_factory_mod, "_systemd_system_installed", lambda name: True)
     assert runtime._mode_usable("systemd", _env(systemd_pid1=False), "atlas-proxy.service") is False
     assert runtime._mode_usable("systemd", _env(has_systemctl=False), "atlas-proxy.service") is False
     assert runtime._mode_usable("systemd", _env(os="macos"), "atlas-proxy.service") is False
 
 
 def test_persisted_systemd_honoured_when_unit_installed(tmp_path, monkeypatch):
-    monkeypatch.setattr(runtime, "_systemd_system_installed", lambda name: True)
+    monkeypatch.setattr(_factory_mod, "_systemd_system_installed", lambda name: True)
     monkeypatch.setenv(runtime.ALLOW_SYSTEM_SYSTEMD_ENV, "1")
     rt = runtime.get_runtime(_repo(tmp_path, "systemd"), REPO / ".venv/bin/python", "atlas-proxy.service")
     assert isinstance(rt, runtime.SystemdRuntime)
@@ -73,7 +76,7 @@ def test_persisted_systemd_rejected_without_env_optin(tmp_path, monkeypatch):
     # must never authorise sudo systemctl. Without the operator's
     # ATLAS_ALLOW_SYSTEM_SYSTEMD=1 in the process environment, a
     # tampered persisted choice falls back like a missing unit.
-    monkeypatch.setattr(runtime, "_systemd_system_installed", lambda name: True)
+    monkeypatch.setattr(_factory_mod, "_systemd_system_installed", lambda name: True)
     monkeypatch.delenv(runtime.ALLOW_SYSTEM_SYSTEMD_ENV, raising=False)
     assert runtime._mode_usable("systemd", _env(), "atlas-proxy.service") is False
     rt = runtime.get_runtime(_repo(tmp_path, "systemd"), REPO / ".venv/bin/python", "atlas-proxy.service")
@@ -96,13 +99,13 @@ def test_systemd_runtime_actions_require_env_optin(monkeypatch):
 
 
 def test_persisted_systemd_falls_back_to_tmux_when_unit_missing(tmp_path, monkeypatch):
-    monkeypatch.setattr(runtime, "_systemd_system_installed", lambda name: False)
+    monkeypatch.setattr(_factory_mod, "_systemd_system_installed", lambda name: False)
     rt = runtime.get_runtime(_repo(tmp_path, "systemd"), REPO / ".venv/bin/python", "atlas-proxy.service")
     assert isinstance(rt, runtime.TmuxRuntime)
 
 
 def test_no_persisted_choice_defaults_to_tmux(tmp_path, monkeypatch):
-    monkeypatch.setattr(runtime, "_systemd_system_installed", lambda name: True)
+    monkeypatch.setattr(_factory_mod, "_systemd_system_installed", lambda name: True)
     rt = runtime.get_runtime(_repo(tmp_path, None), REPO / ".venv/bin/python", "atlas-proxy.service")
     assert isinstance(rt, runtime.TmuxRuntime)
 

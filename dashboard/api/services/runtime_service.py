@@ -17,12 +17,23 @@ def _venv_py() -> Path:
     return py if py.exists() else Path(sys.executable)
 
 
+def _runtime_module():
+    """Load atlas/bin/runtime.py by file location (no sys.path mutation
+    in this long-lived process — runtime.load_runtime caches the module)."""
+    import importlib.util
+    cached = sys.modules.get("_atlas_runtime")
+    if cached is not None:
+        return cached
+    path = REPO_ROOT / "atlas" / "bin" / "runtime.py"
+    spec = importlib.util.spec_from_file_location("_atlas_runtime", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["_atlas_runtime"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def _runtime():
-    atlas_dir = str(REPO_ROOT / "atlas")
-    if atlas_dir not in sys.path:
-        sys.path.insert(0, atlas_dir)
-    from bin.runtime import get_runtime  # noqa: WPS433
-    return get_runtime(REPO_ROOT, _venv_py(), SERVICE_NAME)
+    return _runtime_module().get_runtime(REPO_ROOT, _venv_py(), SERVICE_NAME)
 
 
 def status() -> dict:

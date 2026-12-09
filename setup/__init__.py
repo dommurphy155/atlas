@@ -9,7 +9,9 @@ Setup flow (one command):
     3. Start proxy — launch proxy.main detached, verify /health + keys loaded
     4. Exit        — report success, tell user how to stop
 
-No harness configuration. No auto-start registration. No CLI shims.
+Harness configuration, supervisor auto-start and CLI shims are
+all offered by the wizard (see setup/wizard.py) — this module is the
+shared core they build on.
 Cross-platform: Linux, macOS, Windows.
 
 Layout:

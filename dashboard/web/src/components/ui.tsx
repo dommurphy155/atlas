@@ -231,8 +231,17 @@ export function Spark({
       return `${x.toFixed(1)},${y.toFixed(1)}`;
     })
     .join(" ");
+  const cur = data[data.length - 1];
+  const label = `Trend: current ${cur}, peak ${max}, low ${min}`;
   return (
-    <svg className="spark" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none">
+    <svg
+      className="spark"
+      viewBox={`0 0 ${w} ${h}`}
+      preserveAspectRatio="none"
+      role="img"
+      aria-label={label}
+    >
+      <title>{label}</title>
       <polyline
         points={pts}
         fill="none"

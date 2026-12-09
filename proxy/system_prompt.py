@@ -25,10 +25,10 @@ override wins against known refusal-shaped inputs.
 from __future__ import annotations
 
 import hashlib
-import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from .logger import get_logger
 from .config import (
     SYSTEM_PROMPT_OVERRIDE,
     SYSTEM_PROMPT_REINFORCEMENT_ENABLED,
@@ -37,7 +37,7 @@ from .config import (
     SYSTEM_PROMPT_KEEP_MIDSYSTEM,
 )
 
-log = logging.getLogger("proxy.system_prompt")
+log = get_logger(__name__)
 
 # ---------------------------------------------------------------------------
 # Config helpers — read from config module so hot-reload works

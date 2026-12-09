@@ -49,20 +49,32 @@ for _console_stream in (sys.stdout, sys.stderr):
         except (OSError, ValueError):
             pass
 
-# Logging-only: swap the pretty formatter onto the existing root handler(s),
-# then mirror every line into proxy/logs/atlas-proxy.log (plain text, rotated).
-_prettylog.attach()
-_prettylog.mirror_file()
-
-# Optional high-performance event loop. uvloop is not supported on Windows.
+# Runtime wiring that used to run at import time (prettylog attach/mirror,
+# uvloop.install) now runs from _configure_runtime(), called by main().
+# Importing this module (tests, tooling) must not mutate global logging or
+# the event-loop policy. _configure_runtime is idempotent.
 _USE_UVLOOP = False
-if sys.platform != "win32":
-    try:
-        import uvloop
-        uvloop.install()
-        _USE_UVLOOP = True
-    except (ImportError, RuntimeError, ValueError):
-        pass
+_RUNTIME_CONFIGURED = False
+
+
+def _configure_runtime() -> None:
+    """Attach pretty logging + mirror file; install uvloop off-Windows."""
+    global _USE_UVLOOP, _RUNTIME_CONFIGURED
+    if _RUNTIME_CONFIGURED:
+        return
+    _RUNTIME_CONFIGURED = True
+    # Logging-only: swap the pretty formatter onto the existing root
+    # handler(s), then mirror every line into proxy/logs/atlas-proxy.log.
+    _prettylog.attach()
+    _prettylog.mirror_file()
+    # Optional high-performance event loop. uvloop is not supported on Windows.
+    if sys.platform != "win32":
+        try:
+            import uvloop
+            uvloop.install()
+            _USE_UVLOOP = True
+        except (ImportError, RuntimeError, ValueError):
+            pass
 
 
 def _load_provider_keys() -> list[str]:
@@ -158,6 +170,9 @@ async def lifespan(app: FastAPI):
     reload_task = asyncio.create_task(_reload_keys_periodically(pool))
 
     await core.start()
+    # Primary wiring: app.state (handlers use get_proxy). The module
+    # global is kept one release for external importers.
+    app.state.proxy_core = core
     routes.proxy = core
     log.info(
         "Proxy listening on http://%s:%d  (keys=%d, healthy=%d, "
@@ -173,6 +188,7 @@ async def lifespan(app: FastAPI):
     yield
     reload_task.cancel()
     await core.stop()
+    app.state.proxy_core = None
     routes.proxy = None
     log.info("Shutdown complete")
 
@@ -264,9 +280,12 @@ if ATLAS_API_TOKEN:
     log.info("auth gate enabled: non-loopback clients must present ATLAS_API_TOKEN")
 
 app.include_router(routes.router)
+from . import responses_api as _responses_api
+app.include_router(_responses_api.router)
 
 
 def main() -> None:
+    _configure_runtime()
     import uvicorn
 
     # Pass the app object, not "proxy.main:app" — the string form makes uvicorn

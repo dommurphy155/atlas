@@ -24,18 +24,44 @@ from .services import analytics_service, log_service
 from contextlib import asynccontextmanager
 
 
+async def _topics_ticker() -> None:
+    """Push /live + Logs snapshots to topic subscribers every 2s (Stage 4.7).
+
+    Polling each REST endpoint on demand remains the authority; this
+    ticker only feeds the WebSocket topic channel so Live/Logs pages
+    can drop their 2-3s polls to a slow safety net. Failures are
+    swallowed per-tick (push is best-effort) but never silently: the
+    first failure logs, repeats are quiet.
+    """
+    import logging
+    from .routers import monitor as _monitor
+    logged = False
+    while True:
+        await asyncio.sleep(2.0)
+        try:
+            _monitor._push_live()
+            _monitor._push_logs()
+            logged = False
+        except Exception:  # noqa: BLE001
+            if not logged:
+                logging.getLogger(__name__).warning("topics ticker tick failed", exc_info=True)
+                logged = True
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     _startup()
+    ticker = asyncio.create_task(_topics_ticker())
     try:
         yield
     finally:
+        ticker.cancel()
         await _shutdown_async()
 
 
 app = FastAPI(
     title="Atlas Dashboard",
-    version="0.2.0",
+    version=_config.VERSION,
     docs_url=None,
     redoc_url=None,
     openapi_url=None,  # Disable OpenAPI schema in production
@@ -80,7 +106,10 @@ ERROR_PAGES = {
     403: ("Forbidden", "You do not have permission to access this resource."),
     404: ("Not Found", "The requested resource could not be found."),
     405: ("Method Not Allowed", "This method is not allowed for the requested resource."),
+    409: ("Conflict", "The request conflicts with the current state."),
+    410: ("Gone", "This resource is no longer available."),
     413: ("Payload Too Large", "The request body exceeds the allowed limit."),
+    428: ("Precondition Required", "An additional step is required to complete this request."),
     429: ("Too Many Requests", "Rate limit exceeded. Please try again later."),
     500: ("Internal Server Error", "An unexpected error occurred. Please try again."),
     502: ("Bad Gateway", "The upstream service is unavailable."),
@@ -236,37 +265,23 @@ async def security_headers(request: Request, call_next):
 
 # ---------------------------------------------------------------------------
 # Custom exception handlers (override FastAPI defaults — no stack traces)
+#
+# ONE envelope for every HTTP error (Stage 5.1): router-raised
+# HTTPExceptions previously leaked FastAPI's {detail} shape while
+# middleware errors used {error:{...}} — the frontend dual-parsed both.
+# Handler-raised headers (429 Retry-After, 428 X-2FA-Required from the
+# login flow) are preserved verbatim.
 # ---------------------------------------------------------------------------
-@app.exception_handler(404)
-async def not_found(request: Request, exc):
-    return _error_response(404)
+from starlette.exceptions import HTTPException as _StarletteHTTPException
 
 
-@app.exception_handler(405)
-async def method_not_allowed(request: Request, exc):
-    return _error_response(405)
-
-
-@app.exception_handler(413)
-async def payload_too_large(request: Request, exc):
-    return _error_response(413)
-
-
-@app.exception_handler(429)
-async def rate_limited(request: Request, exc):
-    # Preserve Retry-After / X-RateLimit-* set by the rate limiter or lockout
-    headers = getattr(exc, "headers", None) or {}
-    return JSONResponse(
-        status_code=429,
-        content={
-            "error": {
-                "code": 429,
-                "title": "Too Many Requests",
-                "detail": "Rate limit exceeded. Please try again later.",
-            }
-        },
-        headers=headers,
-    )
+@app.exception_handler(_StarletteHTTPException)
+async def http_error(request: Request, exc: _StarletteHTTPException):
+    detail = exc.detail if isinstance(exc.detail, str) else ""
+    resp = _error_response(exc.status_code, detail)
+    for k, v in (exc.headers or {}).items():
+        resp.headers[k] = v
+    return resp
 
 
 @app.exception_handler(RequestValidationError)
@@ -443,8 +458,15 @@ if WEB_DIST.exists() and (WEB_DIST / "index.html").exists():
 
 
 def main() -> None:
+    # SINGLE-WORKER INVARIANT (Stage 5.4): the dashboard is deliberately
+    # single-process. The chat EventHub (in-memory rings/seq), the log
+    # tailer, the analytics sampler and the pending-audit queue are
+    # process-local; running --workers 2 would silently fork all of them
+    # (split terminal state, forked audit chain). Never add workers here
+    # without moving those onto shared state first. See THREAT_MODEL.
     import uvicorn
-    uvicorn.run(app, host=APP_HOST, port=APP_PORT, log_level="info", server_header=False)
+    uvicorn.run(app, host=APP_HOST, port=APP_PORT, log_level="info",
+                server_header=False, workers=1)
 
 
 if __name__ == "__main__":

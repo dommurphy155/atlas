@@ -27,10 +27,11 @@ from __future__ import annotations
 
 import hmac
 import json
-import logging
 from typing import Any
 
-log = logging.getLogger("proxy.auth_gate")
+from .logger import get_logger
+
+log = get_logger(__name__)
 
 
 def is_loopback(host: str) -> bool:

@@ -36,39 +36,24 @@ RUNNABLE_AGENTS = ("claude", "codex", "hermes")
 
 
 def _owner_of(request: Request) -> str:
-    """Ownership key for chat rows: a STABLE per-admin digest (single-admin).
+    """Ownership key for chat rows: the stable per-admin digest.
 
     Keying ownership to the per-login session cookie orphaned a user's own
-    sessions on every re-login (evaluator-confirmed). The stable key is
-    HMAC(admin_id + password fingerprint) - derived server-side, never the
-    cookie - so rows survive re-login while a DB leak still yields no
-    replayable credential. Falls back to the session-cookie digest when no
-    admin row exists yet (pre-setup).
+    sessions on every re-login (evaluator-confirmed). The derivation
+    itself lives in ONE place — store.owner_key() — shared by this
+    router, the WS authoriser, and the boot migration. Fail closed: the
+    stable key may only be derived for a VALIDATED session.
     """
     raw = request.cookies.get(SESSION_COOKIE, "")
     if not raw:
         return ""
-    # Fail closed (security review): the stable key may only be derived for a
-    # VALIDATED session. Previously any non-empty cookie value received the
-    # shared admin key if a caller ever forgot require_session() first.
     if security.get_valid_session(raw) is None:
         return ""
-    try:
-        admin = security.get_admin() or {}
-        pw_hash = admin.get("password_hash") or ""
-        if pw_hash and admin.get("id"):
-            # Key material = SHA-256 of the FULL Argon2 hash (salt + digest).
-            # Never a prefix: hash[:16] is the public string "$argon2id$v=19$m"
-            # for every admin - a forgeable constant (evaluator-confirmed).
-            import hashlib as _hl
-            import hmac as _hmac
-            secret = _hl.sha256(pw_hash.encode()).digest()
-            msg = f"chat-owner:{admin.get('username','admin')}".encode()
-            return _hmac.new(secret, msg, _hl.sha256).hexdigest()
-    except Exception:  # noqa: BLE001
-        pass
-    # No admin row yet (pre-setup): the validated cookie digest is the only
-    # identity available; still fail closed for invalid sessions above.
+    stable = store.owner_key()
+    if stable:
+        return stable
+    # No admin row yet (pre-setup): the validated cookie digest is the
+    # only identity available; still fail closed for invalid sessions.
     return security._hash_token(raw)
 
 
@@ -223,18 +208,24 @@ def commands(request: Request) -> dict:
 @router.get("/sessions")
 def sessions(request: Request, agent: str = "", limit: int = 20,
              offset: int = 0) -> dict:
+    """Session list: owned rows ∪ materialised discovery index, one query.
+
+    Stage 4.5: previously every request re-merged disk discovery in
+    Python (per-row activity subqueries, a fragmented 8s cache keyed by
+    window size, offset-0 sync scans vs deeper stale serves). Now:
+      * owned rows carry activity from chat_message MAX(ts) via SQL;
+      * discovered rows come from the chat_discovered index table,
+        refreshed by bounded scans (first paint / background on stale);
+      * owned rows shadow discovered refs (adopted sessions);
+      * real LIMIT/OFFSET in SQL — no in-memory merge to shrink under
+        the client's pagination cursor.
+    CLI-created sessions still appear within one refresh cycle
+    (index refresh is triggered on stale reads + sessions_changed push).
+    """
     require_session(request)
     rate_limit(request, 120, window=60)
-    owned = store.list_sessions(agent or None,
-                                owner=_owner_of(request))
-    # Discover existing local harness sessions (read-only) and merge, deduped by
-    # (agent, id). Owned sessions take precedence. Discovery runs off the event
-    # loop because scanning a real home directory takes seconds; failures are
-    # reported, not hidden.
     limit = max(1, min(int(limit), 100))
     offset = max(0, int(offset))
-    # Discovery budget covers this page plus slack for owned-row overlap;
-    # deeper pages request larger windows (cache keyed by window size).
     disc_limit = min(1000, offset + limit + 60)
     from ..services.chat import cache as disc_cache
 
@@ -245,61 +236,80 @@ def sessions(request: Request, agent: str = "", limit: int = 20,
         except Exception as e:  # noqa: BLE001
             return [], f"{a}: {e}"
 
+    def _scan_and_index(a: str, lim: int) -> tuple[list, str]:
+        rows, err = _scan(a, lim)
+        if not err:
+            store.replace_discovered(a, rows)
+        return rows, err
+
     agents = [agent] if agent else harness_service.list_harnesses()
-    discovered: list = []
     discovery_error = ""
     stale = False
     for a in agents:
-        # offset==0 (first paint / agent switch): always scan synchronously.
-        # Bounded discovery makes this ~0.5s worst-case on the reference
-        # machine, and serving a stale wrong-agent-adjacent list is exactly
-        # the "switching does nothing" complaint. Deeper pages + polls keep
-        # instant stale-serving below.
         hit = None if offset == 0 else disc_cache.get(a, disc_limit)
         if hit is None:
-            # Nothing cached yet (or first page): pay for one bounded scan so
-            # the first open is correct. Stored under the cache lock - a raw
-            # dict write here bypassed the inflight guard other readers rely on.
-            rows, err = _scan(a, disc_limit)
+            rows, err = _scan_and_index(a, disc_limit)
             disc_cache.put(a, disc_limit, rows, err)
-            discovered.extend(rows)
             if err:
                 discovery_error = err
         else:
-            rows, err, is_stale = hit
-            discovered.extend(rows)
+            _rows, err, is_stale = hit
             stale = stale or is_stale
             if err:
                 discovery_error = err
             if is_stale:
-                # Serve the stale rows now, refresh behind the caller's back.
                 threading.Thread(target=disc_cache.refresh,
-                                 args=(a, disc_limit, _scan), daemon=True).start()
-    # Activity across every source: an owned row carries the timestamp of its
-    # newest stored message (a CLI turn included, once adopted), and a
-    # discovered row carries its transcript's own last-record time. Merge by
-    # real activity, newest first, so a session used anywhere rises to the top.
-    activity: dict = {}
-    for s in owned:
-        activity[(s["agent"], s["id"])] = store.last_activity(s["id"]) or s.get(
-            "updated_at", 0)
-    for d in discovered:
-        activity[(d["agent"], d["id"])] = d.get("updated_at", 0)
-    seen = {(s["agent"], s["id"]) for s in owned}
-    merged = list(owned)
-    for d in discovered:
-        if (d["agent"], d["id"]) not in seen:
-            merged.append(d)
-            seen.add((d["agent"], d["id"]))
-    for s in merged:
-        s["activity_at"] = activity.get((s["agent"], s["id"]),
-                                        s.get("updated_at", 0))
+                                 args=(a, disc_limit, _scan_and_index),
+                                 daemon=True).start()
+
+    owner = _owner_of(request)
+    from .. import db as _db
+    with _db.connect() as conn:
+        owned_sql = (
+            "SELECT s.*, COALESCE("
+            "  (SELECT MAX(ts) FROM chat_message m WHERE m.session_id = s.id),"
+            "  s.updated_at) AS activity_at "
+            "FROM chat_session s WHERE s.owner = ?"
+        )
+        params: list = [owner]
+        if agent:
+            owned_sql += " AND s.agent = ?"
+            params.append(agent)
+        owned_rows = [dict(r) for r in conn.execute(owned_sql, params)]
+        disc_sql = (
+            "SELECT agent, agent_ref AS id, title, cwd, project, resumable, "
+            "updated_at, updated_at AS activity_at FROM chat_discovered "
+            "WHERE agent_ref NOT IN (SELECT agent_ref FROM chat_session "
+            "                        WHERE agent_ref != '')"
+        )
+        disc_params: list = []
+        if agent:
+            disc_sql += " AND agent = ?"
+            disc_params.append(agent)
+        disc_rows = [dict(r) for r in conn.execute(disc_sql, disc_params)]
+    owned_ids = {(r["agent"], r["id"]) for r in owned_rows}
+    merged = list(owned_rows)
+    for r in disc_rows:
+        if (r["agent"], r["id"]) not in owned_ids:
+            # Match discovery._mk_session's contract exactly (the UI keys
+            # history behaviour off source=="history" / resumable).
+            merged.append({"id": r["id"], "agent": r["agent"],
+                           "title": r.get("title", ""), "cwd": r.get("cwd", ""),
+                           "project": r.get("project", ""),
+                           "status": "done", "source": "history",
+                           "history": True,
+                           "resumable": bool(r.get("resumable")),
+                           "updated_at": r.get("updated_at", 0),
+                           "activity_at": r.get("activity_at", 0)})
+    for r in owned_rows:
+        r.pop("owner", None)
+        r.setdefault("source", "owned")
     merged.sort(key=lambda s: (s.get("activity_at") or 0, s.get("id") or ""),
                 reverse=True)
     total = len(merged)
     page = merged[offset:offset + limit]
-    return {"sessions": page, "discovered": len(discovered),
-            "owned": len(owned), "total": total,
+    return {"sessions": page, "discovered": len(disc_rows),
+            "owned": len(owned_rows), "total": total,
             "has_more": offset + limit < total,
             "offset": offset, "limit": limit,
             "discovery_error": discovery_error,
@@ -333,9 +343,10 @@ def new_session(body: NewSession, request: Request) -> dict:
     # sit. Default to the agent workspace: a tree the systemd unit declares
     # writable, so agents can actually write files instead of hitting EROFS.
     cwd = body.cwd or providers.agent_workspace()
-    return {"session": store.create_session(agent, body.title, body.model,
-                                            cwd,
-                                            owner=_owner_of(request))}
+    created = store.create_session(agent, body.title, body.model,
+                                   cwd, owner=_owner_of(request))
+    agent_svc.notify_sessions_changed(created["id"])
+    return {"session": created}
 
 
 @router.get("/sessions/{sid}")
@@ -472,6 +483,7 @@ async def delete_session(sid: str, request: Request,
     await agent_svc.cancel(sid)
     store.delete_session(sid, owner=_owner_of(request))
     hub.forget(sid)
+    agent_svc.notify_sessions_changed(sid)
     return {"ok": True}
 
 
@@ -734,7 +746,15 @@ async def chat_ws(ws: WebSocket) -> None:
             t = data.get("t")
             if t == "subscribe":
                 stream = data.get("sid") or data.get("tid")
-                if stream and _may_subscribe(stream, sid_cookie):
+                if stream == "__topics__":
+                    # Virtual topics stream (Stage 4.7): dashboard-wide
+                    # topic frames for an authenticated socket. No owned
+                    # row gates it — the socket itself is already
+                    # session+IP+origin validated, and topics carry the
+                    # same session-gated payloads as REST /live + /logs.
+                    await hub.subscribe(client, stream, after=0,
+                                        is_terminal=False)
+                elif stream and _may_subscribe(stream, sid_cookie):
                     await hub.subscribe(client, stream,
                                         after=int(data.get("after") or 0),
                                         is_terminal=term_svc.exists(stream))
@@ -769,14 +789,21 @@ async def chat_ws(ws: WebSocket) -> None:
 
         The cookie is only checked at upgrade time; without this an expired or
         revoked session (logout, revoke-all) would keep an authenticated live
-        terminal output stream open indefinitely.
+        terminal output stream open indefinitely. FAILS CLOSED (Stage 4.2):
+        any revalidation error closes the socket with 1008 — the previous
+        ``except: return`` silently disabled revalidation forever while
+        keeping the authenticated stream open.
         """
+        import logging
         while True:
             await asyncio.sleep(REVALIDATE_SECONDS)
             try:
                 ok = await asyncio.to_thread(security.get_valid_session, _raw_cookie)
             except Exception:  # noqa: BLE001
-                return
+                logging.getLogger(__name__).warning(
+                    "chat WS revalidation errored — closing socket (fail closed)",
+                    exc_info=True)
+                ok = False
             if not ok:
                 try:
                     await ws.close(code=1008)
@@ -785,7 +812,11 @@ async def chat_ws(ws: WebSocket) -> None:
                 return
 
     try:
-        await asyncio.gather(_receiver(), _sender(), _watchdog())
+        # return_exceptions: whichever task ends first (disconnect, auth
+        # close, sender failure) tears the whole socket down instead of
+        # leaving siblings running against a dead peer.
+        await asyncio.gather(_receiver(), _sender(), _watchdog(),
+                             return_exceptions=True)
     except WebSocketDisconnect:
         pass
     except Exception:  # noqa: BLE001

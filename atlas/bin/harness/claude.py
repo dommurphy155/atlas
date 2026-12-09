@@ -62,15 +62,7 @@ class ClaudeAdapter(HarnessAdapter):
     def detect(self) -> tuple[bool, str]:
         claude = shutil.which("claude")
         if claude:
-            ver = ""
-            try:
-                import subprocess
-                r = subprocess.run([claude, "--version"], capture_output=True,
-                                   text=True, timeout=10)
-                first = (r.stdout or r.stderr or "").strip().splitlines()
-                ver = first[0] if first else ""
-            except Exception:
-                ver = "(version unknown)"
+            ver = self._version_probe(claude)
             return True, f"found {claude} {ver}".strip()
         # Config dir present even if binary not on PATH (e.g. native install
         # not yet linked) — still counts as installed for setup purposes.
@@ -253,34 +245,17 @@ class ClaudeAdapter(HarnessAdapter):
         return out
 
     # -- verification ------------------------------------------------------
-    def check_proxy(self) -> tuple[bool, str]:
-        """Probe the Atlas proxy /health endpoint. Never raises."""
-        import urllib.request
-        url = f"{get_atlas_base_url()}/health"
-        try:
-            with urllib.request.build_opener(
-                urllib.request.ProxyHandler({})
-            ).open(url, timeout=3) as resp:
-                return True, f"{resp.status} {resp.reason}"
-        except Exception as e:
-            return False, str(e)
-
-    def verify(self) -> tuple[bool, str]:
+    def _probe_verify(self) -> tuple[bool, str] | None:
         claude = shutil.which("claude")
         if not claude:
-            # Can't run the probe; fall back to a static check of the file.
-            return self._verify_static()
-        try:
-            import subprocess
-            r = subprocess.run([claude, "auth", "status", "--text"],
-                               capture_output=True, text=True, timeout=20)
-            out = (r.stdout or "") + (r.stderr or "")
-            if get_atlas_base_url() in out:
-                return True, "claude auth status shows the Atlas base URL"
-            # Fall back to static file check if the probe didn't show it.
-            return self._verify_static()
-        except Exception as e:
-            return False, f"verification error: {e}"
+            return None  # base falls back to _verify_static
+        import subprocess
+        r = subprocess.run([claude, "auth", "status", "--text"],
+                           capture_output=True, text=True, timeout=20)
+        out = (r.stdout or "") + (r.stderr or "")
+        if get_atlas_base_url() in out:
+            return True, "claude auth status shows the Atlas base URL"
+        return None  # probe silent: base falls back to _verify_static
 
     def _verify_static(self) -> tuple[bool, str]:
         cfg = _settings_path(_claude_config_dir())

@@ -35,7 +35,7 @@ const EXCLUDES = [
   "*.pid",
   "node_modules",
   "cli_harness_plan",
-  "npm",
+  "dashboard/chat-workspace/plan",
 ];
 
 function run(cmd, args, opts = {}) {
@@ -79,6 +79,7 @@ function main() {
         ":(exclude).pytest_cache",
         ":(exclude).cache",
         ":(exclude)artifacts",
+        ":(exclude)dashboard/chat-workspace/plan",
       ],
       { encoding: "utf8" },
     );
@@ -95,6 +96,14 @@ function main() {
 
   const size = fs.statSync(OUT).size;
   console.log(`prebuild: wrote ${OUT} (${(size / 1024 / 1024).toFixed(2)} MB)`);
+
+  // SHA-256 manifest: install.js verifies the archive against this before
+  // extraction, so a corrupted/truncated download fails loudly instead of
+  // half-extracting. Written next to the archive; shipped in the package.
+  const crypto = require("crypto");
+  const sha256 = crypto.createHash("sha256").update(fs.readFileSync(OUT)).digest("hex");
+  fs.writeFileSync(path.join(OUT_DIR, "atlas-repo.sha256"), `${sha256}  atlas-repo.tar.gz\n`, "utf8");
+  console.log(`prebuild: sha256 ${sha256}`);
 }
 
 main();

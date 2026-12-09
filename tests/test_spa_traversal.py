@@ -46,6 +46,7 @@ def test_spa_catchall_serves_real_dist_asset(client):
     from dashboard.api.config import WEB_DIST
     asset = next((WEB_DIST / "assets").glob("*.js"), None)
     if asset is None:
-        pytest.skip("no built assets in dist/")
+        pytest.skip("no built assets in dist/ — run `npm run build` in dashboard/web "
+                    "(CI builds first; a local skip here must not read as coverage)")
     r = client.get(f"/assets/{asset.name}")
     assert r.status_code == 200

@@ -45,10 +45,22 @@ def _proxy_config():
 
 
 def resolved() -> Dict[str, Any]:
+    """Effective proxy settings for display.
+
+    Provider/model come from the LIVE runtime_provider.json (re-read per
+    request) — proxy.config in THIS process is frozen at import, so after
+    `atlas switch` its PROVIDER/default_model silently diverged from the
+    running proxy (Stage 5.3). Static knobs (timeouts, retries) are
+    import-time values by design: they apply on next proxy restart.
+    """
     cfg = _proxy_config()
+    runtime = read_runtime_provider()
+    provider = (runtime.get("provider") or "").lower()
+    if provider not in ("openrouter", "nvidia"):
+        provider = cfg.PROVIDER
     return {
-        "provider": cfg.PROVIDER,
-        "default_model": cfg.get_default_model(),
+        "provider": provider,
+        "default_model": runtime.get("model") or cfg.get_default_model(),
         "listen": f"{cfg.LISTEN_HOST}:{cfg.LISTEN_PORT}",
         "key_file": str(cfg.KEY_FILE),
         "runtime_provider_file": str(cfg.RUNTIME_PROVIDER_FILE),

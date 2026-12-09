@@ -3,9 +3,12 @@
 Usage:
   python3 browser_regressions.py [base_url] [cookies_json]
 
-Defaults: http://127.0.0.1:18081 and /tmp/atlas-revamp/iso-cookies.json.
-Requires the sandbox fixtures (seeded claude/codex/hermes sessions incl.
-~46 codex sessions for paging). Exits non-zero on any FAIL.
+Defaults: BASE_URL=http://127.0.0.1:18081, cookies
+/tmp/atlas-revamp/iso-cookies.json (legacy sandbox fixture). All three are
+env-overridable: BASE_URL, COOKIES_PATH, CHROME_PATH. --no-sandbox is only
+passed when ATLAS_PLAYWRIGHT_NO_SANDBOX=1 (containers without a sandbox).
+Requires a sandbox with seeded claude/codex/hermes sessions incl. ~46 codex
+sessions for paging. Exits non-zero on any FAIL.
 
 Covers:
 - agent isolation under rapid switching (no cross-agent rows)
@@ -14,14 +17,18 @@ Covers:
 - no "Invalid Date" anywhere (ISO history payloads)
 """
 import json
+import os
 import sys
 import time
 
 from playwright.sync_api import sync_playwright
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:18081"
-COOKIES_PATH = sys.argv[2] if len(sys.argv) > 2 else "/tmp/atlas-revamp/iso-cookies.json"
-CHROME = "/root/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome"
+BASE = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("BASE_URL", "http://127.0.0.1:18081")
+COOKIES_PATH = sys.argv[2] if len(sys.argv) > 2 else os.environ.get(
+    "COOKIES_PATH", "/tmp/atlas-revamp/iso-cookies.json")
+# No hardcoded Chromium build: default to Playwright's own bundled browser
+# (``python -m playwright install chromium``); CHROME_PATH overrides.
+CHROME = os.environ.get("CHROME_PATH") or None
 raw = json.load(open(COOKIES_PATH))
 cookies = [
     {"name": k, "value": v, "domain": "127.0.0.1", "path": "/",
@@ -56,7 +63,12 @@ def swipe(pg, x, y_from, y_to):
 
 
 with sync_playwright() as p:
-    b = p.chromium.launch(executable_path=CHROME, args=["--no-sandbox"])
+    launch_kwargs = {}
+    if CHROME:
+        launch_kwargs["executable_path"] = CHROME
+    if os.environ.get("ATLAS_PLAYWRIGHT_NO_SANDBOX") == "1":
+        launch_kwargs["args"] = ["--no-sandbox"]
+    b = p.chromium.launch(**launch_kwargs)
     ctx = b.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
     ctx.add_cookies(cookies)
     pg = ctx.new_page()
@@ -90,7 +102,9 @@ with sync_playwright() as p:
         pg.wait_for_timeout(1200)
     n2 = len(rows(pg))
     check("paging appends beyond first batch", n1 <= 21 and n2 > n1, f"{n1} -> {n2}")
-    pg.wait_for_timeout(11500)  # cross a 10s poll boundary
+    # Deliberately cross a full 10s poll boundary: this wait is the test
+    # (a quiet poll must not shrink the loaded rows), not settle padding.
+    pg.wait_for_timeout(11500)
     n3 = len(rows(pg))
     check("rows survive quiet poll (no shrink)", n3 >= n2, f"{n2} -> {n3}")
     bodybad = pg.evaluate("() => document.body.innerText.includes('Invalid Date')")

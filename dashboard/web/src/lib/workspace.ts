@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { NAV } from "../components/Sidebar";
 
 /* Page navigation — ONE model (post-audit consolidation).
@@ -59,11 +59,21 @@ export function useWorkspace() {
     return base;
   });
 
-  // Keep the URL hash in sync so back/forward and deep links work.
+  // Keep the URL hash in sync. User navigation (open) PUSHES a history
+  // entry so Back returns to the previous page; state-driven syncs
+  // (initial load, hashchange adoption) REPLACE. Previously every sync
+  // used replaceState, so Back always left the app (the comment claimed
+  // otherwise — doc drift fixed with the behaviour).
+  const pushNext = useRef(false);
   useEffect(() => {
     const want = `#${state.page}`;
     if (window.location.hash !== want) {
-      history.replaceState(null, "", want);
+      if (pushNext.current) {
+        pushNext.current = false;
+        history.pushState(null, "", want);
+      } else {
+        history.replaceState(null, "", want);
+      }
     }
   }, [state.page]);
 
@@ -92,6 +102,7 @@ export function useWorkspace() {
 
   const open = useCallback((page: string) => {
     if (!PAGE_IDS.has(page)) return;
+    pushNext.current = true;
     setState((s) =>
       s.page === page && s.visited.includes(page)
         ? s

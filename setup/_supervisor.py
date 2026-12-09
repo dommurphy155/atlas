@@ -23,15 +23,17 @@ def _atlas_on_path() -> str | None:
 
 
 def _load_runtime(repo: Path):
-    """Load the runtime module from this repository, avoiding repeated paths."""
-    atlas_dir = str((repo / "atlas").resolve())
-
-    if atlas_dir not in sys.path:
-        sys.path.insert(0, atlas_dir)
-
-    import importlib
-
-    return importlib.import_module("bin.runtime")
+    """Load atlas/bin/runtime.py via its unified by-path loader."""
+    import importlib.util
+    cached = sys.modules.get("_atlas_runtime")
+    if cached is not None:
+        return cached
+    path = repo / "atlas" / "bin" / "runtime.py"
+    spec = importlib.util.spec_from_file_location("_atlas_runtime", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["_atlas_runtime"] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def start_proxy(repo: Path) -> tuple[bool, str]:
@@ -45,11 +47,6 @@ def start_proxy(repo: Path) -> tuple[bool, str]:
         return bool(ok), f"{mode}: {message}"
     except Exception as exc:
         return False, f"Runtime start failed: {type(exc).__name__}: {exc}"
-
-
-def install_startup(repo: Path) -> tuple[bool, str]:
-    """Start and verify the runtime without adding another supervisor."""
-    return start_proxy(repo)
 
 
 def verify_startup(repo: Path) -> tuple[bool, str]:
@@ -344,7 +341,6 @@ def _chmodx(path: Path) -> None:
 __all__ = [
     "service_name",
     "start_proxy",
-    "install_startup",
     "verify_startup",
     "uninstall_runtime",
     "make_posix_shim",

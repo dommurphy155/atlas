@@ -1,7 +1,14 @@
 """SQLite persistence for dashboard-owned state only.
 
-Tables: admin, sessions, audit_log, setup_token, login_attempt, metric_samples,
-        password_history, rate_limit.
+Tables: admin, sessions, audit_log, login_attempt, metric_samples,
+        password_history, rate_limit, recovery_code, recovery_attempt.
+
+Schema is versioned with ``PRAGMA user_version`` (see _MIGRATIONS below);
+init_db() applies any pending migrations in order. Fresh installs run the
+base schema then all migrations; legacy DBs (user_version 0) migrate in
+place. The historical ``setup_token`` table is intentionally not created
+anymore — first-admin creation happens only in the setup wizard — but an
+existing table in an old DB is left harmlessly in place.
 Proxy keys/config live in their existing files — never duplicated here.
 """
 from __future__ import annotations
@@ -49,14 +56,6 @@ CREATE TABLE IF NOT EXISTS audit_log (
     hmac          TEXT
 );
 
-CREATE TABLE IF NOT EXISTS setup_token (
-    id            INTEGER PRIMARY KEY CHECK (id = 1),
-    token_hash    TEXT NOT NULL,
-    created_at    INTEGER NOT NULL,
-    expires_at    INTEGER NOT NULL,
-    used          INTEGER NOT NULL DEFAULT 0
-);
-
 CREATE TABLE IF NOT EXISTS login_attempt (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     ts            INTEGER NOT NULL,
@@ -89,9 +88,10 @@ CREATE TABLE IF NOT EXISTS password_history (
 );
 
 CREATE TABLE IF NOT EXISTS rate_limit (
-    key           TEXT PRIMARY KEY,
+    key           TEXT NOT NULL,
     window_start  INTEGER NOT NULL,
-    count         INTEGER NOT NULL DEFAULT 0
+    count         INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (key, window_start)
 );
 
 -- Recovery-code attempts. Kept separate from login_attempt on purpose:
@@ -106,27 +106,46 @@ CREATE TABLE IF NOT EXISTS recovery_attempt (
 """
 
 
+# Ordered, versioned migrations. Each entry upgrades user_version N-1 -> N.
+# Migrations must be idempotent-friendly for the legacy path: a pre-versioning
+# DB has user_version 0 but may already carry some columns (the old ad-hoc
+# ALTERs ran every boot), so column adds check existence first.
+_MIGRATIONS: list[str] = [
+    # v1: audit HMAC chain column (was an ad-hoc ALTER every boot)
+    "ALTER TABLE audit_log ADD COLUMN hmac TEXT",
+    # v2: step-up re-auth timestamp on sessions
+    "ALTER TABLE sessions ADD COLUMN reauth_at INTEGER NOT NULL DEFAULT 0",
+    # v3: per-session CSRF token bound to the session row
+    "ALTER TABLE sessions ADD COLUMN csrf_token TEXT",
+]
+
+
+def _column_exists(conn, table: str, column: str) -> bool:
+    return any(r["name"] == column for r in conn.execute(f"PRAGMA table_info({table})"))
+
+
 def init_db() -> None:
     ensure_data_dir()
     with connect() as conn:
         conn.executescript(_SCHEMA)
-        # Migrate: add hmac column to audit_log if missing (existing DBs)
-        try:
-            conn.execute("SELECT hmac FROM audit_log LIMIT 1")
-        except sqlite3.OperationalError:
-            conn.execute("ALTER TABLE audit_log ADD COLUMN hmac TEXT")
-        # Migrate: step-up re-auth timestamp on sessions (existing DBs)
-        try:
-            conn.execute("SELECT reauth_at FROM sessions LIMIT 1")
-        except sqlite3.OperationalError:
-            conn.execute("ALTER TABLE sessions ADD COLUMN reauth_at "
-                         "INTEGER NOT NULL DEFAULT 0")
-        # Migrate: per-session CSRF token, so a matching cookie/header pair is
-        # not enough — the value must be one this server issued to that session.
-        try:
-            conn.execute("SELECT csrf_token FROM sessions LIMIT 1")
-        except sqlite3.OperationalError:
-            conn.execute("ALTER TABLE sessions ADD COLUMN csrf_token TEXT")
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        for step, ddl in enumerate(_MIGRATIONS, start=1):
+            if version >= step:
+                continue
+            table, _, rest = ddl.split(" ", 2)[2].partition(" ADD COLUMN ")
+            column = rest.split(" ")[0]
+            if not _column_exists(conn, table, column):
+                conn.execute(ddl)
+            conn.execute(f"PRAGMA user_version = {step}")
+        # Attempt-history indexes (hot lockout/rate-limit lookups).
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_login_attempt_ip_ts "
+            "ON login_attempt(ip, ts)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_recovery_attempt_ip_ts "
+            "ON recovery_attempt(ip, ts)"
+        )
 
     # Lock down the DB file and its directory every boot: SQLite creates 0644,
     # which would expose the admin hash and session tokens to local accounts.

@@ -1,3 +1,9 @@
+> **Status:** historical design record (pre-implementation planning).
+> Shipped behaviour is defined by the code; where this document disagrees
+> with `dashboard/api/services/chat/*` + `dashboard/web/src/pages/chat/*`,
+> the code wins. `realtime-events.md` wire/delivery sections remain the
+> transport contract used by the WebSocket migration.
+
 # Terminal Management (PTY)
 
 Real PTYs only. A "terminal" is a genuine shell process attached to a

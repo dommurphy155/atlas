@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
+import { useLiveSocket } from "../lib/useLiveSocket";
 import { Card, PageHead, Empty, clock } from "../components/ui";
 import { useToast } from "../components/Toast";
 
@@ -38,7 +39,15 @@ export default function Logs() {
       return () => window.clearTimeout(t);
     }, [q]);
 
-  usePolling(load, live ? 2000 : 0);
+  // WS-primary tail (Stage 4.7) while "live" is on; REST poll is the
+  // safety net + the level/search-filtered authority.
+  useLiveSocket((topic, data) => {
+    if (topic === "logs" && data && live && !level && !q) {
+      setLines(data.lines || []);
+      setErr("");
+    }
+  });
+  usePolling(load, live ? 30000 : 0);
 
   useEffect(() => {
     if (live && box.current) box.current.scrollTop = box.current.scrollHeight;

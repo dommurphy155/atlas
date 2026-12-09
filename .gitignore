@@ -60,7 +60,6 @@ proxy/backups/
 data/dashboard/
 data/dashboard.pid
 data/dashboard.log
-data/dashboard/
 dashboard/.impeccable/review/
 artifacts/
 
@@ -94,3 +93,10 @@ dashboard/deploy/*.disabled
 npm/app/
 # Local agent/editor settings
 .claude/
+
+# Audit evidence screenshots — local-only inspection artefacts (the tracked
+# 00-progress.md / 00-quality-gates.md records remain the project record).
+dashboard/ai_complaints/shots/
+
+# Coverage artefacts
+.coverage

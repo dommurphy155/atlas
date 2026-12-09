@@ -1,3 +1,9 @@
+> **Status:** historical design record (pre-implementation planning).
+> Shipped behaviour is defined by the code; where this document disagrees
+> with `dashboard/api/services/chat/*` + `dashboard/web/src/pages/chat/*`,
+> the code wins. `realtime-events.md` wire/delivery sections remain the
+> transport contract used by the WebSocket migration.
+
 # Real-time Events & Notifications
 
 ## Transport: one multiplexed WebSocket
@@ -44,7 +50,7 @@ Server→client:
 {"t":"tool_result","sid":"…","seq":5,"id":"…","name":"Read","status":"ok","output":"…"}
 {"t":"agent_status","sid":"…","seq":6,"status":"active","meta":"init"}
 {"t":"error","sid":"…","seq":7,"message":"…"}
-{"t":"status","sid":"…","status":"active"}     // turn lifecycle, not sequenced
+{"t":"status","sid":"…","status":"active"}     // turn lifecycle — SEQUENCED into the stream ring (shipped; replays to late subscribers)
 {"t":"snapshot","sid":"…","after":42}          // refetch from seq 42
 {"t":"terminal_output","tid":"…","data":"…"}
 {"t":"terminal_exit","tid":"…","code":0}

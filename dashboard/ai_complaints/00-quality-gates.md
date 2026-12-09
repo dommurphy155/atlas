@@ -37,13 +37,13 @@
 - [x] Quick-tab/palette readable; nav is one model (sidebar + labelled palette trigger + hash sync).
 - [x] Colour system coherent (warm graphite, measured contrast ≥4.5:1 text roles).
 - [x] Icons consistent (1.5 stroke; agent marks monochrome, Codex distinct).
-- [x] Every page visually inspected at 6 viewports (final-* shots).
+- [x] Every page visually inspected at 6 viewports (final-* shots; screenshots are local-only evidence under `shots/`, gitignored — this file is the durable record).
 - [x] Accessibility audited (labels, focus, targets, aria, reduced motion) each pass.
 - [x] Performance measured (bundle split, gzip+immutable, poll gating, shared HTTP client, 60s update cache).
 - [x] Backend/frontend integration tested live on sandbox.
 - [x] Regression suites green (pytest 523; node 4/4; browser 7/7).
 - [x] Independent evaluators retested; final pass all-PASS, no new confirmed critical/high after the ownership-key fix.
-- [x] Reports/progress accurate (this file + 00-progress.md + 00-index.md).
+- [x] Reports/progress accurate (this file + 00-progress.md are tracked; 00-index.md / 01–05 reports are local working evidence).
 - [x] Post-loop user fixes verified live + deployed: ISO Invalid Date, touch scrolling, portrait layout, agent isolation, poll-proof paging, sidebar stability (commits cf0301e..916a4b2).
 
 ### Honest remaining limitations (not hidden)

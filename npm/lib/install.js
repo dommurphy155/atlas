@@ -12,6 +12,7 @@ const { spawn } = require("child_process");
 const paths = require("./paths");
 
 const BUNDLED_ARCHIVE = path.join(__dirname, "..", "app", "atlas-repo.tar.gz");
+const BUNDLED_SHA256 = path.join(__dirname, "..", "app", "atlas-repo.sha256");
 const ASSETS_DIR = path.join(__dirname, "..", "assets");
 
 function runCapture(cmd, args, timeoutMs = 600000, opts = {}) {
@@ -118,33 +119,56 @@ async function findPythonAsync() {
   return null;
 }
 
+/** Verify the bundled archive against the shipped SHA-256 manifest. */
+function verifyBundledArchive(buf) {
+  const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+  if (fs.existsSync(BUNDLED_SHA256)) {
+    const expected = fs.readFileSync(BUNDLED_SHA256, "utf8").trim().split(/\s+/)[0];
+    if (expected && expected !== sha256) {
+      throw new Error(
+        `bundled archive checksum mismatch (expected ${expected.slice(0, 12)}…, got ${sha256.slice(0, 12)}…) — refusing to extract`,
+      );
+    }
+  }
+  return sha256;
+}
+
 async function extractBundled(installRoot) {
   if (!fs.existsSync(BUNDLED_ARCHIVE)) {
     throw new Error(`bundled archive missing: ${BUNDLED_ARCHIVE}`);
   }
   const buf = fs.readFileSync(BUNDLED_ARCHIVE);
-  const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+  const sha256 = verifyBundledArchive(buf);
   const tmp = path.join(paths.ATLAS_HOME, "downloads");
   fs.mkdirSync(tmp, { recursive: true });
   const extractDir = path.join(tmp, `extract-${process.pid}`);
+  fs.rmSync(extractDir, { recursive: true, force: true });
   fs.mkdirSync(extractDir, { recursive: true });
-  const tar = await runCapture(
-    "tar",
-    ["-xzf", BUNDLED_ARCHIVE, "-C", extractDir],
-    120000,
-  );
-  if (tar.code !== 0) throw new Error(`tar extraction failed: ${tar.stderr}`);
   try {
-    fs.chmodSync(extractDir, 0o755);
-  } catch (_) {}
+    const tar = await runCapture(
+      "tar",
+      ["-xzf", BUNDLED_ARCHIVE, "-C", extractDir],
+      120000,
+    );
+    if (tar.code !== 0) throw new Error(`tar extraction failed: ${tar.stderr}`);
+    try {
+      fs.chmodSync(extractDir, 0o755);
+    } catch (_) {}
 
-  // Archive has atlas/ prefix from git archive.
-  const entries = fs.readdirSync(extractDir);
-  const root =
-    entries.length === 1 ? path.join(extractDir, entries[0]) : extractDir;
-  fs.mkdirSync(path.dirname(installRoot), { recursive: true });
-  fs.renameSync(root, installRoot);
-  return sha256;
+    // Archive has atlas/ prefix from git archive.
+    const entries = fs.readdirSync(extractDir);
+    const root =
+      entries.length === 1 ? path.join(extractDir, entries[0]) : extractDir;
+    fs.mkdirSync(path.dirname(installRoot), { recursive: true });
+    fs.renameSync(root, installRoot);
+    return sha256;
+  } finally {
+    // Never leak the staging dir: a failed extract previously left
+    // extract-<pid> behind and could confuse the next run.
+    try {
+      fs.rmSync(extractDir, { recursive: true, force: true });
+    } catch (_) {}
+  }
 }
 
 async function bootstrapVenv(installRoot) {

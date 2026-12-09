@@ -6,9 +6,9 @@
 // asset URLs working in both placements.
 
 const BASE = (() => {
-  const m = document.querySelector("meta[name='atlas-base']");
-  if (m?.getAttribute("content"))
-    return m.getAttribute("content")!.replace(/\/$/, "");
+  // Mount point: subpath /atlas/ under the same-host nginx, else "".
+  // (A former meta[name=atlas-base] branch was unreachable — nothing ever
+  // injected that meta tag — and was removed in the cleanup.)
   const p = window.location.pathname;
   const i = p.indexOf("/atlas");
   return i >= 0 ? "/atlas" : "";
@@ -21,6 +21,23 @@ const SEND_TIMEOUT = 8_000;
 function csrfToken(): string {
   const m = document.cookie.match(/(?:^|;\s*)atlas_csrf=([^;]+)/);
   return m ? decodeURIComponent(m[1]) : "";
+}
+
+export class ApiError extends Error {
+  status?: number;
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+function toApiError(e: unknown): ApiError {
+  if (e instanceof DOMException && e.name === "AbortError")
+    return new ApiError("The request timed out. Please try again.");
+  if (e instanceof ApiError) return e;
+  if (e instanceof Error) return new ApiError(e.message);
+  return new ApiError("Unexpected error");
 }
 
 async function req<T>(path: string, opts: RequestInit = {},
@@ -57,8 +74,9 @@ async function req<T>(path: string, opts: RequestInit = {},
         // res.json() again (single-use stream; the old code threw here and
         // every server error degraded to a bare statusText).
         const j = raw ? JSON.parse(raw) : {};
-        // Support both old format (detail) and new format (error.detail)
-        detail = j.detail || j.error?.detail || detail;
+        // One wire format: {error:{code,title,detail}} (Stage 5.1 — the
+        // backend now envelops every HTTPException, so no dual-parse).
+        detail = j.error?.detail || detail;
       } catch {
         /* ignore parse errors */
       }
@@ -67,38 +85,88 @@ async function req<T>(path: string, opts: RequestInit = {},
       if (res.status === 401 && !path.startsWith("/auth/")) {
         if (window.location.pathname !== "/login") location.reload();
       }
-      const err = new Error(detail) as Error & { status?: number };
-      err.status = res.status;
-      throw err;
+      throw new ApiError(detail, res.status);
     }
     try {
       return (raw ? JSON.parse(raw) : undefined) as T;
     } catch {
       throw new Error("The server returned an unreadable response.");
     }
-  } catch (e: any) {
-    if (e && e.name === "AbortError") {
-      const err = new Error("The request timed out. Please try again.") as Error & { status?: number };
-      throw err;
-    }
-    throw e;
+  } catch (e: unknown) {
+    throw toApiError(e);
   } finally {
     clearTimeout(timeout);
   }
 }
 
-export const api = {
-  status: () => req<any>("/auth/status"),
-  me: () => req<any>("/auth/me"),
-  setupComplete: (b: any) =>
-    req<any>("/setup/complete", { method: "POST", body: JSON.stringify(b) }),
-  login: (b: any) =>
-    req<any>("/auth/login", { method: "POST", body: JSON.stringify(b) }),
-  logout: () => req<any>("/auth/logout", { method: "POST" }),
 
-  overview: () => req<any>("/overview"),
-  systemStatus: () => req<any>("/system/status"),
-  diagnostics: () => req<any>("/system/diagnostics"),
+// ---------------------------------------------------------------------------
+// Response types (mirror dashboard/api dicts; extend as pages adopt them)
+// ---------------------------------------------------------------------------
+export interface AuthStatus { configured: boolean; authenticated: boolean }
+export interface Me { username: string; session: { created_at: number; expires_at: number; ip: string }; csrf_token: string }
+export interface LoginResult { ok: boolean; csrf_token: string }
+export interface Overview {
+  proxy: { reachable: boolean; keys?: { total: number; healthy: number; cooling: number; suspended: number; in_flight: number } };
+  keys?: { total: number; healthy: number; cooling: number; suspended: number; in_flight: number };
+  [k: string]: unknown;
+}
+export interface SystemStatus { [k: string]: unknown }
+export interface Diagnostics { [k: string]: unknown }
+export interface LiveData {
+  requests: Array<Record<string, unknown> & { id?: string; model?: string; state?: string }>;
+  summary: { total?: number; failed?: number; avg_latency_ms?: number; [k: string]: unknown };
+  proxy: { reachable: boolean; keys?: { in_flight: number; healthy: number; total: number }; [k: string]: unknown };
+}
+export interface LogLine { ts?: number; level?: string; msg?: string; text?: string; [k: string]: unknown }
+export interface LogsResult { lines: LogLine[]; levels: string[] }
+export interface KeyInfo { fingerprint: string; prefix?: string; state?: string; [k: string]: unknown }
+export interface KeysResult { keys: KeyInfo[]; total?: number; [k: string]: unknown }
+export interface ConfigResult {
+  resolved: Record<string, unknown>;
+  runtime_provider: { provider?: string; model?: string; [k: string]: unknown };
+  providers: string[];
+}
+export interface EnvItem { key: string; value: string | null; default?: string; [k: string]: unknown }
+export interface EnvResult { items: EnvItem[]; [k: string]: unknown }
+export interface ProvidersResult {
+  providers: Array<{ key: string; label: string; description?: string }>;
+  active: { provider?: string; model?: string; [k: string]: unknown };
+  resolved: Record<string, unknown>;
+}
+export interface CatalogueResult { models: Array<{ id: string; [k: string]: unknown }>; [k: string]: unknown }
+export interface AnalyticsResult {
+  models: Array<{ model?: string; [k: string]: unknown }>;
+  keys: unknown;
+  series: unknown;
+  samples: number;
+  interval_seconds: number;
+}
+export interface SeriesResult { points?: Array<Record<string, unknown>>; [k: string]: unknown }
+export interface SecurityResult { [k: string]: unknown }
+export interface AuditVerifyResult { ok: boolean; rows?: number; [k: string]: unknown }
+export interface HarnessInfo { name: string; display?: string; installed?: boolean; configured?: boolean; [k: string]: unknown }
+export interface ChatAgentsResult {
+  agents: Array<{
+    name: string; display: string; installed: boolean; configured: boolean;
+    auth_source?: string; binary?: string;
+  }>;
+}
+export interface ChatNotification {
+  id: string; kind: string; agent: string; session_id: string;
+  title: string; body: string; ts: number; read: number;
+}
+
+export const api = {
+  status: () => req<AuthStatus>("/auth/status"),
+  me: () => req<Me>("/auth/me"),
+  login: (b: { password: string; code?: string; recovery_code?: string }) =>
+    req<LoginResult>("/auth/login", { method: "POST", body: JSON.stringify(b) }),
+  logout: () => req<{ ok: boolean }>("/auth/logout", { method: "POST" }),
+
+  overview: () => req<Overview>("/overview"),
+  systemStatus: () => req<SystemStatus>("/system/status"),
+  diagnostics: () => req<Diagnostics>("/system/diagnostics"),
   updates: () => req<any>("/system/updates"),
   backups: () => req<any>("/system/backups"),
   unitAction: (unit: string, action: string, password: string) =>
@@ -113,9 +181,9 @@ export const api = {
     }),
 
   keys: (limit = 400, offset = 0) =>
-    req<any>(`/keys?limit=${limit}&offset=${offset}`),
+    req<KeysResult>(`/keys?limit=${limit}&offset=${offset}`),
   keysPage: (offset: number, limit: number) =>
-    req<any>(`/keys?limit=${limit}&offset=${offset}`),
+    req<KeysResult>(`/keys?limit=${limit}&offset=${offset}`),
   importKeys: (keys: string[], password: string) =>
     req<any>("/keys/import", {
       method: "POST",
@@ -137,8 +205,8 @@ export const api = {
       body: JSON.stringify({ fingerprints, enabled, password }),
     }),
 
-  config: () => req<any>("/config"),
-  env: () => req<any>("/config/env"),
+  config: () => req<ConfigResult>("/config"),
+  env: () => req<EnvResult>("/config/env"),
 
   modelProviders: () => req<any>("/models/providers"),
   catalogue: (provider: string, refresh = false, freeOnly = true) =>
@@ -166,17 +234,17 @@ export const api = {
       body: JSON.stringify({ values, password }),
     }),
 
-  live: () => req<any>("/live"),
-  liveErrors: () => req<any>("/live/errors"),
+  live: () => req<LiveData>("/live"),
+  liveErrors: () => req<{ errors: LiveData["requests"] }>("/live/errors"),
   logs: (level = "", q = "", limit = 200) =>
-    req<any>(
+    req<LogsResult>(
       `/logs?level=${encodeURIComponent(level)}&q=${encodeURIComponent(q)}&limit=${limit}`,
     ),
 
-  analytics: () => req<any>("/analytics"),
-  series: (hours = 6) => req<any>(`/analytics/series?hours=${hours}`),
+  analytics: () => req<AnalyticsResult>("/analytics"),
+  series: (hours = 6) => req<SeriesResult>(`/analytics/series?hours=${hours}`),
 
-  security: () => req<any>("/security"),
+  security: () => req<SecurityResult>("/security"),
   changePassword: (current: string, next: string) =>
     req<any>("/security/password", {
       method: "POST",
@@ -189,10 +257,10 @@ export const api = {
     }),
 
   // Audit chain verification
-  auditVerify: () => req<any>("/security/audit/verify"),
+  auditVerify: () => req<AuditVerifyResult>("/security/audit/verify"),
 
   // Harness integrations (Claude Code / Codex / Hermes / …)
-  harnesses: (deep = false) => req<any>(`/harness?deep=${deep}`),
+  harnesses: (deep = false) => req<{ harnesses: HarnessInfo[]; [k: string]: unknown }>(`/harness?deep=${deep}`),
   harnessPlan: (name: string) => req<any>(`/harness/${name}/plan`),
   harnessApply: (name: string, password: string, installMissing = true) =>
     req<any>(`/harness/${name}/apply`, {
@@ -223,7 +291,7 @@ export const api = {
     }),
 
   // Chat workspace
-  chatAgents: () => req<any>("/chat/agents"),
+  chatAgents: () => req<ChatAgentsResult>("/chat/agents"),
   chatSessions: (agent = "", limit = 20, offset = 0) =>
     req<any>(
       `/chat/sessions?agent=${encodeURIComponent(agent)}&limit=${limit}&offset=${offset}`,
@@ -265,7 +333,7 @@ export const api = {
       method: "DELETE",
       body: JSON.stringify({ password }),
     }),
-  chatNotifications: () => req<any>("/chat/notifications"),
+  chatNotifications: () => req<{ notifications: ChatNotification[]; unread: number }>("/chat/notifications"),
   // What "/" can offer: installed agents, skills and plugins. Read live from
   // disk, so a skill dropped in a second ago is already listed.
   chatCommands: () =>

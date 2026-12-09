@@ -53,16 +53,16 @@ class KeyPool:
     Selection advances a monotonic index (GIL-safe for simple ints on CPython).
     Health mutations are protected by an asyncio.Lock.
 
-    Modes:
-      - "partial_sticky" (default): OpenRouter behaviour. Stays on a key while
-        healthy and under the per-key concurrency cap, then rotates.
-      - "full_sticky": Always returns the same key until it is explicitly retired via retire_key(). Never rotates among healthy keys. Retired keys are permanently excluded.
+    Selection is partial-sticky: stay on a healthy key while it is under
+    the per-key concurrency cap and its sticky-use budget, then rotate to
+    the least-loaded healthy key. (The former ``full_sticky``/retire mode
+    served only the abandoned HuggingFace provider and was removed with
+    it — it had no callers.)
     """
 
     def __init__(self, keys: List[str], mode: str = "partial_sticky") -> None:
         self.mode: str = mode
         self._sticky_idx: Optional[int] = None
-        self._retired: set[int] = set()
         if not keys:
             log.info("KeyPool initialized with 0 keys (will auto-load)")
             self._keys: List[KeyInfo] = []
@@ -89,12 +89,11 @@ class KeyPool:
 
         Returns (added, removed, kept) counts.
 
-        Key identity is tracked by *key string*, not index.  This means:
-          - Retired keys stay retired even if their index shifts.
+        Key identity is tracked by *key string*, not index:
           - The sticky key is preserved only if the same key string is
-            still present and healthy.
+            still present.
           - Reordering / insertion / removal of other keys cannot corrupt
-            retired or sticky state.
+            sticky state.
 
         Empty ``new_keys`` is a no-op: we never discard a healthy existing
         pool because of a transient empty read.
@@ -114,9 +113,6 @@ class KeyPool:
         async with self._lock:
             # Snapshot current state keyed by string
             old_by_key: Dict[str, KeyInfo] = {k.key: k for k in self._keys}
-            old_retired_keys: set[str] = {
-                self._keys[i].key for i in self._retired if 0 <= i < self._n
-            }
             old_sticky_key: Optional[str] = None
             if self._sticky_idx is not None and 0 <= self._sticky_idx < self._n:
                 old_sticky_key = self._keys[self._sticky_idx].key
@@ -131,16 +127,11 @@ class KeyPool:
                 else:
                     new_key_info.append(KeyInfo(key=key, index=i))
 
-            # Rebuild retired set by key string
-            self._retired: set[int] = {
-                i for i, info in enumerate(new_key_info) if info.key in old_retired_keys
-            }
-
-            # Restore sticky only if the same key is still present and not retired
+            # Restore sticky only if the same key string is still present
             self._sticky_idx: Optional[int] = None
             if old_sticky_key is not None:
                 for i, info in enumerate(new_key_info):
-                    if info.key == old_sticky_key and i not in self._retired:
+                    if info.key == old_sticky_key:
                         self._sticky_idx = i
                         break
 
@@ -189,44 +180,7 @@ class KeyPool:
         if self._n == 0:
             raise ValueError("No keys available in pool")
 
-        # --- Full-sticky mode ---
-        # Always return the current sticky key unless it has been retired.
-        # If the sticky key is retired or doesn't exist, pick the first
-        # non-retired key and make it sticky.
-        if self.mode == "full_sticky":
-            now = time.monotonic()
-            # Auto-recover cooling/suspended keys whose timers expired
-            for info in self._keys:
-                if (
-                    info.state in (KeyState.COOLING, KeyState.SUSPENDED)
-                    and info.cooldown_until <= now
-                ):
-                    info.state = KeyState.HEALTHY
-                    info.consecutive_errors = 0
-
-            if self._sticky_idx is not None:
-                sticky_info = self._keys[self._sticky_idx]
-                if (
-                    self._sticky_idx not in self._retired
-                    and sticky_info.state == KeyState.HEALTHY
-                ):
-                    return sticky_info.key, self._sticky_idx, True
-
-            # Sticky key is retired/dead/nonexistent — pick next non-retired key
-            for i in range(self._n):
-                if i not in self._retired and self._keys[i].state == KeyState.HEALTHY:
-                    self._sticky_idx = i
-                    return self._keys[i].key, i, True
-
-            # All keys retired or unhealthy — return next non-retired (may be unhealthy)
-            for i in range(self._n):
-                if i not in self._retired:
-                    self._sticky_idx = i
-                    return self._keys[i].key, i, (self._keys[i].state == KeyState.HEALTHY)
-
-            raise ValueError("All keys retired in full_sticky pool")
-
-        # --- Partial-sticky / round-robin mode (OpenRouter — existing logic) ---
+        # --- Partial-sticky / round-robin selection ---
         now = time.monotonic()
         start = self._idx
 
@@ -444,36 +398,6 @@ class KeyPool:
                     status,
                     info.consecutive_errors,
                 )
-
-    async def retire_key(self, index: int) -> None:
-        """Permanently retire a key (full-sticky mode only).
-
-        Marks the key as SUSPENDED with no cooldown recovery and adds it
-        to the _retired set so next_key() will never select it again.
-        The caller is responsible for persisting any retired key to a dead-key
-        file (provider-specific).
-        """
-        async with self._lock:
-            if index < 0 or index >= self._n:
-                return
-            self._retired.add(index)
-            info = self._keys[index]
-            info.state = KeyState.SUSPENDED
-            info.cooldown_until = float("inf")  # never recovers
-            log.warning(
-                "Key idx=%d permanently retired (key=%s..., retired_count=%d)",
-                index,
-                info.key[:20],
-                len(self._retired),
-            )
-
-    def is_key_retired(self, index: int) -> bool:
-        """Check if a key index has been permanently retired."""
-        return index in self._retired
-
-    def get_retired_key_strings(self) -> List[str]:
-        """Return the actual key strings for retired indices."""
-        return [self._keys[i].key for i in sorted(self._retired) if 0 <= i < self._n]
 
     def stats(self) -> Dict[str, Any]:
         now = time.monotonic()

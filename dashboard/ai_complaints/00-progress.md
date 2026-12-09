@@ -44,7 +44,8 @@ regressions 7/7 (dashboard/web/tests/).
 5. Framework deps still `>=` ranges (crypto four pinned exactly).
 
 ## Test results (final)
-- pytest: 521 passed, 0 failed.
+- pytest: 523 passed, 0 failed. (Earlier in-loop count of 521 superseded;
+  the two added tests are at HEAD a8010d1 — see 00-quality-gates.md.)
 - Browser (sandbox :18080): all interactions pass incl. terminal switch-back
   scrollback (clean-state), split picker/divider, palette actions, mobile drawer.
 - Sweep: 0 pageerrors, 0 console errors, 11 pages × 6 viewports (final-* shots).

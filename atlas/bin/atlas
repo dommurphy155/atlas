@@ -584,28 +584,45 @@ def cmd_version(args) -> int:
 # ---------------------------------------------------------------------------
 # Tokens subcommand — token-usage analytics from existing proxy records
 # ---------------------------------------------------------------------------
-def cmd_tokens(args) -> int:
+def _lazy_dispatch(module_name: str, args, *, fn: str = "dispatch") -> int:
+    """Import a sibling CLI module and call its dispatch/run function.
+
+    Every lazy subcommand (tokens/dashboard/setup/ports/update) goes
+    through here so a broken or partially-extracted install fails with an
+    actionable message instead of a traceback: the update verification
+    (``atlas --version`` + lazy-import probes) is the guard, this is the
+    last line of defence. Set ATLAS_DEBUG=1 to see the real traceback.
+    """
     sys.path.insert(0, str(REPO_ROOT / "atlas" / "bin"))
-    from tokens_cli import dispatch  # noqa: WPS433
-    return dispatch(args)
+    try:
+        mod = __import__(module_name)
+        handler = getattr(mod, fn)
+        return handler(args)
+    except ImportError as e:
+        if os.environ.get("ATLAS_DEBUG"):
+            raise
+        ERR_CONSOLE.print(red(f"ERR: '{module_name}' is unavailable ({e})."))
+        ERR_CONSOLE.print(dim("Your install may be incomplete — run `atlas update` "
+                              "(npm) or `git pull` + reinstall (GitHub), then retry."))
+        return 1
+
+
+def cmd_tokens(args) -> int:
+    return _lazy_dispatch("tokens_cli", args)
 
 
 # ---------------------------------------------------------------------------
 # Dashboard subcommand (admin web UI) — delegates to dashboard_cli
 # ---------------------------------------------------------------------------
 def cmd_dashboard(args) -> int:
-    sys.path.insert(0, str(REPO_ROOT / "atlas" / "bin"))
-    from dashboard_cli import dispatch  # noqa: WPS433
-    return dispatch(args)
+    return _lazy_dispatch("dashboard_cli", args)
 
 
 # ---------------------------------------------------------------------------
 # Setup subcommand — configure a coding harness to use the Atlas proxy
 # ---------------------------------------------------------------------------
 def cmd_setup(args) -> int:
-    sys.path.insert(0, str(REPO_ROOT / "atlas" / "bin"))
-    from harness import dispatch  # noqa: WPS433
-    return dispatch(args)
+    return _lazy_dispatch("harness", args)
 
 
 # ---------------------------------------------------------------------------
@@ -622,18 +639,14 @@ def cmd_ports(args) -> int:
         atlas ports set 9000 9001 -> change both ports
         atlas ports reset         -> restore default ports (8788/8080)
     """
-    sys.path.insert(0, str(REPO_ROOT / "atlas" / "bin"))
-    from ports_cli import dispatch as ports_dispatch  # noqa: WPS433
-    return ports_dispatch(args)
+    return _lazy_dispatch("ports_cli", args)
 
 
 # ---------------------------------------------------------------------------
 # Update subcommand — incremental, data-preserving self-update
 # ---------------------------------------------------------------------------
 def cmd_update(args) -> int:
-    sys.path.insert(0, str(REPO_ROOT / "atlas" / "bin"))
-    from updater import run_update  # noqa: WPS433
-    return run_update(REPO_ROOT)
+    return _lazy_dispatch("updater", REPO_ROOT, fn="run_update")
 
 
 # ---------------------------------------------------------------------------
@@ -643,8 +656,8 @@ def _resolve_key_file() -> Path:
     """Resolve the live key file from proxy.config.
 
     Never hardcode a path — KEY_FILE may be overridden by .env (KEY_FILE env
-    var) or ATLAS_HF_KEYS_FILE for HF. We honour whatever the proxy itself
-    reads at runtime so imports land in the same place.
+    var). We honour whatever the proxy itself reads at runtime so imports
+    land in the same place.
     """
     sys.path.insert(0, str(REPO_ROOT))
     try:
@@ -756,6 +769,13 @@ def cmd_import_key_file(args) -> int:
 # ---------------------------------------------------------------------------
 # Argparse — fuzzy-matched subcommands
 # ---------------------------------------------------------------------------
+# SINGLE SOURCE OF TRUTH for the top-level command surface. The argparse
+# parser (build_parser), the fuzzy matcher, and the "unknown command"
+# handler all derive from this table. It previously omitted `setup` and
+# `dashboard` while HELP_TEXT advertised them — with the parser registering
+# them — so `atlas setup codex` fuzzy-matched to `stop` behind a
+# default-Yes prompt. tests/test_packaging.py pins that HELP_TEXT,
+# SUBCOMMANDS, and the parser stay in sync.
 SUBCOMMANDS = {
     "install":         cmd_install,
     "uninstall":       cmd_uninstall,
@@ -774,6 +794,8 @@ SUBCOMMANDS = {
     "update":          cmd_update,
     "import-key":      cmd_import_key,
     "import-key-file": cmd_import_key_file,
+    "dashboard":       cmd_dashboard,
+    "setup":           cmd_setup,
     "ports":           cmd_ports,
     "tokens":          cmd_tokens,
     "--version":       cmd_version,
@@ -824,7 +846,6 @@ HELP_TEXT = f"""
   [cyan]atlas[/cyan] dashboard restart            Restart the dashboard
   [cyan]atlas[/cyan] dashboard status             Show dashboard status + URL
   [cyan]atlas[/cyan] dashboard logs               Tail dashboard logs
-  [cyan]atlas[/cyan] dashboard setup-token        Mint a one-time setup token
   [cyan]atlas[/cyan] dashboard change-password    Change admin password
   [cyan]atlas[/cyan] dashboard change-port        Change listen port (updates .env)
 
@@ -913,10 +934,10 @@ examples:
     sp_ikf.add_argument("--dry-run", action="store_true", dest="dry_run",
                         help="Preview what would be added without writing")
 
-    # dashboard <start|stop|restart|status|logs|setup-token|change-password|change-port>
+    # dashboard <start|stop|restart|status|logs|change-password|change-port>
     sp_dash = sub.add_parser("dashboard", help="Manage the Atlas web dashboard")
     dash_sub = sp_dash.add_subparsers(dest="dashboard_command")
-    for dname in ("start", "stop", "restart", "status", "logs", "setup-token", "change-password", "change-port"):
+    for dname in ("start", "stop", "restart", "status", "logs", "change-password", "change-port"):
         dash_sub.add_parser(dname, help=f"dashboard {dname}")
     sp_dash.set_defaults(_atlas_cmd=cmd_dashboard)
 
@@ -983,6 +1004,16 @@ def main() -> int:
         CONSOLE.print()
         ERR_CONSOLE.print(yellow("interrupted"))
         return 130
+    except (ImportError, RuntimeError, FileNotFoundError) as e:
+        # A partially-extracted install (e.g. ports_cli raising at import)
+        # must surface as an actionable error, not a traceback — unless
+        # the operator asked for the real thing with ATLAS_DEBUG=1.
+        if os.environ.get("ATLAS_DEBUG"):
+            raise
+        ERR_CONSOLE.print(red(f"ERR: {e}"))
+        ERR_CONSOLE.print(dim("Your install may be incomplete — run `atlas update` "
+                              "(npm) or `git pull` + reinstall (GitHub), then retry."))
+        return 1
 
 
 if __name__ == "__main__":

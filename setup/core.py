@@ -9,7 +9,9 @@ Setup flow (one command):
     3. Start proxy — launch proxy.main detached, verify /health + keys loaded
     4. Exit        — report success, tell user how to stop
 
-No harness configuration. No auto-start registration. No CLI shims.
+Harness configuration, supervisor auto-start and CLI shims are
+all offered by the wizard (see setup/wizard.py) — this module is the
+shared core they build on.
 Cross-platform: Linux, macOS, Windows.
 """
 from __future__ import annotations
@@ -28,7 +30,7 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 KEY_FILE_NAME = "data/openrouter_data/openroute_keys.txt"
 RUNTIME_PROVIDER_FILE = "data/proxy_data/runtime_provider.json"
-DEFAULT_PORT = 8000  # proxy.config.LISTEN_PORT default (this fork)
+DEFAULT_PORT = 8788  # proxy.config.LISTEN_PORT default
 HEALTH_PATH = "/health"
 
 SERVICE_NAME = "atlas-proxy.service"
@@ -63,6 +65,28 @@ def data_dir(repo: Path) -> Path:
     """
     override = os.environ.get("ATLAS_DATA_DIR")
     return Path(override) if override else repo / "data"
+
+
+def env_file(repo: Path) -> Path:
+    """The .env every Atlas process reads/writes (single source of truth).
+
+    Priority mirrors ``atlas/bin/runtime.env_file_path`` — the installer
+    cannot import that module without depending on the installed tree, so
+    the rule is duplicated deliberately and pinned by tests:
+
+    1. ``ATLAS_ENV_FILE`` (npm shim)
+    2. ``ATLAS_DATA_DIR/.env``
+    3. ``<repo>/.env`` (GitHub installs)
+
+    Previously setup hardcoded ``<repo>/.env`` while the dashboard read
+    ``ATLAS_ENV_FILE``, splitting configuration truth on npm installs.
+    """
+    explicit = os.environ.get("ATLAS_ENV_FILE")
+    if explicit:
+        return Path(explicit)
+    if os.environ.get("ATLAS_DATA_DIR"):
+        return data_dir(repo) / ".env"
+    return repo / ".env"
 
 
 # ---------------------------------------------------------------------------
@@ -241,17 +265,16 @@ def key_prefix_ok(key: str) -> bool:
 # OS-specific setup module
 # ---------------------------------------------------------------------------
 def _os_module():
-    """Return the OS-specific setup module (linux/macos/windows_setup).
+    """Return the unified OS-install module (setup.osinstall).
 
     Re-exported here because the installers (install.ps1 -Check/-Uninstall,
     install.sh --check/--uninstall) call ``core._os_module()`` from an inline
-    script.  It originally lived only in ``setup.wizard``, so every one of
-    those paths died with AttributeError.  ``setup.wizard`` keeps its own
-    wrapper and delegates here, so there is a single source of truth.
+    script.  ``setup.wizard`` delegates here too — single source of truth.
+    (Formerly three per-OS shim modules differing only in shim kind.)
     """
     import importlib
 
-    return importlib.import_module(f".{_detect_os_name()}_setup", package="setup")
+    return importlib.import_module(".osinstall", package="setup")
 
 
 def _detect_os_name() -> str:
@@ -263,7 +286,7 @@ def _detect_os_name() -> str:
         return "windows"
     if sysname == "linux":
         return "linux"
-    # Unknown POSIX-ish host: linux_setup is the closest safe default.
+    # Unknown POSIX-ish host: linux is the closest safe default.
     return "linux"
 
 
@@ -302,9 +325,9 @@ def proxy_port(repo: Path) -> int:
         return int(envp)
     # .env (written by ensure_proxy_port on a port collision) is authoritative
     # for the running service, which reads it via EnvironmentFile.
-    env_file = repo / ".env"
-    if env_file.exists():
-        for ln in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+    resolved_env = env_file(repo)
+    if resolved_env.exists():
+        for ln in resolved_env.read_text(encoding="utf-8", errors="replace").splitlines():
             if ln.strip().startswith("LISTEN_PORT="):
                 v = ln.split("=", 1)[1].strip()
                 if v.isdigit():
@@ -395,11 +418,11 @@ def find_available_port(preferred: int, host: str = "127.0.0.1",
 
 
 def write_env_port(repo: Path, key: str, value: int) -> None:
-    """Set KEY=value in the repo .env, preserving all other lines. Atomic."""
-    env_file = repo / ".env"
+    """Set KEY=value in the resolved .env, preserving lines. Atomic."""
+    resolved_env = env_file(repo)
     lines = []
-    if env_file.exists():
-        lines = env_file.read_text(encoding="utf-8").splitlines()
+    if resolved_env.exists():
+        lines = resolved_env.read_text(encoding="utf-8").splitlines()
     out, found = [], False
     for ln in lines:
         if ln.strip().startswith(f"{key}="):
@@ -411,17 +434,18 @@ def write_env_port(repo: Path, key: str, value: int) -> None:
         out.append(f"{key}={value}")
     # .env holds secrets — write the temp file 0600, no symlink following, and
     # re-assert the mode after the rename (mirrors append_keys()).
-    tmp = env_file.with_name(env_file.name + ".tmp")
+    resolved_env.parent.mkdir(parents=True, exist_ok=True)
+    tmp = resolved_env.with_name(resolved_env.name + ".tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(str(tmp), flags, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write("\n".join(out) + "\n")
         os.chmod(tmp, 0o600)
-        os.replace(tmp, env_file)
+        os.replace(tmp, resolved_env)
     finally:
         try:
-            os.chmod(env_file, 0o600)
+            os.chmod(resolved_env, 0o600)
         except OSError:
             pass
 
@@ -448,62 +472,6 @@ def ensure_dashboard_port(repo: Path, preferred: int = 8080) -> tuple[int, bool]
     return port, changed
 
 
-# ---------------------------------------------------------------------------
-# Start proxy (detached, background)
-# ---------------------------------------------------------------------------
-def start_proxy_detached(repo: Path, venv_py: Path) -> tuple[bool, str, int | None]:
-    """Launch proxy.main as a detached background process.
-
-    Returns (ok, message, pid). If pid is None, an already-healthy proxy
-    was detected on the port (nothing to start).
-    """
-    port = proxy_port(repo)
-
-    # Is something already listening on the port?
-    if is_port_in_use("127.0.0.1", port):
-        ok, msg = health_check(repo, timeout=2.0)
-        if ok:
-            return True, f"proxy already running on port {port}", None
-        return False, (f"port {port} is in use but proxy is not healthy: {msg}. "
-                       "Stop whatever is on that port and re-run.")
-
-    log = log_file(repo)
-    log.parent.mkdir(parents=True, exist_ok=True)
-    log_fh = open(log, "ab")
-
-    try:
-        if is_windows():
-            proc = subprocess.Popen(
-                [str(venv_py), "-m", "proxy.main"],
-                stdout=log_fh, stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL, cwd=str(repo),
-                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
-            )
-        else:
-            proc = subprocess.Popen(
-                [str(venv_py), "-m", "proxy.main"],
-                stdout=log_fh, stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL, cwd=str(repo),
-                start_new_session=True,
-            )
-    except (FileNotFoundError, OSError) as e:
-        log_fh.close()
-        return False, f"could not start proxy: {e}", None
-
-    # Keep the log file handle open for the lifetime of the process so
-    # output isn't lost if the file is rotated externally.
-    proc._log_fh = log_fh  # type: ignore[attr-defined]
-
-    # Save pid for the user's reference
-    try:
-        pid_file(repo).parent.mkdir(parents=True, exist_ok=True)
-        pid_file(repo).write_text(str(proc.pid))
-    except OSError:
-        pass
-
-    return True, f"proxy starting (pid={proc.pid}, log={log})", proc.pid
-
-
 __all__ = [
     "detect_os", "is_windows",
     "repo_root", "venv_python", "venv_python_exists",
@@ -512,6 +480,6 @@ __all__ = [
     "deps_importable", "bootstrap",
     "read_keys", "append_keys", "key_prefix_ok", "KEY_PREFIXES",
     "proxy_port", "health_url", "write_runtime_provider",
-    "health_check", "is_port_in_use", "start_proxy_detached",
+    "health_check", "is_port_in_use",
     "_os_module", "verify_startup", "uninstall_runtime", "start_proxy",
 ]

@@ -28,15 +28,7 @@ from typing import Optional
 
 from rich.console import Console
 
-def _make_console() -> Console:
-    """Console honouring FORCE_COLOR/CLICOLOR_FORCE (and NO_COLOR) like the main CLI."""
-    if os.environ.get("NO_COLOR"):
-        return Console(highlight=False)
-    forced = os.environ.get("FORCE_COLOR") or os.environ.get("CLICOLOR_FORCE") \
-        or os.environ.get("ATLAS_FORCE_COLOR")
-    if forced and forced != "0":
-        return Console(force_terminal=True, highlight=False)
-    return Console(highlight=False)
+from _console import make_console as _make_console  # shared factory (atlas/bin/_console.py)
 
 
 CONSOLE = _make_console()
@@ -85,7 +77,11 @@ def _run(cmd: list[str], cwd: Optional[Path] = None, timeout: float = 60.0):
 
 
 def current_version(repo_root: Path) -> str:
-    """Best-effort current version: git describe, else the CLI VERSION constant."""
+    """Best-effort current version: git describe, else "unknown".
+
+    (The CLI VERSION constant in atlas/bin/atlas is NOT read here — it
+    drifted independently. Version truth for releases is npm/package.json,
+    stamped/checkable via tests; see Stage 8.4 of the cleanup.)"""
     try:
         r = _run(["git", "describe", "--tags", "--always"], cwd=repo_root, timeout=10)
         if r.returncode == 0 and r.stdout.strip():
@@ -218,7 +214,14 @@ def _npm_registry_version(npm: str) -> str:
 # Verification
 # ---------------------------------------------------------------------------
 def verify(repo_root: Path) -> tuple[bool, str]:
-    """Confirm the source tree still imports and the CLI answers --version."""
+    """Confirm the tree imports, the CLI answers --version, AND every
+    lazy-imported subcommand module resolves.
+
+    ``atlas --version`` alone does not exercise the lazy imports in
+    ``atlas/bin/atlas`` (ports_cli, tokens_cli, dashboard_cli, harness,
+    updater) — a stale/partial tarball missing one of them passes a
+    version check and crashes on first use. Probe them all here.
+    """
     venv_py = repo_root / ".venv" / ("Scripts" if os.name == "nt" else "bin") / \
               ("python.exe" if os.name == "nt" else "python")
     py = str(venv_py) if venv_py.exists() else None
@@ -227,6 +230,17 @@ def verify(repo_root: Path) -> tuple[bool, str]:
             r = _run([py, "-c", "import proxy.main"], cwd=repo_root, timeout=30)
             if r.returncode != 0:
                 return False, f"import check failed: {r.stderr.strip()[:200]}"
+            probe = (
+                "import sys; sys.path.insert(0, 'atlas/bin'); "
+                "import ports_cli, tokens_cli, dashboard_cli, harness, updater, switch"
+            )
+            r = _run([py, "-c", probe], cwd=repo_root, timeout=30)
+            if r.returncode != 0:
+                return False, f"lazy-import check failed: {r.stderr.strip()[:300]}"
+            cli = repo_root / "atlas" / "bin" / "atlas"
+            r = _run([py, str(cli), "--version"], cwd=repo_root, timeout=30)
+            if r.returncode != 0:
+                return False, f"CLI --version check failed: {r.stderr.strip()[:200]}"
         return True, "ok"
     except Exception as e:
         return False, f"verification error: {e}"

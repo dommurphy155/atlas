@@ -1,3 +1,9 @@
+> **Status:** historical design record (pre-implementation planning).
+> Shipped behaviour is defined by the code; where this document disagrees
+> with `dashboard/api/services/chat/*` + `dashboard/web/src/pages/chat/*`,
+> the code wins. `realtime-events.md` wire/delivery sections remain the
+> transport contract used by the WebSocket migration.
+
 # Session Management
 
 ## Model
@@ -64,6 +70,8 @@ so. **Documented limitation.**
 ## Read-only history
 
 Sessions discovered from the CLIs' own on-disk transcripts are readable but not
-writable. `POST …/message` on one returns **409** with an explanation instead of
+writable. `POST …/message` on one **adopts** it (creates the Atlas row carrying
+the discovered ref) instead of returning 409 — adoption shipped; the 409
+read-only behaviour described here is superseded.
 accepting a message that would go nowhere. Continuing one means creating a new
 session; the UI disables the composer and labels the pane "read-only history".

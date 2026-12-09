@@ -41,6 +41,12 @@ class _Ring:
     def since(self, after: int) -> List[dict]:
         return [f for f in self._frames if int(f.get("seq") or 0) > after]
 
+    def oldest_seq(self) -> int:
+        """Seq of the oldest retained frame (0 when empty)."""
+        if not self._frames:
+            return 0
+        return int(self._frames[0].get("seq") or 0)
+
     def clear(self) -> None:
         self._frames.clear()
 
@@ -166,6 +172,20 @@ class EventHub:
             self._seq[stream_id] = n
             return n
 
+    def seed_seq(self, stream_id: str, seq: int) -> None:
+        """Advance the hub counter to at least ``seq`` (persisted MAX).
+
+        Called when a session (re)starts so hub seqs continue the
+        persisted chat_event sequence instead of restarting at 1 and
+        colliding with the client's resume cursor after a dashboard
+        restart. Never moves the counter backwards.
+        """
+        if seq <= 0:
+            return
+        with self._sync:
+            if seq > self._seq.get(stream_id, 0):
+                self._seq[stream_id] = seq
+
     async def subscribe(self, client: Client, stream_id: str,
                         after: int = 0, is_terminal: bool = False) -> None:
         """Subscribe and replay every retained frame newer than ``after``.
@@ -186,13 +206,28 @@ class EventHub:
             # but before registration (lost). Previously the snapshot was
             # read outside the lock - the tab-switch blank/dupe race.
             client.subs.add(stream_id)
+            if stream_id == "__topics__":
+                # Virtual topic stream: interest-only registration. No
+                # ring, no replay, no snapshot marker.
+                return
             if is_terminal:
                 snap = self._byte_rings[stream_id].snapshot()
                 if snap:
                     client.offer({"t": "terminal_output", "tid": stream_id,
                                   "sid": stream_id, "data": snap})
                 return
-        pending = self._ring(stream_id).since(after)
+        ring = self._ring(stream_id)
+        pending = ring.since(after)
+        # Replay gap (Stage 4.1): if the client's cursor fell behind the
+        # retained ring window, `since` would silently return a partial
+        # tail and the client would render a transcript with a hole in
+        # the middle. Offer a resync instead so it refetches the
+        # persisted transcript and resumes from a known-good seq.
+        behind_window = after > 0 and ring.oldest_seq() > after + 1
+        if behind_window:
+            client.offer({"t": "resync", "sid": stream_id, "after": after})
+            client.offer({"t": "snapshot", "sid": stream_id, "after": after})
+            return
         for frame in pending:
             client.offer(frame)
         if client.dropped or not pending:
@@ -226,6 +261,23 @@ class EventHub:
         for cl in targets:
             cl.offer(stored)
         return stored
+
+    # -- Topic channel (dashboard-wide push: /live diffs, log lines) -----
+    # Same fan-out as publish_event, but frames carry a ``topic`` the
+    # client routes on. Additive: existing publish_event consumers are
+    # unaffected, and REST/polling remains the authority + fallback.
+    def publish_topic(self, topic: str, payload: dict) -> None:
+        """Fan a dashboard topic frame out to topic subscribers only.
+
+        Clients declare interest by subscribing to the virtual stream
+        ``__topics__`` (see useLiveSocket). Chat clients never receive
+        topic frames they did not ask for.
+        """
+        frame = {"t": "topic", "topic": topic, "data": payload}
+        with self._sync:
+            targets = [cl for cl in self.clients if "__topics__" in cl.subs]
+        for cl in targets:
+            cl.offer(frame)
 
     def publish_event(self, frame: dict) -> None:
         """Broadcast a non-stream event (notification) to all clients.

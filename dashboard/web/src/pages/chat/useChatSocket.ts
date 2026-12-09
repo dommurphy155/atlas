@@ -2,13 +2,24 @@
 // terminals. Auto-reconnects with backoff and re-subscribes every stream the
 // caller replays, passing the last seq it saw so delivery resumes rather than
 // duplicating.
+//
+// Stage 4 hardening:
+//  - gated on ActiveCtx: a hidden pane does not hold a socket open (the
+//    pollers already behaved this way; chat was the exception).
+//  - backoff carries jitter so a dashboard restart does not thunder-herd.
+//  - auth closes (1008/4401) route to the login screen instead of a raw
+//    reload loop against a dead session.
+//  - the pong handler wrapper is stored and restored by reference (the old
+//    cleanup had a tautological no-op assignment).
 import { useEffect, useRef, useCallback } from "react";
 import { BASE } from "../../lib/api";
+import { useActive } from "../../lib/usePolling";
 
 export type Frame = Record<string, any>;
 type Handler = (f: Frame) => void;
 
 export function useChatSocket(onFrame: Handler) {
+  const active = useActive();
   const wsRef = useRef<WebSocket | null>(null);
   const handler = useRef(onFrame);
   handler.current = onFrame; // one slot, refreshed each render — never grows
@@ -53,31 +64,35 @@ export function useChatSocket(onFrame: Handler) {
     ws.onclose = (ev) => {
       if (closedByUs.current || !isCurrent()) return;
       // An auth-failure close will never re-authorise on retry — route back
-      // through /auth/status instead of hammering a dead session every 15s.
+      // through /auth/status (login screen) instead of reloading blindly.
       if (ev.code === 1008 || ev.code === 4401) {
+        window.location.hash = "";
         window.location.reload();
         return;
       }
-      const delay = Math.min(1000 * 2 ** retry.current, 15000);
+      // Exponential backoff with ±25% jitter (cap 15s).
+      const base = Math.min(1000 * 2 ** retry.current, 15000);
+      const delay = base + Math.floor(base * 0.25 * (Math.random() * 2 - 1));
       retry.current += 1;
       // Track the timer: a pending reconnect used to outlive unmount and open
       // a socket into a dead tree.
-      const t = setTimeout(connect, delay);
+      const t = setTimeout(connect, Math.max(250, delay));
       retryTimer.current = t;
     };
     ws.onerror = () => { if (isCurrent()) ws.close(); };
   }, []);
 
   useEffect(() => {
+    if (!active) return; // hidden pane: no socket, no ping (Stage 4.7)
     closedByUs.current = false;
     connect();
     let awaitingPong = false;
-    const markPong = () => { awaitingPong = false; };
     const origHandler = handler.current;
-    handler.current = (f: Frame) => {
+    const wrappedHandler: Handler = (f: Frame) => {
       if (f.t === "pong") awaitingPong = false;
       origHandler(f);
     };
+    handler.current = wrappedHandler;
     const ping = setInterval(() => {
       if (wsRef.current?.readyState === WebSocket.OPEN) {
         if (awaitingPong) {
@@ -92,12 +107,12 @@ export function useChatSocket(onFrame: Handler) {
     }, 25000);
     return () => {
       closedByUs.current = true;
-      handler.current = origHandler === handler.current ? handler.current : handler.current;
+      if (handler.current === wrappedHandler) handler.current = origHandler;
       clearInterval(ping);
       if (retryTimer.current) clearTimeout(retryTimer.current);
       wsRef.current?.close();
     };
-  }, [connect]);
+  }, [connect, active]);
 
   const send = useCallback((frame: Frame) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {

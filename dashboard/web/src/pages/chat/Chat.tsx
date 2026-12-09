@@ -11,6 +11,7 @@ import TerminalPane from "./TerminalPane";
 import NotificationCentre from "./NotificationCentre";
 import PromptModal from "./PromptModal";
 import { useChatSocket, Frame } from "./useChatSocket";
+import { useSessionList } from "./useSessionList";
 import { Agent, Session, Message, ChatEvent, Notification, Tab } from "./types";
 import {
   Slot,
@@ -78,13 +79,6 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   const boot = useRef(readChatState()).current;
   const [agents, setAgents] = useState<Agent[]>([]);
   const [activeAgent, setActiveAgent] = useState("");
-  const [sessions, setSessions] = useState<Session[]>([]);
-  // True while an agent switch / first load is in flight: the list shows
-  // skeleton rows instead of a misleading "No sessions yet" (user-confirmed:
-  // switching agents felt broken because the list just emptied silently).
-  const [sessionsLoading, setSessionsLoading] = useState(false);
-  const sessionsForAgent = useRef("");
-  const sessionsLoadGen = useRef(0);
   const [tabs, setTabs] = useState<Tab[]>(boot.tabs);
   const [activeTab, setActiveTab] = useState(boot.activeTab);
   const [split, setSplit] = useState(boot.split);
@@ -129,7 +123,8 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   }, []);
 
   const sessionsRef = useRef<Session[]>([]);
-  sessionsRef.current = sessions;
+  const activeAgentRef = useRef("");
+  activeAgentRef.current = activeAgent;
   const tabsRef = useRef<Tab[]>([]);
   tabsRef.current = tabs;
   const lastMutationAt = useRef(0);
@@ -170,6 +165,14 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     }
     if (f.t === "terminal_exit" && f.tid) {
       termSinks.current.get(f.tid)?.(`\r\n[process exited: ${f.code}]\r\n`);
+      return;
+    }
+    if (f.t === "sessions_changed") {
+      // WS-primary list invalidation (Stage 4.4): a turn started/ended, a
+      // session was created/deleted, or an adoption landed. Refetch the
+      // current agent's first page quietly; the 60s poll below is only a
+      // safety net for CLI-created sessions with no WS presence.
+      void loadSessions(activeAgentRef.current, true);
       return;
     }
     if (f.t === "notification") {
@@ -232,6 +235,18 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     if (!key) return; // not a visible pane; the DB already has it
 
     const set = key === "a" ? setSlotA : setSlotB;
+    // Replay-gap detection (Stage 4.1): a seq jump means frames were lost
+    // between the retained ring window and this client. The persisted
+    // transcript is the authority — refetch instead of rendering a hole.
+    if (
+      typeof f.seq === "number" &&
+      slotRef.current[key].after > 0 &&
+      f.seq > slotRef.current[key].after + 1
+    ) {
+      const sessRow2 = sessionsRef.current.find((x) => x.id === sid);
+      void reload(sid, key, sessRow2?.agent);
+      return;
+    }
     set((prev) => {
       const cur = prev;
       if (f.seq !== undefined && f.seq <= cur.after) return prev; // dup
@@ -415,108 +430,20 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     })();
   }, []);
 
-  const displayOf = (agent: string) =>
-    agents.find((a) => a.name === agent)?.display || agent;
-
-  const PAGE_SIZE = 20;
-  const [sessionsHasMore, setSessionsHasMore] = useState(false);
-  const [sessionsLoadingMore, setSessionsLoadingMore] = useState(false);
-  const sessionsOffset = useRef(0);
-
-  const loadSessions = useCallback(
-    async (agent: string, quiet = false) => {
-      if (!agent) return;
-      const startedAt = Date.now();
-      const isSwitch = sessionsForAgent.current !== agent;
-      const gen = ++sessionsLoadGen.current;
-      if (isSwitch && !quiet) setSessionsLoading(true);
-      try {
-        const r = await api.chatSessions(agent, PAGE_SIZE, 0);
-        if (sessionsLoadGen.current !== gen) return; // superseded by a newer switch
-        const fresh: Session[] = (r.sessions || []).map((s: Session) => ({
-          ...s,
-          display: displayOf(s.agent),
-        }));
-        if (isSwitch) {
-          // Agent switch: replace wholesale with THIS agent's first page.
-          setSessionsHasMore(!!r.has_more);
-          sessionsOffset.current = fresh.length;
-        }
-        // Quiet poll (same agent): merge page 1 into the loaded list WITHOUT
-        // shrinking it or resetting the pagination cursor. Previously the
-        // poll replaced 46 loaded rows with page 1 (20) every 10s, which
-        // read as "scrolling to load more does nothing".
-        setSessions((prev) => {
-          const freshIds = new Set(fresh.map((x) => x.id));
-          const keepMine = isSwitch
-            ? []
-            : prev.filter(
-                (x) =>
-                  x.agent === agent &&
-                  (!freshIds.has(x.id) ||
-                    (x.updated_at || 0) * 1000 > startedAt - 30000),
-              );
-          const byId = new Map(fresh.map((x) => [x.id, x]));
-          for (const mine of keepMine) byId.set(mine.id, mine);
-          // Local status patches (from WS frames) win over a stale list row
-          // for a session that is currently busy in a pane. Scoped to THIS
-          // agent's rows only - patching across agents leaked the previous
-          // agent's active sessions into the new list.
-          for (const mine of prev) {
-            if (mine.agent !== agent) continue;
-            const f = byId.get(mine.id);
-            if (f && mine.status === "active" && f.status !== "active")
-              byId.set(mine.id, { ...f, status: "active" });
-          }
-          return Array.from(byId.values())
-            .filter((x) => !x.agent || x.agent === agent)
-            .sort(
-              (a, b) => (b.activity_at || b.updated_at || 0) - (a.activity_at || a.updated_at || 0),
-            );
-        });
-        if (isSwitch) sessionsForAgent.current = agent;
-      } catch {
-        if (!quiet && sessionsForAgent.current !== agent) setSessions([]);
-      } finally {
-        // Only the LATEST load clears loading: a stale quiet poll resolving
-        // after a switch used to blank the skeleton mid-switch.
-        if (sessionsLoadGen.current === gen) setSessionsLoading(false);
-      }
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    },
+  // Stable identity: useSessionList's loaders depend on it; an unstable
+  // displayOf changed loadSessions every render, refiring the load
+  // effect and superseding in-flight load-more fetches (gen guard).
+  const displayOf = useCallback(
+    (agent: string) => agents.find((a) => a.name === agent)?.display || agent,
     [agents],
   );
+  const {
+    sessions, setSessions, sessionsLoading, sessionsHasMore,
+    sessionsLoadingMore, loadSessions, loadMoreSessions,
+  } = useSessionList(displayOf);
+  sessionsRef.current = sessions;
 
-  // Infinite scroll: fetch the next batch of older sessions (deduped by id).
-  const loadMoreSessions = useCallback(async () => {
-    const agent = activeAgent;
-    if (!agent || sessionsLoadingMore || !sessionsHasMore) return;
-    const gen = sessionsLoadGen.current;
-    setSessionsLoadingMore(true);
-    try {
-      const r = await api.chatSessions(agent, PAGE_SIZE, sessionsOffset.current);
-      if (sessionsLoadGen.current !== gen) return;
-      const fresh: Session[] = (r.sessions || []).map((s: Session) => ({
-        ...s,
-        display: displayOf(s.agent),
-      }));
-      sessionsOffset.current += fresh.length;
-      setSessionsHasMore(!!r.has_more);
-      setSessions((prev) => {
-        const byId = new Map(prev.map((x) => [x.id, x]));
-        for (const s of fresh)
-          if (s.agent === agent && !byId.has(s.id)) byId.set(s.id, s);
-        return Array.from(byId.values()).sort(
-          (a, b) => (b.activity_at || b.updated_at || 0) - (a.activity_at || a.updated_at || 0),
-        );
-      });
-    } catch {
-      /* keep what we have; sentinel will retry on next scroll */
-    } finally {
-      setSessionsLoadingMore(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeAgent, sessionsHasMore, sessionsLoadingMore, agents]);
+  const PAGE_SIZE = 20;
 
   useEffect(() => {
     loadSessions(activeAgent);
@@ -561,10 +488,11 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessions.length, split, splitId, activeTab]);
 
-  // Keep the list live: a session used from the CLI (or another tab) has no
-  // WebSocket presence here, so the only way it rises to the top is a rescan.
-  // The backend serves discovery from an 8s cache, so this is cheap.
-  usePolling(() => loadSessions(activeAgent, true), 10000);
+  // Safety net only (Stage 4.4): sessions_changed push is primary. A
+  // session used purely from the CLI has no WS presence, so a slow poll
+  // still rescans for those; 60s bounds the staleness without hammering
+  // discovery every 10s.
+  usePolling(() => loadSessions(activeAgent, true), 60000);
 
   // Warm the transcripts for the visible list so the first click is instant.
   useEffect(() => {
@@ -1299,7 +1227,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           loading={sessionsLoading}
           loadingMore={sessionsLoadingMore}
           hasMore={sessionsHasMore}
-          onLoadMore={loadMoreSessions}
+          onLoadMore={() => void loadMoreSessions(activeAgent, PAGE_SIZE)}
         />
         <div
           className="chat-main"

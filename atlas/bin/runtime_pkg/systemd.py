@@ -1,0 +1,287 @@
+"""Systemd runtimes: system unit (env-gated opt-in) and systemd --user."""
+
+from .base import *
+from .base import (
+    _run_quiet, data_dir_override, env_file_path,
+)
+
+# ---- systemd (system) -----------------------------------------------------
+
+# System-level systemd drives systemctl via sudo (or as root), so the
+# persisted "mode": "systemd" string alone must never authorise it: anyone
+# who can write data/runtime.json (or the dashboard process that honours
+# it) could otherwise escalate to sudo systemctl on the next lifecycle
+# action. Require an explicit operator opt-in in the *process
+# environment* — ATLAS_ALLOW_SYSTEM_SYSTEMD=1 set in the invoking shell
+# or the service's Environment= line. data/runtime.json cannot set it.
+ALLOW_SYSTEM_SYSTEMD_ENV = "ATLAS_ALLOW_SYSTEM_SYSTEMD"
+
+
+def _system_systemd_allowed() -> bool:
+    return os.environ.get(ALLOW_SYSTEM_SYSTEMD_ENV, "") == "1"
+
+
+class SystemdRuntime:
+    def __init__(self, env: RuntimeEnv, repo_root: Path, service_name: str,
+                 venv_py: Path) -> None:
+        self.env = env
+        self.repo_root = repo_root
+        # Strip any directory components / traversal sequences: service_name
+        # flows into a filesystem path (unit_path) and may originate from the
+        # ATLAS_SERVICE_NAME env var. Path(...).name neutralises both.
+        self.service_name = Path(service_name).name
+        self.venv_py = venv_py
+        self.info = RuntimeInfo(
+            mode="systemd",
+            label="systemd",
+            session=service_name,
+            pid=None,
+        )
+
+    def _sudo_prefix(self) -> list[str]:
+        # Do not use --non-interactive: a normal sudo user may need to enter
+        # their password during installation or service management.
+        return [] if self.env.is_root else ["sudo"]
+
+    def _authorized(self) -> bool:
+        # Defence in depth: _mode_usable() already gates selection, but
+        # re-check at use time so a directly-constructed SystemdRuntime
+        # (or a future caller) cannot drive sudo systemctl without the
+        # operator's environment opt-in.
+        return _system_systemd_allowed()
+
+    def _run(self, *args: str) -> subprocess.CompletedProcess | None:
+        cmd = self._sudo_prefix() + ["systemctl", *args]
+        return _run_quiet(cmd, timeout=10.0)
+
+    def install(self) -> tuple[bool, str]:
+        if not self._authorized():
+            return False, (
+                f"system systemd not authorised: set {ALLOW_SYSTEM_SYSTEMD_ENV}=1 "
+                "in the invoking environment to opt in"
+            )
+        env_lines = ""
+        override = data_dir_override()
+        if override:
+            # npm: the unit does not inherit the shim's environment, so the
+            # canonical data dir must be written into the unit explicitly.
+            env_lines = f"Environment=ATLAS_DATA_DIR={override}\n"
+        unit = f"""[Unit]
+Description=Atlas Proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory={self.repo_root}
+ExecStart={self.venv_py} -m proxy.main
+Restart=on-failure
+RestartSec=5
+{env_lines}EnvironmentFile=-{env_file_path(self.repo_root)}
+
+[Install]
+WantedBy=multi-user.target
+"""
+        unit_path = Path("/etc/systemd/system") / self.service_name if os.name != "nt" else Path(self.repo_root) / self.service_name
+        tmp = data_dir(self.repo_root) / f".{self.service_name}.tmp"
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(unit)
+
+        try:
+            r = self._run("stop", self.service_name)
+            install = self._sudo_prefix() + [
+                "install", "-m", "644", str(tmp), str(unit_path)
+            ]
+            ir = _run_quiet(install, timeout=10.0)
+            if ir is None or ir.returncode != 0:
+                return False, ir.stderr.strip() if ir else "failed to install systemd unit"
+
+            rr = self._run("daemon-reload")
+            if rr is None or rr.returncode != 0:
+                return False, rr.stderr.strip() if rr else "systemctl daemon-reload failed"
+
+            er = self._run("enable", self.service_name)
+            if er is None or er.returncode != 0:
+                return False, er.stderr.strip() if er else "systemctl enable failed"
+
+            sr = self._run("start", self.service_name)
+            if sr is None or sr.returncode != 0:
+                return False, sr.stderr.strip() if sr else "systemctl start failed"
+
+            return True, f"installed and started {self.service_name}"
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def cleanup(self) -> None:
+        """Best-effort: stop + disable + remove the unit. Never raises."""
+        if not self._authorized():
+            return
+        try:
+            self._run("disable", "--now", self.service_name)
+        except Exception:
+            pass
+        unit_path = Path("/etc/systemd/system") / self.service_name if os.name != "nt" else Path(self.repo_root) / self.service_name
+        if unit_path.exists():
+            install = self._sudo_prefix() + ["rm", "-f", str(unit_path)]
+            _run_quiet(install, timeout=5.0)
+        try:
+            self._run("daemon-reload")
+        except Exception:
+            pass
+
+    def start(self) -> tuple[bool, str]:
+        if not self._authorized():
+            return False, f"system systemd not authorised: set {ALLOW_SYSTEM_SYSTEMD_ENV}=1"
+        r = self._run("start", self.service_name)
+        if r is None or r.returncode != 0:
+            return False, (r.stderr.strip() if r else "systemctl not available")
+        return True, f"started {self.service_name}"
+
+    def stop(self) -> tuple[bool, str]:
+        if not self._authorized():
+            return False, f"system systemd not authorised: set {ALLOW_SYSTEM_SYSTEMD_ENV}=1"
+        r = self._run("stop", self.service_name)
+        if r is None or r.returncode != 0:
+            return False, (r.stderr.strip() if r else "systemctl not available")
+        return True, f"stopped {self.service_name}"
+
+    def status(self) -> tuple[bool, str]:
+        r = self._run("is-active", self.service_name)
+        if r is None:
+            return False, "systemctl unavailable"
+        active = r.stdout.strip() == "active"
+        return active, r.stdout.strip()
+
+    def logs(self, follow: bool = True) -> int:
+        if not self._authorized():
+            return 1
+        # -o cat: default journalctl strips the ANSI colours the proxy
+        # emits to the journal; cat preserves them verbatim.
+        cmd = ["journalctl", "-u", self.service_name, "--no-pager", "-o", "cat"]
+        if follow:
+            cmd.append("-f")
+        # journalctl usually needs sudo for system units
+        cmd = self._sudo_prefix() + cmd
+        try:
+            return subprocess.call(cmd)
+        except FileNotFoundError:
+            return 1
+
+    def env_summary(self) -> dict:
+        return {"mode": "systemd", "service_name": self.service_name}
+
+
+# ---- systemd --user -------------------------------------------------------
+
+class SystemdUserRuntime:
+    def __init__(self, env: RuntimeEnv, repo_root: Path, service_name: str,
+                 venv_py: Path) -> None:
+        self.env = env
+        self.repo_root = repo_root
+        # Strip directory components / traversal (see SystemdRuntime above).
+        self.service_name = Path(service_name).name
+        self.venv_py = venv_py
+        self.info = RuntimeInfo(
+            mode="systemd-user",
+            label="systemd --user",
+            session=service_name,
+            pid=None,
+        )
+
+    def _run(self, *args: str) -> subprocess.CompletedProcess | None:
+        cmd = ["systemctl", "--user", *args]
+        return _run_quiet(cmd, timeout=10.0)
+
+    def install(self) -> tuple[bool, str]:
+        unit_dir = Path.home() / ".config" / "systemd" / "user"
+        unit_path = unit_dir / self.service_name
+
+        env_lines = ""
+        override = data_dir_override()
+        if override:
+            # npm: keep the unit pointed at the canonical data dir.
+            env_lines = f"Environment=ATLAS_DATA_DIR={override}\n"
+        unit = f"""[Unit]
+Description=Atlas Proxy
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory={self.repo_root}
+ExecStart={self.venv_py} -m proxy.main
+Restart=on-failure
+RestartSec=5
+{env_lines}EnvironmentFile=-{env_file_path(self.repo_root)}
+
+[Install]
+WantedBy=default.target
+"""
+
+        unit_dir.mkdir(parents=True, exist_ok=True)
+        unit_path.write_text(unit)
+
+        r = self._run("daemon-reload")
+        if r is None or r.returncode != 0:
+            return False, r.stderr.strip() if r else "systemctl --user daemon-reload failed"
+
+        r = self._run("enable", self.service_name)
+        if r is None or r.returncode != 0:
+            return False, r.stderr.strip() if r else "systemctl --user enable failed"
+
+        r = self._run("start", self.service_name)
+        if r is None or r.returncode != 0:
+            return False, r.stderr.strip() if r else "systemctl --user start failed"
+
+        return True, f"installed and started {self.service_name}"
+
+    def cleanup(self) -> None:
+        """Best-effort: stop + disable + remove the user unit. Never raises."""
+        try:
+            self._run("disable", "--now", self.service_name)
+        except Exception:
+            pass
+        unit_dir = Path.home() / ".config" / "systemd" / "user"
+        unit_path = unit_dir / self.service_name
+        if unit_path.exists():
+            try:
+                unit_path.unlink()
+            except OSError:
+                pass
+        try:
+            self._run("daemon-reload")
+        except Exception:
+            pass
+
+    def start(self) -> tuple[bool, str]:
+        r = self._run("start", self.service_name)
+        if r is None or r.returncode != 0:
+            return False, (r.stderr.strip() if r else "systemctl --user unavailable")
+        return True, f"started {self.service_name}"
+
+    def stop(self) -> tuple[bool, str]:
+        r = self._run("stop", self.service_name)
+        if r is None or r.returncode != 0:
+            return False, (r.stderr.strip() if r else "systemctl --user unavailable")
+        return True, f"stopped {self.service_name}"
+
+    def status(self) -> tuple[bool, str]:
+        r = self._run("is-active", self.service_name)
+        if r is None:
+            return False, "systemctl --user unavailable"
+        active = r.stdout.strip() == "active"
+        return active, r.stdout.strip()
+
+    def logs(self, follow: bool = True) -> int:
+        # -o cat preserves ANSI colours (see SystemdRuntime.logs).
+        cmd = ["journalctl", "--user", "-u", self.service_name, "--no-pager", "-o", "cat"]
+        if follow:
+            cmd.append("-f")
+        try:
+            return subprocess.call(cmd)
+        except FileNotFoundError:
+            return 1
+
+    def env_summary(self) -> dict:
+        return {"mode": "systemd-user", "service_name": self.service_name}
+
+

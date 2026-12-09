@@ -76,12 +76,55 @@ function cliWorks(installRoot) {
   });
 }
 
+async function runRollback() {
+  const active = paths.readActive();
+  if (!active) throw new Error("no active installation to roll back");
+  const previous = active.previous;
+  if (!previous) throw new Error(`no previous version recorded (active: ${active.version})`);
+  const prevRoot = path.join(paths.INSTALL_DIR, previous);
+  if (!fs.existsSync(paths.pythonCli(prevRoot))) {
+    throw new Error(`previous version ${previous} not found at ${prevRoot}`);
+  }
+  if (!(await cliWorks(prevRoot))) {
+    throw new Error(`previous version ${previous} failed its version check; aborting rollback`);
+  }
+  paths.writeActive({
+    version: previous,
+    sha256: active.sha256 || "",
+    installedAt: new Date().toISOString(),
+    previous: active.version,
+  });
+  console.log(`atlas update: rolled back to ${previous}`);
+  console.log("atlas update: run `atlas restart` to activate.");
+}
+
 async function runUpdate(args = []) {
   const release = require("../package.json").version;
+
+  // Flag handling: --rollback flips back to the recorded previous
+  // version; anything else is rejected loudly instead of silently ignored.
+  const unknown = args.filter((a) => a !== "--rollback" && a !== "--check");
+  if (unknown.length) {
+    throw new Error(`unknown update option(s): ${unknown.join(" ")} (supported: --rollback, --check)`);
+  }
+  if (args.includes("--rollback")) {
+    const lock = acquireLock();
+    try {
+      await runRollback();
+    } finally {
+      lock();
+    }
+    return;
+  }
+
   const active = paths.readActive();
 
   if (active && active.version === release) {
     console.log(`atlas update: already at ${release}`);
+    return;
+  }
+  if (args.includes("--check")) {
+    console.log(`atlas update: ${release} available (active: ${active ? active.version : "none"})`);
     return;
   }
 
@@ -91,11 +134,19 @@ async function runUpdate(args = []) {
       `atlas update: ${active ? active.version : "none"} -> ${release}`,
     );
     const installRoot = path.join(paths.INSTALL_DIR, release);
-    if (fs.existsSync(installRoot))
-      throw new Error(`install dir already exists: ${installRoot}`);
-
-    const sha256 = await extractBundled(installRoot);
-    await bootstrapVenv(installRoot);
+    let sha256;
+    if (fs.existsSync(installRoot)) {
+      // Partial install from an interrupted earlier attempt: repair its
+      // venv instead of bricking every retry with "already exists".
+      console.log(`atlas update: repairing partial install at ${installRoot}`);
+      sha256 = active && active.sha256 ? active.sha256 : "";
+      if (!fs.existsSync(paths.venvPython(installRoot))) {
+        await bootstrapVenv(installRoot);
+      }
+    } else {
+      sha256 = await extractBundled(installRoot);
+      await bootstrapVenv(installRoot);
+    }
 
     if (!(await cliWorks(installRoot)))
       throw new Error("new version failed its version check; aborting update");

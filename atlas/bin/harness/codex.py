@@ -165,14 +165,7 @@ class CodexAdapter(HarnessAdapter):
         codex = shutil.which("codex")
         home = self.codex_home()
         if codex:
-            ver = ""
-            try:
-                import subprocess
-                r = subprocess.run([codex, "--version"], capture_output=True,
-                                   text=True, timeout=10)
-                ver = (r.stdout or r.stderr).strip().splitlines()[0] if (r.stdout or r.stderr) else ""
-            except Exception:
-                ver = "(version unknown)"
+            ver = self._version_probe(codex)
             return True, f"found {codex} {ver}".strip()
         # 2/3. state dir or config present even if not on PATH
         if _config_path(home).is_file() or home.is_dir():

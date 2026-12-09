@@ -23,15 +23,7 @@ from rich.console import Console
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
-def _make_console() -> Console:
-    """Console honouring FORCE_COLOR/CLICOLOR_FORCE (and NO_COLOR) like the main CLI."""
-    if os.environ.get("NO_COLOR"):
-        return Console(highlight=False)
-    forced = os.environ.get("FORCE_COLOR") or os.environ.get("CLICOLOR_FORCE") \
-        or os.environ.get("ATLAS_FORCE_COLOR")
-    if forced and forced != "0":
-        return Console(force_terminal=True, highlight=False)
-    return Console(highlight=False)
+from _console import make_console as _make_console  # shared factory (atlas/bin/_console.py)
 
 
 CONSOLE = _make_console()
@@ -62,7 +54,29 @@ def _data_dir() -> Path:
 
 
 REPO_ROOT = _find_repo_root()
-ENV_FILE = REPO_ROOT / ".env"
+
+
+def _env_file() -> Path:
+    """The .env every Atlas process reads/writes (single source of truth).
+
+    Delegates to runtime.env_file_path so npm installs
+    (``ATLAS_ENV_FILE`` / ``ATLAS_DATA_DIR``) write the same file the
+    dashboard reads — previously this hardcoded ``<repo>/.env``, landing
+    port changes in the immutable npm install tree. Falls back to the
+    same priority inline if runtime cannot be imported (e.g. test env).
+    """
+    try:
+        return _load_runtime_module().env_file_path(REPO_ROOT)
+    except Exception:
+        explicit = os.environ.get("ATLAS_ENV_FILE")
+        if explicit:
+            return Path(explicit)
+        return _data_dir() / ".env"
+
+
+# Module-level alias kept for importers/tests that read ports_cli.ENV_FILE;
+# callers inside this module use _env_file() so env changes are honoured.
+ENV_FILE = _env_file()
 
 
 # ---------------------------------------------------------------------------
@@ -70,8 +84,9 @@ ENV_FILE = REPO_ROOT / ".env"
 # ---------------------------------------------------------------------------
 def _read_env() -> dict[str, str]:
     data: dict[str, str] = {}
-    if ENV_FILE.exists():
-        for line in ENV_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
+    env_file = _env_file()
+    if env_file.exists():
+        for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
             s = line.strip()
             if not s or s.startswith("#") or "=" not in s:
                 continue
@@ -132,9 +147,10 @@ def is_port_occupied(port: int, host: str = HOST) -> bool:
 # ---------------------------------------------------------------------------
 def _write_env_port(key: str, value: int) -> None:
     """Set KEY=value in .env, preserving all other lines verbatim. Atomic."""
+    env_file = _env_file()
     lines: list[str] = []
-    if ENV_FILE.exists():
-        lines = ENV_FILE.read_text(encoding="utf-8").splitlines()
+    if env_file.exists():
+        lines = env_file.read_text(encoding="utf-8").splitlines()
     out: list[str] = []
     found = False
     for ln in lines:
@@ -145,7 +161,8 @@ def _write_env_port(key: str, value: int) -> None:
             out.append(ln)
     if not found:
         out.append(f"{key}={value}")
-    tmp = ENV_FILE.with_name(ENV_FILE.name + ".tmp")
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = env_file.with_name(env_file.name + ".tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
@@ -156,10 +173,10 @@ def _write_env_port(key: str, value: int) -> None:
             fh.flush()
             os.fsync(fh.fileno())
         os.chmod(tmp, 0o600)
-        os.replace(tmp, ENV_FILE)
+        os.replace(tmp, env_file)
     finally:
         try:
-            os.chmod(ENV_FILE, 0o600)
+            os.chmod(env_file, 0o600)
         except OSError:
             pass
 
@@ -195,10 +212,23 @@ def _update_state(new_proxy_port: Optional[int] = None,
 # ---------------------------------------------------------------------------
 # Service lifecycle — use the runtime abstraction (systemd-user/tmux/nohup/etc.)
 # ---------------------------------------------------------------------------
+def _load_runtime_module():
+    """Load atlas/bin/runtime.py by file path (runtime.load_runtime)."""
+    import importlib.util
+    cached = sys.modules.get("_atlas_runtime")
+    if cached is not None:
+        return cached
+    path = REPO_ROOT / "atlas" / "bin" / "runtime.py"
+    spec = importlib.util.spec_from_file_location("_atlas_runtime", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["_atlas_runtime"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def _get_runtime():
     """Get the active Runtime implementation for this Atlas install."""
-    sys.path.insert(0, str(REPO_ROOT / "atlas" / "bin"))
-    from runtime import get_runtime as _get_runtime_impl  # noqa: WPS433
+    _get_runtime_impl = _load_runtime_module().get_runtime
     venv_py = REPO_ROOT / ".venv" / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
     service_name = os.environ.get("ATLAS_SERVICE_NAME", "atlas-proxy.service")
     return _get_runtime_impl(REPO_ROOT, venv_py, service_name)
@@ -452,7 +482,7 @@ def show_config() -> int:
     state_file = _data_dir() / "ports_state.json"
     if state_file.exists():
         CONSOLE.print(f"[dim]State file: {state_file}[/dim]")
-    CONSOLE.print(f"[dim].env: {ENV_FILE}[/dim]\n")
+    CONSOLE.print(f"[dim].env: {_env_file()}[/dim]\n")
     return 0
 
 

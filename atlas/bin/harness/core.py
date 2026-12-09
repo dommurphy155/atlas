@@ -21,15 +21,7 @@ from typing import Callable, Optional
 from rich.console import Console
 from rich.markup import escape as _esc
 
-def _make_console() -> Console:
-    """Console honouring FORCE_COLOR/CLICOLOR_FORCE (and NO_COLOR) like the main CLI."""
-    if os.environ.get("NO_COLOR"):
-        return Console(highlight=False)
-    forced = os.environ.get("FORCE_COLOR") or os.environ.get("CLICOLOR_FORCE") \
-        or os.environ.get("ATLAS_FORCE_COLOR")
-    if forced and forced != "0":
-        return Console(force_terminal=True, highlight=False)
-    return Console(highlight=False)
+from _console import make_console as _make_console  # shared factory (atlas/bin/_console.py)
 
 
 CONSOLE = _make_console()
@@ -136,10 +128,6 @@ class HarnessAdapter:
     #: Atlas, shown after a successful configure. e.g. 'codex exec "say hi"'
     verify_cmd: str = ""
 
-    def detect(self) -> tuple[bool, str]:
-        """Return (installed, human_message). Never raises."""
-        raise NotImplementedError
-
     def codex_home(self) -> Path:  # overridden per adapter
         raise NotImplementedError
 
@@ -172,24 +160,154 @@ class HarnessAdapter:
         return {"points_at_proxy": False, "endpoint": "", "expected": "",
                 "warnings": [], "exists": False}
 
-    def install(self) -> tuple[bool, str]:
-        """Install the harness using the best method for this platform.
-
-        Called only after the user has approved installation. Must NOT prompt
-        for further confirmation. Returns (success, human_message). Never raises.
-        Adapters that can't auto-install should return (False, reason).
-        """
-        return False, "automatic install not supported for this harness"
-
     def inspect_and_plan(self) -> AdapterResult:
         """Read current config, decide the minimal change set. Never writes."""
         raise NotImplementedError
 
+    # -- shared scaffolding (Stage 6.6) ----------------------------------
+    # The three adapters re-implemented the same detect/install/verify
+    # scaffolding around genuinely divergent cores (config path/format +
+    # patch function; codex's clobber guard + auth.json second change).
+    # Defaults live here; adapters override the hooks (_binary_names via
+    # executables(), _install_methods(), _verify_static(), _probe_verify()).
+
+    def _version_probe(self, binary: str, timeout: float = 10.0) -> str:
+        """Best-effort ``<binary> --version`` first line; never raises."""
+        try:
+            import subprocess
+            r = subprocess.run([binary, "--version"], capture_output=True,
+                               text=True, timeout=timeout)
+            first = (r.stdout or r.stderr or "").strip().splitlines()
+            return first[0] if first else ""
+        except Exception:
+            return "(version unknown)"
+
+    def _which(self) -> str | None:
+        """First executable found on PATH (executables() order)."""
+        import shutil as _sh
+        for name in self.executables():
+            found = _sh.which(name)
+            if found:
+                return found
+        return None
+
+    def detect(self) -> tuple[bool, str]:  # noqa: F811 — default impl
+        """Default detection: binary on PATH. Adapters with config-dir
+        fallbacks (claude) override."""
+        found = self._which()
+        if found:
+            ver = self._version_probe(found)
+            return True, f"found {found} {ver}".strip()
+        return False, (
+            f"{self.executables()[0]} binary not found on PATH. "
+            f"Install {self.display}, then re-run 'atlas setup {self.name}'."
+        )
+
+    def _install_methods(self) -> list[tuple[str, list[str]]]:
+        """Ordered (label, argv) install candidates. Adapters override."""
+        return []
+
+    def install(self) -> tuple[bool, str]:  # noqa: F811 — default impl
+        """Default install: run the first available _install_methods()
+        candidate, then confirm the binary resolves."""
+        import subprocess
+        if self._which():
+            return True, f"{self.name} already present on PATH"
+        method = None
+        for label, cmd in self._install_methods():
+            # Availability was encoded by the adapter when building the
+            # list (which() probes); first entry wins.
+            method = (label, cmd)
+            break
+        if method is None:
+            return False, (
+                "no supported installer found. Install manually, then "
+                f"re-run 'atlas setup {self.name}'."
+            )
+        label, cmd = method
+        CONSOLE.print(f"  [dim]installing via {label}: {' '.join(cmd)}[/dim]")
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+        except FileNotFoundError:
+            return False, f"{label} not found after selection"
+        except subprocess.TimeoutExpired:
+            return False, f"{label} timed out"
+        except Exception as e:
+            return False, f"{label} failed to run: {e}"
+        if r.returncode != 0:
+            lines = (r.stderr or r.stdout or "").strip().splitlines()
+            tail = lines[-1] if lines else f"exit {r.returncode}"
+            return False, f"{label} exited {r.returncode}: {tail}"
+        if self._which():
+            return True, "installed"
+        native = Path.home() / ".local" / "bin" / self.name
+        if native.exists():
+            return True, f"installed (in ~/.local/bin — open a new shell if not on PATH)"
+        return False, (
+            f"{label} reported success but '{self.name}' is not on PATH. "
+            "Open a new shell or add the install dir to PATH."
+        )
+
+    def check_proxy(self) -> tuple[bool, str]:
+        """Probe the Atlas proxy /health endpoint. Never raises.
+
+        (Codex lacked this; dispatch compensated with getattr. It is on
+        the base now — one implementation for all three harnesses.)
+        """
+        import urllib.request
+        url = f"{get_atlas_base_url()}/health"
+        try:
+            with urllib.request.build_opener(
+                urllib.request.ProxyHandler({})
+            ).open(url, timeout=3) as resp:
+                return True, f"{resp.status} {resp.reason}"
+        except Exception as e:
+            return False, str(e)
+
+    def _verify_static(self) -> tuple[bool, str]:
+        """Static config-file check. Adapters override."""
+        return False, "no static verification available"
+
+    def _probe_verify(self) -> tuple[bool, str] | None:
+        """Optional live probe (e.g. `claude auth status`). None = skip."""
+        return None
+
     def verify(self) -> tuple[bool, str]:
-        """Best-effort post-write check. Never raises; returns (ok, message)."""
-        return True, "no verification available"
+        """Probe if the adapter offers one, else static check. Never raises."""
+        try:
+            probed = self._probe_verify()
+            if probed is not None:
+                ok, msg = probed
+                if ok:
+                    return True, msg
+            return self._verify_static()
+        except Exception as e:
+            return False, f"verification error: {e}"
 
     # -- status ------------------------------------------------------------
+    _detect_cache: dict = {}
+
+    def _detect_cached(self, ttl: float = 30.0) -> tuple[bool, str]:
+        """detect() with a short TTL cache.
+
+        Status is polled every few seconds (Overview 5s) but detection
+        shells out to `<agent> --version` — Hermes takes ~40s to answer
+        (plugin/skill loading), so uncached probes stack unboundedly in
+        the dashboard threadpool and pin every poll. Install state does
+        not change at poll frequency; 30s staleness is honest. The CLI
+        setup path calls detect() directly (never cached).
+        """
+        import time as _time
+        key = self.name
+        ent = HarnessAdapter._detect_cache.get(key)
+        if ent is not None and _time.monotonic() - ent[2] < ttl:
+            return ent[0], ent[1]
+        result = self.detect()
+        # Stamp AFTER the probe: a slow hermes probe (~42s) must not make
+        # its own result instantly stale against a 30s TTL.
+        HarnessAdapter._detect_cache[key] = (result[0], result[1], _time.monotonic())
+        return result
+
     def status(self, deep: bool = False) -> dict:
         """Report this harness's real state. Never writes, never raises.
 
@@ -222,7 +340,7 @@ class HarnessAdapter:
             "runnable": False,
         }
         try:
-            installed, msg = self.detect()
+            installed, msg = self._detect_cached()
             out["installed"] = bool(installed)
             out["detected"] = msg
         except Exception as exc:  # noqa: BLE001 — status must never 500
@@ -332,14 +450,57 @@ class _RollbackJournal:
 
     def __init__(self) -> None:
         self.applied: list[FileChange] = []
-        self.env_added: list[str] = []
 
     def record(self, change: FileChange) -> None:
         self.applied.append(change)
 
 
-_JOURNAL: Optional[_RollbackJournal] = None
-_IN_APPROVED_SECTION = False  # only roll back once the user has approved
+# Per-thread dispatch context (Stage 6.5): the wizard's "All" path runs
+# dispatches concurrently; module globals let one dispatch overwrite
+# another's journal mid-flight. A thread-local keeps each dispatch's
+# rollback state private. Persistence: the journal is ALSO written to
+# disk (see _persist_journal) so `atlas setup --rollback <harness>`
+# can recover after SIGKILL, where only the .atlas-bak-* backups remain.
+import threading as _threading
+
+_ctx = _threading.local()
+
+
+def _ctx_journal() -> Optional[_RollbackJournal]:
+    return getattr(_ctx, "journal", None)
+
+
+def _set_ctx_journal(journal: Optional[_RollbackJournal], harness: str = "") -> None:
+    _ctx.journal = journal
+    _ctx.harness = harness
+    _ctx.approved = journal is not None
+
+
+def _in_approved() -> bool:
+    return bool(getattr(_ctx, "approved", False))
+
+
+def _journal_file(harness: str) -> Path:
+    repo = _harness_repo_root()
+    return repo / "data" / f"rollback-{harness}.json"
+
+
+def _persist_journal(harness: str, journal: Optional[_RollbackJournal]) -> None:
+    """Persist (or clear) the rollback manifest for crash recovery."""
+    import json as _json
+    path = _journal_file(harness)
+    try:
+        if journal is None or not journal.applied:
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"harness": harness, "changes": [
+            {"path": str(c.path)} for c in journal.applied]}
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(_json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass  # recovery aid only; never fail setup on journal I/O
 
 
 def _restore_file(change: FileChange) -> None:
@@ -358,14 +519,17 @@ def _restore_file(change: FileChange) -> None:
 
 def _rollback(reason: str) -> None:
     """Restore every applied change in reverse order, then verify presence."""
-    global _JOURNAL
-    if _JOURNAL is None or not _JOURNAL.applied:
+    journal = _ctx_journal()
+    harness = getattr(_ctx, "harness", "") or ""
+    if journal is None or not journal.applied:
         return
     CONSOLE.print(f"\n[yellow]↩ rolling back: {_esc(reason)}[/yellow]")
-    for change in reversed(_JOURNAL.applied):
+    for change in reversed(journal.applied):
         _restore_file(change)
     CONSOLE.print("[green]  original configuration restored[/green]")
-    _JOURNAL = None
+    _set_ctx_journal(None)
+    if harness:
+        _persist_journal(harness, None)
 
 
 def _signal_handler(signum, frame):
@@ -374,7 +538,7 @@ def _signal_handler(signum, frame):
         signal.SIGTERM: "SIGTERM",
         getattr(signal, "SIGTSTP", None): "SIGTSTP (Ctrl+Z)",
     }.get(signum, f"signal {signum}")
-    if _IN_APPROVED_SECTION and _JOURNAL is not None:
+    if _in_approved() and _ctx_journal() is not None:
         _rollback(f"interrupted by {signame}")
     CONSOLE.print(f"\n[yellow]aborted ({signame})[/yellow]")
     sys.exit(130)
@@ -496,8 +660,6 @@ def dispatch(args, auto: bool = False) -> int:
     ``auto=True`` (used by the wizard's "All" option) skips the interactive
     install/reconfigure confirmations and just does the work — no prompts.
     """
-    global _JOURNAL, _IN_APPROVED_SECTION
-
     harness = getattr(args, "harness", None) or (args[0] if isinstance(args, list) else None)
     if not harness:
         CONSOLE.print("[red]usage:[/red] atlas setup <codex>")
@@ -568,8 +730,8 @@ def dispatch(args, auto: bool = False) -> int:
 
     # 3. Apply automatically. The user already authorised this by agreeing to
     # install / reconfigure; no second confirmation, no verbose plan output.
-    _IN_APPROVED_SECTION = True
-    _JOURNAL = _RollbackJournal()
+    journal = _RollbackJournal()
+    _set_ctx_journal(journal, harness)
 
     try:
         # 4. Backup
@@ -577,7 +739,8 @@ def dispatch(args, auto: bool = False) -> int:
         # 5. Apply atomically
         for change in result.changes:
             _atomic_write(change.path, change.new_content, change.mode)
-            _JOURNAL.record(change)
+            journal.record(change)
+            _persist_journal(harness, journal)
     except (SetupError, OSError, Exception) as e:
         _rollback(f"setup failed: {e}")
         CONSOLE.print(f"[red]✘ {_esc(str(e))}[/red]")
@@ -593,8 +756,8 @@ def dispatch(args, auto: bool = False) -> int:
     else:
         CONSOLE.print(f"[yellow]⚠ configured, but verification inconclusive: {_esc(vmsg)}[/yellow]")
 
-    _JOURNAL = None
-    _IN_APPROVED_SECTION = False
+    _set_ctx_journal(None)
+    _persist_journal(harness, None)
     # Record that Atlas configured this harness with the current proxy port,
     # so `atlas ports` can sync it on future port changes.
     try:
@@ -689,13 +852,3 @@ def get_harness_active_port(harness: str) -> int | None:
 def get_ports_state() -> dict:
     """Return the full ports state dict."""
     return _load_ports_state()
-
-
-# Dead code below (unreachable after dispatch's return 0) — leaving as-is to
-# minimise diff.
-    for note in result.env_notes:
-        CONSOLE.print(f"  [cyan]env:[/cyan] {_esc(note)}")
-
-    _JOURNAL = None
-    _IN_APPROVED_SECTION = False
-    return 0

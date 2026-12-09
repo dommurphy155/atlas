@@ -11,6 +11,7 @@ import hmac
 import json
 import os
 import secrets
+import threading
 import time
 from typing import Optional
 
@@ -24,7 +25,6 @@ from .config import (
     PASSWORD_HISTORY,
     SESSION_ABSOLUTE_SECONDS,
     SESSION_IDLE_SECONDS,
-    SETUP_TOKEN_TTL_SECONDS,
     TOTP_ENCRYPTION_KEY,
     TOTP_WINDOW,
 )
@@ -143,15 +143,24 @@ def verify_password(pw: str, hashed: str) -> tuple[bool, str | None]:
         return False, None
 
 
-def password_strength_ok(pw: str) -> tuple[bool, str]:
-    """Password policy.
+MIN_PASSWORD_LENGTH = 8
 
-    The dashboard binds to 127.0.0.1 by default, so mandatory complexity rules
-    only get in the way. Any non-empty password is accepted; the only hard
-    requirement is that the field isn't blank.
+
+def password_strength_ok(pw: str) -> tuple[bool, str]:
+    """Password policy: minimum length only (no composition rules).
+
+    The dashboard app binds loopback, but the shipped deployment puts
+    same-host nginx TLS (port 443, /atlas/) in front of it — the login
+    surface is therefore effectively internet-facing, and the previous
+    any-non-empty policy was incoherent with that exposure. Length is
+    the one requirement online guessing cannot shortcut; composition
+    rules just push users to predictable patterns. Existing passwords
+    are unaffected (this gates creation/changes only, never login).
     """
     if not pw:
         return False, "Password must not be empty."
+    if len(pw) < MIN_PASSWORD_LENGTH:
+        return False, f"Password must be at least {MIN_PASSWORD_LENGTH} characters long."
     return True, "ok"
 
 
@@ -185,78 +194,36 @@ def record_password_history(password_hash: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Setup token (minted by CLI, single-use, hashed at rest)
+# First-admin creation — wizard only (see setup/dashboard_setup.py).
+#
+# There is deliberately NO HTTP endpoint that accepts a first password:
+# the setup wizard creates the admin in-process/on-console before the
+# dashboard is ever started or exposed. The former setup-token HTTP flow
+# was removed in the engineering cleanup — it had an inverted UI, burned
+# tokens on bad passwords, and duplicated the wizard path. Recovering a
+# forgotten first-admin password is a console operation (`atlas dashboard
+# change-password` after deleting the admin row is NOT supported — the
+# supported recovery is the CLI password change in dashboard_cli.py).
 # ---------------------------------------------------------------------------
-def _sha256(s: str) -> str:
-    return hashlib.sha256(s.encode("utf-8")).hexdigest()
-
-
-def mint_setup_token() -> str:
-    """Create (and persist) a fresh setup token. Returns the plaintext ONCE."""
-    token = secrets.token_urlsafe(32)
-    ts = db.now()
-    with db.connect() as conn:
-        conn.execute("DELETE FROM setup_token")
-        conn.execute(
-            "INSERT INTO setup_token (id, token_hash, created_at, expires_at, used) "
-            "VALUES (1, ?, ?, ?, 0)",
-            (_sha256(token), ts, ts + SETUP_TOKEN_TTL_SECONDS),
-        )
-    return token
-
-
 def admin_exists() -> bool:
     with db.connect() as conn:
         row = conn.execute("SELECT 1 FROM admin WHERE id = 1").fetchone()
     return row is not None
 
 
-def setup_token_pending() -> bool:
-    """True when a minted, unused, unexpired setup token is waiting.
-
-    Read-only. The dashboard's first-run screen uses this to tell the operator
-    to run `atlas dashboard setup-token` instead of failing the submit.
-    """
-    try:
-        with db.connect() as conn:
-            row = conn.execute(
-                "SELECT used, expires_at FROM setup_token WHERE id = 1"
-            ).fetchone()
-        if not row or row["used"]:
-            return False
-        return row["expires_at"] >= db.now()
-    except Exception:  # noqa: BLE001 — a missing table just means "no token"
-        return False
-
-
-def validate_setup_token(token: str, consume: bool = False) -> bool:
-    """Check a setup token. With consume=True, burn it on success.
-
-    Consumption is part of the same transaction as the check, so two requests
-    racing the same token cannot both succeed.
-    """
-    with db.write_lock() as conn:
-        row = conn.execute(
-            "SELECT token_hash, expires_at, used FROM setup_token WHERE id = 1"
-        ).fetchone()
-        if not row or row["used"] or row["expires_at"] < db.now():
-            return False
-        if not hmac.compare_digest(row["token_hash"], _sha256(token)):
-            return False
-        if consume:
-            conn.execute("UPDATE setup_token SET used = 1 WHERE id = 1")
-    return True
-
-
 def create_admin(username: str, password: str, totp_secret: str | None = None,
-                 token: str = "", ip: str = "", ua: str = "") -> tuple[bool, str]:
+                 ip: str = "", ua: str = "") -> tuple[bool, str]:
     """Atomic one-time admin creation.
 
-    First password set claims the admin slot. TOTP secret is encrypted at rest.
+    First password set claims the admin slot (PK ``CHECK(id = 1)`` is the
+    backstop). The existence check and insert run under ``write_lock`` so
+    two racing creators cannot both pass the check — previously this was
+    a plain connect() read-then-write with a dead ``token`` parameter.
+    TOTP secret is encrypted at rest.
     """
     ts = db.now()
     encrypted_totp = _totp_encrypt(totp_secret) if totp_secret else None
-    with db.connect() as conn:
+    with db.write_lock() as conn:
         exists = conn.execute("SELECT 1 FROM admin WHERE id = 1").fetchone()
         if exists:
             return False, "Administrator already exists."
@@ -551,17 +518,70 @@ def _save_anchor(last_id: int, last_hmac: str) -> None:
 # audit insert would otherwise deadlock on the same SQLite connection, so the
 # caller flushes them once its own transaction has committed.
 _PENDING_AUDIT: list[tuple[str, str, str, str]] = []
+_PENDING_AUDIT_LOCK = threading.Lock()
 
 
 def _queue_audit(event: str, actor: str, ip: str, detail: str) -> None:
-    _PENDING_AUDIT.append((event, actor, ip, detail))
+    with _PENDING_AUDIT_LOCK:
+        _PENDING_AUDIT.append((event, actor, ip, detail))
 
 
 def flush_pending_audit() -> None:
     """Write any events queued inside a transaction, then clear the queue."""
-    pending, _PENDING_AUDIT[:] = list(_PENDING_AUDIT), []
+    with _PENDING_AUDIT_LOCK:
+        pending, _PENDING_AUDIT[:] = list(_PENDING_AUDIT), []
     for event, actor, ip, detail in pending:
         audit(event, actor, ip, detail)
+
+
+def prune_audit_log(keep: int = 10000) -> int:
+    """Bound audit_log growth: delete all but the newest ``keep`` rows.
+
+    Pruning the OLDEST rows cannot fork the chain (each row's HMAC binds
+    its predecessor; verification walks from the anchor/genesis — see
+    verify_audit_chain). Returns rows removed. Called opportunistically
+    from audit() only when the table grows past 2x the keep bound, so
+    the common case costs one COUNT.
+    """
+    with db.write_lock() as conn:
+        row = conn.execute("SELECT COUNT(*) AS n FROM audit_log").fetchone()
+        n = int(row["n"]) if row else 0
+        if n <= keep:
+            return 0
+        conn.execute(
+            "DELETE FROM audit_log WHERE id NOT IN "
+            "(SELECT id FROM audit_log ORDER BY id DESC LIMIT ?)",
+            (keep,),
+        )
+        return n - keep
+
+
+def rebaseline_audit_anchor() -> None:
+    """Rotation/re-baseline: trust the CURRENT chain head as the new anchor.
+
+    For legitimate key rotation done by the operator on the console:
+    verify first (refuse to re-baseline a broken chain), then rewrite
+    the anchor file to the current head. Without this there was no
+    supported way to rotate AUDIT_HMAC_KEY — genesis recompute with the
+    new key would (correctly) fail verification forever.
+    """
+    import json as _json
+    ok, msg = verify_audit_chain()
+    if not ok:
+        raise RuntimeError(f"refusing to re-baseline a broken audit chain: {msg}")
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT id, hmac FROM audit_log ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    if not row:
+        return
+    tmp = AUDIT_ANCHOR_PATH.with_name(AUDIT_ANCHOR_PATH.name + ".tmp")
+    tmp.write_text(
+        _json.dumps({"last_id": row["id"], "last_hmac": row["hmac"] or ""}),
+        encoding="utf-8",
+    )
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, AUDIT_ANCHOR_PATH)
 
 
 def anchor_audit_chain() -> None:
@@ -652,11 +672,16 @@ def recent_audit(limit: int = 50) -> list[dict]:
 # Login rate limiting (exponential backoff)
 # ---------------------------------------------------------------------------
 def record_login(ip: str, username: str, ok: bool) -> None:
+    ts = db.now()
     with db.connect() as conn:
         conn.execute(
             "INSERT INTO login_attempt (ts, ip, username, ok) VALUES (?,?,?,?)",
-            (db.now(), ip, username, 1 if ok else 0),
+            (ts, ip, username, 1 if ok else 0),
         )
+        # Prune aged rows on write (mirrors recovery_attempt): lockout
+        # windows are hours, so anything older than a day is dead weight
+        # that would otherwise grow the table without bound.
+        conn.execute("DELETE FROM login_attempt WHERE ts < ?", (ts - 86400,))
 
 
 def _lockout_duration(fail_count: int) -> int:

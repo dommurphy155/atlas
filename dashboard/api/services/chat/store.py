@@ -61,6 +61,25 @@ CREATE TABLE IF NOT EXISTS chat_setting (
     key         TEXT PRIMARY KEY,
     value       TEXT NOT NULL
 );
+-- Materialised index of on-disk discovered sessions (Stage 4.5): the
+-- session list reads ONE table instead of rescanning transcript dirs
+-- per request. Refreshed by bounded mtime-ranked discovery scans.
+CREATE TABLE IF NOT EXISTS chat_discovered (
+    agent       TEXT NOT NULL,
+    agent_ref   TEXT NOT NULL,
+    title       TEXT NOT NULL DEFAULT '',
+    cwd         TEXT NOT NULL DEFAULT '',
+    project     TEXT NOT NULL DEFAULT '',
+    resumable   INTEGER NOT NULL DEFAULT 0,
+    updated_at  INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (agent, agent_ref)
+);
+CREATE INDEX IF NOT EXISTS idx_chat_discovered_agent
+    ON chat_discovered(agent, updated_at DESC);
+CREATE TABLE IF NOT EXISTS chat_meta (
+    key         TEXT PRIMARY KEY,
+    value       TEXT NOT NULL
+);
 """
 
 
@@ -69,6 +88,13 @@ def init_chat_tables() -> None:
     with db.connect() as conn:
         conn.executescript(_SCHEMA)
         # Additive migrations for databases created before these columns existed.
+        dcols = {r["name"] for r in conn.execute("PRAGMA table_info(chat_discovered)")}
+        if "resumable" not in dcols:
+            conn.execute("ALTER TABLE chat_discovered ADD COLUMN resumable "
+                         "INTEGER NOT NULL DEFAULT 0")
+        if "project" not in dcols:
+            conn.execute("ALTER TABLE chat_discovered ADD COLUMN project "
+                         "TEXT NOT NULL DEFAULT ''")
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(chat_session)")}
         if "turn_id" not in cols:
             conn.execute("ALTER TABLE chat_session ADD COLUMN turn_id TEXT "
@@ -78,47 +104,59 @@ def init_chat_tables() -> None:
         if "owner" not in cols:
             conn.execute("ALTER TABLE chat_session ADD COLUMN owner TEXT "
                          "NOT NULL DEFAULT ''")
-        # One-time migration: owners used to be the RAW session cookie;
-        # they are now SHA-256 digests (see routers/chat._owner_of). Hash any
-        # legacy non-digest owner in place so existing sessions stay visible
-        # to their owner instead of being orphaned by the upgrade.
+        # Ownership migration, gated by chat_meta schema version (5.2):
+        # runs ONCE (and on version bumps), not a full-table re-stamp in a
+        # bare except on every boot. Owners used to be RAW session
+        # cookies; they are now stable HMAC digests (owner_key() above).
+        # Legacy ownerless rows are adopted by the single admin here;
+        # after this migration may_mutate == owned_by == get filter.
         try:
-            import hashlib as _hl
-            rows = conn.execute(
-                "SELECT id, owner FROM chat_session WHERE owner != ''").fetchall()
-            # Stable admin ownership key (mirrors routers/chat._owner_of):
-            # single-admin system - every existing row belongs to the admin,
-            # whatever cookie-era digest stamped it. Re-stamp digest owners
-            # that are not the stable key so nothing orphans on upgrade.
-            stable = ""
-            try:
-                from ... import security as _sec
-                admin = _sec.get_admin() or {}
-                pw_hash = admin.get("password_hash") or ""
-                if pw_hash and admin.get("id"):
-                    # Mirror routers/chat._owner_of exactly: SHA-256(full hash)
-                    # as HMAC key - never a public prefix slice.
-                    import hmac as _hmac
-                    secret = _hl.sha256(pw_hash.encode()).digest()
-                    msg = f"chat-owner:{admin.get('username', 'admin')}".encode()
-                    stable = _hmac.new(secret, msg, _hl.sha256).hexdigest()
-            except Exception:  # noqa: BLE001
-                stable = ""
-            for r in rows:
-                stored = r["owner"] or ""
-                is_digest = len(stored) == 64 and all(
-                    c in "0123456789abcdef" for c in stored.lower())
-                if not is_digest:
-                    target = stable or _hl.sha256(stored.encode()).hexdigest()
+            ver_row = conn.execute(
+                "SELECT value FROM chat_meta WHERE key='owner_migration'"
+            ).fetchone()
+            ver = int(ver_row["value"]) if ver_row else 0
+            if ver < 1:
+                stable = owner_key()
+                if stable:
+                    # Adopt legacy ownerless rows + re-stamp any digest
+                    # that is not the stable key (single-admin: every row
+                    # belongs to the one admin).
                     conn.execute(
-                        "UPDATE chat_session SET owner=? WHERE id=?",
-                        (target, r["id"]))
-                elif stable and stored != stable:
+                        "UPDATE chat_session SET owner=? WHERE owner=''",
+                        (stable,))
                     conn.execute(
-                        "UPDATE chat_session SET owner=? WHERE id=?",
-                        (stable, r["id"]))
+                        "UPDATE chat_session SET owner=? WHERE owner != ?",
+                        (stable, stable))
+                conn.execute(
+                    "INSERT INTO chat_meta(key,value) VALUES('owner_migration','1') "
+                    "ON CONFLICT(key) DO UPDATE SET value='1'")
         except Exception:
             pass
+
+
+def owner_key() -> str:
+    """The single stable ownership key for chat rows (single-admin).
+
+    HMAC-SHA256(SHA256(password_hash), "chat-owner:<username>") — derived
+    server-side, never from a cookie, so rows survive re-login while a DB
+    leak yields no replayable credential. This is the ONLY derivation:
+    routers/chat._owner_of delegates here after validating the session,
+    and the boot migration below uses the same function. Returns "" when
+    no admin exists yet (pre-setup) — callers fail closed on "".
+    """
+    try:
+        from ... import security as _sec
+        admin = _sec.get_admin() or {}
+        pw_hash = admin.get("password_hash") or ""
+        if pw_hash and admin.get("id"):
+            import hashlib as _hl
+            import hmac as _hmac
+            secret = _hl.sha256(pw_hash.encode()).digest()
+            msg = f"chat-owner:{admin.get('username', 'admin')}".encode()
+            return _hmac.new(secret, msg, _hl.sha256).hexdigest()
+    except Exception:  # noqa: BLE001 — no admin/DB yet: fail closed
+        return ""
+    return ""
 
 
 def _uid() -> str:
@@ -491,6 +529,45 @@ def prune(keep_days: Optional[int] = None) -> int:
             conn.execute("DELETE FROM chat_session WHERE id=?", (r["id"],))
             removed += 1
     return removed
+
+
+def replace_discovered(agent: str, rows: List[Dict[str, Any]]) -> None:
+    """Replace the discovered-session index for one agent (bounded refresh)."""
+    with db.write_lock() as conn:
+        conn.execute("DELETE FROM chat_discovered WHERE agent=?", (agent,))
+        conn.executemany(
+            "INSERT OR REPLACE INTO chat_discovered "
+            "(agent, agent_ref, title, cwd, project, resumable, updated_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            [(r.get("agent", agent), r.get("id", ""), r.get("title", ""),
+              r.get("cwd", ""), r.get("project", ""),
+              1 if r.get("resumable") else 0,
+              int(r.get("updated_at", 0) or 0)) for r in rows
+             if r.get("id")],
+        )
+
+
+def list_discovered(agent: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Indexed discovered sessions, newest activity first."""
+    with db.connect() as conn:
+        if agent:
+            rows = conn.execute(
+                "SELECT * FROM chat_discovered WHERE agent=? "
+                "ORDER BY updated_at DESC", (agent,)).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM chat_discovered ORDER BY updated_at DESC"
+            ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def max_event_seq(session_id: str) -> int:
+    """Persisted seq ceiling for one session (hub seeding, Stage 4.3)."""
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) AS n FROM chat_event WHERE session_id=?",
+            (session_id,)).fetchone()
+    return int(row["n"]) if row else 0
 
 
 def get_settings() -> Dict[str, str]:

@@ -65,9 +65,15 @@ def test_bare_string_input_is_normalised():
 
 
 def test_routes_source_has_the_guard():
-    """Guard the guard: the normalisation must exist in routes.py."""
-    src = open(os.path.join(os.path.dirname(__file__), "..", "proxy",
-                            "routes.py"), encoding="utf-8").read()
+    """Guard the guard: the normalisation must exist in the responses
+    translator (extracted to proxy/responses_api.py in Stage 6.1; the
+    check covers both modules so the move cannot silently drop it)."""
+    base = os.path.join(os.path.dirname(__file__), "..", "proxy")
+    src = ""
+    for name in ("routes.py", "responses_api.py"):
+        path = os.path.join(base, name)
+        if os.path.exists(path):
+            src += open(path, encoding="utf-8").read()
     assert "isinstance(raw_input, str)" in src
 
 

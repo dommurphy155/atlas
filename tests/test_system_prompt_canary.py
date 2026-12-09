@@ -29,10 +29,13 @@ from proxy.system_prompt import (
 from proxy.config import SYSTEM_PROMPT_OVERRIDE
 
 
-# Skip all tests if override is not configured
+# Skip all tests if override is not configured. Keep this LOUD (`-rs`
+# shows the reason): a silent skip here previously read as "canary green"
+# on a fresh clone where the override file simply was not present.
 pytestmark = pytest.mark.skipif(
     not SYSTEM_PROMPT_OVERRIDE,
-    reason="SYSTEM_PROMPT_OVERRIDE not configured"
+    reason="SYSTEM_PROMPT_OVERRIDE not configured — canary not exercised; "
+           "set SYSTEM_PROMPT_OVERRIDE_FILE to data/proxy_data/prompt_override.txt to run"
 )
 
 

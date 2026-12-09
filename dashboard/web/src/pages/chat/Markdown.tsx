@@ -123,8 +123,13 @@ function blocks(src: string): ReactNode[] {
 
     // table: a header row followed by a --- separator
     if (line.includes("|") && /^\s*\|?[\s:-]+\|[\s:|-]*$/.test(lines[i + 1] || "")) {
+      // Split on unescaped pipes only; \| inside a cell is literal.
       const cells = (l: string) =>
-        l.replace(/^\s*\|/, "").replace(/\|\s*$/, "").split("|").map((c) => c.trim());
+        l
+          .replace(/^\s*\|/, "")
+          .replace(/\|\s*$/, "")
+          .split(/(?<!\\)\|/)
+          .map((c) => c.trim().replace(/\\\|/g, "|"));
       const rows = [cells(line)];
       i += 2;
       while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
@@ -150,27 +155,49 @@ function blocks(src: string): ReactNode[] {
       continue;
     }
 
-    // lists — same marker kind and indent keeps the run together
+    // lists — same marker kind and indent keeps the run together; deeper
+    // indents nest under the previous item (indent-aware, one level of
+    // run collection with recursive rendering of child runs).
     const bullet = line.match(/^(\s*)([-*+])\s+(.*)$/);
     const numbered = line.match(/^(\s*)(\d+)[.)]\s+(.*)$/);
     if (bullet || numbered) {
       const ordered = !!numbered;
       const indent = (bullet || numbered)![1].length;
-      const items: string[] = [];
+      type Item = { text: string; children: Item[] };
+      const items: Item[] = [];
+      const stack: { indent: number; list: Item[] }[] = [{ indent, list: items }];
       while (i < lines.length) {
         const b = lines[i].match(/^(\s*)([-*+])\s+(.*)$/);
-        const n = lines[i].match(/^(\s*)(\d+)[.)]\s+(.*)$/);
+        const n = lines[i].match(/^(\s*)\d+[.)]\s+(.*)$/);
         const m = ordered ? n : b;
-        if (!m || m[1].length !== indent || (ordered ? !!b : !!n)) break;
-        items.push(m[3]);
+        if (!m || (ordered ? !!b : !!n)) break;
+        const curIndent = m[1].length;
+        const text = ordered ? m[2] : m[3];
+        while (stack.length > 1 && curIndent < stack[stack.length - 1].indent) stack.pop();
+        const top = stack[stack.length - 1];
+        if (curIndent > top.indent) {
+          const parent = top.list[top.list.length - 1];
+          if (!parent) break;
+          const childList: Item[] = [];
+          parent.children = childList;
+          stack.push({ indent: curIndent, list: childList });
+        }
+        stack[stack.length - 1].list.push({ text, children: [] });
         i++;
       }
+      const renderItems = (list: Item[], path: string): ReactNode[] =>
+        list.map((it, j) => (
+          <li key={`${path}-${j}`}>
+            {inline(it.text, `${path}-${j}`)}
+            {it.children.length > 0 && (
+              <ul className="chat-list">{renderItems(it.children, `${path}-${j}`)}</ul>
+            )}
+          </li>
+        ));
       const List = ordered ? "ol" : "ul";
       out.push(
         <List key={`b${key++}`} className="chat-list">
-          {items.map((it, j) => (
-            <li key={j}>{inline(it, `l${key}-${j}`)}</li>
-          ))}
+          {renderItems(items, `l${key}`)}
         </List>,
       );
       continue;

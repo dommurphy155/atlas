@@ -15,9 +15,8 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-# Point the dashboard at a throwaway data dir before importing it.
-import os
-os.environ.setdefault("DASHBOARD_DATA_DIR", "/tmp/atlas-chat-pytest")
+# DASHBOARD_DATA_DIR is pinned for the whole session by tests/conftest.py
+# (before any dashboard import), so no per-module /tmp default is needed.
 
 from dashboard.api.services.chat import events as ev  # noqa: E402
 from dashboard.api.services.chat import providers as agent_svc  # noqa: E402

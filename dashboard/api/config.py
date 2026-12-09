@@ -35,12 +35,10 @@ APP_PORT = _env_int("DASHBOARD_PORT", "8080")
 # Canonical address the UI and CLI should print/use.
 APP_URL = f"http://{APP_HOST}:{APP_PORT}"
 
-# Public TLS listener (reverse proxy / TLS termination target).
-PUBLIC_HOST = os.environ.get("DASHBOARD_PUBLIC_HOST", "0.0.0.0")
-PUBLIC_PORT = _env_int("DASHBOARD_PUBLIC_PORT", "8080")
+# Set when nginx in front terminates TLS on this host (DASHBOARD_PUBLIC_TLS=1
+# in the shipped unit). It only tightens cookie/boot policy — the app itself
+# always binds loopback above and never terminates TLS.
 PUBLIC_TLS = _env_bool("DASHBOARD_PUBLIC_TLS", "0")
-TLS_CERT = os.environ.get("DASHBOARD_TLS_CERT", "")
-TLS_KEY = os.environ.get("DASHBOARD_TLS_KEY", "")
 
 DATA_DIR = Path(os.environ.get("DASHBOARD_DATA_DIR", str(Path(os.environ["ATLAS_DATA_DIR"]) / "dashboard" if os.environ.get("ATLAS_DATA_DIR") else REPO_ROOT / "data" / "dashboard")))
 DB_PATH = Path(os.environ.get("DASHBOARD_DB", str(DATA_DIR / "atlas.db")))
@@ -58,9 +56,6 @@ SESSION_ABSOLUTE_SECONDS = _env_int("DASHBOARD_SESSION_ABS", "43200")   # 12 h
 # the password or revealing a credential still demands it every time.
 REAUTH_WINDOW_SECONDS = _env_int("DASHBOARD_REAUTH_WINDOW", "900")      # 15 min
 
-# Setup token
-SETUP_TOKEN_TTL_SECONDS = _env_int("DASHBOARD_SETUP_TTL", "900")       # 15 min
-
 # Frontend dist (served when built) — enables single-process prod deploy.
 WEB_DIST = Path(os.environ.get("DASHBOARD_WEB_DIST", str(REPO_ROOT / "dashboard" / "web" / "dist")))
 
@@ -69,7 +64,20 @@ ATLAS_ROOT = REPO_ROOT
 PROXY_LOG = Path(os.environ.get("ATLAS_PROXY_LOG", str(REPO_ROOT / "proxy" / "logs" / "atlas-proxy.log")))
 PROXY_LOG_DIR = PROXY_LOG.parent
 RUNTIME_LOG = Path(os.environ.get("ATLAS_RUNTIME_LOG", str(REPO_ROOT / "data" / "run.log")))
-ENV_FILE = Path(os.environ.get("ATLAS_ENV_FILE", str(REPO_ROOT / ".env")))
+def _resolve_env_file() -> Path:
+    """ATLAS_ENV_FILE > ATLAS_DATA_DIR/.env (npm) > <repo>/.env (GitHub).
+
+    Mirrors atlas/bin/runtime.env_file_path — keep the rule identical.
+    """
+    explicit = os.environ.get("ATLAS_ENV_FILE")
+    if explicit:
+        return Path(explicit)
+    if os.environ.get("ATLAS_DATA_DIR"):
+        return Path(os.environ["ATLAS_DATA_DIR"]) / ".env"
+    return REPO_ROOT / ".env"
+
+
+ENV_FILE = _resolve_env_file()
 ENV_EXAMPLE = REPO_ROOT / "proxy" / ".env.example"
 BACKUP_DIR = DATA_DIR / "backups"
 VERSION = "0.2.0"

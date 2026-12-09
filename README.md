@@ -103,7 +103,7 @@ atlas dashboard start
 
 Then open **http://localhost:8080**.
 
-Nine views: Overview, Keypool, Models & Routing, Integrations, Live Requests, Analytics, Logs, Configuration, System, Security.
+Eleven views: Overview, Keypool, Models & Routing, Integrations, Live Requests, Analytics, Logs, Configuration, System, Security — plus the Chat workspace below.
 
 Live requests stream as they happen. The key pool shows health at a glance. Model switching is one click. It runs on your machine, bound to localhost, behind a password.
 

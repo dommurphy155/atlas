@@ -1,0 +1,347 @@
+"""Runtime base: data-dir/env resolution, environment detection, the Runtime protocol, shared helpers."""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Literal, Protocol
+
+# ---------------------------------------------------------------------------
+# Data directory (npm distribution only)
+# ---------------------------------------------------------------------------
+def data_dir_override() -> str | None:
+    """Canonical user-data dir when the npm shim set ATLAS_DATA_DIR.
+
+    The npm distribution keeps user data in ~/.atlas/data, outside the
+    immutable install tree. A GitHub install leaves the variable unset, so
+    every branch below is inert there and the repo-local data/ dir is used.
+    """
+    value = os.environ.get("ATLAS_DATA_DIR")
+    return value or None
+
+
+def data_dir(repo_root: Path) -> Path:
+    """Resolve the user-data directory for this install."""
+    override = data_dir_override()
+    return Path(override) if override else repo_root / "data"
+
+
+def env_file_path(repo_root: Path) -> Path:
+    """Resolve the ``.env`` file every Atlas process must read/write.
+
+    Single source of truth, in priority order:
+
+    1. ``ATLAS_ENV_FILE`` — set explicitly by the npm shim
+       (``npm/bin/atlas.js`` → ``~/.atlas/data/.env``).
+    2. ``ATLAS_DATA_DIR/.env`` — when the npm data dir is in effect.
+    3. ``<repo>/.env`` — GitHub installs.
+
+    Previously each writer hardcoded ``<repo>/.env`` while the dashboard
+    read ``ATLAS_ENV_FILE``, so on npm installs port changes landed in the
+    immutable install tree and were silently discarded on upgrade.
+    Generated systemd units must point ``EnvironmentFile=`` here too.
+    """
+    explicit = os.environ.get("ATLAS_ENV_FILE")
+    if explicit:
+        return Path(explicit)
+    if os.environ.get("ATLAS_DATA_DIR"):
+        return data_dir(repo_root) / ".env"
+    return repo_root / ".env"
+
+
+def load_runtime():
+    """Load this module by file location, without mutating ``sys.path``.
+
+    Replaces the four divergent ``sys.path.insert(...); import runtime``
+    loaders (setup/_supervisor, atlas CLI, dashboard runtime_service,
+    ports_cli). Loading by path works identically for GitHub checkouts
+    and npm installs, and never pollutes the long-lived dashboard's
+    import path. Cached in ``sys.modules`` under a private name so
+    repeated calls return the same module object.
+    """
+    import importlib.util
+    name = "_atlas_runtime"
+    cached = sys.modules.get(name)
+    if cached is not None:
+        return cached
+    spec = importlib.util.spec_from_file_location(name, Path(__file__))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# ---------------------------------------------------------------------------
+# Environment detection
+# ---------------------------------------------------------------------------
+
+OSFamily = Literal["linux", "macos", "windows", "other"]
+RuntimeMode = Literal["systemd", "systemd-user", "tmux", "nohup", "manual",
+                      "launchd", "scheduled-task"]
+
+# Tmux-equivalent binaries (tmux itself + native Windows clones).
+TMUX_BINARIES = ("tmux", "psmux", "tmuxw", "lumux", "qscn", "wmux")
+
+
+@dataclass
+class RuntimeEnv:
+    """Snapshot of the host environment relevant to runtime selection.
+
+    Frozen after detection — all fields are read-only facts, not preferences.
+    """
+    os: OSFamily
+    is_root: bool
+    sudo_works: bool
+    has_systemctl: bool
+    systemd_pid1: bool
+    has_user_systemd: bool
+    has_loginctl: bool
+    tmux_bin: str | None  # first tmux-equivalent on PATH
+    has_nohup: bool
+    has_launchctl: bool = False  # macOS launchd availability
+    has_tasklist: bool = False  # Windows schtasks availability
+
+    # Convenience derivations
+    @property
+    def systemd_system_usable(self) -> bool:
+        # Atlas is sudo-free by default: the system-level systemd unit
+        # (which requires sudo to install/remove) is never auto-selected.
+        # Driving an already-installed system unit after an explicit
+        # per-install opt-in is handled separately in _mode_usable().
+        return False
+
+    @property
+    def systemd_user_usable(self) -> bool:
+        # Root can also use systemd --user if a user bus exists
+        # (e.g. via logind). Non-root needs XDG_RUNTIME_DIR set.
+        if self.os != "linux" or not self.has_systemctl:
+            return False
+        if not self.has_user_systemd:
+            return False
+        # Verify the user bus is actually reachable by checking
+        # if the runtime directory exists and systemctl --user
+        # can communicate with it.
+        if self.is_root:
+            # Root: check for a user bus (logind session).
+            # XDG_RUNTIME_DIR may or may not be set for root.
+            xdg = os.environ.get("XDG_RUNTIME_DIR", "")
+            if not xdg:
+                try:
+                    xdg = f"/run/user/{os.getuid()}"
+                except AttributeError:
+                    return False
+            return Path(xdg).is_dir() and self.has_loginctl
+        # Non-root: XDG_RUNTIME_DIR must be set and valid.
+        xdg = os.environ.get("XDG_RUNTIME_DIR", "")
+        if not xdg:
+            try:
+                xdg = f"/run/user/{os.getuid()}"
+            except AttributeError:
+                return False
+        return bool(xdg and Path(xdg).is_dir())
+
+    @property
+    def tmux_usable(self) -> bool:
+        return self.tmux_bin is not None
+
+    @property
+    def nohup_usable(self) -> bool:
+        return self.os in ("linux", "macos", "other") and self.has_nohup
+
+    @property
+    def launchd_usable(self) -> bool:
+        # macOS native supervisor — auto-starts at login, survives reboot.
+        return self.os == "macos" and self.has_launchctl
+
+    @property
+    def scheduled_task_usable(self) -> bool:
+        # Windows Task Scheduler — auto-starts at log-on, survives reboot.
+        return self.os == "windows" and self.has_tasklist
+
+
+def detect_os() -> OSFamily:
+    sysname = platform.system().lower()
+    if sysname == "linux":
+        return "linux"
+    if sysname == "darwin":
+        return "macos"
+    if sysname in ("windows", "win32"):
+        return "windows"
+    return "other"
+
+
+def _run_quiet(cmd: list[str], timeout: float = 2.0) -> subprocess.CompletedProcess | None:
+    try:
+        return subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, check=False,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        return None
+
+
+def _find_tmux() -> str | None:
+    for b in TMUX_BINARIES:
+        p = shutil.which(b)
+        if p:
+            return p
+    return None
+
+
+def detect_env() -> RuntimeEnv:
+    """Snapshot of the current host — pure, no side effects, no I/O."""
+    os_name = detect_os()
+    is_root = False
+    try:
+        is_root = (os.geteuid() == 0)  # POSIX
+    except AttributeError:
+        # Windows — no geteuid. Check for Administrator via net session.
+        r = _run_quiet(["net", "session"], timeout=2.0)
+        is_root = bool(r and r.returncode == 0)
+
+    # sudo_works is kept for backwards compatibility with persisted runtime
+    # state (data/runtime.json) but is no longer used to select a runtime.
+    # Atlas is sudo-free: the system-level systemd unit is never selected.
+    sudo_works = bool(shutil.which("sudo"))
+
+    has_systemctl = shutil.which("systemctl") is not None
+
+    # systemd as PID 1 — the canonical "systemd is the system manager" check.
+    systemd_pid1 = os_name == "linux" and Path("/proc/1/comm").exists() \
+        and Path("/proc/1/comm").read_text().strip() == "systemd"
+
+    # Per-user systemd: needs XDG_RUNTIME_DIR=/run/user/<uid> + systemctl --user
+    # reachable. loginctl is a useful proxy for "is there a login session".
+    has_user_systemd = False
+    has_loginctl = shutil.which("loginctl") is not None
+    if os_name == "linux" and has_systemctl and not is_root:
+        xdg = os.environ.get("XDG_RUNTIME_DIR", "")
+        if not xdg:
+            try:
+                xdg = f"/run/user/{os.getuid()}"
+            except AttributeError:
+                xdg = ""
+        if xdg and Path(xdg).is_dir():
+            r = _run_quiet(["systemctl", "--user", "is-active", "atlas-proxy.service"])
+            # Don't require the service to exist; just require the call to not
+            # fail with "Failed to connect to bus".
+            if r and "Failed to connect" not in (r.stderr or ""):
+                has_user_systemd = True
+
+    tmux_bin = _find_tmux()
+    # macOS launchd (native auto-start / supervisor).
+    has_launchctl = os_name == "macos" and shutil.which("launchctl") is not None
+    # Windows Task Scheduler (native auto-start / supervisor).
+    has_tasklist = os_name == "windows" and shutil.which("schtasks") is not None
+    # Windows: also check PATHEXT-less exe names; shutil.which handles that.
+
+    # nohup is a shell builtin on some shells but also a binary on most
+    # unix systems. Test for the binary form. Windows has no equivalent —
+    # we'd never invoke nohup there.
+    has_nohup = os_name in ("linux", "macos", "other") and shutil.which("nohup") is not None
+
+    return RuntimeEnv(
+        os=os_name,
+        is_root=is_root,
+        sudo_works=sudo_works,
+        has_systemctl=has_systemctl,
+        systemd_pid1=systemd_pid1,
+        has_user_systemd=has_user_systemd,
+        has_loginctl=has_loginctl,
+        has_launchctl=has_launchctl,
+        has_tasklist=has_tasklist,
+        tmux_bin=tmux_bin,
+        has_nohup=has_nohup,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Runtime-mode implementations
+# ---------------------------------------------------------------------------
+#
+# A Runtime is a strategy for managing the proxy process: start it, stop it,
+# check if it's running, and surface its logs. Each impl is small and
+# self-contained. The CLI commands dispatch to the right one via get_runtime().
+
+
+@dataclass
+class RuntimeInfo:
+    """One-line description of the active runtime — used by `atlas status`."""
+    mode: RuntimeMode
+    label: str        # "systemd" / "systemd-user" / "tmux" / "nohup" / "manual"
+    session: str      # systemd unit / tmux session name / "atlas2-proxy"
+    pid: int | None
+    extra: dict = field(default_factory=dict)
+
+
+class Runtime(Protocol):
+    """Common interface for all runtime implementations."""
+    info: RuntimeInfo
+
+    def start(self) -> tuple[bool, str]: ...
+    def stop(self) -> tuple[bool, str]: ...
+    def status(self) -> tuple[bool, str]: ...
+    def logs(self, follow: bool = True) -> int: ...
+    def env_summary(self) -> dict: ...
+    def cleanup(self) -> None: ...
+
+
+class TailLogsMixin:
+    """Shared ``logs()`` for runtimes backed by a plain log file.
+
+    Systemd (journal), systemd-user (journal) and tmux (pane capture)
+    keep their own ``logs()``; this covers nohup/manual/launchd/windows
+    which previously triplicated the same tail implementation.
+    """
+
+    log_file: Path
+
+    def logs(self, follow: bool = True) -> int:
+        if not self.log_file.exists():
+            print(f"No log file yet: {self.log_file}", file=sys.stderr)
+            return 1
+        cmd = ["tail", "-n", "40"]
+        if follow:
+            cmd.append("-f")
+        cmd.append(str(self.log_file))
+        try:
+            return subprocess.call(cmd)
+        except FileNotFoundError:
+            return 1
+
+
+# ---------------------------------------------------------------------------
+# Tiny helpers used by the wizard
+# ---------------------------------------------------------------------------
+
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+
+
+def _popen_detached(args, flags, **kw):
+    """Spawn a detached process, breaking away from the caller job object when
+    allowed (Task Scheduler, SSH and terminal wrappers kill job members when the
+    job closes). Falls back to a plain detached spawn if the job forbids it."""
+    try:
+        return subprocess.Popen(args, creationflags=flags | CREATE_BREAKAWAY_FROM_JOB, **kw)
+    except OSError:
+        return subprocess.Popen(args, creationflags=flags, **kw)
+
+
+def _tail_text(path: Path, n: int = 15) -> str:
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        return f"(could not read log: {exc})"
+    return "\n".join(lines[-n:]) or "(log is empty)"
+
+
+def shlex_quote(s: str) -> str:
+    """Quote a string for safe inclusion in a shell command."""
+    import shlex
+    return shlex.quote(s)

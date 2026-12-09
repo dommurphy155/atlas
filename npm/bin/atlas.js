@@ -27,7 +27,14 @@ async function ensureInstalled() {
   const active = paths.readActive();
   if (active) {
     const root = paths.activeInstallRoot();
-    if (root && fs.existsSync(paths.pythonCli(root))) return { root, fresh: false };
+    if (root && fs.existsSync(paths.pythonCli(root))) {
+      // Missing venv (interrupted bootstrap): re-bootstrap the ACTIVE
+      // root instead of hard-failing in forwardToPython / re-extracting.
+      if (!fs.existsSync(paths.venvPython(root))) {
+        await require("../lib/install").bootstrapVenv(root);
+      }
+      return { root, fresh: false };
+    }
   }
   // First run (or a version bump): extract bundled archive + bootstrap venv.
   // runSetup is async — it MUST be awaited or we check for a root that does
@@ -81,6 +88,17 @@ async function main() {
   if (args[0] === "--version" || args[0] === "-v") {
     console.log(VERSION);
     return;
+  }
+
+  // --help/-h without a full bootstrap when already installed: answer
+  // from Python immediately. On a fresh install there is no Python CLI
+  // to ask yet, so fall through to ensureInstalled() below.
+  if ((args[0] === "--help" || args[0] === "-h" || args[0] === "help") && paths.readActive()) {
+    const root = paths.activeInstallRoot();
+    if (root && fs.existsSync(paths.pythonCli(root)) && fs.existsSync(paths.venvPython(root))) {
+      forwardToPython(root, args);
+      return;
+    }
   }
 
   // npm-managed lifecycle intercepted before forwarding.

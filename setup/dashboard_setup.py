@@ -4,10 +4,10 @@ Cross-platform by construction — no systemd, no shell, no ``&``. The dashboard
 is launched as a detached child of this process (Windows: new process group;
 POSIX: new session) and then polled over loopback HTTP until it answers.
 
-Passwords are read with ``getpass`` so they are never echoed and never land in
-shell history. They are handed to the setup child on stdin, never as an argv
-element: argv is world-readable via ``ps`` and ``/proc/<pid>/cmdline``, while
-stdin is not.
+Passwords are read visibly by the wizard (one-shot local console setup;
+hidden input confused users — see wizard._prompt_password) but are handed
+to the setup child on stdin, never as an argv element: argv is
+world-readable via ``ps`` and ``/proc/<pid>/cmdline``, while stdin is not.
 """
 from __future__ import annotations
 
@@ -40,12 +40,13 @@ def dashboard_log_file(repo: Path) -> Path:
 
 def dashboard_config(repo: Path, venv_py: Path) -> dict:
     """Read the dashboard's effective host/port without importing the app."""
-    # Read from .env file first (same as the running service will)
-    import os
-    env_file = repo / ".env"
+    # Read from the resolved .env first (same file the running service
+    # reads: ATLAS_ENV_FILE > ATLAS_DATA_DIR/.env > <repo>/.env).
+    from setup.core import env_file as _resolved_env_file
+    env_path = _resolved_env_file(repo)
     dash_port = "8080"
-    if env_file.exists():
-        for line in env_file.read_text().splitlines():
+    if env_path.exists():
+        for line in env_path.read_text().splitlines():
             line = line.strip()
             if line.startswith("DASHBOARD_PORT="):
                 dash_port = line.split("=", 1)[1]
@@ -139,6 +140,46 @@ def _create_admin(repo: Path, venv_py: Path, password: str) -> tuple[bool, str]:
     return False, (p.stderr or p.stdout or "unknown error").strip()[-300:]
 
 
+def ensure_admin(repo: Path, venv_py: Path, prompt_fn) -> tuple[bool, str]:
+    """The ONE wizard admin-creation path. Returns (ok, message).
+
+    ``prompt_fn(label) -> str`` reads a password line (dependency-injected
+    so tests drive it without a TTY). Behaviour:
+      * admin already exists -> keep it, (True, "already exists")
+      * prompt -> confirm -> strength check -> create via subprocess
+    Passwords are read visibly: the wizard is a one-shot local console
+    setup and hidden getpass input confused users (deliberate, documented
+    in wizard._prompt_password). The value still travels on stdin to the
+    child, never argv.
+    """
+    if admin_exists(repo, venv_py):
+        return True, "already exists"
+    pw1 = prompt_fn("Set dashboard password: ")
+    if not pw1:
+        return False, "no password entered"
+    pw2 = prompt_fn("Confirm password: ")
+    if pw1 != pw2:
+        return False, "passwords did not match"
+    # Strength check in-process when possible; the subprocess create is
+    # the authority either way (create_admin re-checks nothing about
+    # strength, so a permissive fallback here only accepts, never
+    # silently rejects a password the server would accept).
+    try:
+        sys.path.insert(0, str(repo))
+        from dashboard.api.security import password_strength_ok  # type: ignore
+        ok, msg = password_strength_ok(pw1)
+    except Exception:
+        ok, msg = True, "ok"
+    finally:
+        try:
+            sys.path.remove(str(repo))
+        except ValueError:
+            pass
+    if not ok:
+        return False, msg
+    return _create_admin(repo, venv_py, pw1)
+
+
 def admin_exists(repo: Path, venv_py: Path) -> bool:
     code = (
         "import sys\n"
@@ -205,6 +246,42 @@ def _ensure_frontend_built(repo: Path) -> None:
         pass  # best-effort; the dashboard still serves /api/health
 
 
+def launch_detached(argv: list[str], *, cwd: str, log_file: Path):
+    """Launch a long-lived child detached, appending to ``log_file``.
+
+    The ONE detached-launch implementation for the installer layer
+    (dashboard now; proxy fallback historically duplicated it inline).
+    Windows: new process group. POSIX: new session, so the child
+    survives the installer/console exiting. The log handle is pinned on
+    the Popen object so output survives external log rotation for the
+    child's lifetime. Supervision note: this is a *detached session*
+    launch, not a supervised unit — on systemd installs the dashboard
+    unit (dashboard/deploy/atlas-dashboard.service) is the supervised
+    path; the wizard prints which mode it used so the asymmetry with
+    the proxy's supervisor is never silent.
+    """
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    log_fh = open(log_file, "ab")
+    try:
+        if os.name == "nt":
+            proc = subprocess.Popen(
+                argv, stdout=log_fh, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, cwd=cwd,
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+            )
+        else:
+            proc = subprocess.Popen(
+                argv, stdout=log_fh, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, cwd=cwd,
+                start_new_session=True,
+            )
+    except (FileNotFoundError, OSError):
+        log_fh.close()
+        raise
+    proc._log_fh = log_fh  # type: ignore[attr-defined]
+    return proc
+
+
 def start_detached(repo: Path, venv_py: Path) -> tuple[bool, str, int | None]:
     """Launch dashboard.api.main detached. Returns (ok, message, pid)."""
     if _already_running(repo):
@@ -221,29 +298,13 @@ def start_detached(repo: Path, venv_py: Path) -> tuple[bool, str, int | None]:
                        f"healthy: {msg}. Free the port and retry."), None
 
     log = dashboard_log_file(repo)
-    log.parent.mkdir(parents=True, exist_ok=True)
-    log_fh = open(log, "ab")
     try:
-        if os.name == "nt":
-            proc = subprocess.Popen(
-                [str(venv_py), "-m", "dashboard.api.main"],
-                stdout=log_fh, stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL, cwd=str(repo),
-                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
-            )
-        else:
-            proc = subprocess.Popen(
-                [str(venv_py), "-m", "dashboard.api.main"],
-                stdout=log_fh, stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL, cwd=str(repo),
-                start_new_session=True,
-            )
+        proc = launch_detached(
+            [str(venv_py), "-m", "dashboard.api.main"],
+            cwd=str(repo), log_file=log,
+        )
     except (FileNotFoundError, OSError) as e:
-        log_fh.close()
         return False, f"could not start dashboard: {e}", None
-
-    # Hold the handle for the child's lifetime so output survives rotation.
-    proc._log_fh = log_fh  # type: ignore[attr-defined]
 
     try:
         dashboard_pid_file(repo).parent.mkdir(parents=True, exist_ok=True)

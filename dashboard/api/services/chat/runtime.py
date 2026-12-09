@@ -50,6 +50,7 @@ class Session:
         self._wake: Optional[asyncio.Event] = None
         self._closed = False
         self.streamed = False
+        self._last_seq = 0
 
     # -- process lifecycle -------------------------------------------------
     async def _spawn(self, turn: providers.Turn) -> Optional[List[str]]:
@@ -125,9 +126,14 @@ class Session:
         self.streamed = False
         self.busy = True
         store.update_session(self.id, status="active", turn_id=turn_id)
+        # Unify the two seq domains (Stage 4.3): hub seqs continue the
+        # persisted chat_event sequence instead of restarting at 1 after
+        # a dashboard restart and colliding with the client cursor.
+        hub.seed_seq(self.id, store.max_event_seq(self.id))
         hub.publish_stream_event(self.id,
                                  {"t": "status", "sid": self.id, "status": "active",
                                   "turn": turn_id})
+        notify_sessions_changed(self.id)
 
         # Persist the user's message verbatim — it is the only user bubble.
         store.add_message(self.id, "user", prompt)
@@ -276,6 +282,7 @@ class Session:
             hub.publish_stream_event(self.id,
                                      {"t": "status", "sid": self.id, "status": status,
                                       "turn": turn_id})
+            notify_sessions_changed(self.id)
             self._notify(status, assistant or error_text)
 
         return {"ok": status == "done", "status": status,
@@ -312,33 +319,38 @@ class Session:
             self._emit("text_delta", turn_id, delta=ev.text)
             return
         if ev.kind == "tool_use":
+            frame = self._emit("tool_use", turn_id, name=ev.name, id=ev.text,
+                               arg=ev.meta, status="running")
             store.add_event(self.id, "tool_use", name=ev.name, text=ev.text,
-                            meta=ev.meta, turn_id=turn_id)
-            self._emit("tool_use", turn_id, name=ev.name, id=ev.text,
-                       arg=ev.meta, status="running")
+                            meta=ev.meta, turn_id=turn_id, seq=frame.get("seq"))
             return
         if ev.kind == "tool_result":
+            frame = self._emit("tool_result", turn_id, id=ev.text, name=ev.name,
+                               status=ev.status, output=ev.meta)
             store.add_event(self.id, "tool_result", name=ev.name, text=ev.text,
-                            status=ev.status, meta=ev.meta, turn_id=turn_id)
-            self._emit("tool_result", turn_id, id=ev.text, name=ev.name,
-                       status=ev.status, output=ev.meta)
+                            status=ev.status, meta=ev.meta, turn_id=turn_id,
+                            seq=frame.get("seq"))
             return
         if ev.kind == "error":
-            store.add_event(self.id, "error", text=ev.text, turn_id=turn_id)
-            self._emit("error", turn_id, message=ev.text)
+            frame = self._emit("error", turn_id, message=ev.text)
+            store.add_event(self.id, "error", text=ev.text, turn_id=turn_id,
+                            seq=frame.get("seq"))
             return
         if ev.kind == "status":
             self._emit("agent_status", turn_id, status=ev.status, meta=ev.meta)
             return
         if ev.kind == "done":
-            store.add_event(self.id, "done", status=ev.status, turn_id=turn_id)
+            store.add_event(self.id, "done", status=ev.status, turn_id=turn_id,
+                            seq=self._last_seq)
             return
         # raw: recorded for diagnostics, never shown as conversation.
         store.add_event(self.id, "raw", text=ev.text[:2000], turn_id=turn_id)
 
-    def _emit(self, kind: str, turn_id: str, **fields: Any) -> None:
-        hub.publish(self.id, {"t": kind, "sid": self.id, "turn": turn_id,
-                              **fields})
+    def _emit(self, kind: str, turn_id: str, **fields: Any) -> dict:
+        stored = hub.publish(self.id, {"t": kind, "sid": self.id,
+                                       "turn": turn_id, **fields})
+        self._last_seq = int(stored.get("seq") or 0)
+        return stored
 
     def _notify(self, status: str, text: str) -> None:
         try:
@@ -352,6 +364,18 @@ class Session:
         n = store.add_notification(kind=kind, title=title, body=body,
                                    agent=self._agent(), session_id=self.id)
         hub.publish_event({"t": "notification", **n})
+
+
+def notify_sessions_changed(session_id: str = "") -> None:
+    """Broadcast a sequenced sessions-changed frame (Stage 4.4).
+
+    Replaces the 10s REST poll as the primary "the list moved" signal:
+    the client refetches its current page on receipt. Polling remains
+    as a slow safety net for CLI-created sessions (no WS presence).
+    Broadcast (not per-stream): session-list membership is dashboard-
+    wide under the single-admin model.
+    """
+    hub.publish_event({"t": "sessions_changed", "sid": session_id})
 
 
 # ---------------------------------------------------------------------------

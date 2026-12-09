@@ -788,7 +788,7 @@ def _mock_403_stream_resp(body: bytes):
 class TestStream403Cleanup:
     """Regression: classification exceptions must not leak resources.
 
-    _open_upstream_stream / iter_upstream_sse acquire _free_sem + a
+    _open_upstream_stream acquires _free_sem + a
     pool slot before sending; the 403 branch used to classify inline
     with cleanup only on the happy path, so any raise (e.g.
     RecursionError from a deeply-nested body) leaked the semaphore,
@@ -831,24 +831,13 @@ class TestStream403Cleanup:
             assert core.pool._keys[0].in_flight == 0
         asyncio.run(run())
 
-    def test_iter_upstream_sse_releases_on_classifier_raise(self, monkeypatch):
-        async def run():
-            resp = _mock_403_stream_resp(b'{"error":{"code":"invalid_api_key"}}')
-            core = self._bare_core(monkeypatch, resp)
-
-            def _boom(body):
-                raise RecursionError("deep")
-
-            monkeypatch.setattr(px, "_classify_403", _boom)
-            out = await core.iter_upstream_sse(
-                "POST", "https://upstream.test/v1/chat/completions",
-                headers={}, body=b'{"model":"m"}', key_idx=0, request_id="t-403-raise2",
-            )
-            assert out.status_code == 403
-            assert resp.aclose.await_count == 1
-            assert core._free_sem._value == 5
-            assert core.pool._keys[0].in_flight == 0
-        asyncio.run(run())
+    def test_dead_iter_upstream_sse_is_gone(self):
+        # The duplicate translation-path streamer was deleted in the
+        # cleanup (zero production callers; its splitter now lives in
+        # translation.split_sse_frames). Pin its absence so it cannot
+        # silently return alongside the live _open_upstream_stream.
+        core = px.ProxyCore.__new__(px.ProxyCore)
+        assert not hasattr(core, "iter_upstream_sse")
 
     def test_deeply_nested_403_body_fails_closed_and_cleans_up(self, monkeypatch):
         import json as _json

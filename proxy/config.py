@@ -97,7 +97,6 @@ class ProviderConfig:
     key_prefix: str
     default_model: str
     key_file: str
-    dead_keys_file: str
     key_label: str
     chat_path: str = "/chat/completions"
     models_path: str = "/models"
@@ -126,7 +125,6 @@ OPENROUTER_CONFIG = ProviderConfig(
     key_prefix="sk-",
     default_model=_env("ATLAS_OPENROUTER_MODEL", _env("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free")),
     key_file=KEY_FILE,
-    dead_keys_file=FALLBACK_KEY_FILE,
     key_label="OpenRouter",
 )
 
@@ -135,11 +133,13 @@ NV_BASE_URL: str = _env(
     "ATLAS_NV_BASE_URL", "https://integrate.api.nvidia.com/v1"
 )
 NV_KEY_PREFIX: str = "nvapi-"
+# Defaults derive from DATA_DIR (like KEY_FILE) so npm installs honour
+# ATLAS_DATA_DIR; _env overrides above still win when set explicitly.
 NV_KEY_FILE: str = _env(
-    "ATLAS_NV_KEYS_FILE", str(_root_dir / "data" / "nvda_data" / "keys.txt")
+    "ATLAS_NV_KEYS_FILE", str(Path(DATA_DIR) / "nvda_data" / "keys.txt")
 )
 NV_DEAD_KEYS_FILE: str = _env(
-    "ATLAS_NV_DEAD_KEYS_FILE", str(_root_dir / "data" / "nvda_data" / "dead_keys.txt")
+    "ATLAS_NV_DEAD_KEYS_FILE", str(Path(DATA_DIR) / "nvda_data" / "dead_keys.txt")
 )
 NV_DEFAULT_MODEL: str = _env("ATLAS_NV_MODEL", "nvidia/llama-3.3-70b-instruct")
 
@@ -149,7 +149,6 @@ NVIDIA_CONFIG = ProviderConfig(
     key_prefix=NV_KEY_PREFIX,
     default_model=NV_DEFAULT_MODEL,
     key_file=NV_KEY_FILE,
-    dead_keys_file=NV_DEAD_KEYS_FILE,
     key_label="NVIDIA",
 )
 
@@ -198,8 +197,8 @@ def _load_runtime_model() -> Optional[str]:
             model = data.get("model", "").strip()
             if model:
                 return model
-    except Exception:
-        pass
+    except Exception as e:
+        log.warning("Failed to load runtime model from %s: %s", RUNTIME_PROVIDER_FILE, e)
     return None
 
 
@@ -236,7 +235,7 @@ FORCE_DEFAULT_MODEL: bool = _env_bool("FORCE_DEFAULT_MODEL", True)
 """Global override. When True (default), the client's ``model`` is replaced
 with the provider's configured default. When False, the client's model
 passes through — same as setting both ``FORCE_DEFAULT_MODEL_OR`` and
-``FORCE_DEFAULT_MODEL_HF`` to False."""
+``FORCE_DEFAULT_MODEL_NV`` to False."""
 
 FORCE_DEFAULT_MODEL_OR: bool = _env_bool("FORCE_DEFAULT_MODEL_OR", FORCE_DEFAULT_MODEL)
 """When True, override the client-sent model with ``OPENROUTER_MODEL``.
@@ -600,13 +599,6 @@ EMPTY_RESPONSE_MAX_RETRIES: int = _env_int("ATLAS_EMPTY_RESPONSE_MAX_RETRIES", 2
 
 
 # ---------------------------------------------------------------------------
-# Backwards-compat aliases — proxy.py historically imported HF-specific names
-# ---------------------------------------------------------------------------
-is_rate_limit_error = lambda status, body=None: status in (429, 402)
-is_key_invalid = lambda status, body=None: False
-
-
-# ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 __all__ = [
@@ -661,6 +653,4 @@ __all__ = [
     "SAVE_PAYLOAD_FILES", "PAYLOAD_DIR",
     # Logging
     "LOG_LEVEL", "LOG_JSON", "LOG_REQUEST_ID", "get_logger", "log",
-    # Error classification (backwards-compat aliases)
-    "is_rate_limit_error", "is_key_invalid",
 ]

@@ -64,6 +64,12 @@ class TestFindAvailablePort:
 
 class TestEnsurePorts:
     def test_writes_env_on_collision(self, tmp_path, monkeypatch):
+        # Pin env-file resolution to the tmp repo: ATLAS_ENV_FILE /
+        # ATLAS_DATA_DIR are ambient on npm-style installs, and
+        # core.env_file() honours them (cleanup Stage 1.3). Without this
+        # pin the test would write/read a real user .env.
+        monkeypatch.delenv("ATLAS_ENV_FILE", raising=False)
+        monkeypatch.delenv("ATLAS_DATA_DIR", raising=False)
         # ensure_proxy_port() sets os.environ["LISTEN_PORT"] by design;
         # isolate it so the ephemeral fallback port cannot leak into
         # later tests that resolve the proxy URL from the environment.
@@ -80,6 +86,8 @@ class TestEnsurePorts:
             s.close()
 
     def test_no_env_when_free(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("ATLAS_ENV_FILE", raising=False)
+        monkeypatch.delenv("ATLAS_DATA_DIR", raising=False)
         monkeypatch.delenv("LISTEN_PORT", raising=False)
         monkeypatch.setenv("LISTEN_PORT", "")
         s = _hold(0)

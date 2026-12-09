@@ -18,15 +18,7 @@ from pathlib import Path
 from rich.console import Console
 from rich.panel import Panel
 
-def _make_console() -> Console:
-    """Console honouring FORCE_COLOR/CLICOLOR_FORCE (and NO_COLOR) like the main CLI."""
-    if os.environ.get("NO_COLOR"):
-        return Console(highlight=False)
-    forced = os.environ.get("FORCE_COLOR") or os.environ.get("CLICOLOR_FORCE") \
-        or os.environ.get("ATLAS_FORCE_COLOR")
-    if forced and forced != "0":
-        return Console(force_terminal=True, highlight=False)
-    return Console(highlight=False)
+from _console import make_console as _make_console  # shared factory (atlas/bin/_console.py)
 
 
 CONSOLE = _make_console()
@@ -94,32 +86,35 @@ def _running() -> bool:
     return False
 
 
-def cmd_setup_token(args) -> int:
-    """Mint a one-time setup token for first-run admin creation.
-
-    Printed to the local terminal only, valid for a short window, single use.
-    """
+def _admin_configured() -> bool:
+    """True when a dashboard admin exists (checked in-process, no HTTP)."""
     def _run():
         from dashboard.api import db, security
         db.init_db()
-        if security.admin_exists():
-            return None, "The dashboard already has an administrator."
-        return security.mint_setup_token(), ""
-
-    token, err = _with_path(_run)
-    if err:
-        CONSOLE.print(f"[yellow]{err}[/yellow]")
-        return 0
-    CONSOLE.print("[bold]Setup token[/bold] (valid 15 minutes, single use):")
-    CONSOLE.print(f"  [green]{token}[/green]")
-    CONSOLE.print("[dim]Post it to /api/setup/complete with your chosen password.[/dim]")
-    return 0
+        return security.admin_exists()
+    try:
+        return bool(_with_path(_run))
+    except Exception:
+        return False
 
 
 def cmd_start(args) -> int:
     if _running():
         CONSOLE.print("[green]Dashboard already running.[/green]")
         return 0
+    # First-admin creation happens ONLY in the setup wizard, before the
+    # dashboard is ever started/exposed (engineering cleanup Stage 2).
+    # Starting an unconfigured dashboard would serve the first-come
+    # setup screen to anyone who can reach the port — refuse instead.
+    # The systemd path is exempt: the unit is only installed by the
+    # wizard/installer after admin creation, so a systemd-managed start
+    # implies a configured install.
+    if not _systemd() and not _admin_configured():
+        CONSOLE.print("[red]Dashboard is not configured yet (no administrator).[/red]")
+        CONSOLE.print("[dim]Run the setup wizard to create the dashboard admin first:[/dim]")
+        CONSOLE.print("[dim]  atlas install        (npm install)[/dim]")
+        CONSOLE.print("[dim]  ./install.sh         (GitHub install)[/dim]")
+        return 1
     if _systemd():
         rc, out = _systemctl("start")
         CONSOLE.print(f"[green]Dashboard started via systemd.[/green]" if rc == 0
@@ -387,7 +382,6 @@ DASHBOARD_SUBCOMMANDS = {
     "restart": cmd_restart,
     "status": cmd_status,
     "logs": cmd_logs,
-    "setup-token": cmd_setup_token,
     "change-password": cmd_change_password,
     "change-port": cmd_change_port,
     "set-port": cmd_change_port,
@@ -397,7 +391,7 @@ DASHBOARD_SUBCOMMANDS = {
 def dispatch(args) -> int:
     sub = getattr(args, "dashboard_command", None)
     if not sub:
-        CONSOLE.print("[bold]atlas dashboard[/bold] <start|stop|restart|status|logs|setup-token|change-password|change-port>")
+        CONSOLE.print("[bold]atlas dashboard[/bold] <start|stop|restart|status|logs|change-password|change-port>")
         return 0
     handler = DASHBOARD_SUBCOMMANDS.get(sub)
     if not handler:

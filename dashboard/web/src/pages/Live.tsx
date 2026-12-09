@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
+import { useLiveSocket } from "../lib/useLiveSocket";
 import { Card, PageHead, Badge, Empty, KV, LoadError, StaleBanner, Modal, fmt, secs, clock } from "../components/ui";
 import { absTime, absTimeSec, isoTime } from "../lib/dates";
 
@@ -22,7 +23,17 @@ export default function Live() {
       setErr(e.message);
     }
   }
-  usePolling(load, 3000);
+  // WS-primary (Stage 4.7): topic frames carry the same snapshot REST
+  // returns. The 30s poll is a safety net only (socket down / missed
+  // frame), not the mechanism.
+  useLiveSocket((topic, data) => {
+    if (topic === "live" && data) {
+      setD(data);
+      setErrs(data.errors || []);
+      setErr("");
+    }
+  });
+  usePolling(load, 30000);
 
   if (err && !d) return <LoadError message={err} onRetry={load} />;
   if (!d) return <div className="skeleton" style={{ height: 420 }} />;

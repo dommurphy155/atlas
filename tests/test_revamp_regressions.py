@@ -12,6 +12,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
 # ---------------------------------------------------------------------------
@@ -109,29 +110,13 @@ def test_shell_resolution_rejects_missing_and_arbitrary(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 # Settings allowlist (via the authed TestClient pattern from the extra suite)
 # ---------------------------------------------------------------------------
-CLIENT_IP = "testclient"
+from _chat_helpers import signed_in_client  # noqa: E402
 
 
 def _signed_in(store_env, monkeypatch, password="pw-Extra-Test123!"):
-    from fastapi.testclient import TestClient
-    from dashboard.api import security
-    from dashboard.api import db as _db
-    from dashboard.api.main import app
-
-    security.create_admin("admin", password)
-    sid = security.create_session(CLIENT_IP, "pytest")
-    with _db.connect() as conn:
-        csrf = conn.execute(
-            "SELECT csrf_token FROM sessions WHERE id = ?",
-            (security._hash_token(sid),),
-        ).fetchone()["csrf_token"]
-        conn.execute("UPDATE sessions SET reauth_at = ? WHERE id = ?",
-                     (_db.now(), security._hash_token(sid)))
-    client = TestClient(app)
-    client.cookies.set("atlas_session", sid)
-    client.cookies.set("atlas_csrf", csrf)
-    client.headers["x-csrf-token"] = csrf
-    return client
+    # store_env/monkeypatch args kept for call-site compatibility; the
+    # shared helper stamps the step-up window itself (step_up=True).
+    return signed_in_client(password, step_up=True)
 
 
 def test_settings_unknown_key_rejected(tmp_path, monkeypatch):

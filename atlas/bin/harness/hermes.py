@@ -431,33 +431,20 @@ class HermesAdapter(HarnessAdapter):
         return out
 
     # -- verification ------------------------------------------------------
-    def check_proxy(self) -> tuple[bool, str]:
-        import urllib.request
-        try:
-            with urllib.request.build_opener(
-                urllib.request.ProxyHandler({})
-            ).open(f"{get_atlas_base_url()}/health", timeout=3) as resp:
-                return True, f"{resp.status} {resp.reason}"
-        except Exception as e:
-            return False, str(e)
-
-    def verify(self) -> tuple[bool, str]:
+    def _probe_verify(self) -> tuple[bool, str] | None:
         hermes = shutil.which("hermes")
         if not hermes:
-            return self._verify_static()
-        try:
-            import subprocess
-            # Hermes' CLI is slow to start (it loads plugins and skills), so the
-            # 20s used by the lighter adapters is not enough here — a timeout
-            # would read as a failed verification on a healthy install.
-            r = subprocess.run([hermes, "config", "get", "model", "--json"],
-                               capture_output=True, text=True, timeout=60)
-            out = (r.stdout or "") + (r.stderr or "")
-            if _openai_base() in out and "custom" in out:
-                return True, "hermes resolves provider=custom + Atlas base_url"
-            return self._verify_static()
-        except Exception as e:
-            return False, f"verification error: {e}"
+            return None  # base falls back to _verify_static
+        import subprocess
+        # Hermes' CLI is slow to start (it loads plugins and skills), so the
+        # 20s used by the lighter adapters is not enough here — a timeout
+        # would read as a failed verification on a healthy install.
+        r = subprocess.run([hermes, "config", "get", "model", "--json"],
+                           capture_output=True, text=True, timeout=60)
+        out = (r.stdout or "") + (r.stderr or "")
+        if _openai_base() in out and "custom" in out:
+            return True, "hermes resolves provider=custom + Atlas base_url"
+        return None  # probe silent: base falls back to _verify_static
 
     def _verify_static(self) -> tuple[bool, str]:
         cfg = _config_path(_hermes_home())

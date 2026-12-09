@@ -30,6 +30,17 @@ function confirm(question) {
 }
 
 async function runUninstall(args = []) {
+  // Honour the Python CLI's --dry-run (previously ignored here: the shim
+  // prompted and deleted even with --dry-run). Unknown flags fail loudly.
+  const unknown = args.filter((a) => a !== "--dry-run" && a !== "--yes" && a !== "-y");
+  if (unknown.length) {
+    console.error(
+      `atlas uninstall: unknown option(s): ${unknown.join(" ")} (supported: --dry-run, --yes)`,
+    );
+    process.exit(2);
+  }
+  const dryRun = args.includes("--dry-run");
+
   const active = paths.readActive();
   const installRoot = active
     ? path.join(paths.INSTALL_DIR, active.version)
@@ -44,6 +55,11 @@ async function runUninstall(args = []) {
     console.log(
       "atlas uninstall: no active installation found; nothing to do.",
     );
+    return;
+  }
+  if (dryRun) {
+    console.log("atlas uninstall: --dry-run, nothing will be deleted.");
+    console.log(`  would remove: ${paths.ATLAS_HOME}`);
     return;
   }
 

@@ -9,8 +9,9 @@ Flow (one command):
     6. (Optional)  — set the dashboard password and start the dashboard
     7. Exit        — report success, tell user how to stop
 
-No harness configuration. No provider choice (OpenRouter only). No extra steps.
-The proxy keeps running after setup finishes.
+Also offers (all optional, all in-wizard): the `atlas` CLI shim, dashboard
+admin creation + immediate start, and harness configuration via the shared
+`atlas setup <harness>` path. The proxy keeps running after setup finishes.
 Cross-platform: Linux, macOS, Windows.
 """
 from __future__ import annotations
@@ -130,10 +131,12 @@ def _cli_picker_section(repo: Path, venv_py: Path) -> None:
     try:
         from harness import dispatch  # noqa: WPS433
         if auto:
-            # "All": no prompts, run concurrently to finish fast.
-            from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=len(targets)) as ex:
-                list(ex.map(lambda s: dispatch([s], auto=True), targets))
+            # "All": sequential. (Concurrent dispatch was possible after
+            # the thread-local journal fix, but signal handlers only
+            # install on the main thread and harness output interleaves;
+            # sequential is honest and barely slower.)
+            for s in targets:
+                dispatch([s], auto=True)
         else:
             rc = dispatch(targets[0])
             if rc != 0:
@@ -146,80 +149,6 @@ def _cli_picker_section(repo: Path, venv_py: Path) -> None:
             sys.path.remove(str(repo / "atlas" / "bin"))
         except ValueError:
             pass
-
-
-def _create_dashboard_admin(repo: Path, venv_py: Path) -> bool:
-    """Create the dashboard admin account during wizard.
-
-    Returns True if admin was created or already exists, False on failure/cancel.
-    """
-    import sys
-    from rich.prompt import Prompt, Confirm
-    import getpass
-    from . import dashboard_setup as dash
-
-    # Check if admin already exists
-    try:
-        sys.path.insert(0, str(repo))
-        from dashboard.api import db, security
-        db.init_db()
-        if security.admin_exists():
-            CONSOLE.print("[yellow]Dashboard admin already exists — keeping it.[/yellow]")
-            return True
-    except Exception as e:
-        CONSOLE.print(f"[red]✘ Could not check admin: {e}[/red]")
-        return False
-    finally:
-        try:
-            sys.path.remove(str(repo))
-        except ValueError:
-            pass
-
-    def _read_password(prompt: str) -> str:
-        """Read a line of input (visible — the wizard is a one-shot local setup
-        and hidden input confused users)."""
-        return Prompt.ask(prompt, default="")
-
-    pw1 = _read_password("Set dashboard password: ")
-    if not pw1:
-        CONSOLE.print("[red]No password entered — skipping dashboard admin.[/red]")
-        return False
-
-    pw2 = _read_password("Confirm password: ")
-    if pw1 != pw2:
-        CONSOLE.print("[red]Passwords did not match — skipping dashboard admin.[/red]")
-        return False
-
-    # Validate strength
-    try:
-        sys.path.insert(0, str(repo))
-        from dashboard.api.security import password_strength_ok
-        ok, msg = password_strength_ok(pw1)
-    except Exception:
-        ok, msg = True, "ok"
-    finally:
-        try:
-            sys.path.remove(str(repo))
-        except ValueError:
-            pass
-
-    if not ok:
-        CONSOLE.print(f"[red]✘ {msg}[/red]")
-        return False
-
-    # Create admin
-    try:
-        ok, msg = dash._create_admin(repo, venv_py, pw1)
-    except Exception as e:
-        CONSOLE.print(f"[red]✘ Could not create admin: {e}[/red]")
-        return False
-
-    if not ok:
-        CONSOLE.print(f"[red]✘ Could not create admin: {msg}[/red]")
-        return False
-
-    CONSOLE.print("[green]✓[/green] Dashboard account created")
-    return True
 
 
 def _collect_keys(repo: Path) -> list[str]:
@@ -275,9 +204,8 @@ def _save_keys(repo: Path, keys: list[str]) -> tuple[int, int]:
 
 
 def _os_module():
-    """Lazily import the OS-specific setup module (linux_setup / mac_setup / windows_setup)."""
-    name = core.detect_os()
-    return importlib.import_module(f".{name}_setup", package="setup")
+    """The unified OS-install module (delegates to core._os_module)."""
+    return core._os_module()
 
 
 def _start_with_supervisor(repo: Path, osmod, quiet_stdout=None) -> tuple[bool, str]:
@@ -334,16 +262,6 @@ def _start_and_verify(repo: Path, venv_py: Path, expected_keys: int
     return True, vmsg
 
 
-def _show_summary(repo: Path, added: int, total: int,
-                  started_ok: bool, message: str,
-                  shim_ok: bool | None = None,
-                  shim_msg: str = "",
-                  dash: dict | None = None) -> None:
-    # Lightweight final summary — the step-by-step detail is already printed
-    # inline during the run, so this is just a compact confirmation block.
-    return
-
-
 def _show_exit(repo: Path, started_ok: bool,
                shim_ok: bool | None = None,
                dash: dict | None = None) -> None:
@@ -367,73 +285,63 @@ def _prompt_password(prompt: str) -> str:
 
 
 def _dashboard_section(repo: Path, venv_py: Path) -> dict:
-    """Optional step: create the admin password and start the dashboard.
+    """Dashboard onboarding, entirely inside the wizard (owner decision 3).
 
-    Returns a summary dict for the final table. Never raises — a failure here
-    must not fail an otherwise successful proxy install.
+    Flow: ask whether to configure the dashboard now -> (if no admin yet)
+    create the password via the single ``dashboard_setup.ensure_admin``
+    path -> ask whether to start it immediately -> start it. Never
+    raises — a failure here must not fail a successful proxy install.
     """
     from . import dashboard_setup as dash
 
     result: dict = {"wanted": False, "ok": False, "detail": "skipped"}
 
     try:
-        if not Confirm.ask("\nStart dashboard?", default=True):
+        if not Confirm.ask("\nConfigure the dashboard now?", default=True):
+            result["detail"] = "declined"
             return result
-    except (EOFError, KeyboardInterrupt):
-        return result
-
-    result["wanted"] = True
-
-    # ---- Password ----
-    try:
-        if dash.admin_exists(repo, venv_py):
-            CONSOLE.print("[yellow]An admin already exists — keeping it.[/yellow]")
-        else:
-            pw1 = _prompt_password("Set dashboard password: ")
-            if not pw1:
-                result["detail"] = "no password entered"
-                CONSOLE.print("[red]✘ No password entered — skipping dashboard.[/red]")
-                return result
-            pw2 = _prompt_password("Confirm password: ")
-            if pw1 != pw2:
-                result["detail"] = "passwords did not match"
-                CONSOLE.print("[red]✘ Passwords did not match — skipping dashboard.[/red]")
-                return result
-
-            sys.path.insert(0, str(repo))
-            try:
-                from dashboard.api.security import password_strength_ok  # type: ignore
-                ok, msg = password_strength_ok(pw1)
-            except Exception:
-                ok, msg = True, "ok"
-            finally:
-                try:
-                    sys.path.remove(str(repo))
-                except ValueError:
-                    pass
-            if not ok:
-                result["detail"] = msg
-                CONSOLE.print(f"[red]✘ {msg}[/red]")
-                return result
-
-            ok, msg = dash._create_admin(repo, venv_py, pw1)
-            if not ok:
-                result["detail"] = msg
-                CONSOLE.print(f"[red]✘ Could not create the admin: {msg}[/red]")
-                return result
-            CONSOLE.print("[green]✓[/green] Admin account created")
     except (EOFError, KeyboardInterrupt):
         result["detail"] = "cancelled"
         return result
+    result["wanted"] = True
 
-    # ---- Start ----
+    # ---- Admin (single creation path) ----
+    try:
+        ok, msg = dash.ensure_admin(repo, venv_py, _prompt_password)
+    except (EOFError, KeyboardInterrupt):
+        result["detail"] = "cancelled"
+        return result
+    except Exception as e:  # never let dashboard setup break the install
+        result["detail"] = f"admin setup failed: {e}"
+        CONSOLE.print(f"[red]✘ {result['detail']}[/red]")
+        return result
+    if not ok:
+        result["detail"] = msg
+        CONSOLE.print(f"[red]✘ Could not set up the dashboard admin: {msg}[/red]")
+        return result
+    if msg == "already exists":
+        CONSOLE.print("[yellow]A dashboard admin already exists — keeping it.[/yellow]")
+    else:
+        CONSOLE.print("[green]✓[/green] Admin account created")
+
+    # ---- Start now? ----
+    try:
+        if not Confirm.ask("Start the dashboard now?", default=True):
+            cfg = dash.dashboard_config(repo, venv_py)
+            result["detail"] = "configured, not started"
+            CONSOLE.print(f"[dim]Start it anytime with: atlas dashboard start "
+                          f"(http://{cfg['host']}:{cfg['port']})[/dim]")
+            return result
+    except (EOFError, KeyboardInterrupt):
+        result["detail"] = "configured, not started"
+        return result
+
     try:
         ok, msg, pid = dash.start_detached(repo, venv_py)
-    except Exception as e:  # never let this break the install
+    except Exception as e:
         result["detail"] = f"start failed: {e}"
         CONSOLE.print(f"[red]✘ {result['detail']}[/red]")
         return result
-
     if not ok:
         result["detail"] = msg
         CONSOLE.print(f"[red]✘ {msg}[/red]")
@@ -516,18 +424,14 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
                 CONSOLE.print(f"[dim]  Invoke the CLI directly: "
                               f"{core.venv_python(repo)} {repo / 'atlas' / 'bin' / 'atlas'}[/dim]")
 
-    # ---- Step 5: Optional dashboard admin ----
+    # ---- Step 5: Optional dashboard (onboarding lives entirely here) ----
     _section("DASHBOARD")
-    dash_admin_created = _create_dashboard_admin(repo, venv_py)
-
-    # ---- Step 5b: Optional dashboard ----
-    dash_result = _dashboard_section(repo, venv_py) if dash_admin_created else {"wanted": False, "ok": False, "detail": "skipped (no admin)"}
+    dash_result = _dashboard_section(repo, venv_py)
 
     # ---- Step 5c: Optional CLI harness picker ----
     _cli_picker_section(repo, venv_py)
 
     # ---- Step 6: Summary + exit ----
-    _show_summary(repo, added, total, True, message, shim_ok, shim_msg, dash_result)
     _show_exit(repo, True, shim_ok, dash_result)
 
     return 0

@@ -1,21 +1,28 @@
-// Frontend unit tests with Node's built-in runner (no new deps available).
+// Frontend unit tests with Node's built-in runner (no new deps).
 // Covers the pure logic that caused user-visible bugs: date coercion dialects.
+//
+// The TS sources are compiled with the project's own esbuild (already a
+// vite dependency) into a temp .mjs, then imported — no regex type-stripping.
+// Run: npm test   (or: node --test tests/dates.test.mjs)
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
-// dates.ts is TS; strip types crudely for direct evaluation in Node.
-let src = readFileSync(new URL("../src/lib/dates.ts", import.meta.url), "utf8");
-src = src
-  .replace(/export function toEpochSeconds\(v: [^)]+\): number/, "export function toEpochSeconds(v)")
-  .replace(/export function relTime\(tsIn: [^)]+\): string/, "export function relTime(tsIn)")
-  .replace(/export function absTime\(tsIn: [^)]+\): string/, "export function absTime(tsIn)")
-  .replace(/export function absTimeSec\(tsIn: [^)]+\): string/, "export function absTimeSec(tsIn)")
-  .replace(/export function isoTime\(tsIn: [^)]+\): string/, "export function isoTime(tsIn)")
-  .replace(/export function clockTime\(tsIn: [^)]+\): string/, "export function clockTime(tsIn)")
-  .replace(/export function shortDate\(tsIn: [^)]+\): string/, "export function shortDate(tsIn)")
-  .replace(/function toDate\(v: [^)]+\): Date \| null/, "function toDate(v)");
-const mod = await import("data:text/javascript," + encodeURIComponent(src));
+function compileTs(relPath) {
+  const out = join(mkdtempSync(join(tmpdir(), "atlas-test-")), "mod.mjs");
+  execFileSync(
+    join(process.cwd(), "node_modules", ".bin", "esbuild"),
+    [join(process.cwd(), "src", relPath), "--bundle", "--format=esm", "--outfile=" + out],
+    { stdio: "pipe" },
+  );
+  return import(pathToFileURL(out).href);
+}
+
+const mod = await compileTs("lib/dates.ts");
 
 test("epoch seconds pass through", () => {
   assert.equal(mod.toEpochSeconds(1796724965), 1796724965);
