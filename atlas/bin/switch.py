@@ -53,7 +53,18 @@ DATA_DIR = Path(_os.environ.get("ATLAS_DATA_DIR") or (REPO_ROOT / "data"))
 RUNTIME_PROVIDER_FILE = DATA_DIR / "proxy_data" / "runtime_provider.json"
 PREFS_FILE = REPO_ROOT / ".atlas_preferences.json"
 
-CONSOLE = Console()
+def _make_console() -> Console:
+    """Console honouring FORCE_COLOR/CLICOLOR_FORCE (and NO_COLOR) like the main CLI."""
+    if _os.environ.get("NO_COLOR"):
+        return Console(highlight=False)
+    forced = _os.environ.get("FORCE_COLOR") or _os.environ.get("CLICOLOR_FORCE") \
+        or _os.environ.get("ATLAS_FORCE_COLOR")
+    if forced and forced != "0":
+        return Console(force_terminal=True, highlight=False)
+    return Console(highlight=False)
+
+
+CONSOLE = _make_console()
 
 
 # ---------------------------------------------------------------------------

@@ -23,7 +23,18 @@ from rich.console import Console
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
-CONSOLE = Console()
+def _make_console() -> Console:
+    """Console honouring FORCE_COLOR/CLICOLOR_FORCE (and NO_COLOR) like the main CLI."""
+    if os.environ.get("NO_COLOR"):
+        return Console(highlight=False)
+    forced = os.environ.get("FORCE_COLOR") or os.environ.get("CLICOLOR_FORCE") \
+        or os.environ.get("ATLAS_FORCE_COLOR")
+    if forced and forced != "0":
+        return Console(force_terminal=True, highlight=False)
+    return Console(highlight=False)
+
+
+CONSOLE = _make_console()
 
 PROXY_DEFAULT = 8788
 DASHBOARD_DEFAULT = 8080
@@ -322,7 +333,13 @@ def _sync_harnesses(old_port: int, new_port: int) -> dict[str, str]:
     new_base = f"http://{HOST}:{new_port}"
     new_openai = f"{new_base}/v1"
 
-    for harness_id in get_configured_harnesses():
+    try:
+        configured = get_configured_harnesses()
+    except Exception as e:
+        CONSOLE.print(f"[yellow]  Could not list configured harnesses: {e}[/yellow]")
+        return results
+
+    for harness_id in configured:
         try:
             adapter = _load_adapter(harness_id)
         except Exception as e:
@@ -501,9 +518,15 @@ def _apply_proxy_port(new_port: int, interactive: bool = True) -> int:
         CONSOLE.print(red("  [ERR] Proxy did not become healthy on the new port."))
         return 1
 
-    # Sync harnesses
+    # Sync harnesses — best-effort: the port change + restart already
+    # succeeded, so a sync failure must warn, never crash the command.
     CONSOLE.print("\n  Synchronising harnesses...")
-    sync_results = _sync_harnesses(current, new_port)
+    try:
+        sync_results = _sync_harnesses(current, new_port)
+    except Exception as e:
+        CONSOLE.print(yellow(f"  [WARN] harness sync failed: {e}"))
+        CONSOLE.print(dim("  Proxy is on the new port; re-run `atlas ports` to retry sync."))
+        sync_results = {}
     for harness_id, msg in sync_results.items():
         status = "OK" if "updated" in msg or "already" in msg else "WARN"
         color = green if status == "OK" else yellow
@@ -611,7 +634,11 @@ def _apply_both_ports(proxy_port: int, dashboard_port: int, interactive: bool = 
                 rc = 1
             else:
                 CONSOLE.print("\n  Synchronising harnesses...")
-                sync_results = _sync_harnesses(current_proxy, proxy_port)
+                try:
+                    sync_results = _sync_harnesses(current_proxy, proxy_port)
+                except Exception as e:
+                    CONSOLE.print(yellow(f"  [WARN] harness sync failed: {e}"))
+                    sync_results = {}
                 for hid, msg in sync_results.items():
                     status = "OK" if "updated" in msg or "already" in msg else "WARN"
                     color = green if status == "OK" else yellow

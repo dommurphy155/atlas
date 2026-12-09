@@ -18,7 +18,18 @@ from pathlib import Path
 from rich.console import Console
 from rich.panel import Panel
 
-CONSOLE = Console()
+def _make_console() -> Console:
+    """Console honouring FORCE_COLOR/CLICOLOR_FORCE (and NO_COLOR) like the main CLI."""
+    if os.environ.get("NO_COLOR"):
+        return Console(highlight=False)
+    forced = os.environ.get("FORCE_COLOR") or os.environ.get("CLICOLOR_FORCE") \
+        or os.environ.get("ATLAS_FORCE_COLOR")
+    if forced and forced != "0":
+        return Console(force_terminal=True, highlight=False)
+    return Console(highlight=False)
+
+
+CONSOLE = _make_console()
 
 SERVICE = "atlas-dashboard.service"
 
@@ -174,7 +185,8 @@ def cmd_status(args) -> int:
 def cmd_logs(args) -> int:
     """Tail the dashboard's own log."""
     if _systemd():
-        subprocess.run(["journalctl", "-u", SERVICE, "-n", "60", "--no-pager"])
+        # -o cat preserves ANSI colours (default journalctl strips them).
+        subprocess.run(["journalctl", "-u", SERVICE, "-n", "60", "--no-pager", "-o", "cat"])
         return 0
     p = _data_dir() / "dashboard.log"
     if not p.exists():
