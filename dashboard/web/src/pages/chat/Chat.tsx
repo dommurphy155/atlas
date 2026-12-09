@@ -12,59 +12,47 @@ import NotificationCentre from "./NotificationCentre";
 import PromptModal from "./PromptModal";
 import { useChatSocket, Frame } from "./useChatSocket";
 import { Agent, Session, Message, ChatEvent, Notification, Tab } from "./types";
-
-let tabSeq = 1;
-
-type Slot = {
-  sid: string;
-  messages: Message[];
-  events: ChatEvent[];
-  streaming: string;
-  activity: string;
-  busy: boolean;
-  after: number; // last seq applied, for reconnect
-  shown: number; // how many trailing messages are rendered
-};
-
-// How many trailing messages to render before "Show more" is offered.
-const PAGE = 40;
-
-// Last-loaded transcript per session id, so reopening or switching back is
-// instant while the fresh copy loads behind it.
-const transcriptCache = new Map<string, { messages: Message[]; events: ChatEvent[] }>();
-// Ids with a load in flight, so hover-prefetch and click don't double-fetch.
-const loading = new Set<string>();
-
-const emptySlot = (): Slot => ({
-  sid: "",
-  messages: [],
-  events: [],
-  streaming: "",
-  activity: "",
-  busy: false,
-  after: 0,
-  shown: PAGE,
-});
+import {
+  Slot,
+  emptySlot,
+  transcriptCache,
+  loading,
+  nextTabSeq,
+} from "./slotState";
 
 /* The workspace is the tabs, the open session and the split. A reload keeps
    them: a refresh lands you back on the same conversation in the same pane,
    not on an empty page that reads as "it forgot where I was". Transcripts are
    re-fetched from the DB on mount, so only ids are kept — never message
    bodies, which would go stale the moment the agent answers. */
-type ChatState = { tabs: Tab[]; activeTab: string; split: boolean; splitId: string };
+type ChatState = {
+  tabs: Tab[];
+  activeTab: string;
+  split: boolean;
+  splitId: string;
+};
 const CHAT_KEY = "atlas.chat.v1";
 
 function readChatState(): ChatState {
-  const fallback: ChatState = { tabs: [], activeTab: "", split: false, splitId: "" };
+  const fallback: ChatState = {
+    tabs: [],
+    activeTab: "",
+    split: false,
+    splitId: "",
+  };
   try {
     const raw = sessionStorage.getItem(CHAT_KEY);
     if (!raw) return fallback;
     const s = JSON.parse(raw) as ChatState;
     if (!Array.isArray(s.tabs)) return fallback;
-    const tabs = s.tabs.filter((t) => t && (t.kind === "agent" || t.kind === "terminal"));
+    const tabs = s.tabs.filter(
+      (t) => t && (t.kind === "agent" || t.kind === "terminal"),
+    );
     return {
       tabs,
-      activeTab: tabs.some((t) => t.id === s.activeTab) ? s.activeTab : tabs[0]?.id || "",
+      activeTab: tabs.some((t) => t.id === s.activeTab)
+        ? s.activeTab
+        : tabs[0]?.id || "",
       split: !!s.split && !!s.splitId && s.splitId !== s.activeTab,
       splitId: s.splitId || "",
     };
@@ -445,7 +433,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           kind: "agent",
           id: s.id,
           agent: s.agent,
-          label: s.title || `${s.agent}-${tabSeq++}`,
+          label: s.title || `${s.agent}-${nextTabSeq()}`,
           status: s.status,
         },
       ];
@@ -472,7 +460,12 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       ...prev,
     ]);
     setActiveTab(localId);
-    setSlotA({ ...emptySlot(), sid: localId, busy: true, activity: "Starting…" });
+    setSlotA({
+      ...emptySlot(),
+      sid: localId,
+      busy: true,
+      activity: "Starting…",
+    });
     setBusy(true);
     try {
       const r = await api.chatNewSession(agent);
@@ -486,7 +479,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
                 kind: "agent",
                 id: s.id,
                 agent: s.agent,
-                label: s.title || `${s.agent}-${tabSeq++}`,
+                label: s.title || `${s.agent}-${nextTabSeq()}`,
                 status: s.status,
               }
             : t,
@@ -583,7 +576,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
               kind: "agent",
               id: s.id,
               agent: s.agent,
-              label: s.title || `${s.agent}-${tabSeq++}`,
+              label: s.title || `${s.agent}-${nextTabSeq()}`,
               status: s.status,
             },
           ]);
@@ -615,7 +608,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       const r = await api.chatNewTerminal("", "", "");
       const id = r.id || r.tid;
       if (!id) throw new Error("no terminal id returned");
-      const label = `Terminal-${tabSeq++}`;
+      const label = `Terminal-${nextTabSeq()}`;
       setTabs((prev) => [
         ...prev,
         { kind: "terminal", id, agent: "", label, status: "active" },
@@ -808,7 +801,10 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           ) : (
             <>
               <p>No agents are installed yet. Connect one to start chatting.</p>
-              <button className="btn btn-primary" onClick={() => go("harnesses")}>
+              <button
+                className="btn btn-primary"
+                onClick={() => go("harnesses")}
+              >
                 Set up an integration
               </button>
             </>
