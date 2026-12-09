@@ -62,9 +62,37 @@ def test_systemd_optin_rejected_without_pid1_or_systemctl(monkeypatch):
 
 def test_persisted_systemd_honoured_when_unit_installed(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "_systemd_system_installed", lambda name: True)
+    monkeypatch.setenv(runtime.ALLOW_SYSTEM_SYSTEMD_ENV, "1")
     rt = runtime.get_runtime(_repo(tmp_path, "systemd"), REPO / ".venv/bin/python", "atlas-proxy.service")
     assert isinstance(rt, runtime.SystemdRuntime)
     assert rt.info.mode == "systemd"
+
+
+def test_persisted_systemd_rejected_without_env_optin(tmp_path, monkeypatch):
+    # Regression: the bare "mode": "systemd" string in data/runtime.json
+    # must never authorise sudo systemctl. Without the operator's
+    # ATLAS_ALLOW_SYSTEM_SYSTEMD=1 in the process environment, a
+    # tampered persisted choice falls back like a missing unit.
+    monkeypatch.setattr(runtime, "_systemd_system_installed", lambda name: True)
+    monkeypatch.delenv(runtime.ALLOW_SYSTEM_SYSTEMD_ENV, raising=False)
+    assert runtime._mode_usable("systemd", _env(), "atlas-proxy.service") is False
+    rt = runtime.get_runtime(_repo(tmp_path, "systemd"), REPO / ".venv/bin/python", "atlas-proxy.service")
+    assert isinstance(rt, runtime.TmuxRuntime)
+
+
+def test_systemd_runtime_actions_require_env_optin(monkeypatch):
+    # Defence in depth: even a directly-constructed SystemdRuntime must
+    # refuse to drive sudo systemctl without the env opt-in.
+    monkeypatch.delenv(runtime.ALLOW_SYSTEM_SYSTEMD_ENV, raising=False)
+    rt = runtime.SystemdRuntime(_env(is_root=False), REPO, "atlas-proxy.service", REPO / ".venv/bin/python")
+    ok, msg = rt.install()
+    assert ok is False and "not authorised" in msg
+    ok, msg = rt.start()
+    assert ok is False and "not authorised" in msg
+    ok, msg = rt.stop()
+    assert ok is False and "not authorised" in msg
+    assert rt.logs(follow=False) == 1
+    rt.cleanup()  # must silently no-op, never raise
 
 
 def test_persisted_systemd_falls_back_to_tmux_when_unit_missing(tmp_path, monkeypatch):

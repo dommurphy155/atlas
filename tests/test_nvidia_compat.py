@@ -211,6 +211,30 @@ class TestKeyHealth:
         assert info.consecutive_errors == 0
         assert info.state == KeyState.HEALTHY
 
+    def test_403_classified_auth_counts_with_count_flag(self):
+        # Regression: callers body-classify 403s and call
+        # mark_error(idx, 403) for genuine credential failures, but the
+        # pool no-oped every bare 403 — a dead key never cooled. The
+        # explicit count=True (caller-classified auth) must count like
+        # 401, while bare 403s stay no-ops (test above).
+        async def run():
+            pool = _pool()
+            await pool.mark_error(0, 403, count=True)
+            return pool
+        info = asyncio.run(run())._keys[0]
+        assert info.consecutive_errors == 1
+        assert info.state == KeyState.COOLING
+        assert info.cooldown_until > 0
+
+    def test_403_classified_auth_suspends_after_max_errors(self):
+        async def run():
+            pool = _pool()
+            for _ in range(12):
+                await pool.mark_error(0, 403, count=True)
+            return pool
+        info = asyncio.run(run())._keys[0]
+        assert info.state == KeyState.SUSPENDED
+
 
 class Test403Classification:
     def test_nvidia_authorization_failed_is_permission(self):

@@ -212,11 +212,40 @@ def status_mark(status: int) -> Tuple[str, str]:
 
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+# Broader escape sequences a hostile upstream/model/error string could
+# smuggle into a log line: OSC (ESC]...BEL/ST), CSI non-SGR, single-char
+# ESC sequences, and bare ESC. SGR-only stripping left all of these.
+_ANSI_ANY_RE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"  # OSC ... BEL or ESC\
+    r"|\x1b\[[0-?]*[ -/]*[@-~]"          # CSI final-byte range
+    r"|\x1b[@-Z\\-_]"                    # single-char ESC sequences
+    r"|\x1b"
+)
+# C0/C1 controls except tab (kept); CR/LF become spaces so an embedded
+# newline cannot forge a second log line.
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def strip_ansi(text: str) -> str:
     """Remove ANSI SGR sequences. Used for the plain-text file mirror."""
     return _ANSI_RE.sub("", text or "")
+
+
+def sanitize_log_text(text: Any) -> str:
+    """Make untrusted text safe to embed in a single log line.
+
+    Strips every ANSI/OSC/CSI escape sequence and all C0/C1 control
+    characters (tab excepted), and collapses CR/LF to spaces. Applied to
+    model/error/phase/note fields and to whole record messages in both
+    formatters, so upstream- or client-controlled strings cannot inject
+    terminal escapes or forge log entries. prettylog's own colour codes
+    are added *after* sanitization via _paint(), never through it.
+    """
+    s = "" if text is None else str(text)
+    s = _ANSI_ANY_RE.sub("", s)
+    s = _CTRL_RE.sub(" ", s)
+    s = s.replace("\r", " ").replace("\n", " ")
+    return s
 
 
 def _paint(code: str, text: str) -> str:
@@ -373,13 +402,20 @@ class PrettyFormatter(logging.Formatter):
             msg = record.getMessage()
         except Exception:
             msg = record.msg
+        # Sanitize untrusted message text (upstream/client-controlled
+        # fields reach here via `record.getMessage()`), then add our own
+        # level/timestamp colours around it. Embedded CR/LF/ESC/C1 from
+        # the message cannot forge lines or drive the terminal. Trace
+        # lines carry prettylog's own SGR codes inside `msg`; those are
+        # stripped here and the level colour still applies.
+        msg = sanitize_log_text(msg)
         msg = _RE_KEY.sub(r"\1…", _RE_EMPTY_PAYLOAD_PATH.sub("", _RE_RID.sub(r"req=\1", msg)))
         lvl = f"{colour}{label:<7}{C_RESET}" if colour else f"{label:<7}"
         line = f"{C_DIM}{ts}{C_RESET}  {lvl} {msg}"
         if record.exc_info:
             if record.levelno >= logging.ERROR or LOG_LEVEL == "DEBUG":
                 tail = self.formatException(record.exc_info).splitlines()[-3:]
-                line += "\n" + "\n".join(f"{C_GREY}{l}{C_RESET}" for l in tail)
+                line += "\n" + "\n".join(f"{C_GREY}{sanitize_log_text(l)}{C_RESET}" for l in tail)
         return line
 
 
@@ -421,13 +457,13 @@ class _PlainFormatter(logging.Formatter):
             msg = record.getMessage()
         except Exception:
             msg = record.msg
-        msg = strip_ansi(msg)
+        msg = sanitize_log_text(strip_ansi(msg))
         msg = _RE_KEY.sub(r"\1…", _RE_EMPTY_PAYLOAD_PATH.sub("", _RE_RID.sub(r"req=\1", msg)))
         level = {"SUCCESS": "SUCCESS", "WARNING": "WARN"}.get(record.levelname, record.levelname)
         line = f"{ts}  {level:<7} {msg}"
         if record.exc_info and (record.levelno >= logging.ERROR or LOG_LEVEL == "DEBUG"):
             tail = self.formatException(record.exc_info).splitlines()[-3:]
-            line += "\n" + "\n".join(tail)
+            line += "\n" + "\n".join(sanitize_log_text(l) for l in tail)
         return line
 
 
@@ -513,7 +549,9 @@ class RequestTrace:
         payload_path: str = "",
     ) -> None:
         self.provider = provider or ""
-        self.model = str(model) if model is not None else "?"
+        # Model strings come from the request/upstream: strip escapes
+        # and controls before they are painted into the start line.
+        self.model = sanitize_log_text(str(model)) if model is not None else "?"
         self.endpoint = endpoint or ""
         self.stream = bool(stream)
         self.payload_path = payload_path or ""
@@ -530,7 +568,7 @@ class RequestTrace:
     def retry(self, attempt: int = 0, note: str = "") -> None:
         """One dim retry line. Does not finish the trace or re-emit start."""
         try:
-            suffix = f"  {strip_ansi(note)[:80]}" if note else ""
+            suffix = f"  {sanitize_log_text(note)[:80]}" if note else ""
             _emit(logging.INFO, f"{_paint(C_DIM, '↻')} {_paint(C_DIM, short_rid(self.rid))}  retry attempt={attempt}{suffix}")
         except Exception:
             pass
@@ -659,9 +697,9 @@ class RequestTrace:
         if self.cached_tokens:
             line += f"  │ {_paint(C_GREY, f'cached {tok(self.cached_tokens)}')}"
         if phase:
-            line += f"  {_paint(C_GREY, str(phase)[:40])}"
+            line += f"  {_paint(C_GREY, sanitize_log_text(str(phase))[:40])}"
         if error:
-            line += f"  {_paint(C_RED, strip_ansi(str(error))[:120])}"
+            line += f"  {_paint(C_RED, sanitize_log_text(str(error))[:120])}"
 
         verbose_extra = ""
         if VERBOSE or LOG_LEVEL == "DEBUG":
@@ -888,6 +926,7 @@ __all__ = [
     "provider_tag",
     "short_rid",
     "strip_ansi",
+    "sanitize_log_text",
     "compute_tps",
     "extract_usage",
     "observe_sse_frame",
