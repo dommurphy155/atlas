@@ -291,17 +291,13 @@ class Test403Classification:
 
     def test_invalid_api_key_is_auth(self):
         # Credential token in a code/type-shaped field. (The old
-        # free-text `{"error": "Invalid API key"}` string body now
-        # fails closed to permission — see the message-only tests;
-        # genuine providers emit code/type tokens.)
+        # free-text `{"error": "Invalid API key"}` string body is
+        # covered by the bounded exact-phrase fallback — see
+        # test_message_only_exact_phrases_classify_auth.)
         assert px._classify_403(b'{"error":{"type":"invalid_api_key","message":"Invalid API key"}}') == "auth"
         assert px._classify_403(b'{"error":{"code":"invalid_api_key"}}') == "auth"
 
     def test_unauthorized_is_auth(self):
-        # "unauthorized" as an exact code/type token is a credential
-        # token; the bare string body below is message-only and fails
-        # closed (dead keys still rotate via providers that emit
-        # tokens, and capped COOLING bounds any miss).
         assert px._classify_403(b'{"error":{"code":"unauthenticated","message":"unauthorized"}}') == "auth"
         assert px._classify_403(b'{"error":{"type":"authentication_error"}}') == "auth"
 
@@ -324,14 +320,48 @@ class Test403Classification:
         body = b'{"error":{"code":"invalid_api_key","message":"bad credential"}}'
         assert px._classify_403(body) == "auth"
 
-    def test_message_only_bodies_fail_closed(self):
-        # Free-text message/detail/title wording alone never classifies
-        # as auth — entitlement denials echo these words freely.
-        assert px._classify_403(b'{"detail":"Invalid API key"}') == "permission"
-        assert px._classify_403(b'{"detail":{"message":"unauthorized"}}') == "permission"
-        assert px._classify_403(b'{"error":"Invalid API key"}') == "permission"
-        assert px._classify_403(b'{"error":{"message":"unauthorized"}}') == "permission"
+    def test_message_only_exact_phrases_classify_auth(self):
+        # Bounded fallback: an *exact whole-field* strong phrase (no
+        # extra wording) classifies auth so message-only providers
+        # still rotate dead keys — routed by callers through capped
+        # count="auth" COOLING, never suspension.
+        assert px._classify_403(b'{"detail":"Invalid API key"}') == "auth"
+        assert px._classify_403(b'{"detail":{"message":"unauthorized"}}') == "auth"
+        assert px._classify_403(b'{"error":"Invalid API key"}') == "auth"
+        assert px._classify_403(b'{"error":{"message":"unauthorized"}}') == "auth"
+
+    def test_message_only_longer_echo_fails_closed(self):
+        # Anything beyond the exact phrase fails closed — entitlement
+        # denials echo these words inside longer sentences freely.
         assert px._classify_403(b'{"title":"Unauthorized","detail":"revoked"}') == "permission"
+        assert px._classify_403(b'{"error":{"message":"unauthorized: key may not call this model"}}') == "permission"
+        assert px._classify_403(b'{"error":{"message":"Your API key is invalid api key for this endpoint"}}') == "permission"
+        assert px._classify_403(b'{"error":{"message":"invalid api key provided by user in prompt"}}') == "permission"
+
+    def test_compound_tokens(self):
+        # Regression: [^a-z0-9]+ splitting shattered compound codes
+        # ("error.invalid_api_key" -> error/invalid/api/key) so they
+        # never matched. Identifier-aware tokens + suffix joins fix it.
+        assert px._classify_403(b'{"error":{"code":"error.invalid_api_key"}}') == "auth"
+        assert px._classify_403(b'{"error":{"code":"ns:invalid-api-key"}}') == "auth"
+        assert px._classify_403(b'{"error":{"type":"auth.authentication_error"}}') == "auth"
+        # Permission precedence holds for compound permission codes too.
+        assert px._classify_403(b'{"error":{"code":"error.permission_denied"}}') == "permission"
+        body = b'{"error":{"code":"error.invalid_api_key","type":"error.permission_denied"}}'
+        assert px._classify_403(body) == "permission"
+
+    def test_deeply_nested_body_fails_closed(self):
+        # Regression: unbounded recursion over nested detail lists
+        # raised RecursionError into streaming callers (leaking
+        # semaphore/pool slot). Depth-capped + fail-closed now.
+        import json as _json
+        deep: object = "invalid_api_key"
+        for _ in range(3000):
+            deep = [deep]
+        body = _json.dumps({"detail": deep}).encode()
+        assert px._classify_403(body) == "permission"
+        # Shallow nesting still classified correctly.
+        assert px._classify_403(b'{"detail":[[[{"code":"invalid_api_key"}]]]}') == "auth"
 
     def test_permission_token_takes_precedence(self):
         # Explicit permission code/type wins over any auth-shaped
@@ -640,6 +670,109 @@ def _mock_stream_resp(chunks):
     resp.aiter_raw = lambda: _gen()
     resp.aclose = AsyncMock()
     return resp
+
+
+def _mock_403_stream_resp(body: bytes):
+    """Mock httpx streaming response with status 403 and a fixed body."""
+    resp = MagicMock()
+    resp.status_code = 403
+    resp.headers = {"content-type": "application/json"}
+
+    async def _aread():
+        return body
+
+    resp.aread = _aread
+    resp.aclose = AsyncMock()
+    return resp
+
+
+class TestStream403Cleanup:
+    """Regression: classification exceptions must not leak resources.
+
+    _open_upstream_stream / iter_upstream_sse acquire _free_sem + a
+    pool slot before sending; the 403 branch used to classify inline
+    with cleanup only on the happy path, so any raise (e.g.
+    RecursionError from a deeply-nested body) leaked the semaphore,
+    the pool slot, and the upstream connection forever.
+    """
+
+    def _bare_core(self, monkeypatch, resp):
+        core = px.ProxyCore.__new__(px.ProxyCore)
+        pool = _pool(3)
+        core.pool = pool
+        core.provider = "openrouter"
+        core._free_sem = asyncio.Semaphore(5)
+        core.client = MagicMock()
+        core.client.build_request = lambda *a, **k: MagicMock()
+
+        async def _send(req, stream=True):
+            return resp
+
+        core.client.send = _send
+        monkeypatch.setattr(px, "get_force_default_model", lambda: False)
+        return core
+
+    def test_open_upstream_stream_releases_on_classifier_raise(self, monkeypatch):
+        async def run():
+            resp = _mock_403_stream_resp(b'{"error":{"code":"invalid_api_key"}}')
+            core = self._bare_core(monkeypatch, resp)
+
+            def _boom(body):
+                raise RuntimeError("classifier exploded")
+
+            monkeypatch.setattr(px, "_classify_403", _boom)
+            out = await core._open_upstream_stream(
+                "POST", "https://upstream.test/v1/chat/completions",
+                headers={}, body=b'{"model":"m"}', key_idx=0, request_id="t-403-raise",
+            )
+            # Terminal Response returned, resources released.
+            assert out.status_code == 403
+            assert resp.aclose.await_count == 1
+            assert core._free_sem._value == 5
+            assert core.pool._keys[0].in_flight == 0
+        asyncio.run(run())
+
+    def test_iter_upstream_sse_releases_on_classifier_raise(self, monkeypatch):
+        async def run():
+            resp = _mock_403_stream_resp(b'{"error":{"code":"invalid_api_key"}}')
+            core = self._bare_core(monkeypatch, resp)
+
+            def _boom(body):
+                raise RecursionError("deep")
+
+            monkeypatch.setattr(px, "_classify_403", _boom)
+            out = await core.iter_upstream_sse(
+                "POST", "https://upstream.test/v1/chat/completions",
+                headers={}, body=b'{"model":"m"}', key_idx=0, request_id="t-403-raise2",
+            )
+            assert out.status_code == 403
+            assert resp.aclose.await_count == 1
+            assert core._free_sem._value == 5
+            assert core.pool._keys[0].in_flight == 0
+        asyncio.run(run())
+
+    def test_deeply_nested_403_body_fails_closed_and_cleans_up(self, monkeypatch):
+        import json as _json
+
+        async def run():
+            deep: object = "x"
+            for _ in range(3000):
+                deep = [deep]
+            body = _json.dumps({"detail": deep}).encode()
+            resp = _mock_403_stream_resp(body)
+            core = self._bare_core(monkeypatch, resp)
+            out = await core._open_upstream_stream(
+                "POST", "https://upstream.test/v1/chat/completions",
+                headers={}, body=b'{"model":"m"}', key_idx=0, request_id="t-403-deep",
+            )
+            assert out.status_code == 403
+            assert resp.aclose.await_count == 1
+            assert core._free_sem._value == 5
+            assert core.pool._keys[0].in_flight == 0
+            # Fail-closed: key not penalised for an unclassifiable body.
+            assert core.pool._keys[0].consecutive_errors == 0
+            assert core.pool._keys[0].state == KeyState.HEALTHY
+        asyncio.run(run())
 
 
 class TestForwardEmptyStream:

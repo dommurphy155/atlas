@@ -90,8 +90,35 @@ _PERMISSION_CODE_TOKENS = frozenset({
     "quota_exceeded",  # handled as pool-fault elsewhere; never auth here
 })
 
-_TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
+# Identifier-aware split: keep '_' and '-' inside tokens so compound
+# codes ("error.invalid_api_key", "ns:permission-denied") survive as
+# matchable units instead of shattering into invalid/api/key.
+_TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9_-]+")
 _CF_RE = re.compile(r"[​-‏‪-‮⁠-⁤﻿]")
+
+# Bounded fallback for message-only credential failures (providers
+# that emit no code/type token): an *exact whole-field* match (after
+# NFKC/Cf normalization) against these strong phrases classifies as
+# auth — still only via the capped count="auth" COOLING path in the
+# pool, so a single hit can never suspend a healthy key. Anything
+# longer/echo-shaped fails closed to permission.
+_AUTH_EXACT_PHRASES = frozenset({
+    "invalid api key",
+    "invalid_api_key",
+    "invalid-api-key",
+    "unauthorized",
+    "unauthenticated",
+    "authentication failed",
+    "authentication_error",
+    "invalid credentials",
+    "bad credentials",
+    "invalid authorization",
+    "api key revoked",
+    "key revoked",
+    "expired api key",
+})
+
+_MAX_SCAN_DEPTH = 12
 
 
 def _normalize_classifier_field(value: Any) -> str:
@@ -116,7 +143,22 @@ def _classifier_tokens(value: Any) -> set[str]:
     s = _normalize_classifier_field(value)
     if not s:
         return set()
-    return {t for t in _TOKEN_SPLIT_RE.split(s) if t}
+    parts = {t for t in _TOKEN_SPLIT_RE.split(s) if t}
+    # Compound forms: also offer every suffix segment and the
+    # underscore-joined tail, so "error.invalid_api_key" matches via
+    # "invalid_api_key" and "invalid-api-key" via hyphen handling.
+    extra: set[str] = set()
+    for part in parts:
+        segs = [seg for seg in part.replace("-", "_").split("_") if seg]
+        for i in range(len(segs)):
+            extra.add("_".join(segs[i:]))
+            extra.add("-".join(segs[i:]))
+    # Whole-value substring candidates: any known token embedded as a
+    # delimited substring (e.g. "ns:permission-denied" in full).
+    for tok in _AUTH_CODE_TOKENS | _PERMISSION_CODE_TOKENS:
+        if tok in s:
+            extra.add(tok)
+    return parts | extra
 
 
 def _classifier_exact_tokens(value: Any) -> set[str]:
@@ -126,22 +168,25 @@ def _classifier_exact_tokens(value: Any) -> set[str]:
 
 
 def _classify_403(body: bytes) -> str:
-    """Structured 403 classification — credential tokens only.
+    """Structured 403 classification — credential tokens first.
 
     Returns ``"auth"`` only when a *credential-specific* code/type
     token (``invalid_api_key``, ``authentication_error``,
     ``unauthenticated``, …) appears in the provider's structured
     error fields. Extraction mirrors ``_classify_sse_frame``:
     nested ``error.*``, top-level ``type``/``message``/``code``/
-    ``status``, and ``detail`` as string, dict, or list of dicts.
-    Numeric codes, nested dicts, and NFKC/Cf-mangled tokens are
-    handled. Free-text ``message``/``title`` wording alone NEVER
-    classifies as auth — an entitlement denial can echo
-    "unauthorized"/"revoked" — and an explicit permission token
-    (``permission_denied``, ``model_not_entitled``, …) takes
-    precedence over everything. Fail-closed default is
-    ``"permission"`` (key not proven bad); dead keys still rotate
-    because genuine providers emit the credential tokens above.
+    ``status``, and ``detail`` as string, dict, or list of dicts
+    (depth-capped; any scan failure fails closed). Numeric codes,
+    compound tokens (``error.invalid_api_key``), and NFKC/Cf-mangled
+    tokens are handled. Bounded fallback: an *exact whole-field*
+    match of a free-text message/detail/title against strong phrases
+    (``"invalid api key"``, ``"unauthorized"``, …) also classifies
+    as auth — callers route that through the capped
+    ``count="auth"`` COOLING path, so a single hit can never suspend
+    a healthy key, while providers that emit no code/type token
+    still rotate dead keys instead of leaving them sticky forever.
+    Anything longer/echo-shaped fails closed to ``"permission"``,
+    and an explicit permission token takes precedence over all.
     """
     try:
         obj = _json.loads(body)
@@ -152,6 +197,7 @@ def _classify_403(body: bytes) -> str:
 
     auth_found = False
     perm_found = False
+    exact_phrase_found = False
 
     def _scan_codeish(value: Any) -> None:
         nonlocal auth_found, perm_found
@@ -160,36 +206,65 @@ def _classify_403(body: bytes) -> str:
                 auth_found = True
             if tok in _PERMISSION_CODE_TOKENS:
                 perm_found = True
-        # Also accept compound tokens like "error.invalid_api_key"
-        # by checking each split part against the exact-token sets.
+        # Compound tokens: identifier-aware split parts + suffix
+        # joins + delimited substrings (see _classifier_tokens).
         for tok in _classifier_tokens(value):
             if tok in _AUTH_CODE_TOKENS:
                 auth_found = True
             if tok in _PERMISSION_CODE_TOKENS:
                 perm_found = True
 
-    def _scan_container(container: Any) -> None:
+    def _scan_text_exact(value: Any) -> None:
+        nonlocal exact_phrase_found
+        # Whole-field exact match only — substring/echo content in a
+        # longer message never qualifies.
+        s = _normalize_classifier_field(value)
+        if s and s in _AUTH_EXACT_PHRASES:
+            exact_phrase_found = True
+
+    def _scan_container(container: Any, depth: int = 0) -> None:
+        # Depth-capped: a hostile deeply-nested upstream body must
+        # fail closed, never RecursionError into streaming callers.
+        if depth > _MAX_SCAN_DEPTH:
+            return
         if isinstance(container, dict):
             _scan_codeish(container.get("code"))
             _scan_codeish(container.get("type"))
             _scan_codeish(container.get("error_code"))
             _scan_codeish(container.get("error_type"))
+            _scan_text_exact(container.get("message"))
+            _scan_text_exact(container.get("detail"))
+            # NOTE: title is deliberately excluded from the exact-phrase
+            # fallback — HTTP-generic titles ("Unauthorized",
+            # "Forbidden") say nothing credential-specific.
+            for nested in container.values():
+                if isinstance(nested, (dict, list)):
+                    _scan_container(nested, depth + 1)
         elif isinstance(container, list):
             for item in container:
-                _scan_container(item)
+                _scan_container(item, depth + 1)
+        elif isinstance(container, str):
+            _scan_text_exact(container)
 
-    _scan_container(obj.get("error"))
-    _scan_container(obj.get("detail"))
-    # Top-level fields for SSE-shaped / flat error bodies.
-    _scan_codeish(obj.get("type"))
-    _scan_codeish(obj.get("code"))
-    _scan_codeish(obj.get("status_code"))
-    _scan_codeish(obj.get("error_code"))
-    _scan_codeish(obj.get("error_type"))
+    try:
+        _scan_container(obj.get("error"))
+        _scan_container(obj.get("detail"))
+        # Top-level fields for SSE-shaped / flat error bodies.
+        _scan_codeish(obj.get("type"))
+        _scan_codeish(obj.get("code"))
+        _scan_codeish(obj.get("status_code"))
+        _scan_codeish(obj.get("error_code"))
+        _scan_codeish(obj.get("error_type"))
+        _scan_text_exact(obj.get("message"))
+        _scan_text_exact(obj.get("detail"))
+    except RecursionError:
+        return "permission"
+    except Exception:
+        return "permission"
 
     if perm_found:
         return "permission"
-    if auth_found:
+    if auth_found or exact_phrase_found:
         return "auth"
     return "permission"
 
@@ -1347,21 +1422,31 @@ class ProxyCore:
                 request_id, key_idx, status,
             )
             data = await upstream.aread()
-            if status == 403:
-                if _classify_403(data) == "auth":
-                    await self.pool.mark_error(key_idx, status, count="auth")
-                else:
-                    log.warning(
-                        "req=%s key_idx=%d status=403 class=permission — "
-                        "key not penalised",
-                        request_id, key_idx,
-                    )
-            elif status not in (400, 404, 422):
-                if not (
-                    self.provider == "openrouter"
-                    and _is_agentic_harness_gate(status, data)
-                ):
-                    await self.pool.mark_error(key_idx, status)
+            # Classification/marking must never leak the semaphore, the
+            # pool slot, or the upstream connection: guarantee cleanup
+            # in finally even if classification raises unexpectedly.
+            try:
+                if status == 403:
+                    if _classify_403(data) == "auth":
+                        await self.pool.mark_error(key_idx, status, count="auth")
+                    else:
+                        log.warning(
+                            "req=%s key_idx=%d status=403 class=permission — "
+                            "key not penalised",
+                            request_id, key_idx,
+                        )
+                elif status not in (400, 404, 422):
+                    if not (
+                        self.provider == "openrouter"
+                        and _is_agentic_harness_gate(status, data)
+                    ):
+                        await self.pool.mark_error(key_idx, status)
+            except Exception:
+                log.warning(
+                    "req=%s key_idx=%d status=%d classification/marking "
+                    "failed — continuing to cleanup",
+                    request_id, key_idx, status, exc_info=True,
+                )
             try:
                 error_text = data.decode("utf-8", errors="replace")
                 try:
@@ -1874,11 +1959,21 @@ class ProxyCore:
             # Same key-health policy as _open_upstream_stream: 400/404/422
             # are request faults; 403 counts only on genuine auth
             # failure. Never suspend a key for a validation error.
-            if status == 403:
-                if _classify_403(data) == "auth":
-                    await self.pool.mark_error(key_idx, status, count="auth")
-            elif status not in (400, 404, 422):
-                await self.pool.mark_error(key_idx, status)
+            # Cleanup below is guaranteed: classification/marking
+            # failures must not leak the semaphore, pool slot, or
+            # upstream connection.
+            try:
+                if status == 403:
+                    if _classify_403(data) == "auth":
+                        await self.pool.mark_error(key_idx, status, count="auth")
+                elif status not in (400, 404, 422):
+                    await self.pool.mark_error(key_idx, status)
+            except Exception:
+                log.warning(
+                    "req=%s key_idx=%d status=%d classification/marking "
+                    "failed — continuing to cleanup",
+                    request_id, key_idx, status, exc_info=True,
+                )
             await upstream.aclose()
             await self.pool.release(key_idx)
             self._free_sem.release()
