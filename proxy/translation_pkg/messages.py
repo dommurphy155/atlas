@@ -80,18 +80,129 @@ def _anthropic_assistant_to_openai(content: list) -> dict:
     return oai
 
 
+def _anthropic_tool_result_to_openai(block: dict, tool_image_parts: list[dict[str, Any]]) -> dict[str, Any]:
+    c = block.get("content", "")
+
+    # A tool result may contain text plus multimodal output.
+    # Keep ordinary tool output in role=tool, but move images
+    # into a standard OpenAI-compatible user image message.
+    if isinstance(c, list):
+        tool_text_parts: list[str] = []
+
+        for item in c:
+            if not isinstance(item, dict):
+                if item is not None:
+                    tool_text_parts.append(str(item))
+                continue
+
+            item_type = item.get("type")
+
+            if item_type == "text":
+                text = item.get("text", "")
+                if text:
+                    tool_text_parts.append(str(text))
+
+            elif item_type in ("input_image", "image_url", "image"):
+                part = _anthropic_image_part(item)
+                if part is not None:
+                    tool_image_parts.append(part)
+
+            else:
+                # Preserve unknown tool-result blocks as text
+                # instead of silently dropping them.
+                tool_text_parts.append(_stringify_args(item))
+
+        if tool_text_parts:
+            c = "\n".join(tool_text_parts)
+        else:
+            # The image itself is emitted separately below.
+            # Do not send an invalid image-bearing role=tool
+            # content array upstream.
+            c = "[image output attached]" if tool_image_parts else ""
+
+    elif isinstance(c, dict):
+        # Be tolerant of a single non-list multimodal block.
+        item_type = c.get("type")
+
+        if item_type in ("input_image", "image_url", "image"):
+            part = _anthropic_image_part(c)
+            if part is not None:
+                tool_image_parts.append(part)
+            c = "[image output attached]"
+
+        else:
+            c = _stringify_args(c)
+
+    elif not isinstance(c, str):
+        c = _stringify_args(c)
+
+    tr: dict[str, Any] = {
+        "role": "tool",
+        "tool_call_id": (
+            block.get("tool_use_id")
+            or block.get("id")
+            or ""
+        ),
+        "content": c,
+    }
+
+    if block.get("is_error"):
+        if isinstance(tr["content"], str):
+            tr["content"] = f"[error] {tr['content']}"
+
+    if "cache_control" in block:
+        tr["_anthropic_cache_control"] = block["cache_control"]
+
+    return tr
+
+
+def _anthropic_image_part(block: dict) -> dict[str, Any] | None:
+    """One Anthropic/OpenAI image block -> one OpenAI image_url part (or None)."""
+    btype = block.get("type")
+    if btype == "image":
+        src = block.get("source") or {}
+        if src.get("type") == "base64":
+            data = src.get("data", "")
+            if data:
+                return {"type": "image_url", "image_url": {"url": f"data:{src.get('media_type', 'image/png')};base64,{data}"}}
+        elif src.get("type") == "url":
+            url = src.get("url", "")
+            if url:
+                return {"type": "image_url", "image_url": {"url": url}}
+        return None
+    if btype == "input_image":
+        image_url = block.get("image_url", "")
+        if image_url:
+            part: dict[str, Any] = {"type": "image_url", "image_url": {"url": image_url}}
+            if block.get("detail"):
+                part["image_url"]["detail"] = block["detail"]
+            return part
+        return None
+    if btype == "image_url":
+        obj = block.get("image_url")
+        if isinstance(obj, dict):
+            if obj.get("url"):
+                return {"type": "image_url", "image_url": dict(obj)}
+        elif isinstance(obj, str) and obj:
+            return {"type": "image_url", "image_url": {"url": obj}}
+        return None
+    return None
+
+
+
 def _anthropic_user_to_openai(content: list) -> list[dict]:
+    """One Anthropic user message (list content) -> OpenAI messages.
+
+    Tool results stay in role=tool; tool-result images are promoted to a
+    separate multimodal user message (OpenAI-compatible providers expect
+    image_url parts on user messages, not inside role=tool).
+    """
     _out: list[dict] = []
-    text_parts = []
+    text_parts: list[str] = []
     tool_results: list[dict[str, Any]] = []
     image_parts: list[dict[str, Any]] = []
     other_parts: list[Any] = []
     user_cache_controls: list[dict[str, Any]] = []
-
-    # Images returned by tools are deliberately emitted as a separate
-    # user multimodal message. OpenAI-compatible Chat Completions
-    # providers consistently expect image_url content parts on a
-    # user message, rather than image content inside role=tool.
     tool_image_parts: list[dict[str, Any]] = []
 
     for block in content:
@@ -99,325 +210,43 @@ def _anthropic_user_to_openai(content: list) -> list[dict]:
             if block is not None:
                 text_parts.append(str(block))
             continue
-
         btype = block.get("type")
-
         if btype == "text":
             text_parts.append(block.get("text", ""))
             cc = block.get("cache_control")
             if cc:
                 user_cache_controls.append(cc)
-
         elif btype == "tool_result":
-            c = block.get("content", "")
-
-            # A tool result may contain text plus multimodal output.
-            # Keep ordinary tool output in role=tool, but move images
-            # into a standard OpenAI-compatible user image message.
-            if isinstance(c, list):
-                tool_text_parts: list[str] = []
-
-                for item in c:
-                    if not isinstance(item, dict):
-                        if item is not None:
-                            tool_text_parts.append(str(item))
-                        continue
-
-                    item_type = item.get("type")
-
-                    if item_type == "text":
-                        text = item.get("text", "")
-                        if text:
-                            tool_text_parts.append(str(text))
-
-                    elif item_type == "input_image":
-                        image_url = item.get("image_url", "")
-
-                        if image_url:
-                            image_part: dict[str, Any] = {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": image_url,
-                                },
-                            }
-
-                            if item.get("detail"):
-                                image_part["image_url"]["detail"] = item["detail"]
-
-                            tool_image_parts.append(image_part)
-
-                    elif item_type == "image_url":
-                        # Already OpenAI-style multimodal content.
-                        image_url_obj = item.get("image_url")
-
-                        if isinstance(image_url_obj, dict):
-                            image_url = image_url_obj.get("url", "")
-                            if image_url:
-                                image_part = {
-                                    "type": "image_url",
-                                    "image_url": dict(image_url_obj),
-                                }
-                                tool_image_parts.append(image_part)
-                        elif isinstance(image_url_obj, str) and image_url_obj:
-                            tool_image_parts.append(
-                                {
-                                    "type": "image_url",
-                                    "image_url": {
-                                        "url": image_url_obj,
-                                    },
-                                }
-                            )
-
-                    elif item_type == "image":
-                        # Accept Anthropic-style image blocks even when
-                        # they arrive nested inside a tool result.
-                        source = item.get("source") or {}
-
-                        if source.get("type") == "base64":
-                            data = source.get("data", "")
-                            if data:
-                                media_type = source.get(
-                                    "media_type",
-                                    "image/png",
-                                )
-                                tool_image_parts.append(
-                                    {
-                                        "type": "image_url",
-                                        "image_url": {
-                                            "url": (
-                                                f"data:{media_type};"
-                                                f"base64,{data}"
-                                            ),
-                                        },
-                                    }
-                                )
-
-                        elif source.get("type") == "url":
-                            url = source.get("url", "")
-                            if url:
-                                tool_image_parts.append(
-                                    {
-                                        "type": "image_url",
-                                        "image_url": {
-                                            "url": url,
-                                        },
-                                    }
-                                )
-
-                    else:
-                        # Preserve unknown tool-result blocks as text
-                        # instead of silently dropping them.
-                        tool_text_parts.append(_stringify_args(item))
-
-                if tool_text_parts:
-                    c = "\n".join(tool_text_parts)
-                else:
-                    # The image itself is emitted separately below.
-                    # Do not send an invalid image-bearing role=tool
-                    # content array upstream.
-                    c = "[image output attached]" if tool_image_parts else ""
-
-            elif isinstance(c, dict):
-                # Be tolerant of a single non-list multimodal block.
-                item_type = c.get("type")
-
-                if item_type == "input_image":
-                    image_url = c.get("image_url", "")
-                    if image_url:
-                        image_part = {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": image_url,
-                            },
-                        }
-                        if c.get("detail"):
-                            image_part["image_url"]["detail"] = c["detail"]
-                        tool_image_parts.append(image_part)
-                    c = "[image output attached]"
-
-                elif item_type == "image_url":
-                    image_url_obj = c.get("image_url")
-                    if isinstance(image_url_obj, dict):
-                        url = image_url_obj.get("url", "")
-                        if url:
-                            tool_image_parts.append(
-                                {
-                                    "type": "image_url",
-                                    "image_url": dict(image_url_obj),
-                                }
-                            )
-                    elif isinstance(image_url_obj, str) and image_url_obj:
-                        tool_image_parts.append(
-                            {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": image_url_obj,
-                                },
-                            }
-                        )
-                    c = "[image output attached]"
-
-                else:
-                    c = _stringify_args(c)
-
-            elif not isinstance(c, str):
-                c = _stringify_args(c)
-
-            tr: dict[str, Any] = {
-                "role": "tool",
-                "tool_call_id": (
-                    block.get("tool_use_id")
-                    or block.get("id")
-                    or ""
-                ),
-                "content": c,
-            }
-
-            if block.get("is_error"):
-                if isinstance(tr["content"], str):
-                    tr["content"] = f"[error] {tr['content']}"
-
-            if "cache_control" in block:
-                tr["_anthropic_cache_control"] = block["cache_control"]
-
-            tool_results.append(tr)
-
-        elif btype == "image":
-            src = block.get("source") or {}
-
-            if src.get("type") == "base64":
-                data = src.get("data", "")
-                if data:
-                    image_parts.append(
-                        {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": (
-                                    f"data:{src.get('media_type', 'image/png')}"
-                                    f";base64,{data}"
-                                ),
-                            },
-                        }
-                    )
-
-            elif src.get("type") == "url":
-                url = src.get("url", "")
-                if url:
-                    image_parts.append(
-                        {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": url,
-                            },
-                        }
-                    )
-
-        elif btype == "input_image":
-            # Responses/OpenAI-style image input appearing directly
-            # inside a user content array.
-            image_url = block.get("image_url", "")
-
-            if image_url:
-                image_part = {
-                    "type": "image_url",
-                    "image_url": {
-                        "url": image_url,
-                    },
-                }
-
-                if block.get("detail"):
-                    image_part["image_url"]["detail"] = block["detail"]
-
-                image_parts.append(image_part)
-
-        elif btype == "image_url":
-            # Already-normalized OpenAI image content.
-            image_url_obj = block.get("image_url")
-
-            if isinstance(image_url_obj, dict):
-                if image_url_obj.get("url"):
-                    image_parts.append(
-                        {
-                            "type": "image_url",
-                            "image_url": dict(image_url_obj),
-                        }
-                    )
-            elif isinstance(image_url_obj, str) and image_url_obj:
-                image_parts.append(
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": image_url_obj,
-                        },
-                    }
-                )
-
+            tool_results.append(_anthropic_tool_result_to_openai(block, tool_image_parts))
+        elif btype in ("image", "input_image", "image_url"):
+            part = _anthropic_image_part(block)
+            if part is not None:
+                image_parts.append(part)
         else:
-            # Preserve unknown blocks as text fallback.
             other_parts.append(block)
 
-    # Tool results must remain in the tool role so normal function
-    # calling continues to work.
-    for tr in tool_results:
-        _out.append(tr)
-
-    # Images produced by tools are exposed as actual multimodal model
-    # input. This is the provider-neutral OpenAI-compatible form used
-    # by OpenRouter, NVIDIA NIM, Together, etc.
+    _out.extend(tool_results)
     if tool_image_parts:
-        tool_image_msg: dict[str, Any] = {
-            "role": "user",
-            "content": tool_image_parts,
-        }
-        _out.append(tool_image_msg)
-
+        _out.append({"role": "user", "content": tool_image_parts})
     if text_parts or image_parts or other_parts:
         if image_parts or other_parts:
-            content_list: list[Any] = [
-                {"type": "text", "text": t}
-                for t in text_parts
-            ] + image_parts
-
+            content_list: list[Any] = [{"type": "text", "text": t} for t in text_parts] + image_parts
             for ob in other_parts:
-                if (
-                    isinstance(ob, dict)
-                    and ob.get("type") == "text"
-                ):
+                if isinstance(ob, dict) and ob.get("type") == "text":
                     content_list.append(ob)
                 else:
-                    content_list.append(
-                        {
-                            "type": "text",
-                            "text": _stringify_args(ob),
-                        }
-                    )
-
-            user_msg: dict[str, Any] = {
-                "role": "user",
-                "content": content_list,
-            }
-
+                    content_list.append({"type": "text", "text": _stringify_args(ob)})
+            user_msg: dict[str, Any] = {"role": "user", "content": content_list}
             if user_cache_controls:
-                user_msg["_anthropic_cache_control"] = (
-                    user_cache_controls
-                )
-
+                user_msg["_anthropic_cache_control"] = user_cache_controls
             _out.append(user_msg)
-
         else:
-            user_msg2: dict[str, Any] = {
-                "role": "user",
-                "content": "\n".join(text_parts),
-            }
-
+            user_msg2: dict[str, Any] = {"role": "user", "content": "\n".join(text_parts)}
             if user_cache_controls:
-                user_msg2["_anthropic_cache_control"] = (
-                    user_cache_controls
-                )
-
+                user_msg2["_anthropic_cache_control"] = user_cache_controls
             _out.append(user_msg2)
-
     return _out
+
 
 def anthropic_messages_to_openai(
     messages: list[dict],
@@ -458,6 +287,153 @@ def anthropic_messages_to_openai(
     return out
 
 
+
+def _openai_system_part(msg: dict, system_parts: list[str], system_cache_controls: list[dict[str, Any]]) -> None:
+    """Fold one system/developer message into the system accumulators."""
+    content = msg.get("content")
+    if isinstance(content, str):
+        system_parts.append(content)
+    elif isinstance(content, list):
+        for b in content:
+            if isinstance(b, dict) and b.get("type") == "text":
+                system_parts.append(b.get("text", ""))
+                if "cache_control" in b:
+                    system_cache_controls.append(b["cache_control"])
+            elif isinstance(b, str):
+                system_parts.append(b)
+    # Also pick up cache_control stashed from a prior Anthropic→OpenAI round-trip
+    cc = msg.get("_anthropic_cache_control")
+    if isinstance(cc, list):
+        system_cache_controls.extend(cc)
+
+
+def _openai_assistant_to_anthropic(msg: dict, content: Any) -> dict:
+    """One OpenAI assistant message -> one Anthropic assistant message."""
+    blocks: list[dict] = []
+    # Prefer preserved Anthropic thinking blocks when present
+    preserved = msg.get("_anthropic_thinking_blocks")
+    if isinstance(preserved, list) and preserved:
+        for pb in preserved:
+            if isinstance(pb, dict):
+                blocks.append(pb)
+    else:
+        rc = msg.get("reasoning_content") or msg.get("reasoning")
+        if rc:
+            blocks.append({"type": "thinking", "thinking": str(rc)})
+        for rd in msg.get("reasoning_details") or []:
+            if isinstance(rd, dict) and rd.get("text"):
+                blocks.append({"type": "thinking", "thinking": rd["text"]})
+            elif isinstance(rd, str):
+                blocks.append({"type": "thinking", "thinking": rd})
+
+    if content:
+        if isinstance(content, str):
+            blocks.append({"type": "text", "text": content})
+        elif isinstance(content, list):
+            for b in content:
+                if isinstance(b, dict) and b.get("type") == "text":
+                    blocks.append(
+                        {"type": "text", "text": b.get("text", "")}
+                    )
+                elif isinstance(b, dict):
+                    blocks.append(b)
+                else:
+                    blocks.append({"type": "text", "text": str(b)})
+    for tc in msg.get("tool_calls") or []:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") or {}
+        args = fn.get("arguments", "{}")
+        if isinstance(args, str):
+            try:
+                args = loads(args)
+            except Exception:
+                args = {"raw": args}
+        tblock: dict[str, Any] = {
+            "type": "tool_use",
+            "id": tc.get("id") or f"toolu_{uuid.uuid4().hex[:12]}",
+            "name": fn.get("name", ""),
+            "input": args if isinstance(args, dict) else {"raw": args},
+        }
+        if "_anthropic_cache_control" in fn:
+            tblock["cache_control"] = fn["_anthropic_cache_control"]
+        blocks.append(tblock)
+    # Re-emit cache_control on text blocks from round-trip private key
+    cc_list = msg.get("_anthropic_cache_control")
+    if isinstance(cc_list, list) and cc_list:
+        cc_idx = 0
+        for blk in blocks:
+            if isinstance(blk, dict) and blk.get("type") == "text" and cc_idx < len(cc_list):
+                blk["cache_control"] = cc_list[cc_idx]
+                cc_idx += 1
+    return {"role": "assistant", "content": blocks or (content or "")}
+
+
+def _openai_tool_run_to_anthropic(messages: list[dict], i: int) -> tuple[dict, int]:
+    """Consecutive OpenAI tool messages -> one Anthropic user tool_result msg."""
+    blocks: list[dict] = []
+    n = len(messages)
+    while i < n and isinstance(messages[i], dict) and messages[i].get("role") == "tool":
+        m = messages[i]
+        c = m.get("content")
+        if not isinstance(c, (str, list)):
+            c = _stringify_args(c)
+        tr: dict[str, Any] = {
+            "type": "tool_result",
+            "tool_use_id": m.get("tool_call_id") or "",
+            "content": c,
+        }
+        if isinstance(c, str) and c.startswith("[error]"):
+            tr["is_error"] = True
+            tr["content"] = c[len("[error]"):].strip()
+        cc = m.get("_anthropic_cache_control")
+        if cc is not None:
+            tr["cache_control"] = cc[0] if isinstance(cc, list) and cc else cc
+        blocks.append(tr)
+        i += 1
+    return {"role": "user", "content": blocks}, i
+
+
+def _openai_user_content_to_anthropic(msg: dict, content: Any) -> dict:
+    """One OpenAI user/function message -> Anthropic message."""
+    role = msg.get("role")
+    if isinstance(content, list):
+        anthro_blocks: list[dict] = []
+        for part in content:
+            if not isinstance(part, dict):
+                anthro_blocks.append({"type": "text", "text": str(part)})
+                continue
+            ptype = part.get("type")
+            if ptype == "text":
+                anthro_blocks.append({"type": "text", "text": part.get("text", "")})
+            elif ptype == "image_url":
+                url = (part.get("image_url") or {}).get("url", "")
+                if url.startswith("data:"):
+                    try:
+                        header, b64 = url.split(",", 1)
+                        media = header.split(";")[0].split(":")[1]
+                        anthro_blocks.append({"type": "image", "source": {"type": "base64", "media_type": media, "data": b64}})
+                    except Exception:  # noqa: BLE001 — malformed data URI falls back to text
+                        anthro_blocks.append({"type": "text", "text": url})
+                else:
+                    anthro_blocks.append({"type": "image", "source": {"type": "url", "url": url}})
+            else:
+                anthro_blocks.append(part)
+        cc_list = msg.get("_anthropic_cache_control")
+        if isinstance(cc_list, list) and cc_list:
+            cc_idx = 0
+            for blk in anthro_blocks:
+                if isinstance(blk, dict) and blk.get("type") == "text" and cc_idx < len(cc_list):
+                    blk["cache_control"] = cc_list[cc_idx]
+                    cc_idx += 1
+        return {"role": role or "user", "content": anthro_blocks}
+    user_out: dict[str, Any] = {"role": role or "user", "content": content or ""}
+    cc_list = msg.get("_anthropic_cache_control")
+    if isinstance(cc_list, list) and cc_list and content:
+        user_out["content"] = [{"type": "text", "text": content, "cache_control": cc_list[0]}]
+    return user_out
+
+
 def openai_messages_to_anthropic(
     messages: list[dict],
 ) -> tuple[list[dict], Optional[str]]:
@@ -474,173 +450,24 @@ def openai_messages_to_anthropic(
             continue
         role = msg.get("role")
         content = msg.get("content")
-
         if role == "system" or role == "developer":
-            if isinstance(content, str):
-                system_parts.append(content)
-            elif isinstance(content, list):
-                for b in content:
-                    if isinstance(b, dict) and b.get("type") == "text":
-                        system_parts.append(b.get("text", ""))
-                        if "cache_control" in b:
-                            system_cache_controls.append(b["cache_control"])
-                    elif isinstance(b, str):
-                        system_parts.append(b)
-            # Also pick up cache_control stashed from a prior Anthropic→OpenAI round-trip
-            cc = msg.get("_anthropic_cache_control")
-            if isinstance(cc, list):
-                system_cache_controls.extend(cc)
+            _openai_system_part(msg, system_parts, system_cache_controls)
             i += 1
             continue
-
         if role == "assistant":
-            blocks: list[dict] = []
-            # Prefer preserved Anthropic thinking blocks when present
-            preserved = msg.get("_anthropic_thinking_blocks")
-            if isinstance(preserved, list) and preserved:
-                for pb in preserved:
-                    if isinstance(pb, dict):
-                        blocks.append(pb)
-            else:
-                rc = msg.get("reasoning_content") or msg.get("reasoning")
-                if rc:
-                    blocks.append({"type": "thinking", "thinking": str(rc)})
-                for rd in msg.get("reasoning_details") or []:
-                    if isinstance(rd, dict) and rd.get("text"):
-                        blocks.append({"type": "thinking", "thinking": rd["text"]})
-                    elif isinstance(rd, str):
-                        blocks.append({"type": "thinking", "thinking": rd})
-
-            if content:
-                if isinstance(content, str):
-                    blocks.append({"type": "text", "text": content})
-                elif isinstance(content, list):
-                    for b in content:
-                        if isinstance(b, dict) and b.get("type") == "text":
-                            blocks.append(
-                                {"type": "text", "text": b.get("text", "")}
-                            )
-                        elif isinstance(b, dict):
-                            blocks.append(b)
-                        else:
-                            blocks.append({"type": "text", "text": str(b)})
-            for tc in msg.get("tool_calls") or []:
-                if not isinstance(tc, dict):
-                    continue
-                fn = tc.get("function") or {}
-                args = fn.get("arguments", "{}")
-                if isinstance(args, str):
-                    try:
-                        args = loads(args)
-                    except Exception:
-                        args = {"raw": args}
-                tblock: dict[str, Any] = {
-                    "type": "tool_use",
-                    "id": tc.get("id") or f"toolu_{uuid.uuid4().hex[:12]}",
-                    "name": fn.get("name", ""),
-                    "input": args if isinstance(args, dict) else {"raw": args},
-                }
-                if "_anthropic_cache_control" in fn:
-                    tblock["cache_control"] = fn["_anthropic_cache_control"]
-                blocks.append(tblock)
-            # Re-emit cache_control on text blocks from round-trip private key
-            cc_list = msg.get("_anthropic_cache_control")
-            if isinstance(cc_list, list) and cc_list:
-                cc_idx = 0
-                for blk in blocks:
-                    if isinstance(blk, dict) and blk.get("type") == "text" and cc_idx < len(cc_list):
-                        blk["cache_control"] = cc_list[cc_idx]
-                        cc_idx += 1
-            out.append({"role": "assistant", "content": blocks or (content or "")})
+            out.append(_openai_assistant_to_anthropic(msg, content))
             i += 1
             continue
-
         if role == "tool":
-            blocks = []
-            while i < n and isinstance(messages[i], dict) and messages[i].get("role") == "tool":
-                m = messages[i]
-                c = m.get("content")
-                if not isinstance(c, (str, list)):
-                    c = _stringify_args(c)
-                tr: dict[str, Any] = {
-                    "type": "tool_result",
-                    "tool_use_id": m.get("tool_call_id") or "",
-                    "content": c,
-                }
-                if isinstance(c, str) and c.startswith("[error]"):
-                    tr["is_error"] = True
-                    tr["content"] = c[len("[error]") :].strip()
-                cc = m.get("_anthropic_cache_control")
-                if cc is not None:
-                    # Handle both dict and list storage formats
-                    tr["cache_control"] = cc[0] if isinstance(cc, list) and cc else cc
-                blocks.append(tr)
-                i += 1
-            out.append({"role": "user", "content": blocks})
+            tool_msg, i = _openai_tool_run_to_anthropic(messages, i)
+            out.append(tool_msg)
             continue
-
-        if isinstance(content, list):
-            anthro_blocks: list[dict] = []
-            for part in content:
-                if not isinstance(part, dict):
-                    anthro_blocks.append({"type": "text", "text": str(part)})
-                    continue
-                ptype = part.get("type")
-                if ptype == "text":
-                    anthro_blocks.append(
-                        {"type": "text", "text": part.get("text", "")}
-                    )
-                elif ptype == "image_url":
-                    url = (part.get("image_url") or {}).get("url", "")
-                    if url.startswith("data:"):
-                        try:
-                            header, b64 = url.split(",", 1)
-                            media = header.split(";")[0].split(":")[1]
-                            anthro_blocks.append(
-                                {
-                                    "type": "image",
-                                    "source": {
-                                        "type": "base64",
-                                        "media_type": media,
-                                        "data": b64,
-                                    },
-                                }
-                            )
-                        except Exception:
-                            anthro_blocks.append({"type": "text", "text": url})
-                    else:
-                        anthro_blocks.append(
-                            {
-                                "type": "image",
-                                "source": {"type": "url", "url": url},
-                            }
-                        )
-                else:
-                    anthro_blocks.append(part)
-            # Re-emit cache_control from round-trip private key
-            cc_list = msg.get("_anthropic_cache_control")
-            if isinstance(cc_list, list) and cc_list:
-                cc_idx = 0
-                for blk in anthro_blocks:
-                    if isinstance(blk, dict) and blk.get("type") == "text" and cc_idx < len(cc_list):
-                        blk["cache_control"] = cc_list[cc_idx]
-                        cc_idx += 1
-            out.append({"role": role or "user", "content": anthro_blocks})
-        else:
-            user_out: dict[str, Any] = {"role": role or "user", "content": content or ""}
-            cc_list = msg.get("_anthropic_cache_control")
-            if isinstance(cc_list, list) and cc_list and content:
-                # Wrap string content in a block list to carry cache_control
-                user_out["content"] = [
-                    {"type": "text", "text": content, "cache_control": cc_list[0]}
-                ]
-            out.append(user_out)
+        out.append(_openai_user_content_to_anthropic(msg, content))
         i += 1
 
     if system_parts and system_cache_controls:
-        # Return as block list to preserve cache_control on system blocks
         system: Any = [
-            {"type": "text", "text": system_parts[0], "cache_control": cc}
+            {"type": "text", "text": part, "cache_control": system_cache_controls[idx]}
             if idx < len(system_cache_controls)
             else {"type": "text", "text": part}
             for idx, part in enumerate(system_parts)
@@ -650,5 +477,3 @@ def openai_messages_to_anthropic(
     else:
         system = None
     return out, system
-
-

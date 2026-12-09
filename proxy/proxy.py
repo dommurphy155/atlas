@@ -362,6 +362,206 @@ class ProxyCore(_StreamForwardMixin):
             else _400_REPAIR_MAX_ATTEMPTS
         )
 
+    async def _nonstream_repair(self, method, url, body, extra_headers, resp, status, request_id, t0):
+        assert self.client is not None
+        """400 repair-and-retry for non-streaming (attempt 0 only, caller-guarded).
+
+        Returns a Response when a repair succeeds (caller returns it
+        directly), else (None, status, resp) updated to the last repair
+        attempt so the caller's error path sees the final state.
+"""
+        # --- 400 repair-and-retry: only after upstream HTTP 400,
+        #     only on attempt 1 (the body was already sent untouched).
+        #     Repairs operate on a separate copy of the payload.
+        if status == 400:
+            for repair_step, repair_fields, repaired_body in self._repair_attempts(body, resp.content, stream=False):
+                log.warning(
+                    "req=%s attempt=%d/%d upstream HTTP 400 — "
+                    "retrying without %s",
+                    request_id,
+                    repair_step + 1,
+                    _400_REPAIR_MAX_ATTEMPTS,
+                    ", ".join(repair_fields),
+                )
+                self._trace_retry(request_id, repair_step + 1, f"400 repair: drop {', '.join(repair_fields)}")
+                key_r, key_idx_r, _ = self.pool.next_key()
+                headers_r = self._headers(key_r, extra_headers)
+                await self.pool.acquire(key_idx_r)
+                try:
+                    resp_r = await self.client.request(
+                        method, url, headers=headers_r,
+                        content=repaired_body,
+                    )
+                    status_r = resp_r.status_code
+                    data_r = resp_r.content
+                    if status_r < 400:
+                        # Repaired retry succeeded — return normally.
+                        await self.pool.mark_success(
+                            key_idx_r,
+                            (time.perf_counter() - t0) * 1000,
+                        )
+                        out_headers_r = {
+                            k: v
+                            for k, v in resp_r.headers.items()
+                            if k.lower()
+                            not in (
+                                "transfer-encoding",
+                                "content-encoding",
+                                "content-length",
+                                "connection",
+                            )
+                        }
+                        out_headers_r["x-request-id"] = request_id
+                        _tr_r = pl.trace(request_id)
+                        _tr_r.upstream(key_idx_r, status_r)
+                        try:
+                            _tr_r.observe_usage(loads(data_r))
+                        except Exception as _e:  # noqa: BLE001 — logging only
+                            log.debug("req=%s observe_usage failed: %s", request_id, _e)
+                        _tr_r.finish(status=status_r)
+                        log.info(
+                            "req=%s key_idx=%d status=%d "
+                            "latency=%.0fms bytes=%d (400-repair)",
+                            request_id,
+                            key_idx_r,
+                            status_r,
+                            (time.perf_counter() - t0) * 1000,
+                            len(data_r),
+                        )
+                        if MAX_RESPONSE_BYTES > 0 and len(data_r) > MAX_RESPONSE_BYTES:
+                            await self.pool.mark_error(key_idx_r, 413)
+                            log.warning(
+                                "req=%s response too large (%d > %d bytes) — returning 413 (400-repair)",
+                                request_id, len(data_r), MAX_RESPONSE_BYTES,
+                            )
+                            return JSONResponse(
+                                status_code=413,
+                                content={
+                                    "error": {
+                                        "message": (
+                                            f"Response exceeded max size of "
+                                            f"{MAX_RESPONSE_BYTES} bytes "
+                                            f"(was {len(data_r)} bytes). "
+                                            f"Use stream=True for large responses."
+                                        ),
+                                        "type": "length",
+                                    }
+                                },
+                                headers={"x-request-id": request_id},
+                            )
+                        return Response(
+                            content=data_r,
+                            status_code=status_r,
+                            headers=out_headers_r,
+                            media_type=resp_r.headers.get(
+                                "content-type"
+                            ),
+                        )
+                    # Still failing — record and try next repair step.
+                    await self.pool.mark_error(key_idx_r, status_r)
+                    status = status_r
+                    resp = resp_r
+                finally:
+                    await self.pool.release(key_idx_r)
+
+        return None, status, resp
+
+
+    async def _forward_streaming_attempt(self, method, url, body, extra_headers, headers, key_idx, request_id, t0, attempt):
+        """One streaming attempt's post-processing (extracted from forward()).
+
+        Returns a Response/StreamingResponse to return to the caller, or
+        ("retry", status) when the attempt loop should continue.
+        """
+        result = await self._stream_forward(
+            method, url, headers, body, key_idx, request_id, t0,
+        )
+        if isinstance(result, StreamingResponse):
+            return result
+        # Deterministic prompt fault (content-policy filter /
+        # context length): fail fast, no key retry, no 400-repair
+        # resend — the same body will always be rejected.
+        if getattr(result, "_atlas_prompt_fault", False):
+            result.headers["x-request-id"] = request_id
+            return result
+        # Empty streamed turn (200, no content/reasoning/tools):
+        # _stream_forward signals it as a plain 502 Response
+        # before any client bytes, so retry on the next key —
+        # bounded by EMPTY_RESPONSE_MAX_RETRIES, mirroring the
+        # non-streaming empty-200 policy. Other pre-stream
+        # failures keep their existing handling below.
+        if (
+            result.status_code == 502
+            and getattr(result, "_atlas_empty_stream", False)
+        ):
+            # Budget is EMPTY_RESPONSE_MAX_RETRIES only — do not
+            # fall through to the RETRY_STATUSES/MAX_RETRIES
+            # path below, or empty turns would burn up to
+            # MAX_RETRIES upstream calls per client turn.
+            _empty_budget = max(0, int(EMPTY_RESPONSE_MAX_RETRIES))
+            if attempt < _empty_budget:
+                log.warning(
+                    "req=%s key_idx=%d stream empty-content attempt=%d — retrying on next key",
+                    request_id, key_idx, attempt + 1,
+                )
+                self._trace_retry(request_id, attempt + 1, "empty stream")
+                return ("retry", 502)
+            log.warning(
+                "req=%s key_idx=%d stream empty-content "
+                "(retries exhausted) — returning 502",
+                request_id, key_idx,
+            )
+            result.headers["x-request-id"] = request_id
+            return result
+        # --- 400 repair-and-retry for streaming (pre-stream 400) ---
+        if result.status_code == 400:
+            _err_body = bytes(result.body) if isinstance(result, Response) and hasattr(result, "body") else b""
+            for repair_step, repair_fields, repaired_body in self._repair_attempts(body, _err_body, stream=True):
+                log.warning(
+                    "req=%s attempt=%d/%d upstream HTTP 400 (stream) — "
+                    "retrying without %s",
+                    request_id,
+                    repair_step + 1,
+                    _400_REPAIR_MAX_ATTEMPTS,
+                    ", ".join(repair_fields),
+                )
+                self._trace_retry(request_id, repair_step + 1, f"400 repair: drop {', '.join(repair_fields)}")
+                key_r, key_idx_r, _ = self.pool.next_key()
+                headers_r = self._headers(key_r, extra_headers)
+                result_r = await self._stream_forward(
+                    method, url, headers_r, repaired_body,
+                    key_idx_r, request_id, t0,
+                )
+                if isinstance(result_r, StreamingResponse):
+                    return result_r
+                result = result_r
+                if result_r.status_code != 400:
+                    break
+        # Streaming upstream failures normally retry only for
+        # RETRY_STATUSES.
+        if result.status_code in RETRY_STATUSES and attempt < MAX_RETRIES:
+            log.warning(
+                "req=%s key_idx=%d stream-status=%d attempt=%d — retrying with next key",
+                request_id,
+                key_idx,
+                result.status_code,
+                attempt + 1,
+            )
+            self._trace_retry(request_id, attempt + 1, f"stream status={result.status_code}")
+            return ("retry", result.status_code)
+        # Last repair attempt consumed — return the
+        # final 400 verbatim (status from _stream_forward)
+        # without penalising the key further.
+        log.warning(
+            "req=%s key_idx=%d status=400 validation failure — "
+            "key not penalised (request fault)",
+            request_id, key_idx,
+        )
+        result.headers["x-request-id"] = request_id
+        return result
+
+        return ("retry", 502)
+
     async def forward(
         self,
         method: str,
@@ -404,94 +604,12 @@ class ProxyCore(_StreamForwardMixin):
             t0 = time.perf_counter()
             try:
                 if stream:
-                    result = await self._stream_forward(
-                        method, url, headers, body, key_idx, request_id, t0,
-                    )
-                    if isinstance(result, StreamingResponse):
-                        return result
-                    # Deterministic prompt fault (content-policy filter /
-                    # context length): fail fast, no key retry, no 400-repair
-                    # resend — the same body will always be rejected.
-                    if getattr(result, "_atlas_prompt_fault", False):
-                        result.headers["x-request-id"] = request_id
-                        return result
-                    # Empty streamed turn (200, no content/reasoning/tools):
-                    # _stream_forward signals it as a plain 502 Response
-                    # before any client bytes, so retry on the next key —
-                    # bounded by EMPTY_RESPONSE_MAX_RETRIES, mirroring the
-                    # non-streaming empty-200 policy. Other pre-stream
-                    # failures keep their existing handling below.
-                    if (
-                        result.status_code == 502
-                        and getattr(result, "_atlas_empty_stream", False)
-                    ):
-                        # Budget is EMPTY_RESPONSE_MAX_RETRIES only — do not
-                        # fall through to the RETRY_STATUSES/MAX_RETRIES
-                        # path below, or empty turns would burn up to
-                        # MAX_RETRIES upstream calls per client turn.
-                        _empty_budget = max(0, int(EMPTY_RESPONSE_MAX_RETRIES))
-                        if attempt < _empty_budget:
-                            log.warning(
-                                "req=%s key_idx=%d stream empty-content attempt=%d — retrying on next key",
-                                request_id, key_idx, attempt + 1,
-                            )
-                            self._trace_retry(request_id, attempt + 1, "empty stream")
-                            last_status = 502
-                            continue
-                        log.warning(
-                            "req=%s key_idx=%d stream empty-content "
-                            "(retries exhausted) — returning 502",
-                            request_id, key_idx,
-                        )
-                        result.headers["x-request-id"] = request_id
-                        return result
-                    # --- 400 repair-and-retry for streaming (pre-stream 400) ---
-                    if result.status_code == 400:
-                        _err_body = bytes(result.body) if isinstance(result, Response) and hasattr(result, "body") else b""
-                        for repair_step, repair_fields, repaired_body in self._repair_attempts(body, _err_body, stream=True):
-                            log.warning(
-                                "req=%s attempt=%d/%d upstream HTTP 400 (stream) — "
-                                "retrying without %s",
-                                request_id,
-                                repair_step + 1,
-                                _400_REPAIR_MAX_ATTEMPTS,
-                                ", ".join(repair_fields),
-                            )
-                            self._trace_retry(request_id, repair_step + 1, f"400 repair: drop {', '.join(repair_fields)}")
-                            key_r, key_idx_r, _ = self.pool.next_key()
-                            headers_r = self._headers(key_r, extra_headers)
-                            result_r = await self._stream_forward(
-                                method, url, headers_r, repaired_body,
-                                key_idx_r, request_id, t0,
-                            )
-                            if isinstance(result_r, StreamingResponse):
-                                return result_r
-                            result = result_r
-                            if result_r.status_code != 400:
-                                break
-                    # Streaming upstream failures normally retry only for
-                    # RETRY_STATUSES.
-                    if result.status_code in RETRY_STATUSES and attempt < MAX_RETRIES:
-                        log.warning(
-                            "req=%s key_idx=%d stream-status=%d attempt=%d — retrying with next key",
-                            request_id,
-                            key_idx,
-                            result.status_code,
-                            attempt + 1,
-                        )
-                        self._trace_retry(request_id, attempt + 1, f"stream status={result.status_code}")
-                        last_status = result.status_code
+                    _out = await self._forward_streaming_attempt(
+                        method, url, body, extra_headers, headers, key_idx, request_id, t0, attempt)
+                    if isinstance(_out, tuple):
+                        last_status = _out[1]
                         continue
-                    # Last repair attempt consumed — return the
-                    # final 400 verbatim (status from _stream_forward)
-                    # without penalising the key further.
-                    log.warning(
-                        "req=%s key_idx=%d status=400 validation failure — "
-                        "key not penalised (request fault)",
-                        request_id, key_idx,
-                    )
-                    result.headers["x-request-id"] = request_id
-                    return result
+                    return _out
 
                 await self.pool.acquire(key_idx)
                 pl.trace(request_id).sent(key_idx)  # logging-only lifecycle trace
@@ -515,100 +633,12 @@ class ProxyCore(_StreamForwardMixin):
                         last_status = status
                         continue
 
-                    # --- 400 repair-and-retry: only after upstream HTTP 400,
-                    #     only on attempt 1 (the body was already sent untouched).
-                    #     Repairs operate on a separate copy of the payload.
+                    # --- 400 repair-and-retry (attempt 0 only) ---
                     if status == 400 and attempt == 0:
-                        for repair_step, repair_fields, repaired_body in self._repair_attempts(body, resp.content, stream=False):
-                            log.warning(
-                                "req=%s attempt=%d/%d upstream HTTP 400 — "
-                                "retrying without %s",
-                                request_id,
-                                repair_step + 1,
-                                _400_REPAIR_MAX_ATTEMPTS,
-                                ", ".join(repair_fields),
-                            )
-                            self._trace_retry(request_id, repair_step + 1, f"400 repair: drop {', '.join(repair_fields)}")
-                            key_r, key_idx_r, _ = self.pool.next_key()
-                            headers_r = self._headers(key_r, extra_headers)
-                            await self.pool.acquire(key_idx_r)
-                            try:
-                                resp_r = await self.client.request(
-                                    method, url, headers=headers_r,
-                                    content=repaired_body,
-                                )
-                                status_r = resp_r.status_code
-                                data_r = resp_r.content
-                                if status_r < 400:
-                                    # Repaired retry succeeded — return normally.
-                                    await self.pool.mark_success(
-                                        key_idx_r,
-                                        (time.perf_counter() - t0) * 1000,
-                                    )
-                                    out_headers_r = {
-                                        k: v
-                                        for k, v in resp_r.headers.items()
-                                        if k.lower()
-                                        not in (
-                                            "transfer-encoding",
-                                            "content-encoding",
-                                            "content-length",
-                                            "connection",
-                                        )
-                                    }
-                                    out_headers_r["x-request-id"] = request_id
-                                    _tr_r = pl.trace(request_id)
-                                    _tr_r.upstream(key_idx_r, status_r)
-                                    try:
-                                        _tr_r.observe_usage(loads(data_r))
-                                    except Exception as _e:  # noqa: BLE001 — logging only
-                                        log.debug("req=%s observe_usage failed: %s", request_id, _e)
-                                    _tr_r.finish(status=status_r)
-                                    log.info(
-                                        "req=%s key_idx=%d status=%d "
-                                        "latency=%.0fms bytes=%d (400-repair)",
-                                        request_id,
-                                        key_idx_r,
-                                        status_r,
-                                        (time.perf_counter() - t0) * 1000,
-                                        len(data_r),
-                                    )
-                                    if MAX_RESPONSE_BYTES > 0 and len(data_r) > MAX_RESPONSE_BYTES:
-                                        await self.pool.mark_error(key_idx_r, 413)
-                                        log.warning(
-                                            "req=%s response too large (%d > %d bytes) — returning 413 (400-repair)",
-                                            request_id, len(data_r), MAX_RESPONSE_BYTES,
-                                        )
-                                        return JSONResponse(
-                                            status_code=413,
-                                            content={
-                                                "error": {
-                                                    "message": (
-                                                        f"Response exceeded max size of "
-                                                        f"{MAX_RESPONSE_BYTES} bytes "
-                                                        f"(was {len(data_r)} bytes). "
-                                                        f"Use stream=True for large responses."
-                                                    ),
-                                                    "type": "length",
-                                                }
-                                            },
-                                            headers={"x-request-id": request_id},
-                                        )
-                                    return Response(
-                                        content=data_r,
-                                        status_code=status_r,
-                                        headers=out_headers_r,
-                                        media_type=resp_r.headers.get(
-                                            "content-type"
-                                        ),
-                                    )
-                                # Still failing — record and try next repair step.
-                                await self.pool.mark_error(key_idx_r, status_r)
-                                status = status_r
-                                data = data_r
-                                resp = resp_r
-                            finally:
-                                await self.pool.release(key_idx_r)
+                        _repaired, status, resp = await self._nonstream_repair(
+                            method, url, body, extra_headers, resp, status, request_id, t0)
+                        if _repaired is not None:
+                            return _repaired
 
                     if status >= 400:
                         # 400/404/422 are request faults, not key faults —
