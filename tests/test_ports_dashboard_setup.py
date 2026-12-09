@@ -1,0 +1,194 @@
+"""Coverage for setup/dashboard_setup.py + atlas/bin/ports_cli.py pure paths.
+
+Subprocess/supervisor seams are monkeypatched; no real processes are
+started and no service is touched (env/ports are redirected to tmp).
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "atlas" / "bin"))
+
+import ports_cli as pc  # noqa: E402
+
+from setup import dashboard_setup as ds  # noqa: E402
+
+PY = REPO / ".venv" / "bin" / "python"
+
+
+# ---------------------------------------------------------------------------
+# dashboard_setup
+# ---------------------------------------------------------------------------
+def test_ds_paths_and_config(tmp_path, monkeypatch):
+    assert ds.dashboard_pid_file(tmp_path) == tmp_path / "data/dashboard.pid"
+    assert ds.dashboard_log_file(tmp_path) == tmp_path / "data/dashboard.log"
+    cfg = ds._base_url({"host": "127.0.0.1", "port": 8080})
+    assert cfg == "http://127.0.0.1:8080"
+    assert ds._base_url({"host": "0.0.0.0", "port": 9}) == "http://127.0.0.1:9"
+    assert ds._base_url({"host": "", "port": 9}) == "http://127.0.0.1:9"
+    # dashboard_config without .env -> defaults (import may succeed on repo).
+    c = ds.dashboard_config(REPO, PY)
+    assert c["host"] and int(c["port"]) > 0
+
+
+def test_ds_port_in_use_free_port():
+    assert ds.port_in_use("127.0.0.1", 59998, timeout=0.3) is False
+
+
+def test_ds_health_check_unreachable(tmp_path, monkeypatch):
+    monkeypatch.setattr(ds, "dashboard_config", lambda repo, py: {"host": "127.0.0.1", "port": 59997})
+    ok, msg = ds.health_check(tmp_path, timeout=0.8)
+    assert ok is False and "unhealthy" in msg
+
+
+def test_ds_ensure_admin_existing_short_circuit(tmp_path, monkeypatch):
+    monkeypatch.setattr(ds, "admin_exists", lambda repo, py: True)
+
+    def boom(_label):
+        raise AssertionError("must not prompt when admin exists")
+
+    assert ds.ensure_admin(tmp_path, PY, boom) == (True, "already exists")
+
+
+def test_ds_ensure_admin_no_password_and_mismatch(tmp_path, monkeypatch):
+    monkeypatch.setattr(ds, "admin_exists", lambda repo, py: False)
+    assert ds.ensure_admin(tmp_path, PY, lambda _l: "") == (False, "no password entered")
+    answers = iter(["pw-one-long", "pw-two-long"])
+    ok, msg = ds.ensure_admin(tmp_path, PY, lambda _l: next(answers))
+    assert ok is False and "match" in msg
+
+
+def test_ds_ensure_admin_weak_rejected(tmp_path, monkeypatch):
+    monkeypatch.setattr(ds, "admin_exists", lambda repo, py: False)
+    answers = iter(["short", "short"])
+    ok, msg = ds.ensure_admin(tmp_path, PY, lambda _l: next(answers))
+    assert ok is False and msg
+
+
+def test_ds_create_admin_subprocess_failure(tmp_path):
+    ok, msg = ds._create_admin(tmp_path, Path("/nonexistent/python-bin"), "pw")
+    assert ok is False and "could not run" in msg
+
+
+def test_ds_already_running_stale_pid(tmp_path):
+    pidf = ds.dashboard_pid_file(tmp_path)
+    pidf.parent.mkdir(parents=True, exist_ok=True)
+    pidf.write_text("99999999")
+    assert ds._already_running(tmp_path) is False
+    assert not pidf.exists()
+    assert ds._already_running(tmp_path) is False  # missing file
+
+
+def test_ds_ensure_frontend_built_noop_when_present(tmp_path):
+    web = tmp_path / "dashboard" / "web" / "dist"
+    web.mkdir(parents=True)
+    (web / "index.html").write_text("<html></html>")
+    ds._ensure_frontend_built(tmp_path)  # must not raise / shell out
+
+
+def test_ds_start_detached_already_running(tmp_path, monkeypatch):
+    monkeypatch.setattr(ds, "_already_running", lambda repo: True)
+    assert ds.start_detached(tmp_path, PY) == (True, "dashboard already running", None)
+
+
+def test_ds_start_detached_port_conflict_unhealthy(tmp_path, monkeypatch):
+    monkeypatch.setattr(ds, "_already_running", lambda repo: False)
+    monkeypatch.setattr(ds, "_ensure_frontend_built", lambda repo: None)
+    monkeypatch.setattr(ds, "dashboard_config", lambda repo, py: {"host": "127.0.0.1", "port": 59996})
+    monkeypatch.setattr(ds, "port_in_use", lambda h, p, timeout=1.0: True)
+    monkeypatch.setattr(ds, "health_check", lambda repo, timeout=20.0: (False, "down"))
+    ok, msg, pid = ds.start_detached(tmp_path, PY)
+    assert ok is False and "in use" in msg and pid is None
+
+
+def test_ds_launch_detached_missing_binary(tmp_path):
+    with pytest.raises((FileNotFoundError, OSError)):
+        ds.launch_detached(["/nonexistent/atlas-bin-xyz"], cwd=str(tmp_path),
+                           log_file=tmp_path / "out.log")
+
+
+# ---------------------------------------------------------------------------
+# ports_cli
+# ---------------------------------------------------------------------------
+@pytest.fixture()
+def ports_env(tmp_path, monkeypatch):
+    envf = tmp_path / ".env"
+    envf.write_text("LISTEN_PORT=9001\nDASHBOARD_PORT=9002\nOTHER=keep\n")
+    monkeypatch.setattr(pc, "_env_file", lambda: envf)
+    monkeypatch.setattr(pc, "_data_dir", lambda: tmp_path)
+    monkeypatch.delenv("LISTEN_PORT", raising=False)
+    monkeypatch.delenv("DASHBOARD_PORT", raising=False)
+    return tmp_path, envf
+
+
+def test_pc_port_resolution(ports_env):
+    assert pc.get_proxy_port() == 9001
+    assert pc.get_dashboard_port() == 9002
+    assert pc.proxy_base_url(9001) == "http://127.0.0.1:9001/v1"
+    assert pc.dashboard_url(9002) == "http://127.0.0.1:9002"
+
+
+def test_pc_validate_port():
+    pc.validate_port(1)
+    pc.validate_port(65535)
+    with pytest.raises(ValueError):
+        pc.validate_port(0)
+    with pytest.raises(ValueError):
+        pc.validate_port(70000)
+
+
+def test_pc_is_port_occupied_free():
+    assert pc.is_port_occupied(59995) is False
+
+
+def test_pc_write_env_port_preserves_others(ports_env):
+    _tmp, envf = ports_env
+    pc._write_env_port("LISTEN_PORT", 9100)
+    text = envf.read_text()
+    assert "LISTEN_PORT=9100" in text
+    assert "DASHBOARD_PORT=9002" in text and "OTHER=keep" in text
+    assert oct(envf.stat().st_mode)[-3:] == "600"
+    # New key appended.
+    pc._write_env_port("NEW_KEY", 1234)
+    assert "NEW_KEY=1234" in envf.read_text()
+
+
+def test_pc_update_state(ports_env):
+    pc._update_state(new_proxy_port=9100, new_dashboard_port=9101)
+    state = json.loads((ports_env[0] / "ports_state.json").read_text())
+    assert state["proxy"]["active_port"] == 9100
+    assert state["dashboard"]["active_port"] == 9101
+    assert "codex" in state["harnesses"]
+
+
+def test_pc_colour_helpers():
+    assert pc.dim("x").startswith("[dim]")
+    assert "x" in pc.green("x") and "x" in pc.red("x") and "x" in pc.yellow("x")
+
+
+def test_pc_show_config(ports_env, capsys):
+    assert pc.show_config() == 0
+    out = capsys.readouterr().out
+    assert "9001" in out and "9002" in out
+
+
+def test_pc_prompt_port_validation(monkeypatch):
+    monkeypatch.setattr(pc.Prompt, "ask", staticmethod(lambda *a, **k: "notaport"))
+    assert pc._prompt_port(9001, "Proxy") is None
+    monkeypatch.setattr(pc.Prompt, "ask", staticmethod(lambda *a, **k: "9001"))
+    assert pc._prompt_port(9001, "Proxy") is None  # unchanged
+
+
+def test_pc_apply_proxy_port_occupied(ports_env, monkeypatch):
+    monkeypatch.setattr(pc, "is_port_occupied", lambda port, host=pc.HOST: True)
+    assert pc._apply_proxy_port(12345, interactive=False) == 1
+
+
+def test_pc_apply_dashboard_port_same(ports_env, capsys):
+    assert pc._apply_dashboard_port(9002, interactive=False) == 0

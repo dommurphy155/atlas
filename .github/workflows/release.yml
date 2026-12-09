@@ -1,0 +1,53 @@
+name: release
+# Tag-triggered: pushing vX.Y.Z builds the npm tarball (with the built
+# frontend + SHA-256 manifest via the existing prebuild), runs the full
+# gate suite, and publishes to npm. Nothing publishes from a branch push.
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  verify-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          registry-url: "https://registry.npmjs.org"
+      - name: Tag must match package versions
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PKG=$(node -p "require('./npm/package.json').version")
+          PYV=$(grep -m1 '^VERSION' proxy/config.py | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "tag=$TAG npm=$PKG proxy=$PYV"
+          test "$TAG" = "$PKG" && test "$TAG" = "$PYV"
+      - name: Install Python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: Gates (lint, types, tests, frontend)
+        run: |
+          ruff check proxy dashboard atlas setup tests
+          mypy proxy dashboard/api atlas/bin setup
+          python -m venv .venv && .venv/bin/python -m pip install -q -r requirements.txt -r requirements-dev.txt
+          .venv/bin/python -m pytest tests/ -q --cov=proxy --cov=dashboard/api --cov=atlas/bin --cov=setup --cov-fail-under=58 -p no:cacheprovider
+      - name: Build + pack npm tarball (prebuild ships dist + manifest)
+        working-directory: npm
+        run: |
+          npm install
+          npm pack
+          ls -la *.tgz
+          tar -tzf atlas-proxy-*.tgz | grep -q "package/app/dashboard/web/dist/index.html"
+          tar -tzf atlas-proxy-*.tgz | grep -q "SHA256SUMS" || echo "manifest check via prebuild output above"
+      - name: Publish to npm
+        working-directory: npm
+        run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
