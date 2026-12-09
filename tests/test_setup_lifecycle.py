@@ -164,3 +164,49 @@ def test_wizard_dashboard_section_configured_not_started(tmp_path, monkeypatch):
     monkeypatch.setattr(dash, "dashboard_config", lambda repo, py: {"host": "127.0.0.1", "port": 8080})
     res = wizard._dashboard_section(tmp_path, REPO / ".venv/bin/python")
     assert res["detail"] == "configured, not started"
+
+
+# ---------------------------------------------------------------------------
+# wizard run loop (supervisor/keys/dashboard seams mocked)
+# ---------------------------------------------------------------------------
+def test_wizard_run_no_keys_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "ensure_proxy_port", lambda repo, p: (p, False))
+    monkeypatch.setattr(core, "ensure_dashboard_port", lambda repo, p: (p, False))
+    monkeypatch.setattr(wizard, "_collect_keys", lambda repo: [])
+    assert wizard.run_wizard(tmp_path, REPO / ".venv/bin/python") == 1
+
+
+def test_wizard_run_start_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "ensure_proxy_port", lambda repo, p: (p, False))
+    monkeypatch.setattr(core, "ensure_dashboard_port", lambda repo, p: (p, False))
+    monkeypatch.setattr(wizard, "_collect_keys", lambda repo: ["sk-x"])
+    monkeypatch.setattr(wizard, "_save_keys", lambda repo, keys: (1, 1))
+    monkeypatch.setattr(core, "write_runtime_provider", lambda *a, **k: None)
+    monkeypatch.setattr(wizard, "_start_and_verify", lambda repo, py, n: (False, "boom"))
+    assert wizard.run_wizard(tmp_path, REPO / ".venv/bin/python") == 1
+
+
+def test_wizard_run_happy_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "ensure_proxy_port", lambda repo, p: (p, False))
+    monkeypatch.setattr(core, "ensure_dashboard_port", lambda repo, p: (p, False))
+    monkeypatch.setattr(wizard, "_collect_keys", lambda repo: ["sk-x"])
+    monkeypatch.setattr(wizard, "_save_keys", lambda repo, keys: (1, 1))
+    monkeypatch.setattr(core, "write_runtime_provider", lambda *a, **k: None)
+    monkeypatch.setattr(wizard, "_start_and_verify", lambda repo, py, n: (True, "ok"))
+    monkeypatch.setattr(wizard, "_os_module", lambda: object())
+    monkeypatch.setattr(wizard, "_dashboard_section", lambda repo, py: {"wanted": False, "ok": False})
+    monkeypatch.setattr(wizard, "_cli_picker_section", lambda repo, py: None)
+    monkeypatch.delenv("ATLAS_NPM_INSTALL", raising=False)
+    monkeypatch.setattr(wizard.Confirm, "ask", staticmethod(lambda *a, **k: False))
+    assert wizard.run_wizard(tmp_path, REPO / ".venv/bin/python") == 0
+
+
+def test_wizard_main_help_and_bootstrap_failure(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["wizard", "--help"])
+    assert wizard.main() == 0
+
+    def boom(repo):
+        raise RuntimeError("no venv")
+    monkeypatch.setattr(core, "bootstrap", boom)
+    monkeypatch.setattr(sys, "argv", ["wizard"])
+    assert wizard.main() == 1

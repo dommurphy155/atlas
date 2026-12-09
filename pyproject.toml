@@ -37,7 +37,7 @@ omit = ["*/__pycache__/*"]
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
-fail_under = 58
+fail_under = 59
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*.py" = ["S603", "S102", "S103"]

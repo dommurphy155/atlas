@@ -192,3 +192,107 @@ def test_pc_apply_proxy_port_occupied(ports_env, monkeypatch):
 
 def test_pc_apply_dashboard_port_same(ports_env, capsys):
     assert pc._apply_dashboard_port(9002, interactive=False) == 0
+
+
+# ---------------------------------------------------------------------------
+# ports_cli apply / restart paths (supervisor seams mocked — no real restarts)
+# ---------------------------------------------------------------------------
+class _FakeRuntime:
+    def __init__(self, stop_ok=True, start_ok=True):
+        self.stop_ok, self.start_ok = stop_ok, start_ok
+        self.calls = []
+
+    def stop(self):
+        self.calls.append("stop")
+        return self.stop_ok, "stopped" if self.stop_ok else "stop failed"
+
+    def start(self):
+        self.calls.append("start")
+        return self.start_ok, "started" if self.start_ok else "start failed"
+
+
+def test_pc_restart_proxy_paths(ports_env, monkeypatch):
+    rt = _FakeRuntime()
+    monkeypatch.setattr(pc, "_get_runtime", lambda: rt)
+    monkeypatch.setattr(pc, "_proxy_running", lambda: True)
+    monkeypatch.setattr(pc.time, "sleep", lambda *_a: None)
+    assert pc._restart_proxy() is True and rt.calls == ["stop", "start"]
+
+    rt2 = _FakeRuntime(stop_ok=False)
+    monkeypatch.setattr(pc, "_get_runtime", lambda: rt2)
+    assert pc._restart_proxy() is False
+
+    def boom():
+        raise RuntimeError("no runtime")
+    monkeypatch.setattr(pc, "_get_runtime", boom)
+    assert pc._restart_proxy() is False
+
+
+def test_pc_apply_proxy_port_happy_path(ports_env, monkeypatch):
+    monkeypatch.setattr(pc, "is_port_occupied", lambda port, host=pc.HOST: False)
+    monkeypatch.setattr(pc, "_restart_proxy", lambda: True)
+    monkeypatch.setattr(pc, "_proxy_running", lambda: True)
+    monkeypatch.setattr(pc, "_sync_harnesses", lambda old, new: {"claude": "updated"})
+    assert pc._apply_proxy_port(9100, interactive=False) == 0
+    assert "LISTEN_PORT=9100" in ports_env[1].read_text()
+
+
+def test_pc_apply_proxy_port_restart_failure(ports_env, monkeypatch):
+    monkeypatch.setattr(pc, "is_port_occupied", lambda port, host=pc.HOST: False)
+    monkeypatch.setattr(pc, "_restart_proxy", lambda: False)
+    assert pc._apply_proxy_port(9101, interactive=False) == 1
+
+
+def test_pc_apply_dashboard_port_happy_and_failure(ports_env, monkeypatch):
+    monkeypatch.setattr(pc, "is_port_occupied", lambda port, host=pc.HOST: False)
+    monkeypatch.setattr(pc, "_restart_dashboard", lambda: True)
+    monkeypatch.setattr(pc, "_dashboard_running", lambda: True)
+    assert pc._apply_dashboard_port(9102, interactive=False) == 0
+    assert "DASHBOARD_PORT=9102" in ports_env[1].read_text()
+    monkeypatch.setattr(pc, "_restart_dashboard", lambda: False)
+    assert pc._apply_dashboard_port(9103, interactive=False) == 1
+
+
+def test_pc_apply_both_ports(ports_env, monkeypatch):
+    monkeypatch.setattr(pc, "is_port_occupied", lambda port, host=pc.HOST: False)
+    monkeypatch.setattr(pc, "_restart_proxy", lambda: True)
+    monkeypatch.setattr(pc, "_restart_dashboard", lambda: True)
+    monkeypatch.setattr(pc, "_proxy_running", lambda: True)
+    monkeypatch.setattr(pc, "_dashboard_running", lambda: True)
+    monkeypatch.setattr(pc, "_sync_harnesses", lambda old, new: {})
+    assert pc._apply_both_ports(9200, 9201, interactive=False) == 0
+    text = ports_env[1].read_text()
+    assert "LISTEN_PORT=9200" in text and "DASHBOARD_PORT=9201" in text
+    # No-op when already at requested values.
+    assert pc._apply_both_ports(9200, 9201, interactive=False) == 0
+
+
+def test_pc_reset_ports(ports_env, monkeypatch):
+    monkeypatch.setattr(pc, "is_port_occupied", lambda port, host=pc.HOST: False)
+    monkeypatch.setattr(pc, "_restart_proxy", lambda: True)
+    monkeypatch.setattr(pc, "_restart_dashboard", lambda: True)
+    monkeypatch.setattr(pc, "_proxy_running", lambda: True)
+    monkeypatch.setattr(pc, "_dashboard_running", lambda: True)
+    monkeypatch.setattr(pc, "_sync_harnesses", lambda old, new: {})
+    assert pc._reset_ports(interactive=False) == 0
+    text = ports_env[1].read_text()
+    assert "LISTEN_PORT=8788" in text and "DASHBOARD_PORT=8080" in text
+
+
+def test_pc_restart_dashboard_cli_fallback(ports_env, monkeypatch):
+    """Non-systemd host: restart via `atlas dashboard stop/start`."""
+    monkeypatch.setattr(pc.shutil, "which", lambda name: None)
+    monkeypatch.setattr(pc, "_dashboard_running", lambda: True)
+    done = []
+
+    class R:
+        returncode = 0
+        stderr = ""
+
+    def fake_run(cmd, timeout=60):
+        done.append(cmd)
+        return R()
+
+    monkeypatch.setattr(pc, "_run", fake_run)
+    assert pc._restart_dashboard() is True
+    assert len(done) == 2
