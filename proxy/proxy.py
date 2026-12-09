@@ -98,27 +98,33 @@ _CF_RE = re.compile(r"[​-‏‪-‮⁠-⁤﻿]")
 
 # Bounded fallback for message-only credential failures (providers
 # that emit no code/type token): an *exact whole-field* match (after
-# NFKC/Cf normalization) against these strong phrases classifies as
-# auth — still only via the capped count="auth" COOLING path in the
-# pool, so a single hit can never suspend a healthy key. Anything
+# NFKC/Cf normalization) against these credential-specific phrases
+# classifies as auth — still only via the capped count="auth" COOLING
+# path in the pool, so a single hit can never suspend a healthy key.
+# Deliberately EXCLUDES generic standalone words ("unauthorized",
+# "unauthenticated"): an entitlement denial whose whole message is
+# exactly one such word must not cool keys repeatedly. Anything
 # longer/echo-shaped fails closed to permission.
 _AUTH_EXACT_PHRASES = frozenset({
     "invalid api key",
     "invalid_api_key",
     "invalid-api-key",
-    "unauthorized",
-    "unauthenticated",
-    "authentication failed",
-    "authentication_error",
     "invalid credentials",
     "bad credentials",
     "invalid authorization",
     "api key revoked",
-    "key revoked",
     "expired api key",
 })
 
 _MAX_SCAN_DEPTH = 12
+# Work bounds for classification (event-loop DoS guard): a hostile
+# upstream body must fail closed cheaply, never burn the loop with
+# quadratic suffix joins or unbounded scans.
+_MAX_CLASSIFY_BODY_BYTES = 64 * 1024
+_MAX_FIELD_CHARS = 512
+_MAX_FIELD_TOKENS = 64
+_MAX_SUFFIX_SEGMENTS = 8
+_BOUNDARY_RE_CACHE: dict[str, re.Pattern] = {}
 
 
 def _normalize_classifier_field(value: Any) -> str:
@@ -139,24 +145,67 @@ def _normalize_classifier_field(value: Any) -> str:
     return s.strip().lower()
 
 
+def _boundary_pattern(tok: str) -> re.Pattern:
+    """Regex matching tok only at token boundaries (not embedded).
+
+    Negated/embedded forms ("not_invalid_api_key",
+    "x_not_forbidden") must not match: a neighbouring [a-z0-9_-]
+    character on either side disqualifies the candidate.
+    """
+    pat = _BOUNDARY_RE_CACHE.get(tok)
+    if pat is None:
+        pat = re.compile(
+            r"(?<![a-z0-9_-])" + re.escape(tok) + r"(?![a-z0-9_-])"
+        )
+        _BOUNDARY_RE_CACHE[tok] = pat
+    return pat
+
+
 def _classifier_tokens(value: Any) -> set[str]:
     s = _normalize_classifier_field(value)
-    if not s:
+    if not s or len(s) > _MAX_FIELD_CHARS:
         return set()
     parts = {t for t in _TOKEN_SPLIT_RE.split(s) if t}
-    # Compound forms: also offer every suffix segment and the
-    # underscore-joined tail, so "error.invalid_api_key" matches via
-    # "invalid_api_key" and "invalid-api-key" via hyphen handling.
+    if len(parts) > _MAX_FIELD_TOKENS:
+        return set()
     extra: set[str] = set()
     for part in parts:
+        if len(part) > 128:
+            continue
         segs = [seg for seg in part.replace("-", "_").split("_") if seg]
+        if len(segs) > _MAX_SUFFIX_SEGMENTS:
+            continue
+        # Compound forms via suffix joins, so "error.invalid_api_key"
+        # matches via "invalid_api_key". Bounded: <=8 segments, <=128
+        # chars per part — no quadratic blowup on hostile identifiers.
+        # Suffix joins are offered ONLY for the whole part or joins
+        # starting at the part boundary nearest a namespace separator
+        # already encoded in `s`: a mid-identifier suffix such as
+        # "invalid_api_key" inside "not_invalid_api_key" is a negated
+        # embedding, not a compound code, and must not match. Whole-
+        # part joins are safe (exact-match sets handle them); suffix
+        # joins require the preceding char in `s` to be a namespace
+        # delimiter (. : /) or start-of-string.
         for i in range(len(segs)):
-            extra.add("_".join(segs[i:]))
-            extra.add("-".join(segs[i:]))
-    # Whole-value substring candidates: any known token embedded as a
-    # delimited substring (e.g. "ns:permission-denied" in full).
+            joined_u = "_".join(segs[i:])
+            joined_h = "-".join(segs[i:])
+            if i == 0:
+                extra.add(joined_u)
+                extra.add(joined_h)
+                continue
+            # Find this suffix occurrence preceded by a delimiter.
+            pat_u = _boundary_pattern(joined_u)
+            pat_h = _boundary_pattern(joined_h)
+            if pat_u.search(s):
+                extra.add(joined_u)
+            if pat_h.search(s):
+                extra.add(joined_h)
+    # Boundary-delimited substring candidates: a known token embedded
+    # between non-identifier delimiters ("ns:permission-denied",
+    # "error.invalid_api_key") matches; embedded inside a larger
+    # identifier ("not_invalid_api_key") does not.
     for tok in _AUTH_CODE_TOKENS | _PERMISSION_CODE_TOKENS:
-        if tok in s:
+        if tok in s and _boundary_pattern(tok).search(s):
             extra.add(tok)
     return parts | extra
 
@@ -170,24 +219,32 @@ def _classifier_exact_tokens(value: Any) -> set[str]:
 def _classify_403(body: bytes) -> str:
     """Structured 403 classification — credential tokens first.
 
-    Returns ``"auth"`` only when a *credential-specific* code/type
-    token (``invalid_api_key``, ``authentication_error``,
-    ``unauthenticated``, …) appears in the provider's structured
-    error fields. Extraction mirrors ``_classify_sse_frame``:
-    nested ``error.*``, top-level ``type``/``message``/``code``/
-    ``status``, and ``detail`` as string, dict, or list of dicts
-    (depth-capped; any scan failure fails closed). Numeric codes,
-    compound tokens (``error.invalid_api_key``), and NFKC/Cf-mangled
-    tokens are handled. Bounded fallback: an *exact whole-field*
-    match of a free-text message/detail/title against strong phrases
-    (``"invalid api key"``, ``"unauthorized"``, …) also classifies
-    as auth — callers route that through the capped
-    ``count="auth"`` COOLING path, so a single hit can never suspend
-    a healthy key, while providers that emit no code/type token
-    still rotate dead keys instead of leaving them sticky forever.
-    Anything longer/echo-shaped fails closed to ``"permission"``,
-    and an explicit permission token takes precedence over all.
+    Returns:
+      ``"auth"`` — a *credential-specific* code/type token
+        (``invalid_api_key``, ``authentication_error``,
+        ``unauthenticated``, …) matched in structured error fields.
+        Callers use ``count="auth"`` (COOLING, extendable, never
+        suspension credit).
+      ``"auth-exact"`` — no token, but an *exact whole-field* match
+        of a designated message/detail field against a strong
+        credential-specific phrase (``"invalid api key"``, …).
+        Weakest signal: callers use ``count="auth-exact"`` (COOLING
+        from HEALTHY only; never extends a deadline), so repeated
+        entitlement echoes cannot keep a key perpetually cooled,
+        while message-only providers still rotate dead keys.
+      ``"permission"`` — everything else, including longer/echo
+        text, HTTP-generic titles, oversized/hostile bodies, and
+        any explicit permission token (which takes precedence).
+
+    Extraction mirrors ``_classify_sse_frame`` for code/type fields
+    (nested ``error.*``, top-level ``type``/``code``/``status``,
+    ``detail`` dicts/lists; depth- and size-capped, fail-closed).
+    Compound tokens, numeric codes, and NFKC/Cf-mangled tokens are
+    handled. Token matching requires identifier boundaries, so
+    negated embeddings (``not_invalid_api_key``) never classify.
     """
+    if body is None or len(body) > _MAX_CLASSIFY_BODY_BYTES:
+        return "permission"
     try:
         obj = _json.loads(body)
     except Exception:
@@ -206,8 +263,8 @@ def _classify_403(body: bytes) -> str:
                 auth_found = True
             if tok in _PERMISSION_CODE_TOKENS:
                 perm_found = True
-        # Compound tokens: identifier-aware split parts + suffix
-        # joins + delimited substrings (see _classifier_tokens).
+        # Compound tokens: identifier-aware split parts + bounded
+        # suffix joins + boundary-delimited substrings.
         for tok in _classifier_tokens(value):
             if tok in _AUTH_CODE_TOKENS:
                 auth_found = True
@@ -217,14 +274,17 @@ def _classify_403(body: bytes) -> str:
     def _scan_text_exact(value: Any) -> None:
         nonlocal exact_phrase_found
         # Whole-field exact match only — substring/echo content in a
-        # longer message never qualifies.
+        # longer message never qualifies. Applied ONLY to designated
+        # fields (see _classify_403 body below), never to arbitrary
+        # nested string leaves.
         s = _normalize_classifier_field(value)
         if s and s in _AUTH_EXACT_PHRASES:
             exact_phrase_found = True
 
-    def _scan_container(container: Any, depth: int = 0) -> None:
-        # Depth-capped: a hostile deeply-nested upstream body must
-        # fail closed, never RecursionError into streaming callers.
+    def _scan_code_container(container: Any, depth: int = 0) -> None:
+        # Depth-capped recursive walk for code/type fields ONLY.
+        # A hostile deeply-nested upstream body must fail closed,
+        # never RecursionError into streaming callers.
         if depth > _MAX_SCAN_DEPTH:
             return
         if isinstance(container, dict):
@@ -232,31 +292,38 @@ def _classify_403(body: bytes) -> str:
             _scan_codeish(container.get("type"))
             _scan_codeish(container.get("error_code"))
             _scan_codeish(container.get("error_type"))
-            _scan_text_exact(container.get("message"))
-            _scan_text_exact(container.get("detail"))
-            # NOTE: title is deliberately excluded from the exact-phrase
-            # fallback — HTTP-generic titles ("Unauthorized",
-            # "Forbidden") say nothing credential-specific.
             for nested in container.values():
                 if isinstance(nested, (dict, list)):
-                    _scan_container(nested, depth + 1)
+                    _scan_code_container(nested, depth + 1)
         elif isinstance(container, list):
             for item in container:
-                _scan_container(item, depth + 1)
-        elif isinstance(container, str):
-            _scan_text_exact(container)
+                _scan_code_container(item, depth + 1)
 
     try:
-        _scan_container(obj.get("error"))
-        _scan_container(obj.get("detail"))
+        _scan_code_container(obj.get("error"))
+        _scan_code_container(obj.get("detail"))
         # Top-level fields for SSE-shaped / flat error bodies.
         _scan_codeish(obj.get("type"))
         _scan_codeish(obj.get("code"))
         _scan_codeish(obj.get("status_code"))
         _scan_codeish(obj.get("error_code"))
         _scan_codeish(obj.get("error_type"))
+        # Exact-phrase fallback: designated fields ONLY —
+        #   error.message (error is dict), error itself (string),
+        #   detail (string), top-level message.
+        # NOTE: title is deliberately excluded — HTTP-generic titles
+        # ("Unauthorized", "Forbidden") say nothing credential-specific.
+        err = obj.get("error")
+        if isinstance(err, dict):
+            _scan_text_exact(err.get("message"))
+        elif isinstance(err, str):
+            _scan_text_exact(err)
+        detail = obj.get("detail")
+        if isinstance(detail, str):
+            _scan_text_exact(detail)
+        elif isinstance(detail, dict):
+            _scan_text_exact(detail.get("message"))
         _scan_text_exact(obj.get("message"))
-        _scan_text_exact(obj.get("detail"))
     except RecursionError:
         return "permission"
     except Exception:
@@ -264,8 +331,10 @@ def _classify_403(body: bytes) -> str:
 
     if perm_found:
         return "permission"
-    if auth_found or exact_phrase_found:
+    if auth_found:
         return "auth"
+    if exact_phrase_found:
+        return "auth-exact"
     return "permission"
 
 
@@ -1220,8 +1289,8 @@ class ProxyCore:
                         # penalising the key.
                         if status == 403:
                             _cls = _classify_403(resp.content)
-                            if _cls == "auth":
-                                await self.pool.mark_error(key_idx, status, count="auth")
+                            if _cls in ("auth", "auth-exact"):
+                                await self.pool.mark_error(key_idx, status, count=_cls)
                             else:
                                 log.warning(
                                     "req=%s key_idx=%d status=403 class=%s — "
@@ -1427,8 +1496,9 @@ class ProxyCore:
             # in finally even if classification raises unexpectedly.
             try:
                 if status == 403:
-                    if _classify_403(data) == "auth":
-                        await self.pool.mark_error(key_idx, status, count="auth")
+                    _cls = _classify_403(data)
+                    if _cls in ("auth", "auth-exact"):
+                        await self.pool.mark_error(key_idx, status, count=_cls)
                     else:
                         log.warning(
                             "req=%s key_idx=%d status=403 class=permission — "
@@ -1964,8 +2034,9 @@ class ProxyCore:
             # upstream connection.
             try:
                 if status == 403:
-                    if _classify_403(data) == "auth":
-                        await self.pool.mark_error(key_idx, status, count="auth")
+                    _cls = _classify_403(data)
+                    if _cls in ("auth", "auth-exact"):
+                        await self.pool.mark_error(key_idx, status, count=_cls)
                 elif status not in (400, 404, 422):
                     await self.pool.mark_error(key_idx, status)
             except Exception:

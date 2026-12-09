@@ -283,6 +283,49 @@ class TestKeyHealth:
         assert info.state == KeyState.COOLING
         assert info.cooldown_until >= first_until
 
+    def test_exact_phrase_auth_never_extends_cooling(self):
+        # Regression (pool exhaustion via repetition): the weakest
+        # signal (exact-phrase fallback) must not refresh/extend an
+        # existing COOLING deadline — repeated entitlement-echo 403s
+        # cannot keep a key perpetually cooled. It cools only from
+        # HEALTHY, and never touches SUSPENDED.
+        async def run():
+            pool = _pool()
+            await pool.mark_error(0, 429)
+            info = pool._keys[0]
+            first_until = info.cooldown_until
+            for _ in range(5):
+                await pool.mark_error(0, 403, count="auth-exact")
+            return pool, first_until
+        pool, first_until = asyncio.run(run())
+        info = pool._keys[0]
+        assert info.state == KeyState.COOLING
+        assert info.cooldown_until == first_until
+        assert info.consecutive_errors == 1  # only the 429 counted
+
+    def test_exact_phrase_auth_cools_from_healthy_only(self):
+        async def run():
+            pool = _pool()
+            await pool.mark_error(0, 403, count="auth-exact")
+            return pool
+        info = asyncio.run(run())._keys[0]
+        assert info.state == KeyState.COOLING
+        assert info.consecutive_errors == 0  # no suspension credit
+
+    def test_exact_phrase_auth_leaves_suspended_untouched(self):
+        async def run():
+            pool = _pool()
+            for _ in range(12):
+                await pool.mark_error(0, 401)
+            info = pool._keys[0]
+            suspended_until = info.cooldown_until
+            await pool.mark_error(0, 403, count="auth-exact")
+            return pool, suspended_until
+        pool, suspended_until = asyncio.run(run())
+        info = pool._keys[0]
+        assert info.state == KeyState.SUSPENDED
+        assert info.cooldown_until == suspended_until
+
 
 class Test403Classification:
     def test_nvidia_authorization_failed_is_permission(self):
@@ -320,15 +363,25 @@ class Test403Classification:
         body = b'{"error":{"code":"invalid_api_key","message":"bad credential"}}'
         assert px._classify_403(body) == "auth"
 
-    def test_message_only_exact_phrases_classify_auth(self):
-        # Bounded fallback: an *exact whole-field* strong phrase (no
-        # extra wording) classifies auth so message-only providers
-        # still rotate dead keys — routed by callers through capped
-        # count="auth" COOLING, never suspension.
-        assert px._classify_403(b'{"detail":"Invalid API key"}') == "auth"
-        assert px._classify_403(b'{"detail":{"message":"unauthorized"}}') == "auth"
-        assert px._classify_403(b'{"error":"Invalid API key"}') == "auth"
-        assert px._classify_403(b'{"error":{"message":"unauthorized"}}') == "auth"
+    def test_message_only_exact_phrases_classify_auth_exact(self):
+        # Bounded fallback: an *exact whole-field* credential-specific
+        # phrase (no extra wording) classifies auth-exact so
+        # message-only providers still rotate dead keys — routed by
+        # callers through count="auth-exact" (COOLING from HEALTHY
+        # only, never extends, never suspends).
+        assert px._classify_403(b'{"detail":"Invalid API key"}') == "auth-exact"
+        assert px._classify_403(b'{"error":"Invalid API key"}') == "auth-exact"
+        assert px._classify_403(b'{"error":{"message":"invalid api key"}}') == "auth-exact"
+        assert px._classify_403(b'{"message":"invalid api key"}') == "auth-exact"
+
+    def test_generic_exact_words_fail_closed(self):
+        # Regression (pool exhaustion): standalone "unauthorized" /
+        # "unauthenticated" as a whole message is exactly what an
+        # entitlement denial looks like — removed from the phrase set.
+        assert px._classify_403(b'{"detail":{"message":"unauthorized"}}') == "permission"
+        assert px._classify_403(b'{"error":{"message":"unauthorized"}}') == "permission"
+        assert px._classify_403(b'{"error":{"message":"unauthenticated"}}') == "permission"
+        assert px._classify_403(b'{"message":"unauthorized"}') == "permission"
 
     def test_message_only_longer_echo_fails_closed(self):
         # Anything beyond the exact phrase fails closed — entitlement
@@ -349,6 +402,52 @@ class Test403Classification:
         assert px._classify_403(b'{"error":{"code":"error.permission_denied"}}') == "permission"
         body = b'{"error":{"code":"error.invalid_api_key","type":"error.permission_denied"}}'
         assert px._classify_403(body) == "permission"
+
+    def test_negated_embedded_tokens_do_not_match(self):
+        # Regression: unbounded substring matching classified
+        # "not_invalid_api_key" as auth and let embedded
+        # "..._not_forbidden" steal permission precedence. Token
+        # boundaries are now required for substring candidates.
+        assert px._classify_403(b'{"error":{"code":"not_invalid_api_key"}}') == "permission"
+        assert px._classify_403(b'{"error":{"code":"xinvalid_api_key"}}') == "permission"
+        assert px._classify_403(b'{"error":{"code":"invalid_api_keyx"}}') == "permission"
+        # Embedded permission fragment must not veto a genuine auth code.
+        body = b'{"error":{"code":"invalid_api_key","type":"x_not_forbidden"}}'
+        assert px._classify_403(body) == "auth"
+        # Delimited compounds still match (boundaries present).
+        assert px._classify_403(b'{"error":{"code":"err:invalid_api_key"}}') == "auth"
+
+    def test_exact_phrase_scope_designated_fields_only(self):
+        # Regression (scope creep): exact-phrase scan used to fire on
+        # arbitrary nested string leaves / nested message keys.
+        # Only error.message, string error, string detail, detail.message,
+        # and top-level message qualify.
+        assert px._classify_403(
+            b'{"error":{"meta":{"user_note":"invalid api key"}}}'
+        ) == "permission"
+        assert px._classify_403(
+            b'{"error":{"message":"Model not entitled","extra":{"message":"invalid api key"}}}'
+        ) == "permission"
+        assert px._classify_403(
+            b'{"detail":{"nested":{"message":"invalid api key"}}}'
+        ) == "permission"
+        assert px._classify_403(
+            b'{"detail":["invalid api key"]}'
+        ) == "permission"
+
+    def test_oversized_and_hostile_fields_fail_closed_fast(self):
+        # Regression (event-loop DoS): suffix-join generation was
+        # quadratic in identifier length/segments, defeating the
+        # depth cap. Work is now bounded; over-limit fails closed.
+        import time as _time
+        big_ident = "_".join(["a"] * 4000)
+        body = ('{"error":{"code":"' + big_ident + '"}}').encode()
+        t0 = _time.perf_counter()
+        assert px._classify_403(body) == "permission"
+        assert _time.perf_counter() - t0 < 0.5
+        # Oversized body fails closed even with a genuine token inside.
+        body2 = b'{"error":{"code":"invalid_api_key","pad":"' + b"x" * 70000 + b'"}}'
+        assert px._classify_403(body2) == "permission"
 
     def test_deeply_nested_body_fails_closed(self):
         # Regression: unbounded recursion over nested detail lists

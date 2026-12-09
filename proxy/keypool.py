@@ -324,10 +324,17 @@ class KeyPool:
         #   caller-classified credential failures where suspension is
         #   the intended outcome.
         # count="auth": short COOLING only; never increments toward
-        #   SUSPENDED. Used for structured-classified 403-auth, whose
-        #   classification (even structured) must not be able to
-        #   exhaust the pool if a provider shape is misread.
+        #   SUSPENDED. Used for structured-token-classified 403-auth,
+        #   whose classification (even structured) must not be able to
+        #   exhaust the pool if a provider shape is misread. May
+        #   extend an existing COOLING deadline (never shorten it,
+        #   never downgrade SUSPENDED).
+        # count="auth-exact": weakest signal (exact-phrase fallback).
+        #   Sets COOLING only from HEALTHY; never extends an existing
+        #   COOLING/SUSPENDED deadline, so repeated entitlement-echo
+        #   403s cannot keep a key perpetually cooled.
         auth_only = count == "auth"
+        auth_exact = count == "auth-exact"
         async with self._lock:
             info = self._keys[index]
             info.total_requests += 1
@@ -357,6 +364,27 @@ class KeyPool:
                 # classified-auth path, so a genuinely dead key never
                 # cooled. The pool counts auth (401, or count) and
                 # retryable/transient statuses toward key health.
+                return
+
+            if auth_exact:
+                info.total_errors += 1
+                # Weakest signal: cool only from HEALTHY. Never extend
+                # an existing COOLING deadline, never touch SUSPENDED.
+                if info.state != KeyState.HEALTHY:
+                    log.warning(
+                        "Key idx=%d status=%s exact-phrase-auth — "
+                        "already %s, deadline left untouched",
+                        index, status, info.state.name,
+                    )
+                    return
+                backoff = min(COOLDOWN_BASE_SECONDS, COOLDOWN_MAX_SECONDS)
+                info.state = KeyState.COOLING
+                info.cooldown_until = time.monotonic() + backoff
+                log.warning(
+                    "Key idx=%d cooldown %.0fs (status=%s, "
+                    "exact-phrase-auth, no suspension credit)",
+                    index, backoff, status,
+                )
                 return
 
             if auth_only:
