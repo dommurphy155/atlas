@@ -59,7 +59,7 @@ jobs:
         run: python -m venv .venv && .venv/bin/python -m pip install -q -r requirements.txt -r requirements-dev.txt || python -m venv .venv
         shell: bash
       - name: Python tests (with coverage)
-        run: python -m pytest tests/ -q -rs --cov=proxy --cov=dashboard/api --cov=atlas/bin --cov=setup --cov-report=term-missing:skip-covered --cov-report=xml --cov-fail-under=65 -p no:cacheprovider
+        run: python -m pytest tests/ -q -rs --cov=proxy --cov=dashboard/api --cov=atlas/bin --cov=setup --cov-report=term-missing:skip-covered --cov-report=xml --cov-fail-under=66 -p no:cacheprovider
         shell: bash
         env:
           SYSTEM_PROMPT_OVERRIDE_FILE: ${{ github.workspace }}/data/proxy_data/prompt_override.txt
