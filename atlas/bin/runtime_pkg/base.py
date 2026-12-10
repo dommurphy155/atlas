@@ -395,15 +395,24 @@ def _pid_identity_state(pid: int, markers: tuple[str, ...]) -> bool | None:
         return None  # restricted /proc (other user's process)
     # No procfs (Windows/macOS): ask the OS what the process is.
     if os.name == "nt":
-        r = _run_quiet(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-                       timeout=5.0)
+        # tasklist alone only proves "some python.exe has this PID" —
+        # ANY python process would pass, which defeats the guard when
+        # markers require a specific module. Query the real command
+        # line via CIM (Win32_Process.CommandLine) and require a
+        # marker substring there. Unverifiable (no CIM access, parse
+        # failure) -> None (fail-closed for signal decisions), never a
+        # bare image-name pass.
+        r = _run_quiet(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+             f"(Get-CimInstance Win32_Process -Filter \"ProcessId={int(pid)}\").CommandLine"],
+            timeout=10.0)
         if r is None or r.returncode != 0:
             return None
-        out = (r.stdout or "").lower()
-        if not out.strip() or "no tasks" in out or "info:" in out:
-            return False
-        # python.exe is the interpreter for every Atlas pidfile process.
-        return "python" in out and str(pid) in out
+        cmdline = (r.stdout or "").strip()
+        if not cmdline:
+            # No such process (CIM returns empty) or no access.
+            return None
+        return any(m in cmdline for m in markers)
     r = _run_quiet(["ps", "-o", "command=", "-p", str(pid)], timeout=5.0)
     if r is None or r.returncode != 0:
         return None

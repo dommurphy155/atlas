@@ -172,18 +172,24 @@ def cmd_stop(args) -> int:
     # Strict re-verification before signalling: an unverifiable PID
     # (state None) is reported by _dashboard_pid for status, but must
     # never become a kill target on the strength of liveness alone.
+    # FAIL CLOSED on verifier errors too: an exception while checking
+    # identity must refuse the kill, not fall through to os.kill.
+    verified = False
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from runtime_pkg.base import _pid_identity_state
-        if _pid_identity_state(pid, ("dashboard.api",)) is not True \
-                and os.environ.get("ATLAS_ALLOW_UNVERIFIABLE_PID_KILL") != "1":
-            CONSOLE.print(
-                "[yellow]Dashboard pid identity could not be verified; "
-                "refusing to signal it. Set ATLAS_ALLOW_UNVERIFIABLE_PID_KILL=1 "
-                "to override.[/yellow]")
-            return 1
+        verified = _pid_identity_state(pid, ("dashboard.api",)) is True
     except Exception:
-        pass
+        CONSOLE.print(
+            "[red]Dashboard pid identity check failed; refusing to signal it.[/red]")
+        return 1
+    if not verified \
+            and os.environ.get("ATLAS_ALLOW_UNVERIFIABLE_PID_KILL") != "1":
+        CONSOLE.print(
+            "[yellow]Dashboard pid identity could not be verified; "
+            "refusing to signal it. Set ATLAS_ALLOW_UNVERIFIABLE_PID_KILL=1 "
+            "to override.[/yellow]")
+        return 1
     try:
         os.kill(pid, 15)
     except (OSError, ValueError):

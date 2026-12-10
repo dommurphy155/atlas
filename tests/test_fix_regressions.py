@@ -266,6 +266,75 @@ def test_pid_identity_dead_pid():
     assert pid_is_ours(-1) is False
 
 
+def test_windows_identity_requires_marker_in_commandline(monkeypatch):
+    """Review finding: any python.exe must NOT pass on Windows.
+
+    The CIM command-line query must contain the requested marker;
+    a foreign python's command line returns False, and an
+    unverifiable query (CIM failure/empty) returns None (fail-closed
+    for signal decisions) — never True on image name alone.
+    """
+    from types import SimpleNamespace
+
+    import runtime_pkg.base as base
+
+    def fake_run_factory(cmdline):
+        def fake(cmd, timeout=2.0):
+            return SimpleNamespace(
+                returncode=0, stdout=cmdline + "\n", stderr="")
+        return fake
+
+    # Simulate the Windows branch: os.name is checked in the function,
+    # so drive it via the CIM path by patching os.name view is messy;
+    # instead assert the contract directly through _run_quiet stubbing
+    # when the platform branch is taken. On POSIX we can't enter the
+    # nt branch without patching os.name — do exactly that.
+    orig_name = base.os.name
+    try:
+        monkeypatch.setattr(base.os, "name", "nt")
+        monkeypatch.setattr(
+            base, "_run_quiet",
+            fake_run_factory("python.exe C:\\other\\app.py"))
+        assert base._pid_identity_state(4242, ("proxy.main",)) is False
+        monkeypatch.setattr(
+            base, "_run_quiet",
+            fake_run_factory("python.exe -m proxy.main"))
+        assert base._pid_identity_state(4242, ("proxy.main",)) is True
+        # CIM empty (no access / no such process) -> None, not True.
+        monkeypatch.setattr(base, "_run_quiet", fake_run_factory(""))
+        assert base._pid_identity_state(4242, ("proxy.main",)) is None
+        assert base.pid_identity_ok(4242, markers=("proxy.main",)) is False
+    finally:
+        monkeypatch.setattr(base.os, "name", orig_name)
+
+
+def test_dashboard_stop_fails_closed_on_verifier_error(tmp_path, monkeypatch):
+    """Review finding: an exception in the identity verifier must
+    refuse the kill (return 1), never fall through to os.kill."""
+    import dashboard_cli as dc
+    import runtime_pkg.base as base
+    monkeypatch.setattr(dc, "_systemd", lambda: False)
+    pidf = tmp_path / "dashboard.pid"
+    pidf.write_text("4242")
+    monkeypatch.setattr(dc, "_dashboard_pidfile", lambda: pidf)
+    monkeypatch.setattr(dc, "_dashboard_pid", lambda: 4242)
+    killed = []
+    monkeypatch.setattr(dc.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+
+    def boom(pid, markers):
+        raise RuntimeError("verifier exploded")
+
+    monkeypatch.setattr(base, "_pid_identity_state", boom)
+    assert dc.cmd_stop(None) == 1
+    assert killed == []  # never signalled on verifier failure
+    # Explicit operator override still works (the documented escape hatch).
+    monkeypatch.setenv("ATLAS_ALLOW_UNVERIFIABLE_PID_KILL", "1")
+    # Even with the override, a *raising* verifier refuses (fail closed
+    # on errors; the override covers "unverifiable", not "exploded").
+    assert dc.cmd_stop(None) == 1
+    assert killed == []
+
+
 def test_nohup_stop_refuses_foreign_pid(tmp_path, monkeypatch):
     """A stale pidfile naming a live-but-foreign PID must not be killed."""
     import runtime_pkg.nohup as nh

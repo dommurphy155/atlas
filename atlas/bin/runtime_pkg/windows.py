@@ -153,12 +153,14 @@ class WindowsRuntime:
             pidfile.unlink(missing_ok=True)
             return True, "not running"
 
-        # PID-reuse guard: tasklist confirms the PID exists, not that it
-        # is the proxy. A recycled PID must never receive taskkill /T /F.
+        # PID-reuse guard: existence is not identity. A recycled PID
+        # must never receive taskkill /T /F. Require the real command
+        # line to name the proxy module (CIM-verified in base.py) —
+        # "any python process" is not sufficient.
         from .base import pid_identity_ok
-        if not pid_identity_ok(pid, markers=("python",)):
+        if not pid_identity_ok(pid, markers=("proxy.main",)):
             pidfile.unlink(missing_ok=True)
-            return True, (f"pidfile pid {pid} is not a live Atlas python "
+            return True, (f"pidfile pid {pid} is not a live Atlas proxy "
                           "process (stale/recycled) — cleared without killing")
         # Check first so a stale PID does not make taskkill fail.
         running, status_message = self.status()
