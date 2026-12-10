@@ -3,7 +3,7 @@
 import time
 
 from .base import *
-from .base import _popen_detached, _run_quiet, _tail_text
+from .base import _popen_detached, _run_quiet, _tail_text, data_dir
 
 
 # ---- Windows Task Scheduler -------------------------------------------------
@@ -25,6 +25,21 @@ class WindowsRuntime:
             session="direct-process", pid=None,
         )
 
+    def _data_dir(self) -> Path:
+        """Canonical user-data dir (npm: ~/.atlas/data via ATLAS_DATA_DIR).
+
+        Previously every method hardcoded ``repo_root / "data"``, which on
+        npm installs wrote run.pid/startup.log into the IMMUTABLE install
+        tree and disagreed with factory.py's data_dir() resolution — the
+        dashboard then looked for the pidfile in ATLAS_DATA_DIR and never
+        found it. One resolver everywhere now (runtime_pkg.base.data_dir).
+        """
+        return data_dir(self.repo_root)
+        self.info = RuntimeInfo(
+            mode="scheduled-task", label="detached proxy process",
+            session="direct-process", pid=None,
+        )
+
     def _action(self) -> str:
         # Run the proxy in the venv, detached, logging to file.
         return str(self.venv_py)
@@ -33,7 +48,7 @@ class WindowsRuntime:
         """Register a persistent per-user logon task, then start the proxy."""
         import subprocess
 
-        data_dir = self.repo_root / "data"
+        data_dir = self._data_dir()
         data_dir.mkdir(parents=True, exist_ok=True)
         task_note = "logon task registered"
 
@@ -85,9 +100,8 @@ class WindowsRuntime:
 
     def start(self) -> tuple[bool, str]:
         import subprocess
-        from pathlib import Path
 
-        pidfile = Path(self.repo_root) / "data" / "run.pid"
+        pidfile = self._data_dir() / "run.pid"
         if self.status()[0]:
             return True, f"already running (pid={pidfile.read_text().strip()})"
 
@@ -131,15 +145,21 @@ class WindowsRuntime:
 
     def stop(self) -> tuple[bool, str]:
         import subprocess
-        from pathlib import Path
 
-        pidfile = Path(self.repo_root) / "data" / "run.pid"
+        pidfile = self._data_dir() / "run.pid"
         try:
             pid = int(pidfile.read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
             pidfile.unlink(missing_ok=True)
             return True, "not running"
 
+        # PID-reuse guard: tasklist confirms the PID exists, not that it
+        # is the proxy. A recycled PID must never receive taskkill /T /F.
+        from .base import pid_identity_ok
+        if not pid_identity_ok(pid, markers=("python",)):
+            pidfile.unlink(missing_ok=True)
+            return True, (f"pidfile pid {pid} is not a live Atlas python "
+                          "process (stale/recycled) — cleared without killing")
         # Check first so a stale PID does not make taskkill fail.
         running, status_message = self.status()
         if not running:
@@ -174,9 +194,8 @@ class WindowsRuntime:
     def status(self) -> tuple[bool, str]:
         import csv
         import io
-        from pathlib import Path
 
-        pidfile = Path(self.repo_root) / "data" / "run.pid"
+        pidfile = self._data_dir() / "run.pid"
         try:
             pid = int(pidfile.read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
@@ -242,7 +261,6 @@ class WindowsRuntime:
         return 0
 
     def cleanup(self) -> None:
-        from pathlib import Path
 
         # Stop the running process before removing its login task.
         try:
@@ -257,7 +275,7 @@ class WindowsRuntime:
             pass
 
         try:
-            (Path(self.repo_root) / "data" / "run.pid").unlink(missing_ok=True)
+            (self._data_dir() / "run.pid").unlink(missing_ok=True)
         except OSError:
             pass
 

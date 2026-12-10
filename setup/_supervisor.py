@@ -64,7 +64,15 @@ def verify_startup(repo: Path) -> tuple[bool, str]:
 
 
 def uninstall_runtime(repo: Path) -> tuple[bool, str]:
-    """Stop and remove the runtime configuration, if present."""
+    """Stop the proxy, remove runtime config AND the CLI shim.
+
+    Previously this stopped the runtime (which for pidfile backends
+    kills by PID) but left the `atlas` shim it installed pointing at a
+    half-removed tree, and install.sh then fell back to a bare
+    ``kill $(cat run.pid)`` with NO identity check. Now: cleanup()
+    (identity-checked in each backend) plus shim removal, and callers
+    must not add their own blind kill fallback.
+    """
     try:
         rt = _load_runtime(repo)
         venv_py = core.venv_python(repo)
@@ -72,9 +80,37 @@ def uninstall_runtime(repo: Path) -> tuple[bool, str]:
         runtime.cleanup()
         runtime_file = core.data_dir(repo) / "runtime.json"
         runtime_file.unlink(missing_ok=True)
-        return True, "Runtime stopped; scheduled task and runtime configuration removed."
+        # Remove the CLI shim THIS installer placed in ~/.local/bin —
+        # only when it points at this repo (never hijack another
+        # install's command, mirroring make_windows_shim's guard).
+        removed_shim = _remove_own_shim(repo)
+        msg = "Runtime stopped; scheduled task and runtime configuration removed."
+        if removed_shim:
+            msg += f" Removed CLI shim: {removed_shim}."
+        return True, msg
     except Exception as exc:
         return False, f"Runtime cleanup failed: {type(exc).__name__}: {exc}"
+
+
+def _remove_own_shim(repo: Path) -> str | None:
+    """Unlink ~/.local/bin/atlas{,.cmd} iff it references this repo."""
+    bin_dir = Path.home() / ".local" / "bin"
+    removed: list[str] = []
+    for name in ("atlas", "atlas.cmd"):
+        shim = bin_dir / name
+        if not shim.is_file():
+            continue
+        try:
+            body = shim.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if str(repo) in body:
+            try:
+                shim.unlink()
+                removed.append(str(shim))
+            except OSError:
+                pass
+    return ", ".join(removed) if removed else None
 
 
 def _shim_header() -> str:

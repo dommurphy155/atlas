@@ -1,7 +1,7 @@
 {
   "name": "atlas-proxy",
   "version": "0.6.0",
-  "description": "Atlas — 1 proxy. All harness. One connection between your AI coding agents and the models you want to use.",
+  "description": "Atlas \u2014 1 proxy. All harness. One connection between your AI coding agents and the models you want to use.",
   "license": "MIT",
   "author": "Dom Murphy <dommurphy155@outlook.com>",
   "bin": {
@@ -40,6 +40,7 @@
   "scripts": {
     "prepack": "node scripts/prebuild.js",
     "prepublishOnly": "node scripts/prebuild.js",
-    "postinstall": "node lib/postinstall.js"
+    "postinstall": "node lib/postinstall.js",
+    "test": "node --test test/install.test.js"
   }
 }

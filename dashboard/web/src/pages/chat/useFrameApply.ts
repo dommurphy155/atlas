@@ -209,8 +209,14 @@ export function useFrameApply(deps: FrameDeps) {
         subscribe(sid, 0);
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    // Honest deps: every dep is a ref object, a React state setter
+    // (stable by contract), or a parent callback. Listing them keeps
+    // the identity stable in practice (refs/setters never change;
+    // loadSessions/reload/subscribe are useCallback'd or ref-dispatched
+    // by the parent) while satisfying the exhaustive-deps gate for real.
+  }, [termSinks, seenNotifications, setNotifications, setUnread, sessionsRef,
+      slotRef, setSlotA, setSlotB, setSessions, setTabs, loadSessions,
+      activeAgentRef, reload, streamBufHasContent, subscribe]);
 
 
   return apply;

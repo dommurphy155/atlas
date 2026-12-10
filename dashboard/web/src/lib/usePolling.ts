@@ -13,7 +13,9 @@ export const useActive = () => useContext(ActiveCtx);
    - Never runs at all while the page is hidden in the UI. */
 export function usePolling(fn: () => void, ms: number) {
   const ref = useRef(fn);
-  ref.current = fn;
+  // Effect-time refresh: render stays pure; the interval below reads
+  // ref.current after commit, so it always sees the latest callback.
+  useEffect(() => { ref.current = fn; }, [fn]);
   const active = useActive();
 
   useEffect(() => {

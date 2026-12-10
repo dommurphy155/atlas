@@ -6,6 +6,13 @@ import { NAV } from "./Sidebar";
    knows focus belongs to the destination page, not the palette trigger. */
 const navigatedShared = { current: false };
 
+type PaletteItem = { id: string; label: string; action: string };
+const ACTIONS: PaletteItem[] = [
+  { id: "chat", label: "Chat — new session", action: "new-session" },
+  { id: "chat", label: "Chat — open terminal", action: "new-terminal" },
+  { id: "system", label: "System — run doctor", action: "doctor" },
+];
+
 /* Ctrl+K. One box over the page — not a modal, the workspace stays as it is and
    a press anywhere else closes it. Type to filter the pages, arrow keys to move,
    Enter to go. */
@@ -23,13 +30,9 @@ export default function Palette({
   const box = useRef<HTMLInputElement>(null);
 
   // Destinations PLUS the top actions chat users reach for - the palette
-  // earns its place beyond duplicating the sidebar list.
-  type PaletteItem = { id: string; label: string; action: string };
-  const ACTIONS: PaletteItem[] = [
-    { id: "chat", label: "Chat — new session", action: "new-session" },
-    { id: "chat", label: "Chat — open terminal", action: "new-terminal" },
-    { id: "system", label: "System — run doctor", action: "doctor" },
-  ];
+  // earns its place beyond duplicating the sidebar list. Module-level
+  // constant (below): a render-local array made the memo "miss" a dep
+  // on identity churn every render.
   const items = useMemo(() => {
     const needle = q.trim().toLowerCase();
     const pages: PaletteItem[] = NAV.map((n) => ({ id: n.id, label: n.label, action: "" }));
@@ -38,7 +41,6 @@ export default function Palette({
     return all.filter(
       (n) => n.label.toLowerCase().includes(needle) || n.id.includes(needle),
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q]);
 
   useEffect(() => {

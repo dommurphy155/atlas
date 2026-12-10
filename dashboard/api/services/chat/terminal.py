@@ -115,6 +115,26 @@ def owned_count(owner: str) -> int:
         return sum(1 for t in _terminals.values() if t.owner == owner)
 
 
+def restamp_owner(old_owner: str, new_owner: str) -> int:
+    """Move every live PTY from ``old_owner`` to ``new_owner``.
+
+    Companion to store.restamp_owner for in-memory terminals: if the
+    owner key ever rotates, live shells must follow their chat rows or
+    they become unreachable orphans. No-op when either key is empty or
+    they already match.
+    """
+    if not old_owner or not new_owner or old_owner == new_owner:
+        return 0
+    moved = 0
+    with _lock:
+        _reap_dead_locked()
+        for t in _terminals.values():
+            if t.owner == old_owner:
+                t.owner = new_owner
+                moved += 1
+    return moved
+
+
 def create(cwd: str = "", shell: str = "", owner: str = "") -> dict[str, Any]:
     with _lock:
         _reap_dead_locked()

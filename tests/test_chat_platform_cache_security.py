@@ -172,13 +172,16 @@ def test_audit_chain_write_verify_prune_rebaseline(_db_env, monkeypatch):
     # Rebaseline on a healthy chain rewrites the anchor without raising.
     security.rebaseline_audit_anchor()
     assert security._load_anchor().get("last_id") is not None
-    # Pruning oldest rows breaks genesis verification BY DESIGN: the retained
-    # head's HMAC binds a deleted predecessor. Pin that contract — prune
-    # without rebaseline must read as broken, never silently ok.
+    # Pruning oldest rows is verification-SAFE by design (fix sweep):
+    # prune_audit_log persists a checkpoint (last deleted row's HMAC)
+    # into the external anchor BEFORE deleting, and verify seeds the
+    # walk from it — the retained head binds the checkpoint, not the
+    # deleted genesis. Chain must still verify; tampering must still
+    # be detected (next assertions in the fix-regression suite).
     removed = security.prune_audit_log(keep=1)
     assert removed >= 1
     ok2, _broken2, _state2 = security.verify_audit_chain()
-    assert ok2 is False
+    assert ok2 is True, _state2
     # Corrupt anchor is reported invalid, never silently trusted.
     (_db_env / "anchor.json").write_text("{bad")
     assert security._load_anchor().get("_invalid") is True

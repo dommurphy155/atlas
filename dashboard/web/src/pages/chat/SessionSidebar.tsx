@@ -58,7 +58,7 @@ export default function SessionSidebar({
   const sentinelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const loadMoreRef = useRef(onLoadMore);
-  loadMoreRef.current = onLoadMore;
+  useEffect(() => { loadMoreRef.current = onLoadMore; }, [onLoadMore]);
   // Infinite scroll: observer rooted at the LIST scroller (not the viewport:
   // inside clipped ancestors the viewport root can miss the sentinel).
   // Stable callback via ref so identity churn never disconnects it.

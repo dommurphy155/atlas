@@ -64,6 +64,43 @@ def _dashboard_pidfile() -> Path:
     return _data_dir() / "dashboard.pid"
 
 
+def _dashboard_pid() -> int | None:
+    """Pidfile pid IF it still names a live dashboard process, else None.
+
+    PID-reuse guard: a stale pidfile must neither report "running" nor
+    become a kill target. Identity is checked via /proc cmdline where
+    available (dashboard.api.main), with tasklist/ps fallbacks inside
+    runtime_pkg.base.pid_identity_ok.
+    """
+    pidf = _dashboard_pidfile()
+    if not pidf.exists():
+        return None
+    try:
+        pid = int(pidf.read_text().strip())
+    except (OSError, ValueError):
+        pidf.unlink(missing_ok=True)
+        return None
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from runtime_pkg.base import _pid_identity_state
+        state = _pid_identity_state(pid, ("dashboard.api",))
+        if state is True:
+            return pid
+        if state is None:
+            # Identity unknowable on this platform (no procfs / ps
+            # restricted): a live PID is the best signal available for
+            # status purposes; cmd_stop re-verifies strictly below.
+            try:
+                os.kill(pid, 0)
+                return pid
+            except OSError:
+                pass
+    except Exception:
+        pass
+    pidf.unlink(missing_ok=True)
+    return None
+
+
 def _running() -> bool:
     """Is the dashboard up? systemd first, pidfile second."""
     if _systemd():
@@ -72,14 +109,7 @@ def _running() -> bool:
             for line in out.splitlines():
                 if line.startswith("ActiveState="):
                     return line.split("=", 1)[1].strip() == "active"
-    pidf = _dashboard_pidfile()
-    if pidf.exists():
-        try:
-            os.kill(int(pidf.read_text().strip()), 0)
-            return True
-        except (OSError, ValueError):
-            pidf.unlink(missing_ok=True)
-    return False
+    return _dashboard_pid() is not None
 
 
 def _admin_configured() -> bool:
@@ -135,15 +165,30 @@ def cmd_stop(args) -> int:
         rc, out = _systemctl("stop")
         CONSOLE.print("[green]Dashboard stopped.[/green]" if rc == 0 else f"[red]{out}[/red]")
         return rc
-    pidf = _dashboard_pidfile()
-    if not pidf.exists():
+    pid = _dashboard_pid()  # identity-checked; None => stale/recycled
+    if pid is None:
         CONSOLE.print("[yellow]Dashboard not running.[/yellow]")
         return 0
+    # Strict re-verification before signalling: an unverifiable PID
+    # (state None) is reported by _dashboard_pid for status, but must
+    # never become a kill target on the strength of liveness alone.
     try:
-        os.kill(int(pidf.read_text().strip()), 15)
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from runtime_pkg.base import _pid_identity_state
+        if _pid_identity_state(pid, ("dashboard.api",)) is not True \
+                and os.environ.get("ATLAS_ALLOW_UNVERIFIABLE_PID_KILL") != "1":
+            CONSOLE.print(
+                "[yellow]Dashboard pid identity could not be verified; "
+                "refusing to signal it. Set ATLAS_ALLOW_UNVERIFIABLE_PID_KILL=1 "
+                "to override.[/yellow]")
+            return 1
+    except Exception:
+        pass
+    try:
+        os.kill(pid, 15)
     except (OSError, ValueError):
         pass
-    pidf.unlink(missing_ok=True)
+    _dashboard_pidfile().unlink(missing_ok=True)
     CONSOLE.print("[green]Dashboard stopped.[/green]")
     return 0
 

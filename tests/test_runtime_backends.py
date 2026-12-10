@@ -103,6 +103,10 @@ class _FakeProc:
 
 def test_nohup_lifecycle(tmp_path, monkeypatch):
     import runtime_pkg.nohup as nh
+    # Identity guard: the fake pid 424242 is not a readable process on
+    # this host; stub the guard (its own tests cover the real logic)
+    # so the lifecycle flow is what is exercised here.
+    monkeypatch.setattr(nh, "pid_is_ours", lambda pid, allow_unverifiable=False: True)
     spawned = []
 
     def fake_popen(argv, **kw):
@@ -189,7 +193,12 @@ def test_systemd_user_runtime(tmp_path, monkeypatch):
     rt = SystemdUserRuntime(_env(), tmp_path, "atlas-proxy.service", tmp_path / "py")
     ok, _ = rt.install()
     assert ok is True
-    assert any(str(tmp_path) in str(c) or True for c in calls)
+    # install() writes the unit to ~/.config/systemd/user/ (real home —
+    # Path.home() is not tmp_path here) and drives systemctl
+    # daemon-reload/enable/start. Assert the recorded verbs for real
+    # (previously `or True` made this check vacuous).
+    flat = " ".join(str(c) for c in calls)
+    assert "daemon-reload" in flat and "enable" in flat and "start" in flat
     assert rt.start()[0] is True and rt.stop()[0] is True
     assert rt.status() == (True, "active")
     rt.cleanup()

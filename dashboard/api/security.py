@@ -151,14 +151,17 @@ def create_admin(username: str, password: str,
     a plain connect() read-then-write with a dead ``token`` parameter.
     """
     ts = db.now()
+    pw_hash = hash_password(password)
     with db.write_lock() as conn:
         exists = conn.execute("SELECT 1 FROM admin WHERE id = 1").fetchone()
         if exists:
             return False, "Administrator already exists."
+        # The owner key is minted once here and never derived from the
+        # (mutable) password hash again — see owner_key() below.
         conn.execute(
-            "INSERT INTO admin (id, username, password_hash, "
-            "created_at, password_changed_at) VALUES (1, ?, ?, ?, ?)",
-            (username, hash_password(password), ts, ts),
+            "INSERT INTO admin (id, username, password_hash, owner_key, "
+            "created_at, password_changed_at) VALUES (1, ?, ?, ?, ?, ?)",
+            (username, pw_hash, _mint_owner_key(username, pw_hash), ts, ts),
         )
         _queue_audit("admin_created", username, ip, "initial administrator provisioned")
     flush_pending_audit()
@@ -171,6 +174,62 @@ def get_admin() -> dict | None:
     if not row:
         return None
     return dict(row)
+
+
+def _mint_owner_key(username: str, password_hash: str) -> str:
+    """One-time owner-key material: random secret, stored directly.
+
+    The owner key is a random 256-bit secret persisted on the admin row —
+    NOT HMAC(password_hash, ...). Deriving it from the password hash meant
+    every password change (and every silent Argon2 rehash on login) changed
+    the key and orphaned all chat rows/PTYs stamped with the old one.
+    A DB leak yields an already-hashed digest that cannot be replayed as a
+    credential, exactly as HMAC derivation guaranteed.
+    """
+    return secrets.token_urlsafe(32)
+
+
+def owner_key() -> str:
+    """The single stable ownership key for chat rows (single-admin).
+
+    Reads the persisted ``admin.owner_key`` column. Legacy rows (created
+    before the column existed) are backfilled ONCE here from the legacy
+    HMAC(password_hash) derivation, under the write lock, so existing
+    installations keep their current ownership stamps bit-for-bit. The
+    backfill runs only when the column is empty, so after a password
+    change the stored random key wins and ownership is stable forever.
+    Returns "" when no admin exists yet — callers fail closed on "".
+    """
+    try:
+        admin = get_admin() or {}
+    except Exception:  # noqa: BLE001 — no DB yet: fail closed
+        return ""
+    if not admin.get("id"):
+        return ""
+    stored = (admin.get("owner_key") or "").strip()
+    if stored:
+        return stored
+    # Legacy backfill: derive the old HMAC key once, persist it, reuse it.
+    try:
+        pw_hash = admin.get("password_hash") or ""
+        if not pw_hash:
+            return ""
+        import hashlib as _hl
+        import hmac as _hmac
+        secret = _hl.sha256(pw_hash.encode()).digest()
+        msg = f"chat-owner:{admin.get('username', 'admin')}".encode()
+        legacy = _hmac.new(secret, msg, _hl.sha256).hexdigest()
+        with db.write_lock() as conn:
+            row = conn.execute(
+                "SELECT owner_key FROM admin WHERE id = 1").fetchone()
+            current = (row["owner_key"] or "").strip() if row else ""
+            if current:
+                return current
+            conn.execute(
+                "UPDATE admin SET owner_key = ? WHERE id = 1", (legacy,))
+        return legacy
+    except Exception:  # noqa: BLE001 — fail closed, never raise into a request
+        return ""
 
 
 # ---------------------------------------------------------------------------
@@ -187,7 +246,9 @@ def create_session(ip: str = "", ua: str = "") -> str:
     digest = _hash_token(sid)
     csrf = secrets.token_urlsafe(32)
     ts = db.now()
-    with db.connect() as conn:
+    # write_lock: the count-then-revoke-then-insert sequence must be atomic,
+    # or two concurrent logins can both pass the cap check and exceed it.
+    with db.write_lock() as conn:
         # Enforce max concurrent sessions
         active = conn.execute(
             "SELECT COUNT(*) AS n FROM sessions WHERE revoked = 0 AND expires_at > ?",
@@ -353,19 +414,36 @@ def _load_anchor() -> dict:
 
 
 def _save_anchor(last_id: int, last_hmac: str) -> None:
-    """Persist the chain head outside the DB, owner-only."""
+    """Persist the chain head outside the DB, owner-only.
+
+    Preserves any prune checkpoint already in the anchor: rewriting the
+    file with only (last_id, last_hmac) on every audit() would silently
+    discard the checkpoint and make a legitimately-pruned chain read
+    as broken.
+    """
     try:
+        existing = _load_anchor()
+        merged = {"last_id": last_id, "last_hmac": last_hmac}
+        if not existing.get("_invalid"):
+            for key in ("prune_checkpoint_id", "prune_checkpoint_hmac"):
+                if key in existing:
+                    merged[key] = existing[key]
         AUDIT_ANCHOR_PATH.parent.mkdir(parents=True, exist_ok=True)
         tmp = AUDIT_ANCHOR_PATH.with_suffix(".tmp")
         tmp.write_text(
-            json.dumps({"last_id": last_id, "last_hmac": last_hmac}),
+            json.dumps(merged),
             encoding="utf-8",
         )
         os.chmod(tmp, 0o600)
         os.replace(tmp, AUDIT_ANCHOR_PATH)
     except OSError:
         # An unwritable anchor degrades detection but must not stop auditing.
-        pass
+        # Log it: a silently-unwritable anchor means truncation detection
+        # is off, and that must be visible, not discovered after the fact.
+        import logging
+        logging.warning(
+            "audit anchor write failed (%s); tamper-evidence degraded",
+            AUDIT_ANCHOR_PATH, exc_info=True)
 
 
 # Events queued by a helper that is itself inside a write transaction. The
@@ -391,23 +469,63 @@ def flush_pending_audit() -> None:
 def prune_audit_log(keep: int = 10000) -> int:
     """Bound audit_log growth: delete all but the newest ``keep`` rows.
 
-    Pruning the OLDEST rows cannot fork the chain (each row's HMAC binds
-    its predecessor; verification walks from the anchor/genesis — see
-    verify_audit_chain). Returns rows removed. Called opportunistically
-    from audit() only when the table grows past 2x the keep bound, so
-    the common case costs one COUNT.
+    Deleting the oldest rows is safe ONLY because the external anchor
+    records the chain head (last_id/last_hmac): verify_audit_chain()
+    requires the newest retained row's HMAC to bind its retained
+    predecessor, and the walk starts from a KNOWN-GOOD retained row —
+    specifically the row immediately after the deleted prefix, whose
+    own HMAC still chains to its (now-deleted) predecessor. To make
+    that honest, pruning records the HMAC of the last deleted row as
+    the walk's starting ``prev`` (persisted in the anchor file as
+    ``prune_checkpoint``) BEFORE deleting; verification seeds from it.
+    Without the checkpoint the first retained row would be checked
+    against prev="" and (correctly) reported broken — which is why
+    nobody dared call this. Returns rows removed. Called
+    opportunistically from audit() so the table cannot grow unbounded.
     """
     with db.write_lock() as conn:
         row = conn.execute("SELECT COUNT(*) AS n FROM audit_log").fetchone()
         n = int(row["n"]) if row else 0
         if n <= keep:
             return 0
-        conn.execute(
-            "DELETE FROM audit_log WHERE id NOT IN "
-            "(SELECT id FROM audit_log ORDER BY id DESC LIMIT ?)",
+        # Checkpoint = HMAC of the last row about to be deleted, i.e.
+        # the retained head's PREDECESSOR: the (keep+1)-th newest row
+        # (OFFSET keep from the top). Persist BEFORE the delete.
+        # (OFFSET keep-1 would name the retained head itself and the
+        # DELETE below would remove it too — verified by test.)
+        keep_row = conn.execute(
+            "SELECT id, hmac FROM audit_log ORDER BY id DESC LIMIT 1 OFFSET ?",
             (keep,),
-        )
-        return n - keep
+        ).fetchone()
+        if keep_row is not None:
+            conn.execute(
+                "DELETE FROM audit_log WHERE id <= ?", (keep_row["id"],))
+            removed = n - keep
+            _save_prune_checkpoint(keep_row["id"], keep_row["hmac"] or "")
+            return removed
+        return 0
+
+
+def _save_prune_checkpoint(last_id: int, last_hmac: str) -> None:
+    """Persist the prune checkpoint into the anchor file (owner-only).
+
+    Merged into the existing anchor dict so the head anchor and the
+    checkpoint travel together; a truncated/corrupt anchor still fails
+    closed in _load_anchor.
+    """
+    try:
+        anchor = _load_anchor()
+        if anchor.get("_invalid"):
+            return
+        anchor["prune_checkpoint_id"] = last_id
+        anchor["prune_checkpoint_hmac"] = last_hmac
+        AUDIT_ANCHOR_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = AUDIT_ANCHOR_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(anchor), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, AUDIT_ANCHOR_PATH)
+    except OSError:
+        pass
 
 
 def rebaseline_audit_anchor() -> None:
@@ -472,6 +590,13 @@ def audit(event: str, actor: str = "", ip: str = "", detail: str = "") -> None:
         )
         new_id = cur.lastrowid or 0
     _save_anchor(new_id, chain)
+    # Opportunistic prune so the table cannot grow without bound. Cheap
+    # when under the bound (one COUNT); the checkpoint makes pruning
+    # verification-safe (see prune_audit_log).
+    try:
+        prune_audit_log()
+    except Exception:  # noqa: BLE001 — pruning must never break auditing
+        pass
 
 
 def verify_audit_chain() -> tuple[bool, int, str]:
@@ -484,12 +609,24 @@ def verify_audit_chain() -> tuple[bool, int, str]:
     """
     if not AUDIT_HMAC_KEY:
         return False, 0, "unconfigured"
+    anchor = _load_anchor()
     with db.connect() as conn:
         rows = conn.execute(
             "SELECT id, ts, event, actor, ip, detail, hmac FROM audit_log ORDER BY id"
         ).fetchall()
 
+    # Prune checkpoint: rows before the checkpoint were legitimately
+    # deleted by prune_audit_log(); seed the walk from the checkpoint
+    # HMAC (the deleted predecessor of the first retained row) instead
+    # of genesis. A checkpoint that does not sit strictly before the
+    # first retained row is ignored — the strict genesis walk applies.
     prev = ""
+    if rows and not anchor.get("_invalid"):
+        ck_id = anchor.get("prune_checkpoint_id")
+        ck_hmac = anchor.get("prune_checkpoint_hmac")
+        if isinstance(ck_id, int) and isinstance(ck_hmac, str) \
+                and ck_id > 0 and ck_id < rows[0]["id"]:
+            prev = ck_hmac
     for row in rows:
         expected = _audit_hmac(prev, row["event"] or "", row["actor"] or "",
                                row["ip"] or "", row["detail"] or "", row["ts"])
@@ -500,7 +637,6 @@ def verify_audit_chain() -> tuple[bool, int, str]:
     # Anchor check: the DB must not have been truncated past the last head we
     # recorded externally. An invalid anchor fails closed — it is not treated
     # as "no anchor", which would silently disable truncation detection.
-    anchor = _load_anchor()
     if anchor.get("_invalid"):
         return False, rows[-1]["id"] if rows else 0, "anchor_invalid"
     anchor_id = anchor.get("last_id")

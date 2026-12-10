@@ -20,6 +20,11 @@ def _estimate_tokens(text: Optional[str]) -> int:
 
 def _message_tokens(msg: dict[str, Any]) -> int:
     """Estimate token count for a single message, including nested content."""
+    if not isinstance(msg, dict):
+        # _trim_messages tolerates non-dict entries (skips them); the
+        # estimator must not crash first. A non-dict carries no
+        # estimable content — count it as one role token's worth.
+        return _estimate_tokens(str(msg))
     total = 0
     content = msg.get("content")
     role = msg.get("role", "")

@@ -117,8 +117,28 @@ function main() {
 
   if (!made) {
     // Fallback: tar with excludes (requires tar, present on Win10+/mac/linux).
+    // REPRODUCIBLE flags: --sort=name (stable order), --mtime pinned to the
+    // HEAD commit date (not wall-clock at build time), owner/group zeroed,
+    // numeric-owner (no uid/gid variance across builders). Without these
+    // every build produced different bytes — the shipped SHA-256 verified
+    // integrity of THAT build but two builds of the same commit differed,
+    // making published-tarball audits meaningless.
+    let mtime = "@0";
+    try {
+      const d = run("git", ["-C", REPO, "log", "-1", "--format=%ct"]).trim();
+      if (/^\d+$/.test(d)) mtime = "@" + d;
+    } catch (_) { /* keep @0 */ }
     const excludeArgs = EXCLUDES.flatMap((p) => ["--exclude=" + p]);
-    run("tar", ["-czf", OUT, "-C", REPO, ...excludeArgs, "."]);
+    const { spawnSync: _sp2 } = require("child_process");
+    const tarStream = _sp2("tar", [
+      "-cf", "-", "-C", REPO, ...excludeArgs,
+      "--sort=name", `--mtime=${mtime}`,
+      "--owner=0", "--group=0", "--numeric-owner", ".",
+    ], { encoding: null, maxBuffer: 256 * 1024 * 1024 });
+    if (tarStream.status !== 0) throw new Error(`tar failed (${tarStream.status})`);
+    const gz = _sp2("gzip", ["-n", "-c"], { input: tarStream.stdout, maxBuffer: 256 * 1024 * 1024 });
+    if (gz.status !== 0) throw new Error(`gzip failed (${gz.status})`);
+    fs.writeFileSync(OUT, gz.stdout);
   }
 
   const size = fs.statSync(OUT).size;

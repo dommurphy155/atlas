@@ -28,10 +28,13 @@ async function ensureInstalled() {
   if (active) {
     const root = paths.activeInstallRoot();
     if (root && fs.existsSync(paths.pythonCli(root))) {
-      // Missing venv (interrupted bootstrap): re-bootstrap the ACTIVE
-      // root instead of hard-failing in forwardToPython / re-extracting.
-      if (!fs.existsSync(paths.venvPython(root))) {
-        await require("../lib/install").bootstrapVenv(root);
+      // Interrupted bootstrap repair: an existing-but-broken venv (pip
+      // died halfway) must re-bootstrap exactly like a missing one.
+      // Existence-only probing bricked retries forever; venvHealthy
+      // actually imports the deps (mirrors setup/core.py).
+      const install = require("../lib/install");
+      if (!(await install.venvHealthy(root))) {
+        await install.bootstrapVenv(root);
       }
       return { root, fresh: false };
     }

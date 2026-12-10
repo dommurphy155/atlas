@@ -461,10 +461,13 @@ so Claude Code triggers /compact at the right threshold (~85%)."""
 # ---------------------------------------------------------------------------
 # Non-streaming response size cap
 # ---------------------------------------------------------------------------
-MAX_RESPONSE_BYTES: int = _env_int("ATLAS_MAX_RESPONSE_BYTES", _env_int("MAX_RESPONSE_BYTES", 0))
-"""Maximum response body size (bytes). 0 = unlimited. When set, non-streaming
-responses exceeding this size trigger a 413 instead of full buffering.
-Set to ~50MB to cap worst-case memory under MAX_CONNECTIONS=200."""
+MAX_RESPONSE_BYTES: int = _env_int("ATLAS_MAX_RESPONSE_BYTES", _env_int("MAX_RESPONSE_BYTES", 52_428_800))
+"""Maximum response body size (bytes). 0 = unlimited (explicit opt-out only).
+Non-streaming responses exceeding this size trigger a 413 instead of full
+buffering. Default 50MB: an unbounded default meant a pathological
+upstream could buffer arbitrarily large bodies per connection
+(MAX_CONNECTIONS=200) with no ceiling; 50MB caps worst-case memory
+while staying far above every legitimate completion."""
 
 
 # ---------------------------------------------------------------------------

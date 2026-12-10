@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, errorMessage, type KeyPage } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
 import {
@@ -56,21 +56,20 @@ export default function Keypool() {
   const [page, setPage] = useState(0);
   const PAGE = 200;
 
-  async function load() {
+  const load = useCallback(async () => {
     try {
       setD(await api.keysPage(page * PAGE, PAGE));
       setErr("");
     } catch (e: unknown) {
       setErr(errorMessage(e));
     }
-  }
+  }, [page]);
   usePolling(load, 6000);
   // Page changes fetch now (the pager otherwise appeared broken for up to
-  // one 6s poll interval).
+  // one 6s poll interval). `load` identity tracks `page`.
   useEffect(() => {
     void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page]);
+  }, [load]);
 
   const rows = useMemo(() => {
     let ks: KeyPoolKey[] = d?.keys || [];

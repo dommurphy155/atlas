@@ -122,9 +122,14 @@ export default function Chat({ go }: { go: (p: string) => void }) {
 
   const sessionsRef = useRef<Session[]>([]);
   const activeAgentRef = useRef("");
-  activeAgentRef.current = activeAgent;
   const tabsRef = useRef<Tab[]>([]);
-  tabsRef.current = tabs;
+  // Latest-value refs refreshed in an EFFECT, never during render:
+  // render must stay side-effect-free (StrictMode double-renders made
+  // render-time writes observable mid-frame — the class of bug behind
+  // the clobbered pong wrapper in useChatSocket). Effects run after
+  // commit, so any event handler reading these sees committed values.
+  useEffect(() => { activeAgentRef.current = activeAgent; }, [activeAgent]);
+  useEffect(() => { tabsRef.current = tabs; }, [tabs]);
   const lastMutationAt = useRef(0);
   const termSinks = useRef<Map<string, (d: string) => void>>(new Map());
   const subscribeRef = useRef<(sid: string, after: number) => void>(() => {});
@@ -135,7 +140,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     a: emptySlot(),
     b: emptySlot(),
   });
-  slotRef.current = { a: slotA, b: slotB };
+  useEffect(() => { slotRef.current = { a: slotA, b: slotB }; }, [slotA, slotB]);
 
   const ask = useCallback(
     (opts: Omit<NonNullable<typeof prompt>, "resolve">) =>
@@ -232,11 +237,11 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   });
 
   const { send, subscribe, unsubscribe } = useChatSocket(apply);
-  subscribeRef.current = subscribe;
+  useEffect(() => { subscribeRef.current = subscribe; }, [subscribe]);
   const { prefetch, loadIntoGuarded, loadInto, reload } = useSlotOps({
     sessionsRef, setSlotA, setSlotB, setPaneErrors, slotRef, subscribe, unsubscribe, toast, setFocusedPane,
   });
-  reloadRef.current = reload;
+  useEffect(() => { reloadRef.current = reload; }, [reload]);
 
   const { selectSession, closeTab, openSplitWith, toggleSplit } = useTabs({
     tabs, setTabs, activeTab, setActiveTab, split, splitId, setSplitId,
@@ -258,7 +263,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   });
 
 
-  sessionsRef.current = sessions;
+  useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
 
   const PAGE_SIZE = 20;
 
@@ -302,7 +307,10 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     } else if (activeTab) {
       open(activeTab, "a");
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Intentionally keyed on sessions.length (restore-once per list
+    // shape), not the sessions array identity: re-running on every
+    // poll refresh would reload open panes constantly.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- restore-once keyed on list length, see above
   }, [sessions.length, split, splitId, activeTab]);
 
   // Safety net only (Stage 4.4): sessions_changed push is primary. A
@@ -312,10 +320,13 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   usePolling(() => loadSessions(activeAgent, true), 60000);
 
   // Warm the transcripts for the visible list so the first click is instant.
+  // Keyed on list length + agent (not array identity) for the same
+  // restore-once reason as the effect above; the timeout body reads the
+  // sessions snapshot committed by the run that scheduled it.
   useEffect(() => {
     const t = setTimeout(() => sessions.slice(0, 5).forEach(prefetch), 400);
     return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- list-length keyed warm-up, see above
   }, [sessions.length, activeAgent]);
 
   function streamBufHasContent(key: "a" | "b") {
@@ -459,7 +470,11 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     } catch {
       /* best-effort */
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Runs when the agent changes (palette actions target the then-
+    // current agent); newSession/newTerminalTab read latest state via
+    // their closures at call time. Adding them would re-fire on every
+    // render since neither is memoised.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- agent-change trigger, see above
   }, [activeAgent]);
 
   useEffect(() => {

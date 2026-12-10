@@ -346,3 +346,94 @@ def shlex_quote(s: str) -> str:
     """Quote a string for safe inclusion in a shell command."""
     import shlex
     return shlex.quote(s)
+
+
+# ---------------------------------------------------------------------------
+# Pidfile identity (PID-reuse guard)
+# ---------------------------------------------------------------------------
+# A pidfile is a claim, not proof: after a crash/reboot the PID can be
+# recycled by an unrelated process, and blindly SIGTERM/-taskkill-ing it
+# kills the stranger. Every pidfile consumer must confirm the PID still
+# looks like OUR process before signalling it. The check is best-effort
+# and platform-shaped (no psutil dependency is introduced for this).
+
+def pid_identity_ok(pid: int, markers: tuple[str, ...] = ("proxy.main", "dashboard.api")) -> bool:
+    """True when ``pid``'s command line looks like an Atlas process.
+
+    Reads /proc/<pid>/cmdline on POSIX. On platforms without /proc
+    (Windows, macOS without procfs) falls back to a liveness check via
+    ``tasklist``/``ps`` output shape. Semantics are deliberately
+    three-valued internally but boolean at this boundary:
+
+    * cmdline READABLE and foreign  -> False (refuse to signal)
+    * cmdline READABLE and ours     -> True
+    * cmdline UNREADABLE (no procfs, ps/tasklist failed, process owned
+      by another user so /proc is restricted) -> fall back to liveness
+      ONLY when the caller opted in via ``allow_unverifiable``; the
+      default stays fail-closed for signal decisions.
+
+    Test doubles spawn fake PIDs with no real process; tests patch
+    ``pid_is_ours``/``pid_identity_ok`` rather than this function
+    pretending a nonexistent PID is ours.
+    """
+    return _pid_identity_state(pid, markers) is True
+
+
+def _pid_identity_state(pid: int, markers: tuple[str, ...]) -> bool | None:
+    """True=ours, False=provably foreign/dead, None=unknowable here."""
+    if pid <= 0:
+        return False
+    proc_cmdline = Path(f"/proc/{pid}/cmdline")
+    try:
+        if proc_cmdline.exists():
+            raw = proc_cmdline.read_bytes().replace(b"\x00", b" ").decode(
+                "utf-8", "replace")
+            if not raw.strip():
+                return None  # zombie/kernel thread: unknowable
+            return any(m in raw for m in markers)
+    except OSError:
+        return None  # restricted /proc (other user's process)
+    # No procfs (Windows/macOS): ask the OS what the process is.
+    if os.name == "nt":
+        r = _run_quiet(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                       timeout=5.0)
+        if r is None or r.returncode != 0:
+            return None
+        out = (r.stdout or "").lower()
+        if not out.strip() or "no tasks" in out or "info:" in out:
+            return False
+        # python.exe is the interpreter for every Atlas pidfile process.
+        return "python" in out and str(pid) in out
+    r = _run_quiet(["ps", "-o", "command=", "-p", str(pid)], timeout=5.0)
+    if r is None or r.returncode != 0:
+        return None
+    out = r.stdout or ""
+    if not out.strip():
+        return False
+    return any(m in out for m in markers)
+
+
+def pid_is_ours(pid: int, *, allow_unverifiable: bool = False) -> bool:
+    """Liveness + identity: True only for a live process that is ours.
+
+    ``allow_unverifiable=True`` is for STATUS reporting only (a process
+    we cannot introspect but can prove alive may be reported as
+    "possibly running" by callers that distinguish the states); signal
+    paths must keep the default False so an unverifiable PID is never
+    a kill target.
+    """
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # Exists but not signalable by us — identity unknowable here.
+        return allow_unverifiable
+    except OSError:
+        return False
+    state = _pid_identity_state(pid, ("proxy.main", "dashboard.api"))
+    if state is None:
+        return allow_unverifiable
+    return state

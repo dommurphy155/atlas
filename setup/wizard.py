@@ -169,7 +169,7 @@ def _collect_keys(repo: Path) -> list[str]:
     keys = list(existing)
     while True:
         while True:
-            key = Prompt.ask("OpenRouter API key", default="").strip()
+            key = Prompt.ask("OpenRouter API key", default="", password=True).strip()
             if not key:
                 break
             if key in keys:
@@ -274,10 +274,16 @@ def _show_exit(repo: Path, started_ok: bool,
 
 
 def _prompt_password(prompt: str) -> str:
-    """Read a line of input (visible). The wizard is a one-shot local setup;
-    hidden sudo-style input confused users, so the value is shown as typed."""
+    """Read a secret with echo disabled where the terminal allows it.
+
+    The previous visible-echo behaviour shoulder-surfed API keys and
+    the dashboard password into terminal scrollback/logs. On a real
+    TTY we now use getpass (no echo); piped stdin in tests falls back
+    to a plain read (no terminal to hide from). Prompt.ask(password=True)
+    renders as dots/other where supported and never echoes the value.
+    """
     try:
-        return Prompt.ask(prompt, default="")
+        return Prompt.ask(prompt, default="", password=True)
     except (EOFError, KeyboardInterrupt):
         return ""
 

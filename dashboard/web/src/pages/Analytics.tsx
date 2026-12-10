@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage, type AnalyticsResult } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
 import {
@@ -18,7 +18,7 @@ export default function Analytics() {
   const [hours, setHours] = useState(6);
   const [err, setErr] = useState("");
 
-  async function load() {
+  const load = useCallback(async () => {
     try {
       // The range control is real: the series endpoint is what `hours` drives.
       const [a, series] = await Promise.all([
@@ -30,14 +30,13 @@ export default function Analytics() {
     } catch (e: unknown) {
       setErr(errorMessage(e));
     }
-  }
+  }, [hours]);
   usePolling(load, 15000);
   // Range changes fetch now — waiting up to 15s for the next tick made the
-  // control look dead.
+  // control look dead. (Depends on `load`, which changes with `hours`.)
   useEffect(() => {
     void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hours]);
+  }, [load]);
 
   if (err && !d) return <LoadError message={err} onRetry={load} />;
   if (!d) return <div className="skeleton" style={{ height: 420 }} />;

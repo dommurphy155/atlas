@@ -106,8 +106,7 @@ export default function Conversation({
     stick.current = true;
     scheduleBottom();
     return () => cancelAnimationFrame(stickRaf.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session.id]);
+  }, [session.id, scheduleBottom]);
 
   useEffect(() => {
     if (stick.current) scheduleBottom();
@@ -180,7 +179,6 @@ export default function Conversation({
     // Keyed on the arrays themselves, not their lengths: a same-length
     // replacement (reload/snapshot) must re-render, and streaming must not
     // rebuild the whole trail per token.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [visible, events, firstTs],
   );
 

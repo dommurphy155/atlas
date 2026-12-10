@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS admin (
     id            INTEGER PRIMARY KEY CHECK (id = 1),
     username      TEXT NOT NULL,
     password_hash TEXT NOT NULL,
+    owner_key     TEXT NOT NULL DEFAULT '',
     created_at    INTEGER NOT NULL,
     password_changed_at INTEGER NOT NULL
 );
@@ -100,6 +101,10 @@ _MIGRATIONS: list[str] = [
     "ALTER TABLE sessions ADD COLUMN reauth_at INTEGER NOT NULL DEFAULT 0",
     # v3: per-session CSRF token bound to the session row
     "ALTER TABLE sessions ADD COLUMN csrf_token TEXT",
+    # v4: stable chat ownership key. Decouples chat_session.owner from the
+    # mutable password_hash (see store.owner_key) so password changes and
+    # Argon2 rehashes can never orphan chat rows.
+    "ALTER TABLE admin ADD COLUMN owner_key TEXT NOT NULL DEFAULT ''",
 ]
 
 

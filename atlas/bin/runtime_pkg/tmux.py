@@ -34,8 +34,11 @@ class TmuxRuntime(TailLogsMixin):
         # -d: detach. -s: session name. The proxy is launched inside the
         # tmux session so its stdout/stderr go to the tmux scrollback; we
         # ALSO tee to a log file for `atlas logs` to tail.
+        # BOTH paths quoted: venv_py previously went unquoted into a
+        # bash -lc string, so a repo path with spaces/semicolons broke
+        # (or worse, executed) — log_file was already quoted.
         cmd = (
-            f"exec {self.venv_py} -m proxy.main 2>&1 | "
+            f"exec {shlex_quote(str(self.venv_py))} -m proxy.main 2>&1 | "
             f"tee -a {shlex_quote(str(self.log_file))}"
         )
         r = self._run(

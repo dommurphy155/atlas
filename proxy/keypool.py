@@ -142,6 +142,14 @@ class KeyPool:
             old_n = self._n
             self._keys = new_key_info
             self._n = len(self._keys)
+            # Prune _by_id orphans: removed keys' KeyInfo objects must not
+            # linger (unbounded growth across reloads, and stale indexes
+            # stayed acquirable via acquire(index) long after removal).
+            # In-flight requests holding a removed index release() into
+            # a missing entry — release/acquire already tolerate that
+            # via .get() guards below... they index directly, so rebuild
+            # keeps every live index resolvable and orphans unresolvable.
+            self._by_id = {info.index: info for info in new_key_info}
             # Clamp ring position
             if self._idx >= self._n:
                 self._idx = 0
@@ -254,17 +262,22 @@ class KeyPool:
     async def acquire(self, index: int) -> None:
         """Increment in-flight count when a request starts using this key."""
         async with self._lock:
-            self._by_id[index].in_flight += 1
+            info = self._by_id.get(index)
+            if info is not None:
+                info.in_flight += 1
 
     async def release(self, index: int) -> None:
         """Decrement in-flight count when a request finishes (success or fail)."""
         async with self._lock:
-            info = self._by_id[index]
-            info.in_flight = max(0, info.in_flight - 1)
+            info = self._by_id.get(index)
+            if info is not None:
+                info.in_flight = max(0, info.in_flight - 1)
 
     async def mark_success(self, index: int, latency_ms: float = 0.0) -> None:
         async with self._lock:
-            info = self._by_id[index]
+            info = self._by_id.get(index)
+            if info is None:
+                return
             info.state = KeyState.HEALTHY
             info.consecutive_errors = 0
             info.cooldown_until = 0.0
@@ -294,7 +307,9 @@ class KeyPool:
         auth_only = count == "auth"
         auth_exact = count == "auth-exact"
         async with self._lock:
-            info = self._by_id[index]
+            info = self._by_id.get(index)
+            if info is None:
+                return
             info.total_requests += 1
             info.last_status = status
 

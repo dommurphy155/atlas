@@ -133,6 +133,12 @@ def _win_rt(tmp_path):
 
 def test_windows_stop_not_running_and_taskkill(tmp_path, monkeypatch):
     rt = _win_rt(tmp_path)
+    # Identity guard: the fake pid names no readable process on this
+    # host; assert it as verified-ours so the stop/taskkill flow (the
+    # unit under test) runs. The guard itself is covered in
+    # test_runtime_backends pid-identity tests.
+    import runtime_pkg.base as _base
+    monkeypatch.setattr(_base, "pid_identity_ok", lambda pid, markers=("python",): True)
     pidfile = tmp_path / "data" / "run.pid"
     pidfile.parent.mkdir(parents=True, exist_ok=True)
     # No pidfile -> not running, ok.

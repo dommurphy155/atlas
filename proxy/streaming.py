@@ -70,6 +70,20 @@ class _StreamForwardMixin:
                 b'data: {"error":{"type":"upstream_error",'
                 b'"message":"Upstream stream failed; retry the turn"}}\n\n'
             )
+        # Cleanup lives in _stream_cleanup (no yields) so the finally in
+        # event_generator can await it even under GeneratorExit, where
+        # yielding raises RuntimeError and previously leaked the slot.
+        await self._stream_cleanup(
+            stream_error=stream_error, stream_error_reason=stream_error_reason,
+            request_id=request_id, key_idx=key_idx, t0=t0, upstream=upstream,
+            free_sem_acquired=free_sem_acquired,
+        )
+
+    async def _stream_cleanup(self, *, stream_error, stream_error_reason, request_id, key_idx, t0, upstream, free_sem_acquired) -> None:
+        """Key accounting + upstream close. Contains NO yields, so it is
+        awaitable from a generator finally during GeneratorExit (client
+        disconnect via aclose) — the exact path that previously leaked
+        the free-tier semaphore slot and in-flight count forever."""
         if not stream_error:
             await _quiet_cleanup(
                 self.pool.mark_success, key_idx, (time.perf_counter() - t0) * 1000,
@@ -386,17 +400,39 @@ class _StreamForwardMixin:
                 log.warning("req=%s stream mid-body error: %s", request_id, e)
                 await _quiet_cleanup(self.pool.mark_error, key_idx, 500, what="mark_error", rid=request_id)
             finally:
-                async for _tail in self._stream_terminal_tail(
-                    is_messages=is_messages, saw_content=saw_content,
-                    saw_message_stop=saw_message_stop, stream_error=stream_error,
-                    stream_error_reason=stream_error_reason, error_emitted=error_emitted,
-                    request_id=request_id, key_idx=key_idx, t0=t0, upstream=upstream,
-                    free_sem_acquired=free_sem_acquired,
-                ):
-                    try:
+                # Two-phase finally. Phase 1 yields the synthesized
+                # terminal frames (normal completion). Phase 2 awaits
+                # the yield-free _stream_cleanup UNCONDITIONALLY unless
+                # phase 1 completed — because under GeneratorExit
+                # (aclose on client disconnect) any yield raises
+                # RuntimeError, and the old single-phase finally died
+                # there, leaking the free-tier semaphore slot and the
+                # key's in-flight count for the life of the process.
+                # _stream_terminal_tail also ends by awaiting
+                # _stream_cleanup, so a completed phase 1 means cleanup
+                # already ran; phase 2 covers every interrupted path.
+                # A stray double-run is harmless: pool.release clamps
+                # at 0 and _quiet_cleanup logs (never raises) failures.
+                _tail_completed = False
+                try:
+                    async for _tail in self._stream_terminal_tail(
+                        is_messages=is_messages, saw_content=saw_content,
+                        saw_message_stop=saw_message_stop, stream_error=stream_error,
+                        stream_error_reason=stream_error_reason, error_emitted=error_emitted,
+                        request_id=request_id, key_idx=key_idx, t0=t0, upstream=upstream,
+                        free_sem_acquired=free_sem_acquired,
+                    ):
                         yield _tail
-                    except Exception as _e:  # noqa: BLE001 — client may be gone
-                        log.debug("req=%s terminal tail yield failed: %s", request_id, _e)
+                    _tail_completed = True
+                except Exception as _e:  # noqa: BLE001 — incl. GeneratorExit/RuntimeError from aclose
+                    log.debug("req=%s terminal tail interrupted: %s", request_id, _e)
+                if not _tail_completed:
+                    await self._stream_cleanup(
+                        stream_error=stream_error,
+                        stream_error_reason=stream_error_reason,
+                        request_id=request_id, key_idx=key_idx, t0=t0,
+                        upstream=upstream, free_sem_acquired=free_sem_acquired,
+                    )
 
         return StreamingResponse(
             event_generator(),

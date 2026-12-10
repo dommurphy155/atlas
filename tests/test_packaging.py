@@ -139,8 +139,14 @@ class TestEnvFileResolution:
         ports_cli._write_env_port("LISTEN_PORT", 9999)
         assert custom.exists()
         assert "LISTEN_PORT=9999" in custom.read_text()
-        # And the repo .env was NOT touched by this write.
-        assert ports_cli.ENV_FILE != custom or True  # alias may equal; write path is what matters
+        # And the repo .env was NOT touched by this write (previously
+        # `or True` — vacuous). The repo path must differ from the
+        # resolved custom path, AND no repo .env write occurred: the
+        # repo file either does not exist or lacks our sentinel.
+        assert ports_cli.ENV_FILE != custom
+        repo_env = ports_cli.ENV_FILE
+        if repo_env.exists():
+            assert "LISTEN_PORT=9999" not in repo_env.read_text()
 
     def test_setup_core_write_env_port_honours_resolution(self, tmp_path, monkeypatch):
         from setup import core

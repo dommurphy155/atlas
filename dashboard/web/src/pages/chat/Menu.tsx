@@ -26,9 +26,10 @@ export default function Menu({
   const ref = useRef<HTMLDivElement>(null);
   // Keep the latest close handler without making it an effect dependency:
   // streaming re-renders would otherwise re-run the effect and keep stealing
-  // focus back to the first item while the menu is open.
+  // focus back to the first item while the menu is open. Refreshed in an
+  // effect (post-commit), never during render.
   const closeRef = useRef(onClose);
-  closeRef.current = onClose;
+  useEffect(() => { closeRef.current = onClose; }, [onClose]);
 
   useEffect(() => {
     if (!open) return;

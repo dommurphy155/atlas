@@ -138,9 +138,11 @@ async function runUpdate(args = []) {
     if (fs.existsSync(installRoot)) {
       // Partial install from an interrupted earlier attempt: repair its
       // venv instead of bricking every retry with "already exists".
+      // Health = deps import, not merely an interpreter file existing.
       console.log(`atlas update: repairing partial install at ${installRoot}`);
       sha256 = active && active.sha256 ? active.sha256 : "";
-      if (!fs.existsSync(paths.venvPython(installRoot))) {
+      const { venvHealthy } = require("./install");
+      if (!(await venvHealthy(installRoot))) {
         await bootstrapVenv(installRoot);
       }
     } else {

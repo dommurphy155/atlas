@@ -768,7 +768,23 @@ class ProxyCore(_StreamForwardMixin):
         body = _enforce_default_model(body)
 
         for attempt in range(MAX_RETRIES + 1):
-            key, key_idx, is_healthy = self.pool.next_key()
+            try:
+                key, key_idx, is_healthy = self.pool.next_key()
+            except ValueError:
+                # Empty pool (no keys loaded): honest 503, not a bare 500
+                # from an uncaught raise before the retry try block.
+                log.warning("req=%s no keys available in pool — fast-failing with 503", request_id)
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        "error": {
+                            "message": "No upstream API keys are configured. Add a key and retry.",
+                            "type": "proxy_error",
+                            "code": 503,
+                        }
+                    },
+                    headers={"x-request-id": request_id},
+                )
             # Fast-fail when all keys are cooling/suspended — no point burning
             # MAX_RETRIES attempts against keys that will almost certainly fail.
             if not is_healthy and attempt == 0:

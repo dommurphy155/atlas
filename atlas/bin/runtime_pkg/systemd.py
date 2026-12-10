@@ -19,6 +19,22 @@ from .base import (
 ALLOW_SYSTEM_SYSTEMD_ENV = "ATLAS_ALLOW_SYSTEM_SYSTEMD"
 
 
+def _systemd_quote(value: str) -> str:
+    """Quote one ExecStart/Environment argument for a systemd unit.
+
+    systemd splits ExecStart on whitespace and honours double quotes
+    and backslash escapes. A venv path containing a space (common:
+    ``C:\\Users\\Jane Doe\\...`` / ``/home/jane doe/...``) previously
+    produced a unit that tried to exec the path's first word. Quote
+    when the value contains whitespace or quote/backslash characters;
+    escape embedded quotes and backslashes inside the quotes.
+    """
+    s = str(value)
+    if not any(c.isspace() or c in '"\\' for c in s):
+        return s
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def _system_systemd_allowed(env: RuntimeEnv | None = None) -> bool:
     """Operator opt-in for system systemd.
 
@@ -84,7 +100,7 @@ class SystemdRuntime:
         if override:
             # npm: the unit does not inherit the shim's environment, so the
             # canonical data dir must be written into the unit explicitly.
-            env_lines = f"Environment=ATLAS_DATA_DIR={override}\n"
+            env_lines = f"Environment=\"ATLAS_DATA_DIR={_systemd_quote(override)}\"\n"
         unit = f"""[Unit]
 Description=Atlas Proxy
 After=network-online.target
@@ -93,7 +109,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory={self.repo_root}
-ExecStart={self.venv_py} -m proxy.main
+ExecStart={_systemd_quote(str(self.venv_py))} -m proxy.main
 Restart=on-failure
 RestartSec=5
 {env_lines}EnvironmentFile=-{env_file_path(self.repo_root)}
@@ -219,7 +235,7 @@ class SystemdUserRuntime:
         override = data_dir_override()
         if override:
             # npm: keep the unit pointed at the canonical data dir.
-            env_lines = f"Environment=ATLAS_DATA_DIR={override}\n"
+            env_lines = f"Environment=\"ATLAS_DATA_DIR={_systemd_quote(override)}\"\n"
         unit = f"""[Unit]
 Description=Atlas Proxy
 After=network-online.target
@@ -227,7 +243,7 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory={self.repo_root}
-ExecStart={self.venv_py} -m proxy.main
+ExecStart={_systemd_quote(str(self.venv_py))} -m proxy.main
 Restart=on-failure
 RestartSec=5
 {env_lines}EnvironmentFile=-{env_file_path(self.repo_root)}

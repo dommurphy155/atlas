@@ -22,7 +22,20 @@ export function useChatSocket(onFrame: Handler) {
   const active = useActive();
   const wsRef = useRef<WebSocket | null>(null);
   const handler = useRef(onFrame);
-  handler.current = onFrame; // one slot, refreshed each render — never grows
+  // Latest-callback ref, updated in an EFFECT (not during render): the
+  // pong wrapper installed by the connect effect lives in this same
+  // slot, and a render-time assignment clobbered it on every render —
+  // awaitingPong then never cleared and healthy sockets were closed
+  // ~every 50s mid-stream. The effect version only replaces the plain
+  // latest callback and never touches the wrapper while connected.
+  const latestOnFrame = useRef(onFrame);
+  const pongWrapperRef = useRef<Handler | null>(null);
+  useEffect(() => {
+    latestOnFrame.current = onFrame;
+    if (handler.current !== pongWrapperRef.current) {
+      handler.current = onFrame;
+    }
+  }, [onFrame]);
   const retry = useRef(0);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closedByUs = useRef(false);
@@ -87,11 +100,14 @@ export function useChatSocket(onFrame: Handler) {
     closedByUs.current = false;
     connect();
     let awaitingPong = false;
-    const origHandler = handler.current;
+    // The wrapper ALWAYS dispatches through latestOnFrame, so callback
+    // refreshes (effect above) never need to replace it — it can never
+    // be clobbered, and cleanup restores by identity.
     const wrappedHandler: Handler = (f: Frame) => {
       if (f.t === "pong") awaitingPong = false;
-      origHandler(f);
+      latestOnFrame.current(f);
     };
+    pongWrapperRef.current = wrappedHandler;
     handler.current = wrappedHandler;
     const ping = setInterval(() => {
       if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -107,7 +123,10 @@ export function useChatSocket(onFrame: Handler) {
     }, 25000);
     return () => {
       closedByUs.current = true;
-      if (handler.current === wrappedHandler) handler.current = origHandler;
+      if (handler.current === wrappedHandler) {
+        handler.current = latestOnFrame.current;
+        pongWrapperRef.current = null;
+      }
       clearInterval(ping);
       if (retryTimer.current) clearTimeout(retryTimer.current);
       wsRef.current?.close();

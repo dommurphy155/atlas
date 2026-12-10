@@ -101,11 +101,30 @@ def _local_sha(repo_root: Path) -> str:
     return r.stdout.strip()
 
 
+def _rollback_github(repo_root: Path, previous_sha: str) -> tuple[bool, str]:
+    """Restore the pre-update HEAD. Returns (ok, message); never raises.
+
+    Only tracked files move: ``git reset --hard <sha>`` discards the
+    fast-forward but leaves gitignored user data (data/, .env, keys)
+    untouched — the same preservation property the pull itself relies on.
+    """
+    try:
+        r = _git("reset", "--hard", previous_sha, cwd=repo_root, timeout=120)
+        if r.returncode != 0:
+            return False, (r.stderr.strip() or r.stdout.strip() or
+                           "git reset --hard failed")
+        return True, f"rolled back to {previous_sha[:12]}"
+    except Exception as e:  # noqa: BLE001 — report, never mask the cause
+        return False, f"rollback error: {e}"
+
+
 def update_github(repo_root: Path) -> UpdateResult:
     """`git pull --ff-only` on the checkout. Preserves all gitignored user data.
 
-    Does NOT restart the proxy — the user is told to restart manually, since a
-    running service must not be bounced out from under them mid-update.
+    Records the pre-update SHA and VERIFIES the result here (imports +
+    CLI); on verification failure the tree is rolled back to that SHA
+    before raising, so a bad update cannot strand a broken checkout.
+    Does NOT restart the proxy — the user is told to restart manually.
     """
     if not (repo_root / ".git").exists():
         raise UpdateError("not a git checkout — cannot update via git")
@@ -127,6 +146,20 @@ def update_github(repo_root: Path) -> UpdateResult:
     if new_local == local:
         return UpdateResult("github", current, current, False,
                             "already up to date")
+
+    # Verify NOW, while rollback is still possible. The previous code
+    # verified only in run_update() AFTER reporting success, and never
+    # rolled back — a broken pull stayed broken.
+    ok, vmsg = verify(repo_root)
+    if not ok:
+        rolled, rmsg = _rollback_github(repo_root, local)
+        if rolled:
+            raise UpdateError(
+                f"post-update verification failed ({vmsg}); {rmsg}. "
+                "The previous version has been restored.")
+        raise UpdateError(
+            f"post-update verification failed ({vmsg}); rollback ALSO "
+            f"failed ({rmsg}). Restore manually: git reset --hard {local}")
 
     return UpdateResult("github", current, current_version(repo_root), True,
                         "updated via git pull")
@@ -220,23 +253,33 @@ def verify(repo_root: Path) -> tuple[bool, str]:
     """
     venv_py = repo_root / ".venv" / ("Scripts" if os.name == "nt" else "bin") / \
               ("python.exe" if os.name == "nt" else "python")
-    py = str(venv_py) if venv_py.exists() else None
+    # NEVER vacuous-pass: the old code returned (True, "ok") whenever the
+    # venv python was missing — i.e. exactly when the tree was least
+    # trustworthy. Fall back to the interpreter running THIS code (the
+    # updater is always invoked through a working python), and fail
+    # loudly if even that is unavailable.
+    import sys as _sys
+    if venv_py.exists():
+        py = str(venv_py)
+    elif _sys.executable:
+        py = _sys.executable
+    else:
+        return False, "verification error: no python interpreter available"
     try:
-        if py:
-            r = _run([py, "-c", "import proxy.main"], cwd=repo_root, timeout=30)
-            if r.returncode != 0:
-                return False, f"import check failed: {r.stderr.strip()[:200]}"
-            probe = (
-                "import sys; sys.path.insert(0, 'atlas/bin'); "
-                "import ports_cli, tokens_cli, dashboard_cli, harness, updater, switch"
-            )
-            r = _run([py, "-c", probe], cwd=repo_root, timeout=30)
-            if r.returncode != 0:
-                return False, f"lazy-import check failed: {r.stderr.strip()[:300]}"
-            cli = repo_root / "atlas" / "bin" / "atlas"
-            r = _run([py, str(cli), "--version"], cwd=repo_root, timeout=30)
-            if r.returncode != 0:
-                return False, f"CLI --version check failed: {r.stderr.strip()[:200]}"
+        r = _run([py, "-c", "import proxy.main"], cwd=repo_root, timeout=30)
+        if r.returncode != 0:
+            return False, f"import check failed: {r.stderr.strip()[:200]}"
+        probe = (
+            "import sys; sys.path.insert(0, 'atlas/bin'); "
+            "import ports_cli, tokens_cli, dashboard_cli, harness, updater, switch"
+        )
+        r = _run([py, "-c", probe], cwd=repo_root, timeout=30)
+        if r.returncode != 0:
+            return False, f"lazy-import check failed: {r.stderr.strip()[:300]}"
+        cli = repo_root / "atlas" / "bin" / "atlas"
+        r = _run([py, str(cli), "--version"], cwd=repo_root, timeout=30)
+        if r.returncode != 0:
+            return False, f"CLI --version check failed: {r.stderr.strip()[:200]}"
         return True, "ok"
     except Exception as e:
         return False, f"verification error: {e}"
@@ -272,12 +315,15 @@ def run_update(repo_root: Path) -> int:
         return 0
 
     CONSOLE.print(f"  Latest version:  {result.latest}")
+    # GitHub path already verified + rolled back inside update_github();
+    # this second verify is the npm-path gate (and a cheap re-confirm
+    # for github). Never report success on a failed verify.
     ok, vmsg = verify(repo_root)
     CONSOLE.print("[cyan]  Verifying installation...[/cyan]")
     if not ok:
         CONSOLE.print(f"[red]✘ verification failed: {vmsg}[/red]")
-        CONSOLE.print("[yellow]  The source updated but did not verify. "
-                      "Check the tree before restarting.[/yellow]")
+        CONSOLE.print("[yellow]  The update did not verify and was NOT "
+                      "activated. Check the tree before restarting.[/yellow]")
         return 1
 
     CONSOLE.print(f"[green]✔ Atlas successfully updated to {result.latest}.[/green]")

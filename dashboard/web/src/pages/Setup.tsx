@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { api } from "../lib/api";
 
 /**
  * Unconfigured-state screen. First-admin creation happens ONLY in the
@@ -10,15 +11,20 @@ import { useEffect } from "react";
  */
 export default function Setup({ onDone }: { onDone: () => void }) {
   useEffect(() => {
+    let cancelled = false;
     const timer = setInterval(() => {
-      fetch("/api/auth/status", { credentials: "include" })
-        .then((r) => (r.ok ? r.json() : null))
+      // Typed client (BASE-aware: works under the /atlas/ subpath too,
+      // where the old hardcoded "/api/..." 404'd and setup never completed).
+      api.status()
         .then((s) => {
-          if (s?.configured) onDone();
+          if (!cancelled && s?.configured) onDone();
         })
         .catch(() => {});
     }, 3000);
-    return () => clearInterval(timer);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [onDone]);
 
   return (

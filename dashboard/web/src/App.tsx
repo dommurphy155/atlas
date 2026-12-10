@@ -86,7 +86,7 @@ export default function App() {
     boot();
   }, []);
 
-  const go = useCallback((p: string) => ws.open(p), [ws.open]);
+  const go = useCallback((p: string) => ws.open(p), [ws]);
   /* Hidden panes stay mounted (state survives) but must not be focusable:
      display:none alone still leaves their controls in the tab order in some
      engines and announced under aria-hidden. inert removes them properly. */

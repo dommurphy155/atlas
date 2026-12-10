@@ -271,7 +271,10 @@ class Session:
             assistant = "".join(text_parts).strip()
             if assistant:
                 store.add_message(self.id, "assistant", assistant)
-            store.dedupe_messages(self.id)
+            # Full-transcript dedupe is a scan+delete over the whole
+            # session history; run it off the event loop so a long
+            # transcript cannot stall every other request/tab.
+            await asyncio.to_thread(store.dedupe_messages, self.id)
             # add_message already moved updated_at; make sure a turn that
             # produced no text still counts as activity.
             store.touch(self.id)
@@ -300,7 +303,16 @@ class Session:
 
     def _handle(self, ev: providers.Event, turn_id: str,
                 text_parts: list[str]) -> None:
-        """Persist one provider event and publish its Atlas frame."""
+        """Persist one provider event and publish its Atlas frame.
+
+        Deliberately synchronous: events arrive in order and each insert
+        must land before the next frame is emitted (seq continuity).
+        Per-event SQLite inserts are single-row WAL writes (~sub-ms);
+        the one full-transcript scan (dedupe_messages) runs via
+        asyncio.to_thread in send()'s finally instead. Do not "fix" this
+        by awaiting a thread hop per event — it serialises the whole
+        turn behind thread-pool scheduling for no measurable gain.
+        """
         if ev.kind == "text_delta":
             self.streamed = True
             text_parts.append(ev.text)
@@ -410,13 +422,15 @@ async def try_begin(session_id: str) -> bool:
 
     Returns False if a turn is already running, so the caller can answer 409
     instead of letting a second prompt interleave into the same stream.
+
+    The claim is materialised (get_or_create) BEFORE the busy check: for a
+    session not yet live in this process (restored row, cold start) the old
+    code returned True without creating a Session object, so a second
+    concurrent send created its own Session and both admitted — double turn.
+    Creating the object under the lock makes the second caller see busy=True.
     """
     async with _admit_lock(session_id):
-        s = _sessions.get(session_id)
-        if s is None:
-            # Not live in this process (e.g. a row restored at boot). Nothing
-            # is running for it, so it is free to claim.
-            return True
+        s = await get_or_create(session_id)
         if s.busy:
             return False
         s.busy = True

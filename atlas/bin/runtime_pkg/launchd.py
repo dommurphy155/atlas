@@ -37,6 +37,11 @@ class LaunchdRuntime(TailLogsMixin):
         return Path.home() / "Library" / "LaunchAgents" / f"{self.label}.plist"
 
     def _plist(self) -> str:
+        # XML-escape EVERY interpolated value: plist is XML, and a path
+        # containing &, < or > (e.g. "Tom & Jerry" in a home dir) used to
+        # produce a malformed plist that launchd silently refused.
+        from xml.sax.saxutils import escape as _xml_escape
+        esc = lambda v: _xml_escape(str(v))  # noqa: E731
         env_vars = {
             "PYTHONDONTWRITEBYTECODE": "1",
         }
@@ -46,7 +51,7 @@ class LaunchdRuntime(TailLogsMixin):
             env_vars["ATLAS_DATA_DIR"] = override
             env_vars["ATLAS_ENV_FILE"] = str(env_file_path(self.repo_root))
         env_block = "".join(
-            f"    <key>{k}</key>\n    <string>{v}</string>\n"
+            f"    <key>{esc(k)}</key>\n    <string>{esc(v)}</string>\n"
             for k, v in env_vars.items()
         )
         return (
@@ -54,19 +59,19 @@ class LaunchdRuntime(TailLogsMixin):
             '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
             '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
             '<plist version="1.0"><dict>\n'
-            f'  <key>Label</key>\n  <string>{self.label}</string>\n'
+            f'  <key>Label</key>\n  <string>{esc(self.label)}</string>\n'
             f'  <key>ProgramArguments</key>\n  <array>\n'
-            f'    <string>{self.venv_py}</string>\n'
+            f'    <string>{esc(self.venv_py)}</string>\n'
             '    <string>-m</string>\n    <string>proxy.main</string>\n'
             '  </array>\n'
-            f'  <key>WorkingDirectory</key>\n  <string>{self.repo_root}</string>\n'
+            f'  <key>WorkingDirectory</key>\n  <string>{esc(self.repo_root)}</string>\n'
             '  <key>EnvironmentVariables</key>\n  <dict>\n'
             f'{env_block}'
             '  </dict>\n'
             '  <key>RunAtLoad</key>\n  <true/>\n'
             '  <key>KeepAlive</key>\n  <true/>\n'
-            f'  <key>StandardOutPath</key>\n  <string>{self.log_file}</string>\n'
-            f'  <key>StandardErrorPath</key>\n  <string>{self.log_file}</string>\n'
+            f'  <key>StandardOutPath</key>\n  <string>{esc(self.log_file)}</string>\n'
+            f'  <key>StandardErrorPath</key>\n  <string>{esc(self.log_file)}</string>\n'
             '</dict></plist>\n'
         )
 

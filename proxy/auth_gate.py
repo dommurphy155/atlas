@@ -77,7 +77,19 @@ class AuthGateMiddleware:
             return
 
         supplied = _supplied_token(scope)
-        if supplied and hmac.compare_digest(supplied, self.token):
+        # compare_digest on str raises TypeError for non-ASCII input
+        # (latin-1 headers can carry codepoints >= 128). Encode to
+        # bytes first — compare_digest is defined on bytes for all
+        # inputs — so a hostile non-ASCII token is a clean 401, never
+        # an exception out of a middleware that must never raise.
+        try:
+            token_ok = bool(supplied) and hmac.compare_digest(
+                supplied.encode("utf-8", "surrogatepass"),
+                self.token.encode("utf-8", "surrogatepass"),
+            )
+        except Exception:  # noqa: BLE001 — gate must never raise
+            token_ok = False
+        if token_ok:
             await self.app(scope, receive, send)
             return
 

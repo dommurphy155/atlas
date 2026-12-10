@@ -209,11 +209,22 @@ def test_reasoning_normalisation_and_hints():
     assert _is_anthropic_content_list([{"type": "text", "text": "x"}]) is False
     assert _is_anthropic_content_list("str") is False
     msgs_img = [{"role": "user", "content": [{"type": "image", "source": {"type": "base64", "data": "AA"}}]}]
-    assert _messages_have_tool_images(msgs_img) in (True, False)  # shape-tolerant
-    assert _messages_look_anthropic([{"role": "user", "content": [{"type": "text", "text": "x"}]}]) in (True, False)
-    assert _messages_look_openai_tools([{"role": "assistant", "tool_calls": []}]) in (True, False)
+    # Exact semantics (previously `in (True, False)` — unfalsifiable):
+    # tool-image detection requires role=="tool" with an image block.
+    assert _messages_have_tool_images(msgs_img) is False  # user role, not tool
+    tool_img = [{"role": "tool", "content": [{"type": "input_image", "image_url": "x"}]}]
+    assert _messages_have_tool_images(tool_img) is True
+    assert _messages_look_anthropic(
+        [{"role": "user", "content": [{"type": "text", "text": "x"}]}]) is False
+    assert _messages_look_anthropic(
+        [{"role": "user", "content": [{"type": "thinking", "thinking": "t"}]}]) is True
+    assert _messages_look_openai_tools(
+        [{"role": "assistant", "tool_calls": []}]) is True  # key present
+    assert _messages_look_openai_tools(
+        [{"role": "user", "content": "hi"}]) is False
     normalised = _normalize_openai_tool_images(msgs_img)
     assert isinstance(normalised, list)
+    assert normalised == msgs_img  # non-tool messages pass through untouched
 
 
 def test_discovery_router_agents_and_commands(dash_client=None):

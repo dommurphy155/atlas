@@ -50,6 +50,13 @@ def test_dc_systemd_detection(monkeypatch):
 def test_dc_running_pidfile(tmp_path, monkeypatch):
     monkeypatch.setattr(dc, "_systemd", lambda: False)
     monkeypatch.setattr(dc, "_dashboard_pidfile", lambda: tmp_path / "dashboard.pid")
+    # Identity guard: the test pid is the pytest process itself (not a
+    # dashboard). Stub the state probe as "ours" — the guard's real
+    # logic is covered by pid-identity tests; here we test pidfile
+    # presence/liveness/cleanup plumbing.
+    import runtime_pkg.base as _rpb
+    monkeypatch.setattr(_rpb, "_pid_identity_state",
+                        lambda pid, markers: True)
     assert dc._running() is False
     (tmp_path / "dashboard.pid").write_text(str(__import__("os").getpid()))
     assert dc._running() is True
@@ -212,16 +219,30 @@ def test_runtime_service_status_and_allowlist(_db_env, monkeypatch):
     class FakeRt:
         info = FakeInfo()
 
+        def __init__(self):
+            self.calls: list[str] = []
+
         def status(self):
             return True, "active"
 
         def start(self):
+            self.calls.append("start")
             return True, "started"
 
-    monkeypatch.setattr(rs, "_runtime", lambda: FakeRt())
+        def stop(self):
+            self.calls.append("stop")
+            return True, "stopped"
+
+    fake = FakeRt()
+    monkeypatch.setattr(rs, "_runtime", lambda: fake)
     st = rs.status()
     assert st["running"] is True and st["mode"] == "fake"
-    assert rs.action("restart")["ok"] is True or True  # restart delegates stop+start
+    # restart must delegate stop+start (previously asserted `or True` —
+    # a tautology that could never fail). The fake has no sleep stub, so
+    # action()'s 1s pause runs for real; acceptable once.
+    res = rs.action("restart")
+    assert res["ok"] is True
+    assert fake.calls == ["stop", "start"]
 
 
 def test_dc_change_port_flow(tmp_path, monkeypatch):

@@ -382,7 +382,8 @@ def test_pc_sync_harnesses_skip_and_update(ports_env, monkeypatch, tmp_path):
         def record(self, change):
             pass
     fake_core._RollbackJournal = _Journal
-    fake_core._rollback = lambda msg: None
+    fake_core._rollback = lambda msg, journal=None: None
+    fake_core._set_ctx_journal = lambda journal, harness="": None
     pkg = _types.ModuleType("harness")
     pkg.core = fake_core
     monkeypatch.setitem(sys.modules, "harness", pkg)

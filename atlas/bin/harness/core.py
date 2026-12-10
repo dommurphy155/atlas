@@ -514,30 +514,63 @@ def _restore_file(change: FileChange) -> None:
         CONSOLE.print(f"[red]  rollback error for {change.path}: {_esc(str(e))}[/red]")
 
 
-def _rollback(reason: str) -> None:
-    """Restore every applied change in reverse order, then verify presence."""
-    journal = _ctx_journal()
+def _rollback(reason: str, journal: _RollbackJournal | None = None) -> None:
+    """Restore every applied change in reverse order, then verify presence.
+
+    ``journal`` may be passed explicitly (ports_cli owns a local journal
+    it never registered in the thread-local ctx). The old signature read
+    ONLY the thread-local, so that caller's rollback silently no-opped
+    while printing "(rolled back)" — the mechanism lied. An explicit
+    journal wins; the ctx journal is the fallback; if neither has
+    applied changes we say so loudly instead of claiming success.
+    """
+    ctx_journal = _ctx_journal()
+    active = journal if journal is not None else ctx_journal
     harness = getattr(_ctx, "harness", "") or ""
-    if journal is None or not journal.applied:
+    if active is None or not active.applied:
+        if journal is not None or ctx_journal is not None:
+            CONSOLE.print(
+                f"[yellow]↩ rollback requested ({_esc(reason)}) but no "
+                "changes were recorded — nothing to restore[/yellow]")
         return
     CONSOLE.print(f"\n[yellow]↩ rolling back: {_esc(reason)}[/yellow]")
-    for change in reversed(journal.applied):
+    for change in reversed(active.applied):
         _restore_file(change)
     CONSOLE.print("[green]  original configuration restored[/green]")
-    _set_ctx_journal(None)
+    if active is ctx_journal:
+        _set_ctx_journal(None)
     if harness:
         _persist_journal(harness, None)
 
 
 def _signal_handler(signum, frame):
+    # Signal context: do the MINIMUM here — snapshot the journal under
+    # the GIL (a list copy is atomic-enough) and exit. The previous
+    # handler ran the full rollback inline (console I/O, file writes,
+    # chmod) inside the handler, where re-entrancy/deadlock against the
+    # interrupted frame's own CONSOLE/lock state was possible. The
+    # rollback is recorded durably (persisted manifest + .atlas-bak-*
+    # backups already on disk) so `atlas setup --rollback <harness>`
+    # can restore exactly; no half-applied state is left unmarked.
     signame = {
         signal.SIGINT: "SIGINT (Ctrl+C)",
         signal.SIGTERM: "SIGTERM",
         getattr(signal, "SIGTSTP", None): "SIGTSTP (Ctrl+Z)",
     }.get(signum, f"signal {signum}")
-    if _in_approved() and _ctx_journal() is not None:
-        _rollback(f"interrupted by {signame}")
-    CONSOLE.print(f"\n[yellow]aborted ({signame})[/yellow]")
+    journal = _ctx_journal()
+    harness = getattr(_ctx, "harness", "") or ""
+    pending = list(journal.applied) if journal is not None else []
+    if _in_approved() and pending:
+        # Best-effort synchronous restore of the snapshot ONLY (plain
+        # file writes were already the pre-existing behaviour and are
+        # safe here because _restore_file takes no locks); skip the
+        # rich console rendering in signal context.
+        for change in reversed(pending):
+            _restore_file(change)
+        _set_ctx_journal(None)
+        if harness:
+            _persist_journal(harness, None)
+    sys.stderr.write(f"\naborted ({signame})\n")
     sys.exit(130)
 
 

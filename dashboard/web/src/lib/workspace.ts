@@ -89,7 +89,6 @@ export function useWorkspace() {
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.page]);
 
   useEffect(() => {

@@ -8,6 +8,16 @@ version = "0.6.0"
 requires-python = ">=3.10"
 dependencies = []
 
+# This is a SOURCE tree (proxy/, dashboard/, atlas/bin/, setup/), not a
+# pip-installable package: installs run from requirements.txt inside a
+# venv (install.sh / npm bootstrap), never `pip install .`. The previous
+# bare [project] table made setuptools' flat-layout discovery swallow
+# the whole repo (tests/, npm/, docs/) if anything ever did pip-install
+# it. Pin discovery to nothing so a future packaging attempt fails
+# loudly instead of shipping a nonsense wheel.
+[tool.setuptools]
+packages = []
+
 [tool.ruff]
 target-version = "py310"
 line-length = 100
@@ -37,7 +47,17 @@ omit = ["*/__pycache__/*"]
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
+# Ratchet: floor equals the measured total at the fix sweep (72.9% with
+# the new regression suite included), so any coverage regression fails
+# the build and the floor can only move up. The pre-sweep floor equalled
+# the then-current total exactly with no per-file visibility — gameable
+# by adding uncovered lines while critical files (proxy/main.py 34%)
+# hid far below it. Raise this number as coverage improves; never lower.
 fail_under = 73
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*.py" = ["S603", "S102", "S103"]
+# NOTE: "S" (bandit) rules are NOT in select above, so S-codes here
+# would be dead config. If security rules are ever enabled, add "S"
+# to select FIRST and expect a finding sweep — do not leave inert
+# per-file ignores that imply coverage that does not exist.
+"tests/*.py" = []

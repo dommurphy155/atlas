@@ -1,4 +1,3 @@
-import { useCallback } from "react";
 import { api, errorMessage } from "../../lib/api";
 import { Session, Tab } from "./types";
 import { Slot, emptySlot, transcriptCache, nextTabSeq } from "./slotState";
@@ -141,9 +140,8 @@ export function useSessionOps(deps: SessionOpsDeps) {
   }
 
 
-  const ops = useCallback(
-    () => ({ newTerminalTab, renameSession, deleteSession, openFromNotification }),
-    [newTerminalTab, renameSession, deleteSession, openFromNotification],
-  );
-  return ops();
+  // Plain object return (the previous useCallback wrapper bought
+  // nothing: it returned fresh closures every render anyway, and its
+  // dependency list churned warnings without memoising anything).
+  return { newTerminalTab, renameSession, deleteSession, openFromNotification };
 }

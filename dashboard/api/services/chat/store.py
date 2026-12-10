@@ -104,18 +104,24 @@ def init_chat_tables() -> None:
         if "owner" not in cols:
             conn.execute("ALTER TABLE chat_session ADD COLUMN owner TEXT "
                          "NOT NULL DEFAULT ''")
-        # Ownership migration, gated by chat_meta schema version (5.2):
+        # Ownership migration, gated by chat_meta schema version:
         # runs ONCE (and on version bumps), not a full-table re-stamp in a
         # bare except on every boot. Owners used to be RAW session
-        # cookies; they are now stable HMAC digests (owner_key() above).
-        # Legacy ownerless rows are adopted by the single admin here;
-        # after this migration may_mutate == owned_by == get filter.
+        # cookies; they are now the stable persisted admin.owner_key
+        # digest (owner_key() below). Legacy ownerless rows are adopted
+        # by the single admin here; after this migration
+        # may_mutate == owned_by == get filter.
+        # v2: owner_key() used to be HMAC(password_hash) — it changed on
+        # every password change / Argon2 rehash and orphaned rows. The
+        # key is now a stored random secret (security.owner_key backfills
+        # the legacy HMAC value once, so pre-v2 stamps stay valid), and
+        # this bump re-stamps any row still carrying a stale digest.
         try:
             ver_row = conn.execute(
                 "SELECT value FROM chat_meta WHERE key='owner_migration'"
             ).fetchone()
             ver = int(ver_row["value"]) if ver_row else 0
-            if ver < 1:
+            if ver < 2:
                 stable = owner_key()
                 if stable:
                     # Adopt legacy ownerless rows + re-stamp any digest
@@ -128,8 +134,8 @@ def init_chat_tables() -> None:
                         "UPDATE chat_session SET owner=? WHERE owner != ?",
                         (stable, stable))
                 conn.execute(
-                    "INSERT INTO chat_meta(key,value) VALUES('owner_migration','1') "
-                    "ON CONFLICT(key) DO UPDATE SET value='1'")
+                    "INSERT INTO chat_meta(key,value) VALUES('owner_migration','2') "
+                    "ON CONFLICT(key) DO UPDATE SET value='2'")
         except Exception:
             pass
 
@@ -137,26 +143,38 @@ def init_chat_tables() -> None:
 def owner_key() -> str:
     """The single stable ownership key for chat rows (single-admin).
 
-    HMAC-SHA256(SHA256(password_hash), "chat-owner:<username>") — derived
-    server-side, never from a cookie, so rows survive re-login while a DB
-    leak yields no replayable credential. This is the ONLY derivation:
-    routers/chat._owner_of delegates here after validating the session,
-    and the boot migration below uses the same function. Returns "" when
-    no admin exists yet (pre-setup) — callers fail closed on "".
+    Delegates to ``security.owner_key()``: a random secret persisted on
+    the admin row (backfilled once from the legacy HMAC(password_hash)
+    derivation for pre-existing installs). It must NEVER be derived from
+    the password hash again — password changes and silent Argon2
+    rehashes would move the key and orphan every stamped row. This is
+    the ONLY derivation: routers/chat._owner_of delegates here after
+    validating the session, and the boot migration above uses the same
+    function. Returns "" when no admin exists yet (pre-setup) — callers
+    fail closed on "".
     """
     try:
         from ... import security as _sec
-        admin = _sec.get_admin() or {}
-        pw_hash = admin.get("password_hash") or ""
-        if pw_hash and admin.get("id"):
-            import hashlib as _hl
-            import hmac as _hmac
-            secret = _hl.sha256(pw_hash.encode()).digest()
-            msg = f"chat-owner:{admin.get('username', 'admin')}".encode()
-            return _hmac.new(secret, msg, _hl.sha256).hexdigest()
+        return _sec.owner_key()
     except Exception:  # noqa: BLE001 — no admin/DB yet: fail closed
         return ""
-    return ""
+
+
+def restamp_owner(old_owner: str, new_owner: str) -> int:
+    """Re-stamp every chat row from ``old_owner`` to ``new_owner``.
+
+    Single-admin safety net for any path that legitimately rotates the
+    owner key (the function is a no-op when either key is empty or they
+    already match). Runs under the write lock so a concurrent create
+    cannot stamp the old key after the sweep.
+    """
+    if not old_owner or not new_owner or old_owner == new_owner:
+        return 0
+    with db.write_lock() as conn:
+        cur = conn.execute(
+            "UPDATE chat_session SET owner=? WHERE owner=?",
+            (new_owner, old_owner))
+        return cur.rowcount or 0
 
 
 def _uid() -> str:
@@ -284,9 +302,24 @@ def last_activity(sid: str) -> int:
     return int(row["n"])
 
 
+_UPDATABLE_SESSION_COLUMNS = frozenset({
+    "agent", "title", "model", "cwd", "status", "agent_ref", "turn_id",
+    "updated_at",
+})
+"""Allowlist for update_session(). Column names cannot be bound as SQL
+parameters, so interpolating caller-supplied keys was an injection hole
+for any key outside this set (e.g. ``owner`` or a crafted identifier).
+Anything not listed is rejected loudly instead of silently applied."""
+
+
 def update_session(sid: str, **fields: Any) -> None:
     if not fields:
         return
+    bad = set(fields) - _UPDATABLE_SESSION_COLUMNS
+    if bad:
+        raise ValueError(
+            f"update_session: refusing non-updatable column(s): "
+            f"{', '.join(sorted(bad))}")
     fields["updated_at"] = _now()
     cols = ", ".join(f"{k}=?" for k in fields)
     with db.connect() as conn:

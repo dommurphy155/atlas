@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, type ProvidersResult, type ModelCatalogue, type AnalyticsModel } from "../lib/api";
 import {
   Card,
@@ -41,7 +41,7 @@ export default function Models() {
   const [busy, setBusy] = useState(false);
   const toast = useToast();
 
-  async function loadBase() {
+  const loadBase = useCallback(async () => {
     try {
       const [b, a] = await Promise.all([api.modelProviders(), api.analytics()]);
       setBase(b);
@@ -50,9 +50,9 @@ export default function Models() {
     } catch (e: unknown) {
       setErr(errorMessage(e));
     }
-  }
+  }, []);
 
-  async function loadCat(p = provider, refresh = false, free = freeOnly) {
+  const loadCat = useCallback(async (p = provider, refresh = false, free = freeOnly) => {
     // A slow response for the previous provider must not overwrite the list
     // for the current one — that is how one provider's model id gets applied
     // to another.
@@ -67,14 +67,14 @@ export default function Models() {
     } finally {
       if (seq === catSeq.current) setLoading(false);
     }
-  }
+  }, [provider, freeOnly]);
 
   useEffect(() => {
-    loadBase();
-  }, []);
+    void loadBase();
+  }, [loadBase]);
   useEffect(() => {
-    loadCat(provider, false, freeOnly);
-  }, [provider, freeOnly]);
+    void loadCat(provider, false, freeOnly);
+  }, [loadCat, provider, freeOnly]);
 
   const models = useMemo(() => {
     let ms: CatalogueModel[] = cat?.models || [];

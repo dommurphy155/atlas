@@ -1,21 +1,24 @@
 # Atlas Translation Proxy + installer dependencies
 # Install with: python -m pip install -r requirements.txt
 #
-# Every line names its consumer surface. Crypto-critical deps are pinned
-# to the tested set (uv.lock-style discipline): a silent major bump
-# previously could break TOTP decrypt (lockout) or adopt an unreviewed
-# release on reinstall. Bump deliberately + retest.
+# Every line names its consumer surface. ALL direct deps are pinned to
+# the tested set (uv.lock-style discipline): previously only the crypto
+# deps were pinned and fastapi/uvicorn/httpx floated unbounded, so a
+# silent major bump on reinstall could break the proxy, the dashboard,
+# or the TOTP envelope with no review. Bump deliberately + retest.
+# Transitive deps still resolve from these pins' own constraints.
 
-fastapi>=0.111            # proxy + dashboard APIs
-uvicorn[standard]>=0.30   # ASGI servers (both processes)
+fastapi==0.165.0          # proxy + dashboard APIs
+starlette==1.10.0         # fastapi's ASGI core — pinned alongside (fastapi floats it)
+pydantic==2.14.4          # fastapi request/response models — pinned alongside
+uvicorn[standard]==0.54.0 # ASGI servers (both processes)
 # httpx[http2]: h2 is load-bearing — proxy.py constructs the client with
 # http2=True. It has zero direct imports; do not "clean it up".
-httpx[http2]>=0.27
-orjson>=3.10              # hot-path JSON (proxy/utils.py)
-rich>=13.7                # CLI + setup wizard output (atlas/bin, setup/)
+httpx[http2]==0.28.1
+orjson==3.13.0            # hot-path JSON (proxy/utils.py)
+rich==15.0.0              # CLI + setup wizard output (atlas/bin, setup/)
 # Security: password hashing, TOTP, recovery codes, encryption.
-# a re-hash-on-login migration, not a requirements edit.
 argon2-cffi==25.1.0       # admin password hashing
 cryptography==50.0.2      # TOTP secret envelope encryption (AES-GCM)
 # Optional performance optimisation; unsupported on Windows.
-uvloop>=0.19 ; platform_system != "Windows"
+uvloop==0.23.0 ; platform_system != "Windows"

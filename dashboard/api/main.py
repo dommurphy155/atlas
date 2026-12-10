@@ -381,7 +381,16 @@ def _startup() -> None:
 
     # Anchor any audit rows that predate the external anchor, so the first
     # verification after an upgrade has something to compare against.
-    security.anchor_audit_chain()
+    # A failure here must be LOUD, not swallowed: without the anchor the
+    # chain's truncation detection is off, which is exactly the failure
+    # mode the audit exists to catch.
+    try:
+        security.anchor_audit_chain()
+    except Exception:  # noqa: BLE001
+        import logging
+        logging.warning(
+            "audit chain anchoring failed; truncation detection degraded",
+            exc_info=True)
 
     if not AUDIT_HMAC_KEY:
         import logging
@@ -408,13 +417,15 @@ async def _shutdown_async() -> None:
     try:
         from .services.chat import terminal as _term
         _term.kill_all()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception:  # noqa: BLE001 — a reaping failure must be visible
+        import logging
+        logging.warning("terminal reaping failed at shutdown", exc_info=True)
     try:
         from .services.chat import runtime as _rt
         await _rt.close_all()
     except Exception:  # noqa: BLE001
-        pass
+        import logging
+        logging.warning("chat runtime close failed at shutdown", exc_info=True)
 
 
 # ---------------------------------------------------------------------------

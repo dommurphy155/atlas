@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorMessage } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
 import { useLiveSocket } from "../lib/useLiveSocket";
@@ -20,7 +20,7 @@ export default function Logs() {
   const box = useRef<HTMLDivElement>(null);
   const toast = useToast();
 
-  async function load() {
+  const load = useCallback(async () => {
     try {
       const r = await api.logs(level, q, 250);
       setLines(r.lines || []);
@@ -28,16 +28,16 @@ export default function Logs() {
     } catch (e: unknown) {
       setErr(errorMessage(e));
     }
-  }
+  }, [level, q]);
   // Fetch on level change immediately; q is debounced so typing doesn't
     // fire an effect fetch AND a poll fetch per keystroke.
     useEffect(() => {
-      load();
-    }, [live, level]);
+      void load();
+    }, [live, level, load]);
     useEffect(() => {
       const t = window.setTimeout(() => void load(), 350);
       return () => window.clearTimeout(t);
-    }, [q]);
+    }, [q, load]);
 
   // WS-primary tail (Stage 4.7) while "live" is on; REST poll is the
   // safety net + the level/search-filtered authority.

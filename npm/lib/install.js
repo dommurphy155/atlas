@@ -194,6 +194,30 @@ async function bootstrapVenv(installRoot) {
 }
 
 /**
+ * True only when the venv exists AND its dependencies actually import.
+ *
+ * The old recovery check tested interpreter existence alone: an
+ * interrupted `pip install` left a venv python behind and every retry
+ * then considered the install healthy — half-built forever, fixed only
+ * by manual deletion. This probes (like setup/core.py's
+ * deps_importable) whether the runtime deps import; false means
+ * "re-bootstrap", whatever the venv state. Cheap (~100ms) and only run
+ * on ensure/repair paths, never per-invocation hot path beyond the
+ * shim's existing existence checks.
+ */
+async function venvHealthy(installRoot) {
+  const py = paths.venvPython(installRoot);
+  if (!fs.existsSync(py)) return false;
+  const probe = await runCapture(
+    py,
+    ["-c", "import fastapi, uvicorn, httpx, orjson"],
+    30000,
+    { cwd: installRoot },
+  );
+  return probe.code === 0;
+}
+
+/**
  * Seed bundled assets into the data directory.
  *
  * The GitHub install keeps data/proxy_data/prompt_override.txt in the repo,
@@ -224,9 +248,9 @@ async function runSetup(args = []) {
     console.log(`atlas: installing Atlas ${release} (bundled)`);
     const installRoot = path.join(paths.INSTALL_DIR, release);
     if (fs.existsSync(installRoot)) {
-      // Already extracted; just ensure venv.
-      const py = paths.venvPython(installRoot);
-      if (!fs.existsSync(py)) await bootstrapVenv(installRoot);
+      // Already extracted; repair unless the venv genuinely works.
+      // (Existence-only probing bricked retries after interrupted pip.)
+      if (!(await venvHealthy(installRoot))) await bootstrapVenv(installRoot);
     } else {
       const sha256 = await extractBundled(installRoot);
       await bootstrapVenv(installRoot);
@@ -266,5 +290,6 @@ module.exports = {
   findPythonAsync,
   extractBundled,
   bootstrapVenv,
+  venvHealthy,
   seedAssets,
 };

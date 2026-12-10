@@ -3,7 +3,7 @@
 import time
 
 from .base import *
-from .base import TailLogsMixin
+from .base import TailLogsMixin, pid_is_ours
 
 # ---- nohup (POSIX fallback) ----------------------------------------------
 
@@ -45,6 +45,12 @@ class NohupRuntime(TailLogsMixin):
         if pid is None:
             self.pid_file.unlink(missing_ok=True)
             return True, "not running"
+        # PID-reuse guard: a stale pidfile can name a stranger's process.
+        # Never signal a PID whose identity we cannot confirm is ours.
+        if not pid_is_ours(pid):
+            self.pid_file.unlink(missing_ok=True)
+            return True, (f"pidfile pid {pid} is not a live Atlas process "
+                          "(stale/recycled) — cleared without signalling")
         try:
             os.kill(pid, 15)  # SIGTERM
         except ProcessLookupError:
@@ -69,9 +75,7 @@ class NohupRuntime(TailLogsMixin):
         pid = self._pid()
         if pid is None:
             return False, "not running"
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        if not pid_is_ours(pid, allow_unverifiable=True):
             self.pid_file.unlink(missing_ok=True)
             return False, "not running"
         return True, f"running (pid={pid})"

@@ -91,11 +91,10 @@ ok, msg = core._os_module().uninstall_runtime(core.repo_root())
 print(msg)
 " || true
   fi
-  # Fallback: kill via pidfile if still running
-  if [ -f "$REPO_ROOT/data/run.pid" ]; then
-    kill "$(cat "$REPO_ROOT/data/run.pid")" 2>/dev/null || true
-    rm -f "$REPO_ROOT/data/run.pid"
-  fi
+  # NOTE: no bare `kill $(cat run.pid)` fallback — a recycled PID would
+  # kill a stranger's process. uninstall_runtime()'s cleanup() is
+  # identity-checked in every backend; if anything still runs, the
+  # message above tells the user to stop it explicitly.
   echo "→ uninstall complete"
   exit 0
 fi

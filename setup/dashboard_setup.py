@@ -4,10 +4,10 @@ Cross-platform by construction — no systemd, no shell, no ``&``. The dashboard
 is launched as a detached child of this process (Windows: new process group;
 POSIX: new session) and then polled over loopback HTTP until it answers.
 
-Passwords are read visibly by the wizard (one-shot local console setup;
-hidden input confused users — see wizard._prompt_password) but are handed
-to the setup child on stdin, never as an argv element: argv is
-world-readable via ``ps`` and ``/proc/<pid>/cmdline``, while stdin is not.
+Passwords are read with echo disabled by the wizard
+(wizard._prompt_password, getpass) and are handed to the setup child
+on stdin, never as an argv element: argv is world-readable via ``ps``
+and ``/proc/<pid>/cmdline``, while stdin is not.
 """
 from __future__ import annotations
 
@@ -20,8 +20,21 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-DASHBOARD_LOG = "data/dashboard.log"
-DASHBOARD_PID = "data/dashboard.pid"
+DASHBOARD_LOG = "dashboard.log"
+DASHBOARD_PID = "dashboard.pid"
+
+
+def _data_dir(repo: Path) -> Path:
+    """Canonical user-data dir (npm: ATLAS_DATA_DIR, else <repo>/data).
+
+    Previously pid/log were hardcoded to <repo>/data/... which on npm
+    installs wrote into the IMMUTABLE install tree and disagreed with
+    atlas/bin/dashboard_cli._data_dir() (ATLAS_DATA_DIR-aware) — the CLI
+    then looked for the pidfile in ~/.atlas/data and never found the
+    one the wizard wrote. One resolver everywhere (setup.core.data_dir).
+    """
+    from setup.core import data_dir as _core_data_dir
+    return _core_data_dir(repo)
 
 # Loopback must never go through a system or VPN proxy.
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -31,11 +44,11 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 # Paths / config
 # ---------------------------------------------------------------------------
 def dashboard_pid_file(repo: Path) -> Path:
-    return repo / DASHBOARD_PID
+    return _data_dir(repo) / DASHBOARD_PID
 
 
 def dashboard_log_file(repo: Path) -> Path:
-    return repo / DASHBOARD_LOG
+    return _data_dir(repo) / DASHBOARD_LOG
 
 
 def dashboard_config(repo: Path, venv_py: Path) -> dict:
@@ -205,9 +218,25 @@ def _already_running(repo: Path) -> bool:
     pidf = dashboard_pid_file(repo)
     if pidf.exists():
         try:
-            os.kill(int(pidf.read_text().strip()), 0)
-            return True
+            pid = int(pidf.read_text().strip())
         except (OSError, ValueError):
+            pidf.unlink(missing_ok=True)
+            return False
+        # PID-reuse guard: liveness alone is not proof it is the
+        # dashboard (mirrors dashboard_cli._dashboard_pid).
+        try:
+            sys.path.insert(0, str(repo / "atlas" / "bin"))
+            from runtime_pkg.base import _pid_identity_state
+            state = _pid_identity_state(pid, ("dashboard.api",))
+        except Exception:
+            state = None
+        if state is False:
+            pidf.unlink(missing_ok=True)
+            return False
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
             pidf.unlink(missing_ok=True)
     return False
 

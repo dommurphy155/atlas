@@ -408,9 +408,23 @@ def _sync_harnesses(old_port: int, new_port: int) -> dict[str, str]:
             results[harness_id] = "already up to date"
             continue
 
-        # Backup + apply
-        from harness.core import _atomic_write, _backup, _RollbackJournal
+        # Backup + apply. Register the journal in the thread-local ctx
+        # AND pass it explicitly to _rollback: the old code created a
+        # local journal, never registered it, and _rollback() read only
+        # the ctx — so verification-failure rollback silently no-opped
+        # while reporting "(rolled back)".
+        from harness.core import (
+            _atomic_write,
+            _backup,
+            _rollback,
+            _RollbackJournal,
+        )
+        try:
+            from harness.core import _set_ctx_journal
+        except ImportError:  # older core without the registrar
+            _set_ctx_journal = lambda journal, harness="": None  # noqa: E731
         journal = _RollbackJournal()
+        _set_ctx_journal(journal, harness_id)
         try:
             _backup(result.changes)
             for change in result.changes:
@@ -421,18 +435,36 @@ def _sync_harnesses(old_port: int, new_port: int) -> dict[str, str]:
             if ok:
                 record_harness_configured(harness_id, new_port)
                 results[harness_id] = f"updated to {new_openai}"
+                _set_ctx_journal(None)
             else:
-                # Rollback
-                from harness.core import _rollback
-                _rollback(f"harness {harness_id} verification failed: {vmsg}")
-                results[harness_id] = f"verification failed: {vmsg} (rolled back)"
+                # Rollback — explicit journal, verified by re-inspection.
+                _rollback(f"harness {harness_id} verification failed: {vmsg}",
+                          journal=journal)
+                restored = [
+                    c.path for c in result.changes
+                    if c.path.exists()
+                    and c.original_content is not None
+                    and c.path.read_text(encoding="utf-8", errors="replace")
+                        == c.original_content
+                ]
+                if len(restored) == len(result.changes) or not result.changes:
+                    results[harness_id] = (
+                        f"verification failed: {vmsg} (rolled back)")
+                else:
+                    results[harness_id] = (
+                        f"verification failed: {vmsg} "
+                        f"(ROLLBACK INCOMPLETE: {len(result.changes) - len(restored)}"
+                        " file(s) differ from original — restore manually from "
+                        f"{result.changes[0].path.name}.atlas-bak-* backups)")
         except Exception as e:
             try:
-                from harness.core import _rollback
-                _rollback(f"harness {harness_id} update failed: {e}")
+                _rollback(f"harness {harness_id} update failed: {e}",
+                          journal=journal)
             except Exception:
                 pass
             results[harness_id] = f"update failed: {e}"
+        finally:
+            _set_ctx_journal(None)
 
     return results
 
