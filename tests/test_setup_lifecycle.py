@@ -160,6 +160,80 @@ def test_wizard_dashboard_section_admin_failure_never_raises(tmp_path, monkeypat
     assert res["wanted"] is True and res["ok"] is False and "mismatch" in res["detail"]
 
 
+# ---------------------------------------------------------------------------
+# wizard CLI picker (regression: single pick passed a bare string to
+# harness dispatch, which only accepted list/namespace -> usage + exit 2,
+# so picking Claude/Codex/Hermes individually configured nothing)
+# ---------------------------------------------------------------------------
+def test_wizard_cli_picker_single_pick_dispatches_list(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_dispatch(args, auto=False):
+        calls.append((args, auto))
+        return 0
+
+    import types as _types
+    fake_pkg = _types.ModuleType("harness")
+    fake_pkg.dispatch = fake_dispatch
+    monkeypatch.setitem(sys.modules, "harness", fake_pkg)
+    monkeypatch.setattr(wizard.Prompt, "ask", staticmethod(lambda *a, **k: "1"))
+
+    wizard._cli_picker_section(tmp_path, REPO / ".venv/bin/python")
+
+    assert calls == [(["claude"], False)]
+
+
+def test_wizard_cli_picker_all_dispatches_each_with_auto(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_dispatch(args, auto=False):
+        calls.append((args, auto))
+        return 0
+
+    import types as _types
+    fake_pkg = _types.ModuleType("harness")
+    fake_pkg.dispatch = fake_dispatch
+    monkeypatch.setitem(sys.modules, "harness", fake_pkg)
+    monkeypatch.setattr(wizard.Prompt, "ask", staticmethod(lambda *a, **k: "4"))
+
+    wizard._cli_picker_section(tmp_path, REPO / ".venv/bin/python")
+
+    assert calls == [(["claude"], True), (["codex"], True), (["hermes"], True)]
+
+
+def test_harness_dispatch_accepts_bare_string(monkeypatch):
+    """dispatch("claude") must configure claude’s adapter, not print usage."""
+    from harness import core as harness_core
+
+    seen = []
+
+    class FakeAdapter:
+        name = "claude"
+        display = "Claude Code"
+        verify_cmd = ""
+
+        def detect(self):
+            return True, "ok"
+
+        def inspect_and_plan(self):
+            return type("R", (), {"changes": [], "summary": [],
+                                  "env_notes": []})()
+
+    def fake_load(harness):
+        seen.append(harness)
+        return FakeAdapter()
+
+    # detect() reports installed, then the not-auto branch asks
+    # "Reconfigure it now?" — answer no so dispatch exits 0 having loaded
+    # the right adapter, without touching any real config.
+    monkeypatch.setattr(harness_core, "_load_adapter", fake_load)
+    monkeypatch.setattr(harness_core, "_install_signal_handlers", lambda: None)
+    monkeypatch.setattr(harness_core, "_confirm", lambda prompt: False)
+    rc = harness_core.dispatch("claude")
+    assert seen == ["claude"]
+    assert rc == 0  # was 2 (usage exit) when a bare string resolved to None
+
+
 def test_wizard_dashboard_section_configured_not_started(tmp_path, monkeypatch):
     answers = iter([True, False])  # configure yes, start no
     monkeypatch.setattr(wizard.Confirm, "ask", staticmethod(lambda *a, **k: next(answers, True)))

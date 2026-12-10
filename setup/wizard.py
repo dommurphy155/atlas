@@ -136,7 +136,11 @@ def _cli_picker_section(repo: Path, venv_py: Path) -> None:
             for s in targets:
                 dispatch([s], auto=True)
         else:
-            rc = dispatch(targets[0])
+            # dispatch() takes a list (or an argparse namespace) — a bare
+            # string resolved to harness=None and printed usage/exit 2, so
+            # single-harness picks never configured anything ("All" worked
+            # because it passed [s]).
+            rc = dispatch([targets[0]])
             if rc != 0:
                 CONSOLE.print(f"[yellow]⚠ {targets[0]} setup did not complete cleanly "
                               f"(exit {rc}); continuing.[/yellow]")

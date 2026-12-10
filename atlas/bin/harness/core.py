@@ -809,6 +809,12 @@ def dispatch(args, auto: bool = False) -> int:
     ``auto=True`` (used by the wizard's "All" option) skips the interactive
     install/reconfigure confirmations and just does the work — no prompts.
     """
+    # Accept a bare harness string ("claude") as well as the list form
+    # (["claude"]) and the argparse-namespace form. The wizard's
+    # single-pick path passed a bare string, which resolved to None here,
+    # printed usage, and exited 2 without configuring anything.
+    if isinstance(args, str):
+        args = [args]
     harness = getattr(args, "harness", None) or (args[0] if isinstance(args, list) else None)
     rollback = bool(getattr(args, "rollback", False))
     # `atlas setup --rollback <harness>` (and list-form ["--rollback", h]):
@@ -818,7 +824,8 @@ def dispatch(args, auto: bool = False) -> int:
         harness = rest[0] if rest else harness
     if rollback:
         if not harness:
-            CONSOLE.print("[red]usage:[/red] atlas setup --rollback <codex>")
+            CONSOLE.print("[red]usage:[/red] atlas setup --rollback "
+                          f"<{'|'.join(HARNESS_IDS)}>")
             return 2
         ok = _rollback_journal_file(harness)
         if ok:
@@ -827,7 +834,8 @@ def dispatch(args, auto: bool = False) -> int:
         CONSOLE.print(f"[yellow]no persisted rollback manifest for {_esc(harness)}[/yellow]")
         return 1
     if not harness:
-        CONSOLE.print("[red]usage:[/red] atlas setup <codex>")
+        CONSOLE.print("[red]usage:[/red] atlas setup "
+                      f"<{'|'.join(HARNESS_IDS)}>")
         return 2
 
     _install_signal_handlers()
