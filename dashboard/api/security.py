@@ -1,7 +1,7 @@
 """Security primitives: password hashing, setup token, sessions, audit.
 
-All hardening per audit: Argon2 upgrade path, TOTP encryption, password history,
-session concurrency limits, exponential lockout, audit HMAC chain, recovery codes.
+Password-only auth (local single-admin deployment): Argon2 upgrade path, password history,
+session concurrency limits, exponential lockout, audit HMAC chain.
 """
 from __future__ import annotations
 
@@ -24,8 +24,6 @@ from .config import (
     PASSWORD_HISTORY,
     SESSION_ABSOLUTE_SECONDS,
     SESSION_IDLE_SECONDS,
-    TOTP_ENCRYPTION_KEY,
-    TOTP_WINDOW,
 )
 
 # External anchor for the audit HMAC chain. Lives outside the SQLite file so
@@ -43,71 +41,6 @@ def _ph():
     return PasswordHasher(
         time_cost=3, memory_cost=65536, parallelism=4, hash_len=32, salt_len=16,
     )
-
-
-def _pyotp():
-    import pyotp
-    return pyotp
-
-
-# ---------------------------------------------------------------------------
-# TOTP secret encryption (envelope: AES-GCM if key present, else plaintext)
-# ---------------------------------------------------------------------------
-def _aes_key() -> bytes:
-    """Derive the 32-byte AES key from the configured secret.
-
-    SHA-256 of the configured value — never a ``[:32]`` slice, which silently
-    discarded key material past byte 32 and crashed on shorter keys.
-    """
-    import hashlib as _hashlib
-    return _hashlib.sha256(TOTP_ENCRYPTION_KEY).digest()
-
-
-def totp_encryption_configured() -> bool:
-    """True when a usable TOTP encryption key is configured."""
-    return bool(TOTP_ENCRYPTION_KEY)
-
-
-def _totp_encrypt(plaintext: str) -> str:
-    """Encrypt TOTP secret at rest. Returns base64 or plaintext (dev).
-
-    Fails closed: with no key configured, or cryptography missing, this
-    RAISES rather than silently storing the secret in plaintext. The legacy
-    plaintext read path lives in :func:`_totp_decrypt` for migration.
-    """
-    if not TOTP_ENCRYPTION_KEY:
-        raise RuntimeError(
-            "DASHBOARD_TOTP_KEY is not set — refusing to store a TOTP secret "
-            "in plaintext. Configure a key before enrolling 2FA."
-        )
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    aes = AESGCM(_aes_key())
-    nonce = os.urandom(12)
-    ct = aes.encrypt(nonce, plaintext.encode(), None)
-    return "enc:" + base64.b64encode(nonce + ct).decode()
-
-
-def _totp_decrypt(stored: str) -> str | None:
-    """Decrypt TOTP secret. Returns None on failure."""
-    if not stored:
-        return None
-    if not stored.startswith("enc:") or not TOTP_ENCRYPTION_KEY:
-        return stored  # plaintext (dev or legacy)
-    try:
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-        raw = base64.b64decode(stored[4:])
-        nonce, ct = raw[:12], raw[12:]
-        # Current key first, then legacy [:32] slice key so secrets enrolled
-        # before the SHA-256 derivation still decrypt (re-encrypted on next
-        # enrollment/rotation). Encryption always uses the current key.
-        for key in (_aes_key(), TOTP_ENCRYPTION_KEY[:32]):
-            try:
-                return AESGCM(key).decrypt(nonce, ct, None).decode()
-            except Exception:
-                continue
-        return None
-    except Exception:
-        return None
 
 
 # ---------------------------------------------------------------------------
@@ -210,7 +143,7 @@ def admin_exists() -> bool:
     return row is not None
 
 
-def create_admin(username: str, password: str, totp_secret: str | None = None,
+def create_admin(username: str, password: str,
                  ip: str = "", ua: str = "") -> tuple[bool, str]:
     """Atomic one-time admin creation.
 
@@ -218,19 +151,16 @@ def create_admin(username: str, password: str, totp_secret: str | None = None,
     backstop). The existence check and insert run under ``write_lock`` so
     two racing creators cannot both pass the check — previously this was
     a plain connect() read-then-write with a dead ``token`` parameter.
-    TOTP secret is encrypted at rest.
     """
     ts = db.now()
-    encrypted_totp = _totp_encrypt(totp_secret) if totp_secret else None
     with db.write_lock() as conn:
         exists = conn.execute("SELECT 1 FROM admin WHERE id = 1").fetchone()
         if exists:
             return False, "Administrator already exists."
         conn.execute(
-            "INSERT INTO admin (id, username, password_hash, totp_secret, totp_enabled, "
-            "created_at, password_changed_at) VALUES (1, ?, ?, ?, ?, ?, ?)",
-            (username, hash_password(password), encrypted_totp,
-             1 if totp_secret else 0, ts, ts),
+            "INSERT INTO admin (id, username, password_hash, "
+            "created_at, password_changed_at) VALUES (1, ?, ?, ?, ?)",
+            (username, hash_password(password), ts, ts),
         )
         _queue_audit("admin_created", username, ip, "initial administrator provisioned")
     flush_pending_audit()
@@ -242,111 +172,7 @@ def get_admin() -> dict | None:
         row = conn.execute("SELECT * FROM admin WHERE id = 1").fetchone()
     if not row:
         return None
-    d = dict(row)
-    # Decrypt TOTP secret for callers that need it
-    if d.get("totp_secret"):
-        d["totp_secret"] = _totp_decrypt(d["totp_secret"])
-    return d
-
-
-def verify_totp(secret: str | None, code: str | None) -> bool:
-    """Verify a TOTP code with replay protection.
-
-    pyotp's verify() accepts the same code more than once inside its
-    window; we additionally bind acceptance to a strictly increasing
-    timestep: each admin's last-accepted step is recorded (admin row
-    ``totp_last_step`` via chat_meta-style key store below), and a code
-    whose step is <= that is rejected even though pyotp accepts it.
-    Callers that already hold a transaction use verify_totp_step().
-    """
-    if not secret or not code:
-        return False
-    try:
-        totp = _pyotp().TOTP(secret)
-        clean = code.strip()
-        # Claim the timestep that MATCHED, not the current one: claiming
-        # "now" would let a code from the previous step replay one step
-        # later (still inside valid_window) by claiming the new current
-        # step. Walk the window and compare each candidate OTP in
-        # constant time against the submitted code.
-        now_step = totp.timecode(datetime.now(timezone.utc))
-        for offset in range(-TOTP_WINDOW, TOTP_WINDOW + 1):
-            candidate_step = now_step + offset
-            if hmac.compare_digest(str(totp.generate_otp(candidate_step)), clean):
-                return _claim_totp_step(candidate_step)
-        return False
-    except Exception:
-        return False
-
-
-def _claim_totp_step(step: int) -> bool:
-    """Atomically claim ``step`` if newer than the last accepted step."""
-    with db.write_lock() as conn:
-        row = conn.execute("SELECT step FROM totp_step WHERE id = 1").fetchone()
-        prev = int(row["step"]) if row else 0
-        if step <= prev:
-            return False  # replay (or older step): already consumed
-        conn.execute(
-            "INSERT INTO totp_step(id, step) VALUES (1, ?) "
-            "ON CONFLICT(id) DO UPDATE SET step = excluded.step",
-            (step,),
-        )
-    return True
-
-
-def new_totp_secret() -> str:
-    return _pyotp().random_base32()
-
-
-def totp_provisioning_uri(secret: str, username: str) -> str:
-    return _pyotp().TOTP(secret).provisioning_uri(name=username, issuer_name="Atlas")
-
-
-# ---------------------------------------------------------------------------
-# Recovery codes (bcrypt-hashed, single-use)
-# ---------------------------------------------------------------------------
-def generate_recovery_codes(count: int = 10) -> list[str]:
-    """Generate plaintext recovery codes (return once, store hashed)."""
-    import bcrypt
-    codes = []
-    with db.connect() as conn:
-        conn.execute("DELETE FROM recovery_code")
-        for _ in range(count):
-            raw = secrets.token_hex(8).upper()  # 16 hex chars
-            fmt = f"{raw[:4]}-{raw[4:8]}-{raw[8:12]}-{raw[12:]}"
-            codes.append(fmt)
-            conn.execute(
-                "INSERT INTO recovery_code (code_hash, used) VALUES (?, 0)",
-                (bcrypt.hashpw(fmt.encode(), bcrypt.gensalt(rounds=12)).decode(),),
-            )
-    return codes
-
-
-# NOTE: no standalone verify_recovery_code — every caller must go through
-# check_recovery_code (throttled + recorded). A bare consume helper here
-# would be an unthrottled brute-force seam.
-
-
-def _verify_recovery_code(conn, code: str) -> bool:
-    """Verify and consume a code on an already-open connection."""
-    import bcrypt
-    normalized = code.strip().upper().replace(" ", "").replace("-", "")
-    rows = conn.execute(
-        "SELECT id, code_hash FROM recovery_code WHERE used = 0"
-    ).fetchall()
-    for row in rows:
-        # bcrypt hash is of the formatted version
-        for fmt in (code.strip().upper(), normalized):
-            try:
-                if bcrypt.checkpw(fmt.encode(), row["code_hash"].encode()):
-                    conn.execute(
-                        "UPDATE recovery_code SET used = 1 WHERE id = ?",
-                        (row["id"],),
-                    )
-                    return True
-            except Exception:
-                continue
-    return False
+    return dict(row)
 
 
 # ---------------------------------------------------------------------------
@@ -708,7 +534,7 @@ def record_login(ip: str, username: str, ok: bool) -> None:
             "INSERT INTO login_attempt (ts, ip, username, ok) VALUES (?,?,?,?)",
             (ts, ip, username, 1 if ok else 0),
         )
-        # Prune aged rows on write (mirrors recovery_attempt): lockout
+        # Prune aged rows on write: lockout
         # windows are hours, so anything older than a day is dead weight
         # that would otherwise grow the table without bound.
         conn.execute("DELETE FROM login_attempt WHERE ts < ?", (ts - 86400,))
@@ -760,88 +586,6 @@ def lockout_remaining(ip: str) -> int:
             if elapsed < lockout:
                 return lockout - elapsed
     return 0
-
-
-# ---------------------------------------------------------------------------
-# Recovery-code throttling (independent of the login lockout budget)
-# ---------------------------------------------------------------------------
-def recovery_lockout_remaining(ip: str) -> int:
-    """Seconds left before this IP may try another recovery code."""
-    ts = db.now()
-    with db.connect() as conn:
-        row = conn.execute(
-            "SELECT COUNT(*) AS n FROM recovery_attempt "
-            "WHERE ip = ? AND ts > ? AND ok = 0",
-            (ip, ts - 3600),
-        ).fetchone()
-        fail_count = row["n"] or 0
-        if fail_count == 0:
-            return 0
-        lockout = _lockout_duration(fail_count)
-        if lockout == 0:
-            return 0
-        last_fail = conn.execute(
-            "SELECT ts FROM recovery_attempt WHERE ip = ? AND ok = 0 "
-            "ORDER BY ts DESC LIMIT 1",
-            (ip,),
-        ).fetchone()
-        if last_fail:
-            elapsed = ts - last_fail["ts"]
-            if elapsed < lockout:
-                return lockout - elapsed
-    return 0
-
-
-class RecoveryThrottled(Exception):
-    """Raised when a recovery-code attempt is inside the lockout window."""
-
-    def __init__(self, retry_after: int) -> None:
-        super().__init__("recovery attempts locked")
-        self.retry_after = retry_after
-
-
-def check_recovery_code(code: str, ip: str) -> bool:
-    """Single entry point for recovery-code verification.
-
-    Every caller — login fallback or the standalone verify endpoint — goes
-    through here, so no path can verify a code without being throttled and
-    recorded. Raises RecoveryThrottled when the IP is locked out.
-
-    The lockout check, the code consumption and the attempt record all happen
-    inside one BEGIN IMMEDIATE transaction, so concurrent requests cannot all
-    observe remaining == 0 and slip past the gate, and a code cannot be
-    redeemed twice.
-    """
-    ts = db.now()
-    with db.write_lock() as conn:
-        row = conn.execute(
-            "SELECT COUNT(*) AS n FROM recovery_attempt "
-            "WHERE ip = ? AND ts > ? AND ok = 0",
-            (ip, ts - 3600),
-        ).fetchone()
-        fail_count = row["n"] or 0
-        lockout = _lockout_duration(fail_count)
-        remaining = 0
-        if lockout:
-            last_fail = conn.execute(
-                "SELECT ts FROM recovery_attempt WHERE ip = ? AND ok = 0 "
-                "ORDER BY ts DESC LIMIT 1",
-                (ip,),
-            ).fetchone()
-            if last_fail:
-                elapsed = ts - last_fail["ts"]
-                if elapsed < lockout:
-                    remaining = lockout - elapsed
-        if remaining > 0:
-            raise RecoveryThrottled(remaining)
-
-        ok = bool(code) and _verify_recovery_code(conn, code)
-        conn.execute(
-            "INSERT INTO recovery_attempt (ts, ip, ok) VALUES (?,?,?)",
-            (ts, ip, 1 if ok else 0),
-        )
-        conn.execute("DELETE FROM recovery_attempt WHERE ts < ?", (ts - 3600,))
-    return ok
 
 
 # ---------------------------------------------------------------------------

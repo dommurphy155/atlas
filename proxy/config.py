@@ -353,7 +353,7 @@ ATLAS_API_TOKEN: str = _env("ATLAS_API_TOKEN", "")
 
 # Single release version for the proxy surface (FastAPI metadata + / payload).
 # npm/package.json is the publish truth; tests assert these stay in sync.
-VERSION: str = "0.5.0"
+VERSION: str = "0.6.0"
 
 
 def is_loopback_bind(host: str) -> bool:

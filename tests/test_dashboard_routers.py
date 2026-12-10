@@ -83,13 +83,12 @@ def test_login_when_not_configured(anon, monkeypatch):
     assert r.status_code == 409
 
 
-def test_login_2fa_gate_428(client, anon, monkeypatch):
-    from dashboard.api import db as _db
-    with _db.connect() as conn:
-        conn.execute("UPDATE admin SET totp_enabled = 1 WHERE id = 1")
+def test_login_password_only_then_session_works(client, anon):
+    """Password-only auth: correct password logs straight in (no 428/second factor)."""
     r = anon.post("/api/auth/login", json={"password": PW})
-    assert r.status_code == 428
-    assert r.headers.get("x-2fa-required") == "totp"
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert "428" not in str(r.status_code)
+    assert anon.get("/api/auth/me").status_code == 200
 
 
 def test_logout_clears_and_revokes(client):
@@ -133,32 +132,6 @@ def test_session_revoke_guards(client):
     # Revoke-all-but-current succeeds.
     r2 = client.post("/api/security/sessions/revoke", json={"session_id": ""})
     assert r2.status_code == 200 and "revoked" in r2.json()
-
-
-def test_recovery_verify_bad_code(client):
-    r = client.post("/api/security/recovery/verify", json={"code": "0000000000000000"})
-    assert r.status_code == 400
-
-
-def test_totp_setup_requires_encryption_key(client, monkeypatch):
-    from dashboard.api import security
-    monkeypatch.setattr(security, "totp_encryption_configured", lambda: False)
-    r = client.post("/api/security/totp/setup", json={"password": PW})
-    assert r.status_code == 503
-
-
-def test_totp_setup_and_verify_happy_path(client, monkeypatch):
-    from dashboard.api import security
-    monkeypatch.setattr(security, "totp_encryption_configured", lambda: True)
-    monkeypatch.setattr(security, "new_totp_secret", lambda: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP")
-    monkeypatch.setattr(security, "_totp_encrypt", lambda s: s)
-    monkeypatch.setattr(security, "verify_totp", lambda secret, code: code == "123456")
-    setup_r = client.post("/api/security/totp/setup", json={"password": PW})
-    assert setup_r.status_code == 200 and setup_r.json()["secret"]
-    bad = client.post("/api/security/totp/verify", json={"code": "000000", "password": PW})
-    assert bad.status_code == 400
-    good = client.post("/api/security/totp/verify", json={"code": "123456", "password": PW})
-    assert good.status_code == 200 and len(good.json()["recovery_codes"]) == 10
 
 
 # ---------------------------------------------------------------------------

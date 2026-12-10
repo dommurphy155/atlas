@@ -121,7 +121,6 @@ ERROR_PAGES = {
     410: ("Gone", "This resource is no longer available."),
     413: ("Payload Too Large", "The request body exceeds the allowed limit."),
     415: ("Unsupported Media Type", "Mutating API requests must use application/json."),
-    428: ("Precondition Required", "An additional step is required to complete this request."),
     429: ("Too Many Requests", "Rate limit exceeded. Please try again later."),
     500: ("Internal Server Error", "An unexpected error occurred. Please try again."),
     502: ("Bad Gateway", "The upstream service is unavailable."),
@@ -307,8 +306,8 @@ async def security_headers(request: Request, call_next):
 # ONE envelope for every HTTP error (Stage 5.1): router-raised
 # HTTPExceptions previously leaked FastAPI's {detail} shape while
 # middleware errors used {error:{...}} — the frontend dual-parsed both.
-# Handler-raised headers (429 Retry-After, 428 X-2FA-Required from the
-# login flow) are preserved verbatim.
+# Handler-raised headers (429 Retry-After from the login flow) are
+# preserved verbatim.
 # ---------------------------------------------------------------------------
 
 
@@ -378,36 +377,11 @@ def _startup() -> None:
         logging.warning("chat tables init failed", exc_info=True)
 
     from . import security
-    from .config import AUDIT_HMAC_KEY, PUBLIC_TLS, TOTP_ENCRYPTION_KEY
+    from .config import AUDIT_HMAC_KEY, PUBLIC_TLS
 
     # Anchor any audit rows that predate the external anchor, so the first
     # verification after an upgrade has something to compare against.
     security.anchor_audit_chain()
-
-    if not TOTP_ENCRYPTION_KEY:
-        import logging
-        if PUBLIC_TLS:
-            raise RuntimeError(
-                "DASHBOARD_TOTP_KEY is not set but DASHBOARD_PUBLIC_TLS is "
-                "enabled. Refusing to start: TOTP secrets would be stored in "
-                "plaintext. Set DASHBOARD_TOTP_KEY or disable public access."
-            )
-        logging.warning(
-            "DASHBOARD_TOTP_KEY not set — TOTP enrollment is disabled until a "
-            "key is configured (dev mode only)."
-        )
-    # TOTP enrollment is REQUIRED when publicly reachable: without it the
-    # dashboard is single-factor (8-char-min password) in front of a root
-    # terminal. Refuse to start under PUBLIC_TLS until 2FA is enrolled.
-    # (Enrollment itself happens via /security/totp/* after first login;
-    # this only blocks the steady-state un-enrolled deployment.)
-    _admin = security.get_admin()
-    if PUBLIC_TLS and _admin and not _admin.get("totp_enabled"):
-        raise RuntimeError(
-            "DASHBOARD_PUBLIC_TLS is enabled but TOTP 2FA is not enrolled. "
-            "Enroll TOTP (Security page) before exposing this dashboard; "
-            "single-factor access to agent/terminal control is refused."
-        )
 
     if not AUDIT_HMAC_KEY:
         import logging

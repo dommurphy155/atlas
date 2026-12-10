@@ -60,26 +60,6 @@ def setup_complete(request: Request) -> dict:
 # ---------------------------------------------------------------------------
 class LoginBody(BaseModel):
     password: str
-    # Required only when the admin has TOTP enabled; a recovery code is also
-    # accepted here so a lost device does not lock the account out.
-    code: str = ""
-    recovery_code: str = ""
-
-
-def _verify_second_factor(admin: dict, body: LoginBody, ip: str) -> bool:
-    """Check the second factor. True when no factor is required or it passes.
-
-    Recovery codes go through security.check_recovery_code so this path is
-    throttled and recorded exactly like the standalone verify endpoint.
-    Raises security.RecoveryThrottled when the IP is locked out.
-    """
-    if not admin.get("totp_enabled"):
-        return True
-    if body.code and security.verify_totp(admin.get("totp_secret"), body.code):
-        return True
-    if body.recovery_code and security.check_recovery_code(body.recovery_code, ip):
-        return True
-    return False
 
 
 @router.post("/auth/login")
@@ -89,11 +69,7 @@ def login(body: LoginBody, request: Request, response: Response) -> dict:
     # Rate limiting (stricter than lockout — per-IP, per-minute)
     rate_limit(request, RATE_LIMIT_LOGIN, window=60)
 
-    # Exponential lockout for password attempts. The recovery-code budget is
-    # deliberately NOT pre-checked here: an attacker who never presents a
-    # recovery code must not be able to deny password login. The budget is
-    # enforced inside check_recovery_code, which only runs when a code is
-    # actually presented.
+    # Exponential lockout for password attempts (5 to 15m, 10 to 1h, 20 to 24h).
     remaining = security.lockout_remaining(ip)
     if remaining > 0:
         raise HTTPException(
@@ -111,25 +87,6 @@ def login(body: LoginBody, request: Request, response: Response) -> dict:
     if not ok:
         security.audit("login_failed", "", ip)
         raise HTTPException(401, "Invalid credentials")
-
-    # Second factor — only reached with a correct password, so the response
-    # distinguishes "password wrong" (401) from "code required" (428).
-    if admin.get("totp_enabled"):
-        try:
-            passed = _verify_second_factor(admin, body, ip)
-        except security.RecoveryThrottled as exc:
-            raise HTTPException(
-                429,
-                "Too many attempts. Try again later.",
-                headers={"Retry-After": str(exc.retry_after)},
-            ) from exc
-        if not passed:
-            security.audit("login_2fa_failed", admin["username"], ip)
-            raise HTTPException(
-                428,
-                "Second factor required",
-                headers={"X-2FA-Required": "totp"},
-            )
 
     # Upgrade hash if params changed
     if new_hash:

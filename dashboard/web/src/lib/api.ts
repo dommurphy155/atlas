@@ -283,7 +283,7 @@ export interface ChatSettingsResult { settings: Record<string, string> }
 export const api = {
   status: () => req<AuthStatus>("/auth/status"),
   me: () => req<Me>("/auth/me"),
-  login: (b: { password: string; code?: string; recovery_code?: string }) =>
+  login: (b: { password: string }) =>
     req<LoginResult>("/auth/login", { method: "POST", body: JSON.stringify(b) }),
   logout: () => req<{ ok: boolean }>("/auth/logout", { method: "POST" }),
 

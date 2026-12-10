@@ -111,7 +111,7 @@ try:
     from proxy.config import VERSION as _PXY_VERSION
     VERSION = _PXY_VERSION
 except Exception:
-    VERSION = "0.5.0"  # synced with npm/package.json (tests assert)
+    VERSION = "0.6.0"  # synced with npm/package.json (tests assert)
 
 
 def _quiet_proxy_config_import():

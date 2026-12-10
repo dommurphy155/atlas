@@ -184,7 +184,7 @@ def test_audit_chain_write_verify_prune_rebaseline(_db_env, monkeypatch):
     assert security._load_anchor().get("_invalid") is True
 
 
-def test_security_lockout_and_recovery_throttle(_db_env):
+def test_security_lockout_throttle(_db_env):
     from dashboard.api import security
     security.create_admin("admin", "pw-Long-Enough-1")
     ip = "203.0.113.7"
@@ -199,11 +199,6 @@ def test_security_lockout_and_recovery_throttle(_db_env):
     # design) — a fresh IP is of course unlocked.
     security.record_login(ip, "admin", True)
     assert security.login_locked("198.51.100.23") is False
-    # Recovery codes: generate + redeem once; reuse fails.
-    codes = security.generate_recovery_codes(2)
-    assert len(codes) == 2
-    assert security.check_recovery_code(codes[0], ip) is True
-    assert security.check_recovery_code(codes[0], ip) is False
 
 
 def test_security_sessions_and_csrf(_db_env):
@@ -224,22 +219,3 @@ def test_security_sessions_and_csrf(_db_env):
     assert security.get_valid_session(sid) is None
     assert security.get_valid_session(None) is None
     assert security.get_valid_session("") is None
-
-
-def test_security_totp_roundtrip_and_replay(_db_env, monkeypatch):
-    from dashboard.api import security
-    monkeypatch.setattr(security, "TOTP_ENCRYPTION_KEY", b"unit-test-key-material-32bytes!!")
-    secret = security.new_totp_secret()
-    assert secret
-    uri = security.totp_provisioning_uri(secret, "admin")
-    assert uri.startswith("otpauth://")
-    assert security.totp_encryption_configured() is True
-    enc = security._totp_encrypt(secret)
-    assert enc != secret
-    assert security._totp_decrypt(enc) == secret
-    # Legacy plaintext read path (migration): non-enc values pass through.
-    assert security._totp_decrypt("legacy-plaintext") == "legacy-plaintext"
-    assert security._totp_decrypt("enc:garbage!!") is None
-    assert security.verify_totp(secret, "000000") is False
-    assert security.verify_totp(None, "123456") is False
-    assert security.verify_totp(secret, None) is False

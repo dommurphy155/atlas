@@ -112,6 +112,50 @@ def _trim_message_content(msg: dict[str, Any], max_tokens: int) -> dict[str, Any
 
     return msg
 
+def _message_tool_call_ids(msg: Any) -> set[str]:
+    """IDs of tool calls MADE by this message (OpenAI tool_calls / Anthropic tool_use)."""
+    ids: set[str] = set()
+    if not isinstance(msg, dict):
+        return ids
+    for tc in msg.get("tool_calls") or []:
+        if isinstance(tc, dict) and tc.get("id"):
+            ids.add(str(tc["id"]))
+    content = msg.get("content")
+    if isinstance(content, list):
+        for b in content:
+            if isinstance(b, dict) and b.get("type") in ("tool_use", "server_tool_use", "mcp_tool_use") and b.get("id"):
+                ids.add(str(b["id"]))
+    return ids
+
+
+def _message_tool_result_ids(msg: Any) -> set[str]:
+    """IDs of tool calls ANSWERED by this message (role=tool / Anthropic tool_result)."""
+    ids: set[str] = set()
+    if not isinstance(msg, dict):
+        return ids
+    if msg.get("role") == "tool" and msg.get("tool_call_id"):
+        ids.add(str(msg["tool_call_id"]))
+    content = msg.get("content")
+    if isinstance(content, list):
+        for b in content:
+            if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id"):
+                ids.add(str(b["tool_use_id"]))
+    return ids
+
+
+def _tool_pair_linked(prev: Any, nxt: Any) -> bool:
+    """True if nxt belongs to prev's tool exchange (call->result or result->result chains)."""
+    if not isinstance(prev, dict) or not isinstance(nxt, dict):
+        return False
+    # nxt answers a call made by prev (OpenAI role=tool or Anthropic tool_result)
+    if _message_tool_result_ids(nxt) & _message_tool_call_ids(prev):
+        return True
+    # nxt is another result in the same run (parallel calls answered in sequence)
+    if _message_tool_result_ids(prev) and _message_tool_result_ids(nxt):
+        return True
+    return False
+
+
 def _trim_messages(messages: list[dict], max_tokens: int) -> list[dict]:
     """Trim oldest user/assistant/tool messages when total tokens exceed max.
 
@@ -135,10 +179,26 @@ def _trim_messages(messages: list[dict], max_tokens: int) -> list[dict]:
         else:
             trimmable.append(m)
 
-    # Trim from the front of trimmable list (oldest first)
+    # Trim from the front of trimmable list (oldest first), but never split
+    # a tool-call/tool-result pair: dropping the assistant tool_calls
+    # message while keeping its role=tool reply leaves an orphaned output
+    # that upstreams reject ("No function call found for function call
+    # output with call_id ..."). Pop whole exchange groups instead.
     while len(trimmable) > 1 and total > max_tokens:
-        removed = trimmable.pop(0)
-        total -= _message_tokens(removed)
+        group = [trimmable[0]]
+        # Consume any following messages that belong to the head's exchange
+        # (tool results answering the head's calls, or vice versa).
+        while len(trimmable) > len(group) and len(trimmable) > 1:
+            nxt = trimmable[len(group)]
+            if _tool_pair_linked(group[-1], nxt):
+                group.append(nxt)
+            else:
+                break
+        for removed in group:
+            total -= _message_tokens(removed)
+            trimmable.pop(0)
+        if len(trimmable) <= 1:
+            break
 
     # If a single trimmable message is still over budget, truncate its content
     if total > max_tokens and trimmable:
@@ -170,23 +230,95 @@ def _strip_internal_from_messages(messages: list[dict]) -> list[dict]:
     value for the upstream model's context. Claude Code includes them in
     the conversation history, but they're not useful for the model to re-read
     — they're output, not input.
+
+    Returns a new list with shallow-copied dicts for any message whose
+    content list was filtered; the caller's dicts are never mutated.
     """
+    out: list[dict] = []
     for msg in messages:
         if not isinstance(msg, dict):
+            out.append(msg)
             continue
         content = msg.get("content")
         if isinstance(content, list):
-            msg["content"] = [
+            filtered = [
                 b for b in content
                 if isinstance(b, dict) and b.get("type") != "thinking" and b.get("type") != "redacted_thinking"
             ]
-    return messages
+            if len(filtered) != len(content):
+                msg = dict(msg)
+                msg["content"] = filtered
+        out.append(msg)
+    return out
+
+
+def _drop_orphaned_tool_results(messages: list[dict]) -> list[dict]:
+    """Drop tool results whose call_id has no matching call in history.
+
+    Upstreams (OpenAI/Anthropic contract) reject any tool result that does
+    not answer a preceding tool call: "No function call found for function
+    call output with call_id ...". Orphans arise when history is trimmed
+    mid-exchange, when clients replay partial history, or when a call was
+    dropped by earlier normalisation. A result with a missing/empty ID can
+    never match a call and is dropped the same way. Valid pairs (matching
+    ids, including parallel runs and Anthropic tool_use/tool_result blocks)
+    are preserved untouched and in order.
+    """
+    known: set[str] = set()
+    out: list[dict] = []
+    changed = False
+    for msg in messages:
+        if not isinstance(msg, dict):
+            out.append(msg)
+            continue
+        # A role=tool message with no tool_call_id can never match a call.
+        if msg.get("role") == "tool" and not msg.get("tool_call_id"):
+            changed = True
+            continue
+        calls = _message_tool_call_ids(msg)
+        known |= calls
+        results = _message_tool_result_ids(msg)
+        if results:
+            keep_blocks = []
+            content = msg.get("content")
+            block_level = isinstance(content, list) and any(
+                isinstance(b, dict) and b.get("type") == "tool_result" for b in content
+            )
+            if block_level:
+                for b in content:
+                    if isinstance(b, dict) and b.get("type") == "tool_result":
+                        tid = b.get("tool_use_id")
+                        if tid and str(tid) in known:
+                            keep_blocks.append(b)
+                        else:
+                            changed = True
+                    else:
+                        keep_blocks.append(b)
+                if not keep_blocks:
+                    changed = True
+                    continue
+                if len(keep_blocks) != len(content):
+                    msg = dict(msg)
+                    msg["content"] = keep_blocks
+                out.append(msg)
+                continue
+            # Message-level result (OpenAI role=tool): keep only if it
+            # answers a known call. Mixed results (some known, some not)
+            # keep the message — the upstream matches on tool_call_id.
+            if results & known:
+                out.append(msg)
+            else:
+                changed = True
+        else:
+            out.append(msg)
+    return out if changed else messages
 
 
 def _enforce_input_limit(messages: list[dict]) -> list[dict]:
     """Strip internal monologue and trim to MAX_INPUT_TOKENS."""
     from ..config import MAX_INPUT_TOKENS
     messages = _strip_internal_from_messages(messages)
+    messages = _drop_orphaned_tool_results(messages)
     return _trim_messages(messages, MAX_INPUT_TOKENS)
 
 _PRIVATE_KEYS = frozenset(
@@ -200,11 +332,17 @@ def _strip_private_keys(messages: list[dict]) -> list[dict]:
     These keys (e.g. _anthropic_cache_control, _anthropic_thinking_blocks) are
     used to carry Anthropic-specific metadata through OpenAI-format conversion
     for round-trip preservation, but must not reach the upstream provider.
+
+    Returns a new list with shallow-copied dicts for any message that lost a
+    key; the caller's dicts are never mutated.
     """
+    out: list[dict] = []
     for msg in messages:
-        if isinstance(msg, dict):
+        if isinstance(msg, dict) and any(k in msg for k in _PRIVATE_KEYS):
+            msg = dict(msg)
             for k in _PRIVATE_KEYS:
                 msg.pop(k, None)
-    return messages
+        out.append(msg)
+    return out
 
 

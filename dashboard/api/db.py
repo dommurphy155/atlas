@@ -1,7 +1,7 @@
 """SQLite persistence for dashboard-owned state only.
 
 Tables: admin, sessions, audit_log, login_attempt, metric_samples,
-        password_history, rate_limit, recovery_code, recovery_attempt.
+        password_history, rate_limit.
 
 Schema is versioned with ``PRAGMA user_version`` (see _MIGRATIONS below);
 init_db() applies any pending migrations in order. Fresh installs run the
@@ -29,8 +29,6 @@ CREATE TABLE IF NOT EXISTS admin (
     id            INTEGER PRIMARY KEY CHECK (id = 1),
     username      TEXT NOT NULL,
     password_hash TEXT NOT NULL,
-    totp_secret   TEXT,
-    totp_enabled  INTEGER NOT NULL DEFAULT 0,
     created_at    INTEGER NOT NULL,
     password_changed_at INTEGER NOT NULL
 );
@@ -75,11 +73,6 @@ CREATE TABLE IF NOT EXISTS metric_samples (
     throughput    REAL
 );
 
-CREATE TABLE IF NOT EXISTS recovery_code (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    code_hash     TEXT NOT NULL,
-    used          INTEGER NOT NULL DEFAULT 0
-);
 
 CREATE TABLE IF NOT EXISTS password_history (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -92,21 +85,6 @@ CREATE TABLE IF NOT EXISTS rate_limit (
     window_start  INTEGER NOT NULL,
     count         INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (key, window_start)
-);
-
--- Recovery-code attempts. Kept separate from login_attempt on purpose:
--- a failed recovery redemption must not consume the login lockout budget,
--- and a successful one must not be recorded as a failure.
-CREATE TABLE IF NOT EXISTS recovery_attempt (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts            INTEGER NOT NULL,
-    ip            TEXT NOT NULL,
-    ok            INTEGER NOT NULL DEFAULT 0
-);
--- Single-row TOTP replay guard: last accepted timestep (security.verify_totp).
-CREATE TABLE IF NOT EXISTS totp_step (
-    id            INTEGER PRIMARY KEY CHECK (id = 1),
-    step          INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -142,14 +120,20 @@ def init_db() -> None:
             if not _column_exists(conn, table, column):
                 conn.execute(ddl)
             conn.execute(f"PRAGMA user_version = {step}")
+        # v4 cleanup: password-only auth — drop the retired 2FA schema.
+        conn.execute("DROP TABLE IF EXISTS recovery_code")
+        conn.execute("DROP TABLE IF EXISTS recovery_attempt")
+        conn.execute("DROP TABLE IF EXISTS totp_step")
+        for col in ("totp_secret", "totp_enabled"):
+            if _column_exists(conn, "admin", col):
+                try:
+                    conn.execute(f"ALTER TABLE admin DROP COLUMN {col}")
+                except Exception:
+                    pass  # ancient SQLite: leftover columns are inert
         # Attempt-history indexes (hot lockout/rate-limit lookups).
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_login_attempt_ip_ts "
             "ON login_attempt(ip, ts)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_recovery_attempt_ip_ts "
-            "ON recovery_attempt(ip, ts)"
         )
 
     # Lock down the DB file and its directory every boot: SQLite creates 0644,

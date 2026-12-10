@@ -78,14 +78,13 @@ def main() -> int:
         **os.environ,
         "DASHBOARD_DATA_DIR": str(data_dir),
         "DASHBOARD_PORT": str(port),
-        "DASHBOARD_TOTP_KEY": "sandbox-totp-key-for-tests-only-32b!!",
         "DASHBOARD_AUDIT_HMAC_KEY": "sandbox-audit-key-for-tests",
         "HOME": str(tmp),
         "ATLAS_AGENT_WORKSPACE": str(tmp),
     }
     # Create admin + session via the dashboard's own security module.
     sys.path.insert(0, str(REPO))
-    os.environ.update({k: env[k] for k in ("DASHBOARD_DATA_DIR", "DASHBOARD_TOTP_KEY", "DASHBOARD_AUDIT_HMAC_KEY")})
+    os.environ.update({k: env[k] for k in ("DASHBOARD_DATA_DIR", "DASHBOARD_AUDIT_HMAC_KEY")})
     from dashboard.api import db, security
     db.init_db()
     ok, msg = security.create_admin("admin", "sandbox-password-123")

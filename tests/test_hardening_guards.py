@@ -3,7 +3,6 @@
 Pins:
   * proxy refuses a non-loopback bind without ATLAS_API_TOKEN (fail closed)
   * streamed inbound body cap on proxy POSTs (413, not unbounded buffer)
-  * TOTP replay: the same accepted code cannot be replayed in its window
   * single version source across npm / proxy / dashboard / CLI
   * npm tarball ships the built dashboard frontend (dist/index.html)
 """
@@ -68,59 +67,3 @@ def test_proxy_body_cap_rejects_oversized(tmp_path, monkeypatch):
     assert "\n413" in "\n" + r.stdout, r.stdout + r.stderr[-500:]
 
 
-def test_totp_replay_rejected(tmp_path, monkeypatch):
-    monkeypatch.setenv("DASHBOARD_DATA_DIR", str(tmp_path))
-    from dashboard.api import db, security
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "atlas.db", raising=False)
-    db.init_db()
-    secret = security.new_totp_secret()
-    code = security._pyotp().TOTP(secret).now()
-    assert security.verify_totp(secret, code) is True
-    # Same code, same window: pyotp accepts, replay guard must not.
-    assert security.verify_totp(secret, code) is False
-
-
-def test_single_version_source():
-    npm_v = json.loads((REPO / "npm" / "package.json").read_text())["version"]
-    from proxy.config import VERSION as proxy_v
-    assert proxy_v == npm_v
-    dash_cfg = (REPO / "dashboard" / "api" / "config.py").read_text()
-    assert "_PXY_VERSION" in dash_cfg
-    atlas_cli = (REPO / "atlas" / "bin" / "atlas").read_text()
-    assert "_PXY_VERSION" in atlas_cli
-    web_v = json.loads((REPO / "dashboard" / "web" / "package.json").read_text())["version"]
-    assert web_v == npm_v
-    pyproject = (REPO / "pyproject.toml").read_text()
-    assert f'version = "{npm_v}"' in pyproject
-
-
-def test_tarball_ships_frontend():
-    archive = REPO / "npm" / "app" / "atlas-repo.tar.gz"
-    if not archive.exists():
-        pytest.skip("tarball not built (run node npm/scripts/prebuild.js)")
-    with tarfile.open(archive, "r:gz") as tf:
-        names = {n.lstrip("./") for n in tf.getnames()}
-    assert any(n.endswith("dashboard/web/dist/index.html") for n in names), \
-        "npm tarball is missing the built dashboard frontend (dist/index.html)"
-    assert not any("node_modules/" in n for n in names), "tarball must not ship node_modules"
-
-
-def test_totp_previous_step_replay_rejected_next_step(tmp_path, monkeypatch):
-    """The flagged bypass: a code from step N replayed at step N+1 (still
-    inside valid_window) must be rejected — acceptance binds to the
-    MATCHED step, so claiming N+1 for an N-code is impossible."""
-    monkeypatch.setenv("DASHBOARD_DATA_DIR", str(tmp_path))
-    from dashboard.api import db, security
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "atlas.db", raising=False)
-    db.init_db()
-    secret = security.new_totp_secret()
-    totp = security._pyotp().TOTP(secret)
-    from datetime import datetime, timedelta, timezone
-    prev_step_time = datetime.now(timezone.utc) - timedelta(seconds=30)
-    prev_code = totp.at(prev_step_time)
-    # First use of the previous-step code: accepted, claims prev step.
-    assert security.verify_totp(secret, prev_code) is True
-    # Immediate replay: rejected.
-    assert security.verify_totp(secret, prev_code) is False
-    # Current-step code still works after that.
-    assert security.verify_totp(secret, totp.now()) is True

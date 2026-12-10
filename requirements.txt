@@ -14,12 +14,8 @@ httpx[http2]>=0.27
 orjson>=3.10              # hot-path JSON (proxy/utils.py)
 rich>=13.7                # CLI + setup wizard output (atlas/bin, setup/)
 # Security: password hashing, TOTP, recovery codes, encryption.
-# bcrypt coexists with argon2 on purpose: stored recovery-code hashes are
-# bcrypt (dashboard/api/security.py); consolidating onto argon2 requires
 # a re-hash-on-login migration, not a requirements edit.
 argon2-cffi==25.1.0       # admin password hashing
-pyotp==2.12.1             # TOTP second factor
-bcrypt==5.0.0             # recovery-code hashing (see above)
 cryptography==50.0.2      # TOTP secret envelope encryption (AES-GCM)
 # Optional performance optimisation; unsupported on Windows.
 uvloop>=0.19 ; platform_system != "Windows"

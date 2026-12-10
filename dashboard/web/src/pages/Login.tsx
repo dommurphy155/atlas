@@ -1,10 +1,8 @@
 import { useState } from "react";
-import { api, errorMessage, asApiError } from "../lib/api";
+import { api, errorMessage } from "../lib/api";
 
 export default function Login({ onDone }: { onDone: () => void }) {
   const [password, setPassword] = useState("");
-  const [code, setCode] = useState("");
-  const [needs2fa, setNeeds2fa] = useState(false);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -12,18 +10,10 @@ export default function Login({ onDone }: { onDone: () => void }) {
     setErr("");
     setBusy(true);
     try {
-      await api.login(needs2fa ? { password, code } : { password });
+      await api.login({ password });
       onDone();
     } catch (e: unknown) {
-      // 428 = password accepted, second factor required. Branch on the HTTP
-      // status (api.ts attaches it), not on message text.
-      const apiErr = asApiError(e);
-      if (apiErr.status === 428 || /second factor/i.test(apiErr.message)) {
-        setNeeds2fa(true);
-        setErr("");
-      } else {
-        setErr(errorMessage(e));
-      }
+      setErr(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -42,11 +32,7 @@ export default function Login({ onDone }: { onDone: () => void }) {
           <div className="brand-mark">A</div>
           <div className="auth-title">Atlas</div>
         </div>
-        <div className="auth-sub">
-          {needs2fa
-            ? "Enter the 6-digit code from your authenticator."
-            : "Enter your password to access the control centre."}
-        </div>
+        <div className="auth-sub">Enter your password to access the control centre.</div>
         {err && (
           <div className="form-error" role="alert">
             {err}
@@ -62,30 +48,10 @@ export default function Login({ onDone }: { onDone: () => void }) {
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && submit()}
-            autoFocus={!needs2fa}
-            disabled={needs2fa}
+            autoFocus
           />
         </div>
-        {needs2fa && (
-          <div className="field">
-            <label htmlFor="login-code">Authentication code</label>
-            <input
-              id="login-code"
-              className="input"
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && submit()}
-              autoFocus
-            />
-          </div>
-        )}
-        <button
-          className="btn btn-primary btn-block"
-          type="submit"
-          disabled={busy || !password || (needs2fa && !code)}
-        >
+        <button className="btn btn-primary btn-block" type="submit" disabled={busy || !password}>
           {busy ? "Signing in…" : "Sign in"}
         </button>
       </form>

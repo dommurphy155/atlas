@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "atlas-proxy-src"
-version = "0.5.0"
+version = "0.6.0"
 requires-python = ">=3.10"
 dependencies = []
 
@@ -37,7 +37,7 @@ omit = ["*/__pycache__/*"]
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
-fail_under = 69
+fail_under = 71
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*.py" = ["S603", "S102", "S103"]

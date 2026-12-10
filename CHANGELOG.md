@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0 — 2026-12-09
+
+- **Password-only dashboard auth.** Removed TOTP second factor, recovery
+  codes, and the TOTP envelope-encryption machinery (and the `pyotp` /
+  `bcrypt` dependencies). Local single-admin deployment: Argon2id password,
+  session + CSRF, step-up re-auth, exponential lockout, HMAC audit chain.
+  Existing `totp_*` / `recovery_*` schema is dropped by migration.
+- 400-repair double-penalty fix; browser-origin mutation guards
+  (same-origin Origin + Sec-Fetch-Site + JSON content-type);
+  Anthropic SSE ordering (message_delta after final block stop, with
+  usage); free-tier semaphore scoping; release workflow on tags.
+
 ## 0.5.0
 
 First hardened release line. Highlights:

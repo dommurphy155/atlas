@@ -269,13 +269,13 @@ class ProxyCore(_StreamForwardMixin):
         resp._atlas_empty_stream = True  # type: ignore[attr-defined]
         return resp
 
-    async def _discard_probe_upstream(self, upstream: Any, key_idx: int, request_id: str, *, mark_error: bool) -> None:
+    async def _discard_probe_upstream(self, upstream: Any, key_idx: int, request_id: str, *, mark_error: bool, free_sem_acquired: bool) -> None:
         """Teardown shared by both probe terminal paths."""
         if mark_error:
             await _quiet_cleanup(self.pool.mark_error, key_idx, 502, what="mark_error", rid=request_id)
         await _quiet_cleanup(upstream.aclose, what="upstream.aclose", rid=request_id)
         await _quiet_cleanup(self.pool.release, key_idx, what="pool.release", rid=request_id)
-        if getattr(self, "_stream_free_sem_acquired", True):
+        if free_sem_acquired:
             await _quiet_cleanup(self._free_sem.release, what="free_sem.release", rid=request_id)
 
     async def _probe_empty_openai_stream(
@@ -283,6 +283,8 @@ class ProxyCore(_StreamForwardMixin):
         upstream: Any,
         key_idx: int,
         request_id: str,
+        *,
+        free_sem_acquired: bool = False,
     ) -> Any:
         """Pre-flight probe for OpenAI passthrough streams.
 
@@ -363,7 +365,7 @@ class ProxyCore(_StreamForwardMixin):
                 request_id, key_idx, prompt_fault["kind"],
                 prompt_fault.get("raw_type"), prompt_fault.get("message", "")[:300],
             )
-            await self._discard_probe_upstream(upstream, key_idx, request_id, mark_error=False)
+            await self._discard_probe_upstream(upstream, key_idx, request_id, mark_error=False, free_sem_acquired=free_sem_acquired)
             return self._probe_prompt_fault_response(prompt_fault, request_id)
         if saw_content:
             return _replay_then_live()
@@ -374,7 +376,7 @@ class ProxyCore(_StreamForwardMixin):
             "(no text/reasoning/tool output before EOF)",
             request_id, key_idx,
         )
-        await self._discard_probe_upstream(upstream, key_idx, request_id, mark_error=True)
+        await self._discard_probe_upstream(upstream, key_idx, request_id, mark_error=True, free_sem_acquired=free_sem_acquired)
         return self._probe_empty_response(request_id)
 
     def _trace_retry(self, request_id: str, attempt: int, reason: str) -> None:
@@ -497,7 +499,8 @@ class ProxyCore(_StreamForwardMixin):
                     status_r = resp_r.status_code
                     data_r = resp_r.content
                     if status_r < 400:
-                        return await self._repair_success_response(resp_r, status_r, data_r, key_idx_r, request_id, t0)
+                        _repaired = await self._repair_success_response(resp_r, status_r, data_r, key_idx_r, request_id, t0)
+                        return _repaired, status_r, resp_r
                     # Still failing — record and try next repair step.
                     await self.pool.mark_error(key_idx_r, status_r)
                     status = status_r
@@ -959,6 +962,5 @@ class ProxyCore(_StreamForwardMixin):
             request_id, key_idx, status,
         )
         pl.trace(request_id).upstream(key_idx, status)  # logging-only lifecycle trace
-        self._stream_free_sem_acquired = _free_acquired
         return upstream, key_idx, t0, _free_acquired
 

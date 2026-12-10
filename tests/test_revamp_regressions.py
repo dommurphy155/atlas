@@ -32,10 +32,8 @@ def test_oversized_body_never_reaches_handler(tmp_path, monkeypatch):
     # which fail-closes when PUBLIC_TLS=1 (service env) lacks keys. Pin the
     # config-module values the startup path actually reads.
     monkeypatch.setattr(api_config, "PUBLIC_TLS", False, raising=False)
-    monkeypatch.setattr(api_config, "TOTP_ENCRYPTION_KEY", b"test-totp-key-for-tests-only-32b", raising=False)
     monkeypatch.setattr(api_config, "AUDIT_HMAC_KEY", b"test-audit-key-for-tests-only", raising=False)
     from dashboard.api import security as _sec
-    monkeypatch.setattr(_sec, "TOTP_ENCRYPTION_KEY", b"test-totp-key-for-tests-only-32b", raising=False)
     monkeypatch.setattr(_sec, "AUDIT_HMAC_KEY", b"test-audit-key-for-tests-only", raising=False)
     db.init_db()
     marker = {"ran": False}
@@ -215,7 +213,6 @@ def test_chunked_oversized_body_aborts_with_413(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "atlas.db", raising=False)
     monkeypatch.setattr(api_config, "MAX_BODY_BYTES", 1024)
     monkeypatch.setattr(api_config, "PUBLIC_TLS", False, raising=False)
-    monkeypatch.setattr(api_config, "TOTP_ENCRYPTION_KEY", b"test-totp-key-for-tests-only-32b", raising=False)
     monkeypatch.setattr(api_config, "AUDIT_HMAC_KEY", b"test-audit-key-for-tests-only", raising=False)
     db.init_db()
 
@@ -244,20 +241,6 @@ def test_chunked_oversized_body_aborts_with_413(tmp_path, monkeypatch):
     }
     asyncio.run(app(scope, receive, send))
     assert sent["status"] == 413, sent
-
-
-def test_totp_encrypt_fails_closed_without_key(monkeypatch):
-    """No DASHBOARD_TOTP_KEY -> enrollment raises cleanly (never plaintext)."""
-    from dashboard.api import security
-
-    monkeypatch.setattr(security, "TOTP_ENCRYPTION_KEY", b"")
-    assert security.totp_encryption_configured() is False
-    try:
-        security._totp_encrypt("SECRET")
-        raised = False
-    except RuntimeError:
-        raised = True
-    assert raised, "must refuse plaintext storage without a key"
 
 
 def test_history_readers_emit_epoch_seconds(tmp_path, monkeypatch):

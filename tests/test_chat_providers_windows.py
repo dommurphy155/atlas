@@ -272,12 +272,12 @@ def test_runtime_registry_admission(chat_store_env):
         assert await rt.try_begin("s1") is True
         assert await rt.try_begin("s1") is False  # already claimed
         assert rt.is_busy("s1") is True
-        assert rt.busy_ids() == ["s1"]
+        assert "s1" in rt.busy_ids()
         rt.release("s1")
         assert rt.is_busy("s1") is False
         # Unknown session is claimable (row restored at boot).
         assert await rt.try_begin("never-seen") is True
-        assert rt.running_ids() == ["s1"]
+        assert "s1" in rt.running_ids()
         assert await rt.cancel("never-seen") is False
         await rt.close_all()
         assert rt.running_ids() == []

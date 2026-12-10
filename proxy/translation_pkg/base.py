@@ -386,25 +386,32 @@ def _normalize_message_reasoning(
         drop `reasoning_content`
       - strip: drop both from assistant messages
       - passthrough: leave messages untouched
+
+    Returns a NEW list of shallow-copied dicts: the caller's message
+    dicts are never mutated, so concurrent requests sharing a parsed
+    body object cannot corrupt each other's reasoning fields.
     """
     if mode == "passthrough" or not isinstance(messages, list):
         return messages
+    out: list[dict] = []
     for m in messages:
         if not isinstance(m, dict) or m.get("role") != "assistant":
+            out.append(m)
             continue
+        m = dict(m)
         has_reasoning = "reasoning" in m
         has_reasoning_content = "reasoning_content" in m
-        if not has_reasoning and not has_reasoning_content:
-            continue
-        if mode == "strip":
-            m.pop("reasoning", None)
-            m.pop("reasoning_content", None)
-        elif mode == "dedupe" and has_reasoning and has_reasoning_content:
-            if m.get("reasoning"):
-                m.pop("reasoning_content", None)
-            else:
+        if has_reasoning or has_reasoning_content:
+            if mode == "strip":
                 m.pop("reasoning", None)
-    return messages
+                m.pop("reasoning_content", None)
+            elif mode == "dedupe" and has_reasoning and has_reasoning_content:
+                if m.get("reasoning"):
+                    m.pop("reasoning_content", None)
+                else:
+                    m.pop("reasoning", None)
+        out.append(m)
+    return out
 
 
 def _sanitize_body(body: dict[str, Any], *, target: str) -> dict[str, Any]:

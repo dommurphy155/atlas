@@ -112,7 +112,7 @@ class _StreamForwardMixin:
         is_messages_url = "/messages" in url
         if not is_messages_url:
             probed = await self._probe_empty_openai_stream(
-                upstream, key_idx, request_id
+                upstream, key_idx, request_id, free_sem_acquired=free_sem_acquired
             )
             if isinstance(probed, Response):
                 return probed

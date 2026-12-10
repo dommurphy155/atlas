@@ -455,7 +455,7 @@ def _inject_system_override_openai(
             if msg.get("role") == "user":
                 last_user_idx = i
         if last_user_idx > 0:
-            out.insert(last_user_idx, _REINFORCEMENT_OPENAI)
+            out.insert(last_user_idx, dict(_REINFORCEMENT_OPENAI))
 
     return out
 
@@ -518,7 +518,7 @@ def _inject_system_override_anthropic(
             if msg.get("role") == "user":
                 last_user_idx = i
         if last_user_idx > 0:
-            new_messages.insert(last_user_idx, _REINFORCEMENT_ANTHROPIC)
+            new_messages.insert(last_user_idx, {"role": "user", "content": [dict(b) for b in _REINFORCEMENT_ANTHROPIC["content"]]})
 
     return new_messages, new_system
 

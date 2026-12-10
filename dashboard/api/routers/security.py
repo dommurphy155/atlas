@@ -1,8 +1,7 @@
-"""Security & account routes — password, sessions, audit, recovery codes, TOTP.
+"""Security & account routes — password, sessions, audit.
 
-Every mutating endpoint requires: session + CSRF + reauth + rate limit.
-The recovery/verify endpoint is intentionally unauthenticated (login fallback)
-but protected by aggressive rate limiting + exponential lockout.
+Single-admin, local-only deployment: password-only auth (Argon2id at
+rest) with session + CSRF + step-up reauth + rate limits on mutations.
 """
 from __future__ import annotations
 
@@ -117,120 +116,6 @@ def logout_all(request: Request) -> dict:
         security.revoke_session(sid)
     security.audit("logout", "", client_ip(request))
     return {"ok": True}
-
-
-# ---------------------------------------------------------------------------
-# TOTP / 2FA enrollment
-# ---------------------------------------------------------------------------
-class TotpSetupBody(BaseModel):
-    password: str
-
-
-@router.post("/security/totp/setup")
-def totp_setup(body: TotpSetupBody, request: Request) -> dict:
-    """Begin TOTP enrollment. Returns secret + QR URI (shown once)."""
-    require_session(request)
-    require_csrf(request)
-    rate_limit(request, 3, window=60)  # max 3 setups/min
-    if not require_reauth_strict(request, body.password):
-        raise HTTPException(403, "Reauthentication failed")
-
-    admin = security.get_admin()
-    if not admin:
-        raise HTTPException(403, "No administrator")
-
-    if not security.totp_encryption_configured():
-        # Clean refusal instead of a 500 from _totp_encrypt's fail-closed raise.
-        raise HTTPException(
-            503,
-            "Two-factor enrollment is disabled: DASHBOARD_TOTP_KEY is not "
-            "configured on this deployment. Set a 32-byte key and restart.",
-        )
-
-    secret = security.new_totp_secret()
-    uri = security.totp_provisioning_uri(secret, admin["username"])
-
-    # Store encrypted secret (not yet enabled)
-    encrypted = security._totp_encrypt(secret)
-    with db.connect() as conn:
-        conn.execute(
-            "UPDATE admin SET totp_secret = ?, totp_enabled = 0 WHERE id = 1",
-            (encrypted,),
-        )
-
-    security.audit("totp_setup_initiated", admin["username"], client_ip(request))
-    return {"secret": secret, "uri": uri, "note": "Scan the QR code, then verify a code."}
-
-
-class TotpVerifyBody(BaseModel):
-    code: str
-    password: str
-
-
-@router.post("/security/totp/verify")
-def totp_verify(body: TotpVerifyBody, request: Request) -> dict:
-    """Verify TOTP code and enable 2FA. Returns recovery codes."""
-    require_session(request)
-    require_csrf(request)
-    rate_limit(request, 5, window=60)  # max 5 verifies/min
-    if not require_reauth_strict(request, body.password):
-        raise HTTPException(403, "Reauthentication failed")
-
-    admin = security.get_admin()
-    if not admin or not admin.get("totp_secret"):
-        raise HTTPException(400, "TOTP not set up. Call /security/totp/setup first.")
-
-    if not security.verify_totp(admin["totp_secret"], body.code):
-        security.audit("totp_verify_failed", admin["username"], client_ip(request))
-        raise HTTPException(400, "Invalid TOTP code")
-
-    with db.connect() as conn:
-        conn.execute("UPDATE admin SET totp_enabled = 1 WHERE id = 1")
-        # Enrolling a second factor invalidates any standing step-up grant.
-        conn.execute("UPDATE sessions SET reauth_at = 0")
-
-    # Generate recovery codes
-    codes = security.generate_recovery_codes(10)
-    security.audit("totp_enabled", admin["username"], client_ip(request))
-    return {
-        "ok": True,
-        "recovery_codes": codes,
-        "note": "Store these codes safely. Each can be used once if you lose your device.",
-    }
-
-
-class RecoveryVerifyBody(BaseModel):
-    code: str
-
-
-@router.post("/security/recovery/verify")
-def recovery_verify(body: RecoveryVerifyBody, request: Request) -> dict:
-    """Verify a recovery code (for login fallback — unauthenticated by design).
-
-    Protected by aggressive rate limiting (3 attempts/min) and exponential
-    lockout to prevent brute-forcing 16-char hex codes (2^64 combinations).
-    Every attempt is audited.
-    """
-    ip = client_ip(request)
-    # Aggressive rate limit: 3 attempts per minute per IP
-    rate_limit(request, 3, window=60)
-
-    # Single throttled entry point — records the outcome after checking, so a
-    # successful redemption is not counted as a failure.
-    try:
-        ok = security.check_recovery_code(body.code, ip)
-    except security.RecoveryThrottled as exc:
-        raise HTTPException(
-            429,
-            "Too many attempts. Try again later.",
-            headers={"Retry-After": str(exc.retry_after)},
-        ) from exc
-
-    if ok:
-        security.audit("recovery_code_used", "", ip)
-        return {"ok": True}
-    security.audit("recovery_code_failed", "", ip)
-    raise HTTPException(400, "Invalid recovery code")
 
 
 # ---------------------------------------------------------------------------

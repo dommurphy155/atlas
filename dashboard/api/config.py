@@ -86,7 +86,7 @@ try:
     from proxy.config import VERSION as _PXY_VERSION
     VERSION = _PXY_VERSION
 except Exception:
-    VERSION = "0.5.0"  # synced with npm/package.json (tests assert)
+    VERSION = "0.6.0"  # synced with npm/package.json (tests assert)
 
 # Trusted hosts (Host header allowlist). Defaults to loopback names derived
 # from the bind address; set DASHBOARD_ALLOWED_HOSTS to a comma-separated
@@ -116,10 +116,6 @@ LOCKOUT_LEVEL_COUNTS = {1: 5, 2: 10, 3: 20}
 # without this key; store in env, never in DB).
 AUDIT_HMAC_KEY = os.environ.get("DASHBOARD_AUDIT_HMAC_KEY", "").encode()
 
-# TOTP encryption: key for envelope-encrypting TOTP secrets at rest.
-# If unset, secrets are stored plaintext (dev only — warn at startup).
-TOTP_ENCRYPTION_KEY = os.environ.get("DASHBOARD_TOTP_KEY", "").encode()
-
 # Request body limit (bytes).
 MAX_BODY_BYTES = _env_int("DASHBOARD_MAX_BODY", str(1024 * 1024))
 
@@ -143,9 +139,6 @@ RATE_LIMIT_API = _env_int("DASHBOARD_RATE_API", "120")         # per minute
 
 # Security.txt contact.
 SECURITY_CONTACT = os.environ.get("DASHBOARD_SECURITY_CONTACT", "security@atlas.local")
-
-# TOTP window (valid_window for pyotp — 1 = ±30s tolerance).
-TOTP_WINDOW = 1
 
 
 def ensure_data_dir() -> None:
