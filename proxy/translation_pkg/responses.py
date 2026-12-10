@@ -436,11 +436,21 @@ def openai_response_to_anthropic(data: dict[str, Any], *, rid: str = "") -> dict
         if not isinstance(tc, dict):
             continue
         fn = tc.get("function") or {}
+        # Anthropic tool_use.input is a JSON *object*; OpenAI carries the
+        # arguments as a JSON string. Parse it (mirrors
+        # _openai_assistant_to_anthropic in messages.py) — leaving it a
+        # string breaks every strict Anthropic client.
+        args = fn.get("arguments", "{}")
+        if isinstance(args, str):
+            try:
+                args = loads(args)
+            except Exception:
+                args = {"raw": args}
         tool_blocks.append({
             "type": "tool_use",
             "id": tc.get("id") or f"toolu_{uuid.uuid4().hex[:12]}",
             "name": fn.get("name", ""),
-            "input": fn.get("arguments", ""),
+            "input": args if isinstance(args, dict) else {"raw": args},
         })
 
     out: dict[str, Any] = {

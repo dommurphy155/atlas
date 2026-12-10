@@ -340,14 +340,39 @@ def _do_restart() -> None:
 def cmd_switch(args) -> int:
     """Interactive provider + model switcher.
 
-    Usage: atlas switch
+    Usage: atlas switch [--openrouter|--nvidia] [model]
+    A provider flag skips the provider menu; a positional model picks it
+    directly for that provider (no picker). "skip" is meaningless here.
     """
     sys.path.insert(0, str(REPO_ROOT / "atlas"))
 
-    label = _pick_provider()
-    if not label:
+    provider_arg = getattr(args, "provider", None)
+    model_arg = getattr(args, "model", None)
+
+    # Direct pick: atlas switch --nvidia <model> — save + offer restart,
+    # no interactive menu.
+    if provider_arg in ("openrouter", "nvidia") and model_arg:
+        provider_slug = provider_arg
+        label = "OpenRouter" if provider_slug == "openrouter" else "NVIDIA"
+        _save_selected(provider_slug, model_arg)
+        CONSOLE.print(f"\n[green]✓ Selected {model_arg}[/green] on [bold]{label}[/bold]")
+        CONSOLE.print(f"[dim]  Saved to {RUNTIME_PROVIDER_FILE}[/dim]")
+        if Confirm.ask("Restart proxy now?", default=True):
+            CONSOLE.print("[cyan]Restarting proxy...[/cyan]")
+            _do_restart()
+            CONSOLE.print("[green]✓ Proxy restarted[/green]")
+        else:
+            CONSOLE.print("[dim]Restart later with: atlas restart[/dim]")
         return 0
-    provider_slug = _slug(label)
+
+    if provider_arg in ("openrouter", "nvidia"):
+        label = "OpenRouter" if provider_arg == "openrouter" else "NVIDIA"
+        provider_slug = provider_arg
+    else:
+        label = _pick_provider()
+        if not label:
+            return 0
+        provider_slug = _slug(label)
 
     # Fetch + show progress
     with Progress(

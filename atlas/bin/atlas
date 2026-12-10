@@ -419,15 +419,15 @@ def _write_runtime_provider(provider: str, model: str = "") -> None:
 def cmd_restart(args) -> int:
     provider = getattr(args, "provider", None)
     model = getattr(args, "model", None) or ""
-    if provider:
+    # "--skip" is documented as "restart without a provider override":
+    # it must NOT write provider="skip" (and wipe the model) into
+    # runtime_provider.json.
+    if provider and provider != "skip":
         section(f"Atlas proxy — restart [{provider}]" + (f" [{model}]" if model else ""))
         _write_runtime_provider(provider, model)
     else:
         section("Atlas proxy — restart")
-    if not service_action("stop"):
-        return 1
-    time.sleep(1)
-    return 0 if service_action("start") else 1
+    return 0 if service_action("restart") else 1
 
 
 # "switch" — interactive model picker (replaces --provider/--model flags)

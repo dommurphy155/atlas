@@ -423,6 +423,10 @@ def _sync_harnesses(old_port: int, new_port: int) -> dict[str, str]:
             _RollbackJournal,
         )
         try:
+            from harness.core import _persist_journal
+        except ImportError:  # older core without persisted manifests
+            _persist_journal = lambda harness, journal: None  # noqa: E731
+        try:
             from harness.core import _set_ctx_journal
         except ImportError:  # older core without the registrar
             _set_ctx_journal = lambda journal, harness="": None  # noqa: E731
@@ -430,15 +434,22 @@ def _sync_harnesses(old_port: int, new_port: int) -> dict[str, str]:
         _set_ctx_journal(journal, harness_id)
         try:
             _backup(result.changes)
+            # Record BEFORE write + persist the manifest after each record
+            # (mirrors harness.core.dispatch): a signal/SIGKILL between
+            # write and record would otherwise leave an applied file with
+            # no journal entry, and without the manifest `--rollback`
+            # cannot recover a port sync killed mid-loop.
             for change in result.changes:
-                _atomic_write(change.path, change.new_content, change.mode)
                 journal.record(change)
+                _persist_journal(harness_id, journal)
+                _atomic_write(change.path, change.new_content, change.mode)
             # Verify
             ok, vmsg = adapter.verify()
             if ok:
                 record_harness_configured(harness_id, new_port)
                 results[harness_id] = f"updated to {new_openai}"
                 _set_ctx_journal(None)
+                _persist_journal(harness_id, None)
             else:
                 # Rollback — explicit journal, verified by re-inspection.
                 # Newly-created files (original None) count as restored

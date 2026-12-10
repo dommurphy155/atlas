@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
@@ -11,6 +12,9 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from . import prettylog as pl
 from .config import (
     LISTEN_HOST,
+    PROXY_KEEPALIVE_SECONDS,
+    STREAM_FIRST_BYTE_TIMEOUT,
+    STREAM_IDLE_TIMEOUT,
     LISTEN_PORT,
     MODEL_CONTEXT_WINDOW,
     PAYLOAD_DIR,
@@ -32,8 +36,9 @@ from .translation import (
     openai_sse_to_anthropic_sse,
     prepare_chat_body,
     prepare_messages_body,
+    split_sse_frames,
 )
-from .utils import dumps, loads, request_id
+from .utils import dumps, is_openai_done_frame, loads, request_id
 
 log = get_logger(__name__)
 
@@ -387,7 +392,7 @@ async def messages(request: Request) -> Response:
             "POST",
             upstream_url,
             body=payload,
-            extra_headers=_openrouter_attribution_headers(request, body.get("model", "")),
+            extra_headers=extra,
             stream=stream,
             request_id=rid,
         )
@@ -488,83 +493,167 @@ async def _stream_openai_to_anthropic(rid: str, upstream_url: str, payload: byte
         terminal_seen = False
         pending_delta = None
 
-        # Stream from upstream (proxy.forward already returned a StreamingResponse)
-        async for raw in resp.body_iterator:  # type: ignore[attr-defined]
+        # Stream from upstream (proxy.forward already returned a StreamingResponse).
+        # Pull-based with keepalive + stall guards (mirrors streaming.py):
+        # without these a stalled upstream hangs the Anthropic client until
+        # the 600s httpx timeout. Buffer through split_sse_frames so a
+        # chunk boundary inside a frame (or CRLF upstream) cannot drop the
+        # trailing partial frame at EOF.
+        _aiter = resp.body_iterator.__aiter__()  # type: ignore[attr-defined]
+        try:
+            _keepalive_interval = float(PROXY_KEEPALIVE_SECONDS) if PROXY_KEEPALIVE_SECONDS else 15.0
+        except Exception:
+            _keepalive_interval = 15.0
+        _started_at = time.monotonic()
+        _first_at = None
+        _last_at = _started_at
+        _buf = b""
+        _frames: list[bytes] = []
+        while True:
+            try:
+                raw = await asyncio.wait_for(_aiter.__anext__(), timeout=_keepalive_interval)
+            except asyncio.TimeoutError:
+                _now = time.monotonic()
+                _fb = float(STREAM_FIRST_BYTE_TIMEOUT or 0)
+                _idle = float(STREAM_IDLE_TIMEOUT or 0)
+                if _first_at is None and _fb > 0 and (_now - _started_at) > _fb:
+                    yield _sse_event("error", {
+                        "type": "error",
+                        "error": {"type": "api_error", "message": "Upstream produced no output; retry the turn"},
+                    })
+                    return
+                if _first_at is not None and _idle > 0 and (_now - _last_at) > _idle:
+                    yield _sse_event("error", {
+                        "type": "error",
+                        "error": {"type": "api_error", "message": "Upstream stream stalled; retry the turn"},
+                    })
+                    return
+                yield b": keepalive\n\n"
+                continue
+            except StopAsyncIteration:
+                break
             if not raw:
                 continue
-            frame = raw.strip()
-            if not frame:
-                continue
-            data_line = None
-            for line in frame.split(b"\n"):
-                if line.startswith(b"data:"):
-                    data_line = line[5:].strip()
-                    break
-            if data_line is None or data_line == b"[DONE]":
-                continue
-            try:
-                chunk = loads(data_line)
-            except Exception:
-                continue
-
-            upstream_error = chunk.get("error")
-            if chunk.get("type") == "error" or isinstance(upstream_error, dict):
-                error_data = (
-                    upstream_error
-                    if isinstance(upstream_error, dict)
-                    else {"message": "Upstream stream failed; retry the turn"}
-                )
-                yield _sse_event("error", {
-                    "type": "error",
-                    "error": {
-                        "type": error_data.get("type", "api_error"),
-                        "message": str(
-                            error_data.get("message")
-                            or "Upstream stream failed; retry the turn"
-                        ),
-                    },
-                })
-                return
-
-            # SSE per-chunk diagnostics (debug only — too noisy for INFO)
-            try:
-                log.debug(
-                    "req=%s SSE_CHUNK %s",
-                    rid,
-                    data_line.decode("utf-8", errors="replace")[:4000],
-                )
-            except Exception:
-                pass
-
-            # Buffer message_delta: Anthropic clients require every
-            # content_block_stop BEFORE message_delta. The translator emits
-            # stops for thinking/tool blocks on finish, but the text block
-            # (index 0) is closed by the tail below — so the delta must be
-            # flushed after that final stop, not mid-loop.
-            for evt_name, evt_data in openai_sse_to_anthropic_sse(
-                chunk,
-                state=translation_state,
-            ):
-                if evt_data is None:
+            _chunk_b = raw if isinstance(raw, (bytes, bytearray)) else str(raw).encode("utf-8")
+            _buf += _chunk_b
+            _frames, _buf = split_sse_frames(_buf)
+            for frame in _frames:
+                if not frame.strip():
                     continue
-                # A message_delta represents the upstream finish_reason.
-                if evt_name == "message_delta":
-                    terminal_seen = True
-                    pending_delta = evt_data
-                    continue  # flushed after the final content_block_stop
-                # Never report a successful completion for an empty response.
-                # Only real output counts as visible content. Scaffolding
-                # does not. Any delta qualifies; a thinking/tool_use block
-                # start means the model is producing output.
-                if evt_name == "content_block_delta":
-                    emitted_any = True
-                elif evt_name == "content_block_start":
-                    block_type = (
-                        (evt_data or {}).get("content_block") or {}
-                    ).get("type", "")
-                    if block_type in ("thinking", "tool_use", "redacted_thinking"):
+                data_line = None
+                for line in frame.split(b"\n"):
+                    if line.startswith(b"data:"):
+                        data_line = line[5:].strip()
+                        break
+                if data_line is None or data_line == b"[DONE]":
+                    continue
+                try:
+                    chunk = loads(data_line)
+                except Exception as _exc:
+                    log.warning("req=%s messages stream malformed frame: %s", rid, _exc)
+                    yield _sse_event("error", {
+                        "type": "error",
+                        "error": {"type": "api_error", "message": "Upstream stream failed; retry the turn"},
+                    })
+                    return
+                if not isinstance(chunk, dict):
+                    yield _sse_event("error", {
+                        "type": "error",
+                        "error": {"type": "api_error", "message": "Upstream stream failed; retry the turn"},
+                    })
+                    return
+                if _first_at is None:
+                    _first_at = time.monotonic()
+                _last_at = time.monotonic()
+
+                upstream_error = chunk.get("error")
+                if chunk.get("type") == "error" or isinstance(upstream_error, dict):
+                    error_data = (
+                        upstream_error
+                        if isinstance(upstream_error, dict)
+                        else {"message": "Upstream stream failed; retry the turn"}
+                    )
+                    yield _sse_event("error", {
+                        "type": "error",
+                        "error": {
+                            "type": error_data.get("type", "api_error"),
+                            "message": str(
+                                error_data.get("message")
+                                or "Upstream stream failed; retry the turn"
+                            ),
+                        },
+                    })
+                    return
+
+                # SSE per-chunk diagnostics (debug only — too noisy for INFO)
+                try:
+                    log.debug(
+                        "req=%s SSE_CHUNK %s",
+                        rid,
+                        data_line.decode("utf-8", errors="replace")[:4000],
+                    )
+                except Exception:
+                    pass
+
+                # Buffer message_delta: Anthropic clients require every
+                # content_block_stop BEFORE message_delta. The translator emits
+                # stops for thinking/tool blocks on finish, but the text block
+                # (index 0) is closed by the tail below — so the delta must be
+                # flushed after that final stop, not mid-loop.
+                for evt_name, evt_data in openai_sse_to_anthropic_sse(
+                    chunk,
+                    state=translation_state,
+                ):
+                    if evt_data is None:
+                        continue
+                    # A message_delta represents the upstream finish_reason.
+                    if evt_name == "message_delta":
+                        terminal_seen = True
+                        pending_delta = evt_data
+                        continue  # flushed after the final content_block_stop
+                    # Never report a successful completion for an empty response.
+                    # Only real output counts as visible content. Scaffolding
+                    # does not. Any delta qualifies; a thinking/tool_use block
+                    # start means the model is producing output.
+                    if evt_name == "content_block_delta":
                         emitted_any = True
-                yield _sse_event(evt_name, evt_data)
+                    elif evt_name == "content_block_start":
+                        block_type = (
+                            (evt_data or {}).get("content_block") or {}
+                        ).get("type", "")
+                        if block_type in ("thinking", "tool_use", "redacted_thinking"):
+                            emitted_any = True
+                    yield _sse_event(evt_name, evt_data)
+
+        # Flush a trailing unterminated frame (upstream closed without
+        # the final blank-line separator; split_sse_frames leaves it in buf).
+        if _buf.strip() and not is_openai_done_frame(_buf):
+            _tail_line = None
+            for _line in _buf.strip().split(b"\n"):
+                if _line.startswith(b"data:"):
+                    _tail_line = _line[5:].strip()
+                    break
+            if _tail_line and _tail_line != b"[DONE]":
+                try:
+                    _tail_chunk = loads(_tail_line)
+                except Exception as _exc:
+                    log.warning("req=%s messages stream malformed trailing frame: %s", rid, _exc)
+                    yield _sse_event("error", {
+                        "type": "error",
+                        "error": {"type": "api_error", "message": "Upstream stream failed; retry the turn"},
+                    })
+                    return
+                if isinstance(_tail_chunk, dict):
+                    for _evt_name, _evt_data in openai_sse_to_anthropic_sse(_tail_chunk, state=translation_state):
+                        if _evt_data is None:
+                            continue
+                        if _evt_name == "message_delta":
+                            terminal_seen = True
+                            pending_delta = _evt_data
+                            continue
+                        if _evt_name == "content_block_delta":
+                            emitted_any = True
+                        yield _sse_event(_evt_name, _evt_data)
 
         if not emitted_any or not terminal_seen:
             # An upstream EOF without finish_reason is an interrupted

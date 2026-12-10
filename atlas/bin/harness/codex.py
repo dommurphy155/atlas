@@ -148,6 +148,41 @@ def _append_provider_table(text: str, pid: str) -> str:
     return text + block
 
 
+def _provider_table_body(text: str, pid: str) -> str | None:
+    """Body of [model_providers.<pid>] (up to next header/EOF), or None."""
+    pat = re.compile(
+        rf"(?ms)^\[model_providers\.{re.escape(pid)}\]\s*\n(.*?)(?=^\[|\Z)"
+    )
+    m = pat.search(text)
+    return m.group(1) if m else None
+
+
+def _provider_url_current(text: str, pid: str) -> bool:
+    """True when the provider table's base_url already matches the proxy."""
+    body = _provider_table_body(text, pid)
+    if body is None:
+        return False
+    m = re.search(r'(?m)^\s*base_url\s*=\s*"([^"]+)"', body)
+    return bool(m) and _same_base(m.group(1), _provider_base_url())
+
+
+def _rewrite_provider_table(text: str, pid: str) -> str:
+    """Replace an existing provider table in place with the canonical block.
+
+    Used when the table exists but is stale (wrong base_url after a port
+    change, or missing wire_api after an old write). Rewriting in place —
+    never appending a second [model_providers.<pid>] header — keeps the
+    TOML valid. No-op when the table is already current.
+    """
+    if _provider_url_current(text, pid):
+        return text
+    pat = re.compile(
+        rf"(?ms)^\[model_providers\.{re.escape(pid)}\]\s*\n.*?(?=^\[|\Z)"
+    )
+    new_text, n = pat.subn(_provider_block(pid), text, count=1)
+    return new_text if n else _append_provider_table(text, pid)
+
+
 class CodexAdapter(HarnessAdapter):
     name = "codex"
     display = "Codex CLI"
@@ -315,10 +350,13 @@ class CodexAdapter(HarnessAdapter):
         auth_path = home / "auth.json"
         auth_change = self._auth_change(auth_path)
 
-        # Already configured?
+        # Already configured? Table + pointer AND the table must carry the
+        # current proxy base_url — a port change leaves a stale base_url in
+        # an otherwise-correct table, and early-returning here is exactly
+        # how `atlas ports` silently failed to propagate to Codex.
         if _has_provider_table(text, _PROVIDER_ID) and re.search(
             rf'(?m)^model_provider\s*=\s*"{re.escape(_PROVIDER_ID)}"', text
-        ):
+        ) and _provider_url_current(text, _PROVIDER_ID):
             changes = [auth_change] if auth_change else []
             return AdapterResult(
                 changes=changes,
@@ -328,9 +366,13 @@ class CodexAdapter(HarnessAdapter):
             )
 
         new_text = _set_top_level_model_provider(text, _PROVIDER_ID)
-        # Avoid duplicating the table if a stale one exists without the pointer.
+        # Avoid duplicating the table if a stale one exists without the
+        # pointer; an existing table with a stale base_url is rewritten
+        # in place (never duplicated).
         if not _has_provider_table(new_text, _PROVIDER_ID):
             new_text = _append_provider_table(new_text, _PROVIDER_ID)
+        else:
+            new_text = _rewrite_provider_table(new_text, _PROVIDER_ID)
 
         change = FileChange(
             path=cfg,
