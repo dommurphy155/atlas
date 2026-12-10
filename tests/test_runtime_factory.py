@@ -7,6 +7,7 @@ is started, installed, or probed over HTTP except loopback-refused.
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -218,7 +219,8 @@ def test_detect_os_and_env_shape(monkeypatch):
     env = base_mod.detect_env()
     assert env.os in ("linux", "macos", "windows", "other")
     assert isinstance(env.has_systemctl, bool)
-    assert base_mod._find_tmux() is None or isinstance(base_mod._find_tmux(), str)
+    _tmux = base_mod._find_tmux()
+    assert _tmux is None or (_tmux in base_mod.TMUX_BINARIES or shutil.which(_tmux) == _tmux or "/" in _tmux)
     assert base_mod._run_quiet(["definitely-not-real-binary-xyz"]) is None
 
 

@@ -100,18 +100,22 @@ def test_adapter_parsers_normalise_events():
         {"type": "text", "text": "hello"}, {"type": "tool_use", "id": "t1", "name": "Read", "input": {"path": "x"}}]}}))
     kinds = [e.kind for e in evs]
     assert "text" in kinds or "text_delta" in kinds
-    assert claude.parse("garbage line") == [] or isinstance(claude.parse("garbage line"), list)
+    _g = claude.parse("garbage line")
+    assert _g == [] or [e.kind for e in _g] == ["raw"]
+    assert all(e.kind != "text_delta" for e in _g)
     # Codex: item.completed with agent_message.
     evs2 = codex.parse(json.dumps({"type": "item.completed", "item": {
         "type": "agent_message", "text": "done talking"}}))
-    assert any("done talking" in (e.text or "") for e in evs2) or isinstance(evs2, list)
+    assert any("done talking" in (e.text or "") for e in evs2)
     # Hermes: assorted JSON shapes must never raise.
     for line in ('{"type":"message","content":"hi"}', '{"foo":1}', ""):
         assert isinstance(hermes.parse(line), list)
     # argv builders return lists (or None for malformed turns).
     for adapter in (claude, codex, hermes):
         argv = adapter.argv(prov.Turn(prompt="say hi"))
-        assert argv is None or isinstance(argv, list)
+        # Binary may be absent in the test env (None) — but a returned
+        # argv must be a non-empty list whose head is the binary path.
+        assert argv is None or (isinstance(argv, list) and len(argv) > 0 and all(isinstance(a, str) for a in argv))
 
 
 # ---------------------------------------------------------------------------

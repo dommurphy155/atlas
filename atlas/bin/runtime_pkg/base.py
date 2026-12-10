@@ -357,6 +357,56 @@ def shlex_quote(s: str) -> str:
 # looks like OUR process before signalling it. The check is best-effort
 # and platform-shaped (no psutil dependency is introduced for this).
 
+def _argv_matches_markers(argv: list[str], markers: tuple[str, ...]) -> bool:
+    """Anchored argv match: python executable + discrete -m <marker> token.
+
+    Substring matching the raw command line lets ``proxy.main.py``,
+    ``myproxy.main`` or ``--label=proxy.main`` pass. Instead require:
+    argv[0] looks like a python interpreter, and some argv token is
+    exactly ``-m`` followed by a marker (or ``<marker>.main``), or a
+    token that IS the marker/module path as a whole token.
+    """
+    if not argv:
+        return False
+    exe = Path(argv[0]).name.lower()
+    if "python" not in exe:
+        return False
+    wanted = set()
+    for m in markers:
+        wanted.add(m)
+        if not m.endswith(".main"):
+            wanted.add(f"{m}.main")
+    for i, tok in enumerate(argv[1:], start=1):
+        low = tok.lower()
+        if low in wanted:
+            return True
+        if tok == "-m" and i + 1 < len(argv) and argv[i + 1].lower() in wanted:
+            return True
+        # Module invoked by path: .../proxy/main.py / .../dashboard/api/main.py
+        if low.endswith("/main.py") or low.endswith("\\main.py"):
+            for m in markers:
+                root = m.rsplit(".main", 1)[0]
+                if root.replace(".", "/") in low or root.replace(".", "\\") in low:
+                    return True
+    return False
+
+
+def _powershell_path() -> str | None:
+    """Absolute trusted PowerShell path (never cwd/PATH-resolved bare name
+    for a privileged helper invocation — binary planting via PATH/cwd)."""
+    system_root = os.environ.get("SystemRoot") or os.environ.get("SYSTEMROOT")
+    candidates: list[str] = []
+    if system_root:
+        candidates.append(str(Path(system_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"))
+    candidates.extend([
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+    ])
+    for c in candidates:
+        if Path(c).is_file():
+            return c
+    return shutil.which("powershell") or shutil.which("pwsh")
+
+
 def pid_identity_ok(pid: int, markers: tuple[str, ...] = ("proxy.main", "dashboard.api")) -> bool:
     """True when ``pid``'s command line looks like an Atlas process.
 
@@ -386,24 +436,24 @@ def _pid_identity_state(pid: int, markers: tuple[str, ...]) -> bool | None:
     proc_cmdline = Path(f"/proc/{pid}/cmdline")
     try:
         if proc_cmdline.exists():
-            raw = proc_cmdline.read_bytes().replace(b"\x00", b" ").decode(
-                "utf-8", "replace")
-            if not raw.strip():
+            parts = proc_cmdline.read_bytes().split(b"\x00")
+            argv = [p.decode("utf-8", "replace") for p in parts if p]
+            if not argv:
                 return None  # zombie/kernel thread: unknowable
-            return any(m in raw for m in markers)
+            return _argv_matches_markers(argv, markers)
     except OSError:
         return None  # restricted /proc (other user's process)
     # No procfs (Windows/macOS): ask the OS what the process is.
     if os.name == "nt":
-        # tasklist alone only proves "some python.exe has this PID" —
-        # ANY python process would pass, which defeats the guard when
-        # markers require a specific module. Query the real command
-        # line via CIM (Win32_Process.CommandLine) and require a
-        # marker substring there. Unverifiable (no CIM access, parse
-        # failure) -> None (fail-closed for signal decisions), never a
-        # bare image-name pass.
+        # Query the real command line via CIM and require an ANCHORED
+        # argv match (python exe + discrete -m <marker> token).
+        # Unverifiable (no CIM access, parse failure) -> None
+        # (fail-closed for signal decisions), never a bare image-name pass.
+        ps = _powershell_path()
+        if not ps:
+            return None
         r = _run_quiet(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+            [ps, "-NoProfile", "-NonInteractive", "-Command",
              f"(Get-CimInstance Win32_Process -Filter \"ProcessId={int(pid)}\").CommandLine"],
             timeout=10.0)
         if r is None or r.returncode != 0:
@@ -412,14 +462,25 @@ def _pid_identity_state(pid: int, markers: tuple[str, ...]) -> bool | None:
         if not cmdline:
             # No such process (CIM returns empty) or no access.
             return None
-        return any(m in cmdline for m in markers)
+        import shlex as _shlex
+        try:
+            argv_nt = _shlex.split(cmdline, posix=False)
+        except ValueError:
+            argv_nt = cmdline.split()
+        argv_clean = [a.strip('"') for a in argv_nt]
+        return _argv_matches_markers(argv_clean, markers)
     r = _run_quiet(["ps", "-o", "command=", "-p", str(pid)], timeout=5.0)
     if r is None or r.returncode != 0:
         return None
     out = r.stdout or ""
     if not out.strip():
         return False
-    return any(m in out for m in markers)
+    import shlex as _shlex
+    try:
+        argv_ps = _shlex.split(out.strip())
+    except ValueError:
+        argv_ps = out.split()
+    return _argv_matches_markers(argv_ps, markers)
 
 
 def pid_is_ours(pid: int, *, allow_unverifiable: bool = False) -> bool:

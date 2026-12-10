@@ -359,8 +359,31 @@ app.include_router(routes.router)
 app.include_router(_responses_api.router)
 
 
+def _write_bound_port() -> None:
+    """Record the actually-bound port for health checks (factory._health_url).
+
+    Written to the canonical data dir (ATLAS_DATA_DIR-aware, mirroring
+    runtime_pkg.base.data_dir) so npm installs and GitHub installs agree.
+    Best-effort: a read-only data dir must never stop the proxy starting.
+    """
+    try:
+        import os
+        override = os.environ.get("ATLAS_DATA_DIR")
+        if override:
+            from pathlib import Path as _P
+            data_dir = _P(override)
+        else:
+            from pathlib import Path as _P
+            data_dir = _P(__file__).resolve().parent.parent / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        (data_dir / "bound_port").write_text(str(LISTEN_PORT), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def main() -> None:
     _configure_runtime()
+    _write_bound_port()
     import uvicorn
 
     # Pass the app object, not "proxy.main:app" — the string form makes uvicorn

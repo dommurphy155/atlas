@@ -317,13 +317,20 @@ def run_update(repo_root: Path) -> int:
     CONSOLE.print(f"  Latest version:  {result.latest}")
     # GitHub path already verified + rolled back inside update_github();
     # this second verify is the npm-path gate (and a cheap re-confirm
-    # for github). Never report success on a failed verify.
+    # for github). Never report success on a failed verify. Honest
+    # messaging: on the npm path the new version IS already activated
+    # by the shim pointer flip — claiming otherwise misdirects recovery.
     ok, vmsg = verify(repo_root)
     CONSOLE.print("[cyan]  Verifying installation...[/cyan]")
     if not ok:
         CONSOLE.print(f"[red]✘ verification failed: {vmsg}[/red]")
-        CONSOLE.print("[yellow]  The update did not verify and was NOT "
-                      "activated. Check the tree before restarting.[/yellow]")
+        if result.method == "npm":
+            CONSOLE.print(
+                "[yellow]  The npm update WAS activated (pointer flipped) "
+                "but failed verification. Roll back with: "
+                "atlas update --rollback[/yellow]")
+        else:
+            CONSOLE.print("[yellow]  Check the tree before restarting.[/yellow]")
         return 1
 
     CONSOLE.print(f"[green]✔ Atlas successfully updated to {result.latest}.[/green]")

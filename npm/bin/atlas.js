@@ -34,7 +34,16 @@ async function ensureInstalled() {
       // actually imports the deps (mirrors setup/core.py).
       const install = require("../lib/install");
       if (!(await install.venvHealthy(root))) {
-        await install.bootstrapVenv(root);
+        // Hold the install lock so concurrent first-run/repair
+        // invocations cannot race pip into the same broken venv.
+        const release = install.acquireLock();
+        try {
+          if (!(await install.venvHealthy(root))) {
+            await install.bootstrapVenv(root);
+          }
+        } finally {
+          release();
+        }
       }
       return { root, fresh: false };
     }

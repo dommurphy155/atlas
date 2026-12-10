@@ -60,6 +60,10 @@ from .keypool import KeyPool
 from .streaming import _StreamForwardMixin
 from .utils import dumps, is_openai_done_frame, loads
 
+# Captured at import: tests monkeypatch httpx.AsyncClient with factories,
+# which must not break the isinstance capability check in _send_bounded.
+_AsyncClient = httpx.AsyncClient
+
 log = get_logger(__name__)
 
 def _is_free_tier_model(body: bytes | None, provider: str) -> bool:
@@ -269,6 +273,70 @@ class ProxyCore(_StreamForwardMixin):
         resp._atlas_empty_stream = True  # type: ignore[attr-defined]
         return resp
 
+    async def _send_bounded(self, method, url, headers, content=None):
+        """Send one request and read its body with a hard size cap.
+
+        Returns (response, overflow). The returned response is a fresh
+        httpx.Response carrying the fully-read (capped) bytes, so the
+        existing .content/.status_code/.headers call sites are unchanged.
+        On overflow the upstream is closed immediately and (None, True)
+        is returned — the caller shapes the 413.
+        """
+        assert self.client is not None
+        # Capability check: real httpx clients expose build_request+send;
+        # lightweight doubles may implement only request(). Prefer the
+        # streaming send (bounded read) when available, else request().
+        # Real httpx clients only: MagicMock doubles auto-create any
+        # attribute (including _transport), so isinstance is the check.
+        _can_stream = isinstance(self.client, _AsyncClient)
+        if not _can_stream:
+            resp = await self.client.request(method, url, headers=headers, content=content)
+            cap = MAX_RESPONSE_BYTES if MAX_RESPONSE_BYTES > 0 else None
+            if cap is not None and len(resp.content or b"") > cap:
+                return None, True
+            return resp, False
+        req = self.client.build_request(method, url, headers=headers, content=content)
+        resp = await self.client.send(req, stream=True)
+        cap = MAX_RESPONSE_BYTES if MAX_RESPONSE_BYTES > 0 else None
+        if resp.is_stream_consumed:
+            # Redirect handling (follow_redirects=True) may have already
+            # read the body; aiter_raw() would raise StreamConsumed.
+            data0 = resp.content or b""
+            if cap is not None and len(data0) > cap:
+                return None, True
+            return resp, False
+        chunks: list[bytes] = []
+        total = 0
+        try:
+            async for chunk in resp.aiter_raw():
+                total += len(chunk)
+                if cap is not None and total > cap:
+                    return None, True
+                chunks.append(chunk)
+        finally:
+            await resp.aclose()
+        data = b"".join(chunks)
+        built = httpx.Response(
+            status_code=resp.status_code,
+            headers=resp.headers,
+            content=data,
+            request=req,
+        )
+        return built, False
+
+    def _too_large_response(self, request_id: str, actual: int | None = None) -> JSONResponse:
+        msg = f"Response exceeded max size of {MAX_RESPONSE_BYTES} bytes. Use stream=True for large responses."
+        if actual is not None:
+            msg = (
+                f"Response exceeded max size of {MAX_RESPONSE_BYTES} bytes "
+                f"(was {actual} bytes). Use stream=True for large responses."
+            )
+        return JSONResponse(
+            status_code=413,
+            content={"error": {"message": msg, "type": "length"}},
+            headers={"x-request-id": request_id},
+        )
+
     async def _discard_probe_upstream(self, upstream: Any, key_idx: int, request_id: str, *, mark_error: bool, free_sem_acquired: bool) -> None:
         """Teardown shared by both probe terminal paths."""
         if mark_error:
@@ -304,6 +372,13 @@ class ProxyCore(_StreamForwardMixin):
         """
         probe_deadline = time.monotonic() + float(STREAM_FIRST_BYTE_TIMEOUT or 30.0)
         buffered: list[bytes] = []
+        buffered_bytes = 0
+        # Pre-content probe cap: 4MiB is generous for headers/keepalives/
+        # reasoning preamble before the first content frame. Past it we
+        # stop probing and replay (fall through to the live generator,
+        # which classifies incrementally) instead of buffering forever.
+        probe_cap = 4 * 1024 * 1024
+        unclassified = b""
         saw_content = False
         saw_done = False
         prompt_fault: dict | None = None
@@ -331,14 +406,27 @@ class ProxyCore(_StreamForwardMixin):
                 if not raw:
                     continue
                 buffered.append(raw)
-                # Classify per complete SSE frame so a content chunk
-                # split across reads is still recognised; the trailing
-                # partial frame (if any) is classified whole below.
-                _content, _done, _fault = _classify_probe_frames(b"".join(buffered).split(b"\n\n"))
-                saw_content = saw_content or _content
-                saw_done = saw_done or _done
-                if _fault is not None:
-                    prompt_fault = _fault
+                buffered_bytes += len(raw)
+                if buffered_bytes > probe_cap:
+                    # Overflow: a misbehaving upstream must not grow the
+                    # probe buffer without bound. Replay what we have and
+                    # let the live generator classify from here.
+                    saw_content = True
+                    break
+                # Incremental classification: only complete frames since
+                # the last pass (plus the trailing partial, retained in
+                # `unclassified`). Re-joining/re-splitting the whole
+                # buffer per chunk was quadratic on long preambles.
+                unclassified += raw
+                parts = unclassified.split(b"\n\n")
+                complete, unclassified = parts[:-1], parts[-1]
+                if complete:
+                    _content, _done, _fault = _classify_probe_frames(
+                        complete + [b""])
+                    saw_content = saw_content or _content
+                    saw_done = saw_done or _done
+                    if _fault is not None:
+                        prompt_fault = _fault
                 if prompt_fault is not None:
                     break
                 if saw_content:
@@ -492,10 +580,16 @@ class ProxyCore(_StreamForwardMixin):
                 headers_r = self._headers(key_r, extra_headers)
                 await self.pool.acquire(key_idx_r)
                 try:
-                    resp_r = await self.client.request(
-                        method, url, headers=headers_r,
-                        content=repaired_body,
+                    resp_r, _overflow_r = await self._send_bounded(
+                        method, url, headers_r, content=repaired_body,
                     )
+                    if _overflow_r:
+                        await self.pool.mark_error(key_idx_r, 413)
+                        log.warning(
+                            "req=%s response too large (> %d bytes, bounded read) — returning 413 (400-repair)",
+                            request_id, MAX_RESPONSE_BYTES,
+                        )
+                        return self._too_large_response(request_id), 413, resp
                     status_r = resp_r.status_code
                     data_r = resp_r.content
                     if status_r < 400:
@@ -604,8 +698,6 @@ class ProxyCore(_StreamForwardMixin):
         result.headers["x-request-id"] = request_id
         return result
 
-        return ("retry", 502)
-
     async def _nonstream_verdict(self, resp, status, key_idx, request_id, attempt, latency_ms):
         """Classify a non-streaming response: mark the key, apply empty policy.
 
@@ -708,10 +800,17 @@ class ProxyCore(_StreamForwardMixin):
         await self.pool.acquire(key_idx)
         pl.trace(request_id).sent(key_idx)  # logging-only lifecycle trace
         try:
-            resp = await self.client.request(
-                method, url, headers=headers, content=body
+            resp, _overflow = await self._send_bounded(
+                method, url, headers, content=body
             )
             latency_ms = (time.perf_counter() - t0) * 1000
+            if _overflow:
+                await self.pool.mark_error(key_idx, 413)
+                log.warning(
+                    "req=%s response too large (> %d bytes, bounded read) — returning 413",
+                    request_id, MAX_RESPONSE_BYTES,
+                )
+                return self._too_large_response(request_id)
             status = resp.status_code
 
             if status in RETRY_STATUSES and attempt < MAX_RETRIES:
@@ -953,7 +1052,43 @@ class ProxyCore(_StreamForwardMixin):
                 "req=%s key_idx=%d upstream rejected status=%d stream=1",
                 request_id, key_idx, status,
             )
-            data = await upstream.aread()
+            # Bounded read: the 50MB cap means nothing on this path
+            # either — an attacker-controlled error body must not force
+            # an unbounded allocation before we can reject it.
+            _cap = MAX_RESPONSE_BYTES if MAX_RESPONSE_BYTES > 0 else None
+            _chunks: list[bytes] = []
+            _total = 0
+            _overflow = False
+            async for _chunk in upstream.aiter_raw():
+                _total += len(_chunk)
+                if _cap is not None and _total > _cap:
+                    _overflow = True
+                    break
+                _chunks.append(_chunk)
+            await upstream.aclose()
+            if _overflow:
+                log.warning(
+                    "req=%s key_idx=%d rejected-stream body exceeded %d bytes — "
+                    "returning truncated 413",
+                    request_id, key_idx, _cap,
+                )
+                await self.pool.release(key_idx)
+                if _free_acquired:
+                    self._free_sem.release()
+                return JSONResponse(
+                    status_code=413,
+                    content={
+                        "error": {
+                            "message": (
+                                f"Response exceeded max size of {_cap} bytes. "
+                                "Use stream=True for large responses."
+                            ),
+                            "type": "length",
+                        }
+                    },
+                    headers={"x-request-id": request_id},
+                )
+            data = b"".join(_chunks)
             await self._classify_rejected_stream(key_idx, status, data, request_id)
             try:
                 log.warning(
@@ -962,7 +1097,7 @@ class ProxyCore(_StreamForwardMixin):
                 )
             except Exception as e:  # noqa: BLE001 — logging only, never block cleanup
                 log.debug("req=%s could not log upstream error body: %s", request_id, e)
-            await upstream.aclose()
+            # upstream already closed by the bounded read above.
             await self.pool.release(key_idx)
             if _free_acquired:
                 self._free_sem.release()

@@ -438,15 +438,18 @@ def _sync_harnesses(old_port: int, new_port: int) -> dict[str, str]:
                 _set_ctx_journal(None)
             else:
                 # Rollback — explicit journal, verified by re-inspection.
+                # Newly-created files (original None) count as restored
+                # when they no longer exist.
                 _rollback(f"harness {harness_id} verification failed: {vmsg}",
                           journal=journal)
-                restored = [
-                    c.path for c in result.changes
-                    if c.path.exists()
-                    and c.original_content is not None
-                    and c.path.read_text(encoding="utf-8", errors="replace")
-                        == c.original_content
-                ]
+                restored = []
+                for c in result.changes:
+                    if c.original_content is None:
+                        if not c.path.exists():
+                            restored.append(c.path)
+                    elif c.path.exists() and c.path.read_text(
+                            encoding="utf-8", errors="replace") == c.original_content:
+                        restored.append(c.path)
                 if len(restored) == len(result.changes) or not result.changes:
                     results[harness_id] = (
                         f"verification failed: {vmsg} (rolled back)")
@@ -457,12 +460,26 @@ def _sync_harnesses(old_port: int, new_port: int) -> dict[str, str]:
                         " file(s) differ from original — restore manually from "
                         f"{result.changes[0].path.name}.atlas-bak-* backups)")
         except Exception as e:
+            rollback_note = ""
             try:
                 _rollback(f"harness {harness_id} update failed: {e}",
                           journal=journal)
+                # Verify restore on the exception path too (previously
+                # reported without checking).
+                _bad = []
+                for c in result.changes:
+                    if c.original_content is None:
+                        if c.path.exists():
+                            _bad.append(c.path)
+                    elif not c.path.exists() or c.path.read_text(
+                            encoding="utf-8", errors="replace") != c.original_content:
+                        _bad.append(c.path)
+                rollback_note = (
+                    " (ROLLBACK INCOMPLETE — restore manually from "
+                    ".atlas-bak-* backups)" if _bad else " (rolled back)")
             except Exception:
-                pass
-            results[harness_id] = f"update failed: {e}"
+                rollback_note = " (ROLLBACK FAILED — restore manually)"
+            results[harness_id] = f"update failed: {e}{rollback_note}"
         finally:
             _set_ctx_journal(None)
 

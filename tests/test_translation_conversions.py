@@ -102,7 +102,7 @@ def test_reasoning_hints_effort_and_normalization():
     hints = _collect_reasoning_hints({"reasoning_effort": "medium", "thinking": {"type": "enabled", "budget_tokens": 512}})
     assert hints["effort"] == "medium"
     effort, _ = _emit_reasoning_for_openai_chat(hints)
-    assert effort is None or isinstance(effort, dict)
+    assert effort == {"effort": "medium"}
     body = {"messages": [{"role": "assistant", "content": "x", "reasoning": "a", "reasoning_content": "b"}]}
     normalized = _normalize_message_reasoning(body["messages"], "dedupe")
     assert normalized[0].get("reasoning") == "a"

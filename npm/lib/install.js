@@ -119,11 +119,12 @@ async function findPythonAsync() {
   return null;
 }
 
-/** Verify the bundled archive against the shipped SHA-256 manifest. */
-function verifyBundledArchive(buf) {
+/** Verify the bundled archive against the shipped SHA-256 manifest.
+ *  `manifestPath` is injectable for tests; production uses the shipped one. */
+function verifyBundledArchive(buf, manifestPath = BUNDLED_SHA256) {
   const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
-  if (fs.existsSync(BUNDLED_SHA256)) {
-    const expected = fs.readFileSync(BUNDLED_SHA256, "utf8").trim().split(/\s+/)[0];
+  if (fs.existsSync(manifestPath)) {
+    const expected = fs.readFileSync(manifestPath, "utf8").trim().split(/\s+/)[0];
     if (expected && expected !== sha256) {
       throw new Error(
         `bundled archive checksum mismatch (expected ${expected.slice(0, 12)}…, got ${sha256.slice(0, 12)}…) — refusing to extract`,
@@ -292,4 +293,6 @@ module.exports = {
   bootstrapVenv,
   venvHealthy,
   seedAssets,
+  verifyBundledArchive,
+  acquireLock,
 };

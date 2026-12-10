@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, errorMessage, type SystemStatus, type Diagnostics, type UpdateInfoResult, type DoctorResult } from "../lib/api";
+import { api, errorMessage, type BackupItem, type SystemStatus, type Diagnostics, type UpdateInfoResult, type DoctorResult } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
 import {
   Card,
@@ -19,7 +19,7 @@ export default function System() {
   const [d, setD] = useState<SystemStatus | null>(null);
   const [diag, setDiag] = useState<Diagnostics | null>(null);
   const [ups, setUps] = useState<UpdateInfoResult | null>(null);
-  const [backups, setBackups] = useState<any[]>([]);
+  const [backups, setBackups] = useState<BackupItem[]>([]);
   const [doc, setDoc] = useState<DoctorResult | null>(null);
   const [upd, setUpd] = useState<UpdateInfoResult | null>(null);
   const [err, setErr] = useState("");

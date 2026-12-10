@@ -87,7 +87,7 @@ def test_claude_probe_and_static_verify(tmp_path, monkeypatch):
 def test_codex_install_methods_and_env(monkeypatch):
     a = CodexAdapter()
     env = a._install_env()
-    assert "PYTHONUTF8" in env or isinstance(env, dict)
+    assert env["CODEX_NON_INTERACTIVE"] == "1"
     monkeypatch.setattr(a, "_codex_on_path", lambda *_: False)
     assert a._codex_on_path() is False
 

@@ -1,5 +1,5 @@
-import { useEffect } from "react";
-import { api } from "../lib/api";
+import { useEffect, useState } from "react";
+import { api, errorMessage } from "../lib/api";
 
 /**
  * Unconfigured-state screen. First-admin creation happens ONLY in the
@@ -10,17 +10,23 @@ import { api } from "../lib/api";
  * login once the wizard has configured the admin.
  */
 export default function Setup({ onDone }: { onDone: () => void }) {
+  const [pollError, setPollError] = useState("");
   useEffect(() => {
     let cancelled = false;
-    const timer = setInterval(() => {
+    const check = () => {
       // Typed client (BASE-aware: works under the /atlas/ subpath too,
       // where the old hardcoded "/api/..." 404'd and setup never completed).
       api.status()
         .then((s) => {
           if (!cancelled && s?.configured) onDone();
         })
-        .catch(() => {});
-    }, 3000);
+        .catch((e) => {
+          // Surface unreachable-API distinctly from merely-unconfigured.
+          if (!cancelled) setPollError(errorMessage(e));
+        });
+    };
+    check(); // immediate first check (don't sit on a skeleton for 3s)
+    const timer = setInterval(check, 3000);
     return () => {
       cancelled = true;
       clearInterval(timer);
@@ -45,6 +51,12 @@ export default function Setup({ onDone }: { onDone: () => void }) {
           <strong>Configure the dashboard now</strong>. This page continues
           automatically once setup completes.
         </div>
+        {pollError ? (
+          <div className="hint" role="alert" style={{ marginBottom: 12 }}>
+            Could not reach the dashboard API yet ({pollError}). If the
+            wizard has already run, reload this page.
+          </div>
+        ) : null}
         <div className="skeleton" style={{ height: 18 }} aria-busy="true" />
       </div>
     </div>

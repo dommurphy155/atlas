@@ -444,6 +444,20 @@ def release(session_id: str) -> None:
         s.busy = False
 
 
+async def forget(session_id: str) -> None:
+    """Evict a deleted session's live objects and admission lock.
+
+    Called by the delete route after the DB row is gone; without this the
+    _sessions/_admit registries grew one entry per session ever messaged
+    (including attacker-chosen ids materialised by try_begin).
+    """
+    async with _admit_lock(session_id):
+        s = _sessions.pop(session_id, None)
+        _admit.pop(session_id, None)
+        if s is not None:
+            await s.close()
+
+
 async def send(session_id: str, prompt: str) -> dict[str, Any]:
     s = await get_or_create(session_id)
     return await s.send(prompt)

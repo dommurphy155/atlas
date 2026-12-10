@@ -247,6 +247,11 @@ def test_windows_status_pidfile(tmp_path, monkeypatch):
     pid = os.getpid()
     monkeypatch.setattr(_sp, "run", lambda cmd, **k: SimpleNamespace(
         returncode=0, stdout=f'"python.exe","{pid}","Console","1","12,000 K"\r\n', stderr=""))
+    # Identity gate: status() now requires the CIM command line to name
+    # proxy.main (recycled-PID protection). The test pid is this process
+    # (not a proxy) — stub the identity probe as verified.
+    import runtime_pkg.base as _rpb
+    monkeypatch.setattr(_rpb, "pid_identity_ok", lambda p, markers=("proxy.main",): True)
     rt = WindowsRuntime(_env(os="windows"), tmp_path, "svc", tmp_path / "py.exe", tmp_path / "run.log")
     pidfile = tmp_path / "data" / "run.pid"
     pidfile.parent.mkdir(parents=True, exist_ok=True)

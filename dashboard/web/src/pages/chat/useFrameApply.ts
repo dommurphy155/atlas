@@ -24,6 +24,10 @@ type FrameDeps = {
 /* apply(): fold every WS frame into slot/notification state. Extracted
    from Chat.tsx; behaviour unchanged (incl. the empty-deps callback —
    all state is reached through refs/setters by design). */
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const optStr = (v: unknown): string | undefined =>
+  typeof v === "string" ? v : undefined;
+
 export function useFrameApply(deps: FrameDeps) {
   const {
     termSinks, seenNotifications, setNotifications, setUnread, sessionsRef,
@@ -36,11 +40,11 @@ export function useFrameApply(deps: FrameDeps) {
       // Raw bytes, unsequenced by design. Duplicates are prevented by the
       // subscription lifecycle (a pane subscribes once per mount and the
       // hub replays a snapshot to the FRESH xterm only), not by seq math.
-      termSinks.current.get(f.tid)?.(f.data || "");
+      termSinks.current.get(f.tid)?.(str(f.data));
       return;
     }
     if (f.t === "terminal_exit" && f.tid) {
-      termSinks.current.get(f.tid)?.(`\r\n[process exited: ${f.code}]\r\n`);
+      termSinks.current.get(f.tid)?.(`\r\n[process exited: ${str(f.code)}]\r\n`);
       return;
     }
     if (f.t === "sessions_changed") {
@@ -55,8 +59,9 @@ export function useFrameApply(deps: FrameDeps) {
       // A replayed frame must not inflate the unread count. The seen-ids set
       // is the authority: reading a flag set inside a setState updater does
       // not work, because React runs the updater after this handler returns.
-      if (seenNotifications.current.has(f.id)) return;
-      seenNotifications.current.add(f.id);
+      const nid = str(f.id);
+      if (!nid || seenNotifications.current.has(nid)) return;
+      seenNotifications.current.add(nid);
       if (seenNotifications.current.size > 500) {
         // Bound the dedupe set (oldest ids first — Set preserves insertion order).
         const drop = seenNotifications.current.size - 400;
@@ -67,7 +72,18 @@ export function useFrameApply(deps: FrameDeps) {
         }
       }
       setNotifications((prev) =>
-        prev.some((n) => n.id === f.id) ? prev : [f as unknown as Notification, ...prev],
+        prev.some((n) => n.id === nid)
+          ? prev
+          : [{
+              id: nid,
+              kind: str(f.kind),
+              agent: optStr(f.agent),
+              session_id: str(f.session_id),
+              title: str(f.title),
+              body: str(f.body),
+              ts: typeof f.ts === "number" ? f.ts : 0,
+              read: typeof f.read === "number" ? f.read : 0,
+            } as Notification, ...prev],
       );
       setUnread((n) => n + 1);
       return;
@@ -129,7 +145,7 @@ export function useFrameApply(deps: FrameDeps) {
       const next: Slot = { ...cur, after: f.seq ?? cur.after };
       switch (f.t) {
         case "text_delta":
-          next.streaming = cur.streaming + (f.delta || "");
+          next.streaming = cur.streaming + str(f.delta);
           break;
         case "snapshot":
           break; // handled above (refetch path)
@@ -137,12 +153,12 @@ export function useFrameApply(deps: FrameDeps) {
           next.events = [
             ...cur.events,
             {
-              id: f.id || `tu-${cur.events.length}`,
+              id: str(f.id) || `tu-${cur.events.length}`,
               session_id: sid,
               kind: "tool_use",
-              name: f.name,
-              text: f.id,
-              arg: f.arg,
+              name: optStr(f.name),
+              text: optStr(f.id),
+              arg: optStr(f.arg),
               status: "running",
               ts: Date.now() / 1000,
             },
@@ -152,13 +168,13 @@ export function useFrameApply(deps: FrameDeps) {
           next.events = [
             ...cur.events,
             {
-              id: f.id || `tr-${cur.events.length}`,
+              id: str(f.id) || `tr-${cur.events.length}`,
               session_id: sid,
               kind: "tool_result",
-              name: f.name,
-              text: f.id,
-              status: f.status,
-              meta: f.output,
+              name: optStr(f.name),
+              text: optStr(f.id) || optStr(f.text),
+              status: optStr(f.status),
+              meta: optStr(f.output) || optStr(f.meta),
               ts: Date.now() / 1000,
             },
           ];
@@ -167,10 +183,10 @@ export function useFrameApply(deps: FrameDeps) {
           next.events = [
             ...cur.events,
             {
-              id: f.id || `er-${cur.events.length}`,
+              id: str(f.id) || `er-${cur.events.length}`,
               session_id: sid,
               kind: "error",
-              text: f.message,
+              text: optStr(f.message) || optStr(f.text),
               ts: Date.now() / 1000,
             },
           ];
@@ -192,14 +208,15 @@ export function useFrameApply(deps: FrameDeps) {
       return next;
     });
     // Side effects belong outside the updater: React may invoke it twice.
-    if (f.t === "status" && f.status) {
+    const statusStr = optStr(f.status);
+    if (f.t === "status" && statusStr) {
       setSessions((prev) =>
-        prev.map((s) => (s.id === sid ? { ...s, status: f.status } : s)),
+        prev.map((s) => (s.id === sid ? { ...s, status: statusStr } : s)),
       );
       setTabs((prev) =>
-        prev.map((t) => (t.id === sid ? { ...t, status: f.status } : t)),
+        prev.map((t) => (t.id === sid ? { ...t, status: statusStr } : t)),
       );
-      if (f.status !== "active") {
+      if (statusStr !== "active") {
         // The server has persisted the assistant row by now; pull the
         // authoritative transcript instead of trusting the buffer.
         void reload(sid, key, f.seq);

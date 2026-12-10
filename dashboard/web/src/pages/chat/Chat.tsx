@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { Bell, MessageSquare, Maximize2 } from "lucide-react";
-import { api, errorMessage, asApiError } from "../../lib/api";
+import { api } from "../../lib/api";
 import { usePolling } from "../../lib/usePolling";
 import { useToast } from "../../components/Toast";
 import AgentPicker from "./AgentPicker";
@@ -15,6 +15,7 @@ import { useTabs } from "./useTabs";
 import { useSend } from "./useSend";
 import { useSessionOps } from "./useSessionOps";
 import { useFrameApply } from "./useFrameApply";
+import { useChatActions } from "./useChatActions";
 import PaneView from "./PaneView";
 import { Agent, Session, Notification, Tab } from "./types";
 import {
@@ -242,6 +243,11 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     sessionsRef, setSlotA, setSlotB, setPaneErrors, slotRef, subscribe, unsubscribe, toast, setFocusedPane,
   });
   useEffect(() => { reloadRef.current = reload; }, [reload]);
+  const { newSession, withReauth } = useChatActions({
+    activeAgent, displayOf, setTabs, setActiveTab, setSlotA, setBusy,
+    setSessions, loadInto, settlePrompt, ask, lastMutationAt,
+  });
+
 
   const { selectSession, closeTab, openSplitWith, toggleSplit } = useTabs({
     tabs, setTabs, activeTab, setActiveTab, split, splitId, setSplitId,
@@ -261,6 +267,12 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     setSlotA, setSlotB, splitId, setSplit, setSplitId, activeTab,
     lastMutationAt, terminalInFlight, toast,
   });
+  const newTerminalTabRef = useRef(newTerminalTab);
+  useEffect(() => { newTerminalTabRef.current = newTerminalTab; }, [newTerminalTab]);
+  const loadIntoRef = useRef(loadInto);
+  useEffect(() => { loadIntoRef.current = loadInto; }, [loadInto]);
+  const prefetchRef = useRef(prefetch);
+  useEffect(() => { prefetchRef.current = prefetch; }, [prefetch]);
 
 
   useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
@@ -299,7 +311,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     }
     const open = (id: string, slot: "a" | "b") => {
       const s = sessions.find((x) => x.id === id);
-      if (s) void loadInto(s, slot);
+      if (s) void loadIntoRef.current(s, slot);
     };
     if (split && splitId) {
       open(splitId, "b");
@@ -309,8 +321,11 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     }
     // Intentionally keyed on sessions.length (restore-once per list
     // shape), not the sessions array identity: re-running on every
-    // poll refresh would reload open panes constantly.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- restore-once keyed on list length, see above
+    // poll refresh would reload open panes constantly. loadInto is
+    // reached via loadIntoRef (effect-committed), so no suppression
+    // is needed for it; sessions/activeAgent remain length-gated by
+    // the restored.current guard above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- restore-once keyed on list length; loadInto via ref
   }, [sessions.length, split, splitId, activeTab]);
 
   // Safety net only (Stage 4.4): sessions_changed push is primary. A
@@ -324,89 +339,14 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   // restore-once reason as the effect above; the timeout body reads the
   // sessions snapshot committed by the run that scheduled it.
   useEffect(() => {
-    const t = setTimeout(() => sessions.slice(0, 5).forEach(prefetch), 400);
+    const t = setTimeout(() => sessions.slice(0, 5).forEach((s) => prefetchRef.current(s)), 400);
     return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- list-length keyed warm-up, see above
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- list-length keyed warm-up; prefetch via ref
   }, [sessions.length, activeAgent]);
 
   function streamBufHasContent(key: "a" | "b") {
     const cur = slotRef.current[key];
     return !!(cur.streaming || cur.events.length);
-  }
-
-  async function newSession(agentOverride?: string) {
-    const agent = agentOverride || activeAgent;
-    if (!agent) return;
-    // Paint first, load behind. The tab and its spinner are on screen in the
-    // same frame as the click; a slow agent CLI must never feel like a freeze.
-    const localId = `pending-${Date.now()}`;
-    const label = `New ${displayOf(agent)} session`;
-    setTabs((prev) => [
-      { kind: "agent", id: localId, agent, label, status: "active" },
-      ...prev,
-    ]);
-    setActiveTab(localId);
-    setSlotA({
-      ...emptySlot(),
-      sid: localId,
-      busy: true,
-      activity: "Starting…",
-    });
-    setBusy(true);
-    try {
-      const r = await api.chatNewSession(agent);
-      const s: Session = { ...r.session, display: displayOf(agent) };
-      lastMutationAt.current = Date.now();
-      setSessions((prev) => [s, ...prev]);
-      // Swap the placeholder tab for the real session, keeping its position.
-      setTabs((prev) =>
-        prev.map((t) =>
-          t.id === localId
-            ? {
-                kind: "agent",
-                id: s.id,
-                agent: s.agent,
-                label: s.title || `${s.agent}-${nextTabSeq()}`,
-                status: s.status,
-              }
-            : t,
-        ),
-      );
-      setActiveTab(s.id);
-      await loadInto(s, "a");
-    } catch (e: unknown) {
-      setTabs((prev) => prev.filter((t) => t.id !== localId));
-      setSlotA(emptySlot());
-      setActiveTab("");
-      settlePrompt('');
-      toast(`Could not create session: ${errorMessage(e)}`, "bad");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  /* Terminal open/close and session delete are step-up gated server-side
-     (a recent password verification satisfies it). When the 15-minute window
-     has lapsed the API answers 403 "password confirmation required" — prompt
-     for the password here and retry once, instead of dead-ending on a toast. */
-  async function withReauth<T>(
-    fn: (password: string) => Promise<T>,
-    promptTitle: string,
-  ): Promise<T> {
-    try {
-      return await fn("");
-    } catch (e: unknown) {
-      const apiErr = asApiError(e);
-      if (apiErr.status !== 403 || !/password confirmation/i.test(apiErr.message)) throw apiErr;
-      const pw = await ask({
-        title: promptTitle,
-        label: "Confirm your password to continue.",
-        secret: true,
-        confirm: "Confirm",
-      });
-      if (!pw) throw new Error("cancelled");
-      return fn(pw);
-    }
   }
 
   const registerOutput = useCallback((tid: string, fn: (d: string) => void) => {
@@ -466,16 +406,14 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       if (!act) return;
       sessionStorage.removeItem("atlas.palette-action");
       if (act === "new-session") void newSession();
-      else if (act === "new-terminal") void newTerminalTab();
+      else if (act === "new-terminal") void newTerminalTabRef.current();
     } catch {
       /* best-effort */
     }
     // Runs when the agent changes (palette actions target the then-
-    // current agent); newSession/newTerminalTab read latest state via
-    // their closures at call time. Adding them would re-fire on every
-    // render since neither is memoised.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- agent-change trigger, see above
-  }, [activeAgent]);
+    // current agent); newTerminalTab is reached via its effect-committed
+    // ref (it is not memoised), newSession is a stable useCallback.
+  }, [activeAgent, newSession]);
 
   useEffect(() => {
     if (!splitPicker) return;

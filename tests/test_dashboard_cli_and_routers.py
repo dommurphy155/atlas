@@ -22,13 +22,6 @@ from _chat_helpers import signed_in_client  # noqa: E402
 PW = "pw-Long-Enough-1"
 
 
-@pytest.fixture()
-def _db_env(tmp_path, monkeypatch):
-    monkeypatch.setenv("DASHBOARD_DATA_DIR", str(tmp_path))
-    from dashboard.api import db
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "atlas.db")
-    db.init_db()
-    return tmp_path
 
 
 @pytest.fixture()

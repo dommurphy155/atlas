@@ -20,19 +20,35 @@ ALLOW_SYSTEM_SYSTEMD_ENV = "ATLAS_ALLOW_SYSTEM_SYSTEMD"
 
 
 def _systemd_quote(value: str) -> str:
-    """Quote one ExecStart/Environment argument for a systemd unit.
+    """Quote one systemd word (ExecStart arg / path) for a unit file.
 
-    systemd splits ExecStart on whitespace and honours double quotes
-    and backslash escapes. A venv path containing a space (common:
-    ``C:\\Users\\Jane Doe\\...`` / ``/home/jane doe/...``) previously
-    produced a unit that tried to exec the path's first word. Quote
-    when the value contains whitespace or quote/backslash characters;
-    escape embedded quotes and backslashes inside the quotes.
+    systemd splits values on whitespace and honours double quotes and
+    backslash escapes (and %-specifiers). A path containing a space
+    (``/home/jane doe/...``) previously produced a unit that tried to
+    exec the path's first word. Quote when the value contains
+    whitespace, quotes, backslashes, or '%'; escape embedded quotes,
+    backslashes, and percent as systemd specifies (\\% for a literal %).
     """
     s = str(value)
-    if not any(c.isspace() or c in '"\\' for c in s):
+    if not any(c.isspace() or c in '"\\%' for c in s):
         return s
-    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    esc = s.replace("\\", "\\\\").replace('"', '\\"').replace("%", "\\%")
+    return '"' + esc + '"'
+
+
+def _systemd_env_assignment(name: str, value: str) -> str:
+    """Render one Environment=NAME=value line with correct quoting.
+
+    systemd parses Environment= as whitespace-separated assignments and
+    honours double quotes around the WHOLE assignment. Nesting a quoted
+    value inside the quoted assignment (the old form) is malformed.
+    Escape like _systemd_quote but for the full NAME=value token.
+    """
+    token = f"{name}={value}"
+    if not any(c.isspace() or c in '"\\%' for c in token):
+        return token
+    esc = token.replace("\\", "\\\\").replace('"', '\\"').replace("%", "\\%")
+    return '"' + esc + '"'
 
 
 def _system_systemd_allowed(env: RuntimeEnv | None = None) -> bool:
@@ -100,7 +116,7 @@ class SystemdRuntime:
         if override:
             # npm: the unit does not inherit the shim's environment, so the
             # canonical data dir must be written into the unit explicitly.
-            env_lines = f"Environment=\"ATLAS_DATA_DIR={_systemd_quote(override)}\"\n"
+            env_lines = f"Environment={_systemd_env_assignment('ATLAS_DATA_DIR', override)}\n"
         unit = f"""[Unit]
 Description=Atlas Proxy
 After=network-online.target
@@ -108,11 +124,11 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory={self.repo_root}
+WorkingDirectory={_systemd_quote(str(self.repo_root))}
 ExecStart={_systemd_quote(str(self.venv_py))} -m proxy.main
 Restart=on-failure
 RestartSec=5
-{env_lines}EnvironmentFile=-{env_file_path(self.repo_root)}
+{env_lines}EnvironmentFile=-{_systemd_quote(str(env_file_path(self.repo_root)))}
 
 [Install]
 WantedBy=multi-user.target
@@ -235,18 +251,18 @@ class SystemdUserRuntime:
         override = data_dir_override()
         if override:
             # npm: keep the unit pointed at the canonical data dir.
-            env_lines = f"Environment=\"ATLAS_DATA_DIR={_systemd_quote(override)}\"\n"
+            env_lines = f"Environment={_systemd_env_assignment('ATLAS_DATA_DIR', override)}\n"
         unit = f"""[Unit]
 Description=Atlas Proxy
 After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory={self.repo_root}
+WorkingDirectory={_systemd_quote(str(self.repo_root))}
 ExecStart={_systemd_quote(str(self.venv_py))} -m proxy.main
 Restart=on-failure
 RestartSec=5
-{env_lines}EnvironmentFile=-{env_file_path(self.repo_root)}
+{env_lines}EnvironmentFile=-{_systemd_quote(str(env_file_path(self.repo_root)))}
 
 [Install]
 WantedBy=default.target

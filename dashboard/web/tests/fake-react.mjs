@@ -1,14 +1,33 @@
 // Minimal fake React hook runtime for socket-hook behavior tests.
+//
+// Fidelity notes (why this file exists):
+//  - Effects do NOT run during render. useEffect only QUEUES the effect;
+//    __commit() runs pending effects (and cleanups for changed deps)
+//    after the render pass completes — mirroring React's commit phase.
+//    The original pong-clobber bug lived in the render/commit gap:
+//    a render-time ref write clobbered the wrapper installed by the
+//    mount effect. Running effects synchronously during render (the
+//    old fake) masked exactly that interleaving.
+//  - __deliverBetweenRenderAndCommit() is invoked by tests to simulate
+//    a frame arriving after render but before effects commit.
 // State lives on globalThis so the esbuild-bundled copy of this module
 // (inlined into the module under test) and the test driver's import
 // share one slot table.
 const S = (globalThis.__fakeReact = globalThis.__fakeReact || {
   slots: [],
   idx: 0,
+  pendingEffects: [],
 });
 
 export function __beginRender() { S.idx = 0; }
+
+export function __commit() {
+  const pending = S.pendingEffects.splice(0, S.pendingEffects.length);
+  for (const job of pending) job();
+}
+
 export function __unmount() {
+  S.pendingEffects.length = 0;
   for (const slot of S.slots) {
     if (slot && typeof slot.cleanup === "function") {
       try { slot.cleanup(); } catch { /* best-effort */ }
@@ -17,7 +36,11 @@ export function __unmount() {
   }
   S.slots = [];
 }
-export function __reset() { S.slots = []; S.idx = 0; }
+export function __reset() {
+  S.slots = [];
+  S.idx = 0;
+  S.pendingEffects.length = 0;
+}
 
 export function useRef(init) {
   const i = S.idx++;
@@ -56,12 +79,15 @@ export function useEffect(fn, deps) {
     !slot.deps || !deps || deps.length !== slot.deps.length ||
     deps.some((d, j) => !Object.is(d, slot.deps[j]));
   if (changed) {
-    if (typeof slot.cleanup === "function") {
-      try { slot.cleanup(); } catch { /* best-effort */ }
-    }
-    slot.deps = deps ? [...deps] : deps;
-    const cleanup = fn();
-    slot.cleanup = typeof cleanup === "function" ? cleanup : null;
+    S.pendingEffects.push(() => {
+      if (typeof slot.cleanup === "function") {
+        try { slot.cleanup(); } catch { /* best-effort */ }
+        slot.cleanup = null;
+      }
+      slot.deps = deps ? [...deps] : deps;
+      const cleanup = fn();
+      slot.cleanup = typeof cleanup === "function" ? cleanup : null;
+    });
   }
 }
 

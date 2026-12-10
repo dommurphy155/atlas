@@ -84,13 +84,14 @@ class _StreamForwardMixin:
         awaitable from a generator finally during GeneratorExit (client
         disconnect via aclose) — the exact path that previously leaked
         the free-tier semaphore slot and in-flight count forever."""
-        if not stream_error:
+        client_cancelled = stream_error_reason == "client_cancelled"
+        if not stream_error and not client_cancelled:
             await _quiet_cleanup(
                 self.pool.mark_success, key_idx, (time.perf_counter() - t0) * 1000,
                 what="mark_success", rid=request_id,
             )
         _tr = pl.trace(request_id)
-        if not stream_error:
+        if not stream_error and not client_cancelled:
             _tr.finish(status=200)
         else:
             _tr.fail(status=599, phase="upstream", error=f"upstream closed early / mid-stream error ({stream_error_reason})")
@@ -414,6 +415,7 @@ class _StreamForwardMixin:
                 # A stray double-run is harmless: pool.release clamps
                 # at 0 and _quiet_cleanup logs (never raises) failures.
                 _tail_completed = False
+                _tail_exc: BaseException | None = None
                 try:
                     async for _tail in self._stream_terminal_tail(
                         is_messages=is_messages, saw_content=saw_content,
@@ -424,7 +426,10 @@ class _StreamForwardMixin:
                     ):
                         yield _tail
                     _tail_completed = True
-                except Exception as _e:  # noqa: BLE001 — incl. GeneratorExit/RuntimeError from aclose
+                except BaseException as _e:  # noqa: BLE001 — GeneratorExit is BaseException, NOT Exception
+                    _tail_exc = _e
+                    if stream_error_reason != "client_cancelled":
+                        stream_error_reason = "client_cancelled"
                     log.debug("req=%s terminal tail interrupted: %s", request_id, _e)
                 if not _tail_completed:
                     await self._stream_cleanup(
@@ -433,6 +438,8 @@ class _StreamForwardMixin:
                         request_id=request_id, key_idx=key_idx, t0=t0,
                         upstream=upstream, free_sem_acquired=free_sem_acquired,
                     )
+                if _tail_exc is not None:
+                    raise _tail_exc
 
         return StreamingResponse(
             event_generator(),

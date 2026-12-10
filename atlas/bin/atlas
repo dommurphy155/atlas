@@ -949,6 +949,8 @@ examples:
     # setup <harness> — configure a coding harness to route through Atlas
     sp_setup = sub.add_parser("setup", help="Configure a coding harness to use Atlas")
     sp_setup.add_argument("harness", help="Harness to configure (e.g. codex)")
+    sp_setup.add_argument("--rollback", action="store_true",
+                          help="Restore config from a persisted rollback manifest (after SIGKILL/interruption)")
     sp_setup.set_defaults(_atlas_cmd=cmd_setup)
 
     # ports <proxy|dashboard|set|reset|show> — manage proxy/dashboard ports

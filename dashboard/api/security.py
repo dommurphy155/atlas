@@ -189,6 +189,29 @@ def _mint_owner_key(username: str, password_hash: str) -> str:
     return secrets.token_urlsafe(32)
 
 
+def rotate_owner_key() -> str:
+    """Mint a fresh owner key and re-stamp chat rows + live PTYs.
+
+    The production rotation path for restamp_owner: persists the new
+    key, then moves every chat_session row and live terminal from the
+    old key to the new one. Returns the new key ("" if it could not be
+    persisted, in which case nothing is re-stamped).
+    """
+    new_key = _mint_owner_key("", "")
+    with db.write_lock() as conn:
+        row = conn.execute("SELECT owner_key FROM admin WHERE id = 1").fetchone()
+        old_key = (row["owner_key"] or "").strip() if row else ""
+        if not row:
+            return ""
+        conn.execute("UPDATE admin SET owner_key = ? WHERE id = 1", (new_key,))
+    if old_key and old_key != new_key:
+        from .services.chat import store as _store
+        from .services.chat import terminal as _term
+        _store.restamp_owner(old_key, new_key)
+        _term.restamp_owner(old_key, new_key)
+    return new_key
+
+
 def owner_key() -> str:
     """The single stable ownership key for chat rows (single-admin).
 
@@ -413,37 +436,46 @@ def _load_anchor() -> dict:
     return data
 
 
+_ANCHOR_LOCK = threading.Lock()
+
+
+def _write_anchor_file(payload: dict) -> None:
+    """Atomically replace the anchor file (unique tmp per writer). Caller
+    must hold _ANCHOR_LOCK. Raises OSError to the caller."""
+    AUDIT_ANCHOR_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = AUDIT_ANCHOR_PATH.with_name(
+        f"{AUDIT_ANCHOR_PATH.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(payload), encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, AUDIT_ANCHOR_PATH)
+
+
 def _save_anchor(last_id: int, last_hmac: str) -> None:
     """Persist the chain head outside the DB, owner-only.
 
     Preserves any prune checkpoint already in the anchor: rewriting the
     file with only (last_id, last_hmac) on every audit() would silently
     discard the checkpoint and make a legitimately-pruned chain read
-    as broken.
+    as broken. Serialized by _ANCHOR_LOCK with per-thread tmp names so
+    concurrent writers cannot interleave/corrupt the anchor.
     """
-    try:
-        existing = _load_anchor()
-        merged = {"last_id": last_id, "last_hmac": last_hmac}
-        if not existing.get("_invalid"):
-            for key in ("prune_checkpoint_id", "prune_checkpoint_hmac"):
-                if key in existing:
-                    merged[key] = existing[key]
-        AUDIT_ANCHOR_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = AUDIT_ANCHOR_PATH.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps(merged),
-            encoding="utf-8",
-        )
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, AUDIT_ANCHOR_PATH)
-    except OSError:
-        # An unwritable anchor degrades detection but must not stop auditing.
-        # Log it: a silently-unwritable anchor means truncation detection
-        # is off, and that must be visible, not discovered after the fact.
-        import logging
-        logging.warning(
-            "audit anchor write failed (%s); tamper-evidence degraded",
-            AUDIT_ANCHOR_PATH, exc_info=True)
+    with _ANCHOR_LOCK:
+        try:
+            existing = _load_anchor()
+            merged = {"last_id": last_id, "last_hmac": last_hmac}
+            if not existing.get("_invalid"):
+                for key in ("prune_checkpoint_id", "prune_checkpoint_hmac"):
+                    if key in existing:
+                        merged[key] = existing[key]
+            _write_anchor_file(merged)
+        except OSError:
+            # An unwritable anchor degrades detection but must not stop auditing.
+            # Log it: a silently-unwritable anchor means truncation detection
+            # is off, and that must be visible, not discovered after the fact.
+            import logging
+            logging.warning(
+                "audit anchor write failed (%s); tamper-evidence degraded",
+                AUDIT_ANCHOR_PATH, exc_info=True)
 
 
 # Events queued by a helper that is itself inside a write transaction. The
@@ -490,20 +522,22 @@ def prune_audit_log(keep: int = 10000) -> int:
             return 0
         # Checkpoint = HMAC of the last row about to be deleted, i.e.
         # the retained head's PREDECESSOR: the (keep+1)-th newest row
-        # (OFFSET keep from the top). Persist BEFORE the delete.
+        # (OFFSET keep from the top). Persist BEFORE the delete, INSIDE
+        # the same write transaction, and abort (rollback) if the
+        # checkpoint cannot be persisted — deleting first and saving
+        # after leaves an unverifiable chain if the save fails.
         # (OFFSET keep-1 would name the retained head itself and the
         # DELETE below would remove it too — verified by test.)
         keep_row = conn.execute(
             "SELECT id, hmac FROM audit_log ORDER BY id DESC LIMIT 1 OFFSET ?",
             (keep,),
         ).fetchone()
-        if keep_row is not None:
-            conn.execute(
-                "DELETE FROM audit_log WHERE id <= ?", (keep_row["id"],))
-            removed = n - keep
-            _save_prune_checkpoint(keep_row["id"], keep_row["hmac"] or "")
-            return removed
-        return 0
+        if keep_row is None:
+            return 0
+        _save_prune_checkpoint(keep_row["id"], keep_row["hmac"] or "")
+        conn.execute(
+            "DELETE FROM audit_log WHERE id <= ?", (keep_row["id"],))
+        return n - keep
 
 
 def _save_prune_checkpoint(last_id: int, last_hmac: str) -> None:
@@ -511,21 +545,17 @@ def _save_prune_checkpoint(last_id: int, last_hmac: str) -> None:
 
     Merged into the existing anchor dict so the head anchor and the
     checkpoint travel together; a truncated/corrupt anchor still fails
-    closed in _load_anchor.
+    closed in _load_anchor. RAISES OSError on failure: prune_audit_log
+    calls this inside its write transaction before DELETE, so a failed
+    checkpoint must abort the prune (rollback), never be swallowed.
     """
-    try:
+    with _ANCHOR_LOCK:
         anchor = _load_anchor()
         if anchor.get("_invalid"):
-            return
+            raise OSError(f"audit anchor invalid: {AUDIT_ANCHOR_PATH}")
         anchor["prune_checkpoint_id"] = last_id
         anchor["prune_checkpoint_hmac"] = last_hmac
-        AUDIT_ANCHOR_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = AUDIT_ANCHOR_PATH.with_suffix(".tmp")
-        tmp.write_text(json.dumps(anchor), encoding="utf-8")
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, AUDIT_ANCHOR_PATH)
-    except OSError:
-        pass
+        _write_anchor_file(anchor)
 
 
 def rebaseline_audit_anchor() -> None:
@@ -537,7 +567,6 @@ def rebaseline_audit_anchor() -> None:
     supported way to rotate AUDIT_HMAC_KEY — genesis recompute with the
     new key would (correctly) fail verification forever.
     """
-    import json as _json
     ok, broken_at, state = verify_audit_chain()
     if not ok:
         raise RuntimeError(f"refusing to re-baseline a broken audit chain (broken_at={broken_at}, state={state})")
@@ -547,13 +576,8 @@ def rebaseline_audit_anchor() -> None:
         ).fetchone()
     if not row:
         return
-    tmp = AUDIT_ANCHOR_PATH.with_name(AUDIT_ANCHOR_PATH.name + ".tmp")
-    tmp.write_text(
-        _json.dumps({"last_id": row["id"], "last_hmac": row["hmac"] or ""}),
-        encoding="utf-8",
-    )
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, AUDIT_ANCHOR_PATH)
+    with _ANCHOR_LOCK:
+        _write_anchor_file({"last_id": row["id"], "last_hmac": row["hmac"] or ""})
 
 
 def anchor_audit_chain() -> None:
@@ -596,7 +620,8 @@ def audit(event: str, actor: str = "", ip: str = "", detail: str = "") -> None:
     try:
         prune_audit_log()
     except Exception:  # noqa: BLE001 — pruning must never break auditing
-        pass
+        import logging
+        logging.warning("audit prune failed; log will grow until fixed", exc_info=True)
 
 
 def verify_audit_chain() -> tuple[bool, int, str]:

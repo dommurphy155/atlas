@@ -15,7 +15,16 @@ import { useEffect, useRef, useCallback } from "react";
 import { BASE } from "../../lib/api";
 import { useActive } from "../../lib/usePolling";
 
-export type Frame = Record<string, any>;
+/** One wire frame. Known fields are typed; unknown fields pass through
+ *  (the hub is additive) but are NOT `any` — index access yields unknown
+ *  and call sites narrow with typeof checks (seq/sid/tid below). */
+export interface Frame {
+  t?: string;
+  sid?: string;
+  tid?: string;
+  seq?: number;
+  [key: string]: unknown;
+}
 type Handler = (f: Frame) => void;
 
 export function useChatSocket(onFrame: Handler) {
@@ -36,6 +45,7 @@ export function useChatSocket(onFrame: Handler) {
       handler.current = onFrame;
     }
   }, [onFrame]);
+  const awaitingPongRef = useRef(false);
   const retry = useRef(0);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closedByUs = useRef(false);
@@ -69,6 +79,10 @@ export function useChatSocket(onFrame: Handler) {
     };
     ws.onopen = () => {
       retry.current = 0;
+      // Fresh connection: no ping is outstanding on THIS socket. Without
+      // this reset, a pong lost on the dead socket keeps awaitingPong=true
+      // and the healthy reconnect gets closed at the next ping tick.
+      awaitingPongRef.current = false;
       // Re-subscribe everything we were watching, resuming from the last seq.
       wanted.current.forEach((after, sid) => {
         ws.send(JSON.stringify({ t: "subscribe", sid, after }));
@@ -99,25 +113,25 @@ export function useChatSocket(onFrame: Handler) {
     if (!active) return; // hidden pane: no socket, no ping (Stage 4.7)
     closedByUs.current = false;
     connect();
-    let awaitingPong = false;
     // The wrapper ALWAYS dispatches through latestOnFrame, so callback
     // refreshes (effect above) never need to replace it — it can never
-    // be clobbered, and cleanup restores by identity.
+    // be clobbered, and cleanup restores by identity. awaitingPong lives
+    // in a ref (reset on every onopen) so reconnects start clean.
     const wrappedHandler: Handler = (f: Frame) => {
-      if (f.t === "pong") awaitingPong = false;
+      if (f.t === "pong") awaitingPongRef.current = false;
       latestOnFrame.current(f);
     };
     pongWrapperRef.current = wrappedHandler;
     handler.current = wrappedHandler;
     const ping = setInterval(() => {
       if (wsRef.current?.readyState === WebSocket.OPEN) {
-        if (awaitingPong) {
+        if (awaitingPongRef.current) {
           // Half-open socket: the server never answered the last ping.
           wsRef.current.close();
-          awaitingPong = false;
+          awaitingPongRef.current = false;
           return;
         }
-        awaitingPong = true;
+        awaitingPongRef.current = true;
         wsRef.current.send(JSON.stringify({ t: "ping" }));
       }
     }, 25000);

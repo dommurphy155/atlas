@@ -40,6 +40,7 @@ async function runUninstall(args = []) {
     process.exit(2);
   }
   const dryRun = args.includes("--dry-run");
+  const forceYes = args.includes("--yes") || args.includes("-y");
 
   const active = paths.readActive();
   const installRoot = active
@@ -71,20 +72,28 @@ async function runUninstall(args = []) {
     await runCapture(py, [cli, "stop"], 30000, { cwd: installRoot });
   }
 
-  const yes = await confirm('  Type "yes" to delete all Atlas data: ');
+  const yes = forceYes
+    ? true
+    : await confirm('  Type "yes" to delete all Atlas data: ');
   if (!yes) {
     console.log("atlas uninstall: cancelled; data preserved.");
     return;
   }
 
+  // Hold the install lock while deleting so a concurrent install cannot
+  // resurrect files under a deleting ~/.atlas.
+  const { acquireLock } = require("./install");
+  const releaseLock = acquireLock();
   try {
     fs.rmSync(paths.ATLAS_HOME, { recursive: true, force: true });
   } catch (err) {
     console.error(
       `atlas uninstall: failed to remove ${paths.ATLAS_HOME}: ${err.message}`,
     );
+    releaseLock();
     process.exit(1);
   }
+  releaseLock();
 
   console.log("atlas uninstall: removed ~/.atlas");
   console.log(

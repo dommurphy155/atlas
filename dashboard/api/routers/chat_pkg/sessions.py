@@ -198,15 +198,13 @@ def new_session(body: NewSession, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 30, window=60)
-    # Cap concurrent *live* sessions, not every row ever created — otherwise
-    # the limit is reached permanently after enough history accumulates.
-    active = len(agent_svc.busy_ids())
+    # Cap OWNED session rows (created sessions), enforced atomically at
+    # insert time in store.create_session(max_active=...) below. The old
+    # busy-only pre-check raced (TOCTOU) and never bounded creation.
     try:
         cap = int(store.get_settings().get("chat_max_active", "8"))
     except Exception:
         cap = 8
-    if active >= cap:
-        raise HTTPException(429, "session limit reached")
     try:
         default_agent = store.get_settings().get("chat_default_agent", "")
     except Exception:  # noqa: BLE001
@@ -220,8 +218,12 @@ def new_session(body: NewSession, request: Request) -> dict:
     # sit. Default to the agent workspace: a tree the systemd unit declares
     # writable, so agents can actually write files instead of hitting EROFS.
     cwd = body.cwd or providers.agent_workspace()
-    created = store.create_session(agent, body.title, body.model,
-                                   cwd, owner=_owner_of(request))
+    try:
+        created = store.create_session(agent, body.title, body.model,
+                                       cwd, owner=_owner_of(request),
+                                       max_active=cap)
+    except ValueError:
+        raise HTTPException(429, "session limit reached") from None
     agent_svc.notify_sessions_changed(created["id"])
     return {"session": created}
 
@@ -260,8 +262,12 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
     rate_limit(request, 60, window=60)
     if not body.content.strip():
         raise HTTPException(400, "empty message")
-    sess = store.get_session(sid)
-    if sess and not store.may_mutate(sid, _owner_of(request)):
+    owner = _owner_of(request)
+    # Sync SQLite off the event loop: get/may_mutate can take the write
+    # lock (up to the 10s sqlite timeout under contention), which would
+    # stall every other tab/WS frame on this loop.
+    sess = await asyncio.to_thread(store.get_session, sid)
+    if sess and not await asyncio.to_thread(store.may_mutate, sid, owner):
         raise HTTPException(404, "unknown session")
     if not sess:
         # A discovered history row has no Atlas row yet. Adopt it: the ref is
@@ -284,13 +290,16 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
             discovered = None
         if not discovered or not discovered.get("resumable"):
             raise HTTPException(404, "unknown session")
-        sess = store.create_session(discovered["agent"],
-                                    discovered.get("title", ""), "",
-                                    discovered.get("cwd", ""),
-                                    owner=_owner_of(request))
-        # Carry the discovered id over so the provider resumes it, not a new one.
-        store.update_session(sess["id"], agent_ref=sid)
-        sess = store.get_session(sess["id"])
+        def _adopt() -> dict:
+            created = store.create_session(discovered["agent"],
+                                           discovered.get("title", ""), "",
+                                           discovered.get("cwd", ""),
+                                           owner=owner)
+            # Carry the discovered id over so the provider resumes it, not a new one.
+            store.update_session(created["id"], agent_ref=sid)
+            return store.get_session(created["id"]) or created
+
+        sess = await asyncio.to_thread(_adopt)
         # The adopted row now shadows the discovered entry; drop the cached
         # discovery rows for that agent so lists don't double-show it.
         try:
@@ -315,9 +324,12 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
             await agent_svc.send(target_id, body.content)
         except Exception:  # noqa: BLE001 - a dead task must not strand "active"
             try:
-                store.update_session(target_id, status="failed")
+                await asyncio.to_thread(store.update_session, target_id, status="failed")
             except Exception:  # noqa: BLE001
-                pass
+                import logging
+                logging.getLogger(__name__).warning(
+                    "failed to mark session %s failed after task death", target_id,
+                    exc_info=True)
             raise
         finally:
             agent_svc.release(target_id)
@@ -358,10 +370,13 @@ async def delete_session(sid: str, request: Request,
         raise HTTPException(403, "password confirmation required")
     # Stop any in-flight agent turn before removing the session. Foreign
     # (other-owner) rows are invisible: 404, and nothing is cancelled/deleted.
-    if not store.may_mutate(sid, _owner_of(request)):
+    owner = _owner_of(request)
+    if not await asyncio.to_thread(store.may_mutate, sid, owner):
         raise HTTPException(404, "unknown session")
     await agent_svc.cancel(sid)
-    store.delete_session(sid, owner=_owner_of(request))
+    deleted = await asyncio.to_thread(store.delete_session, sid, owner)
+    if deleted:
+        await agent_svc.forget(sid)
     hub.forget(sid)
     agent_svc.notify_sessions_changed(sid)
     return {"ok": True}
@@ -371,7 +386,7 @@ async def delete_session(sid: str, request: Request,
 async def cancel_session(sid: str, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
-    if not store.may_mutate(sid, _owner_of(request)):
+    if not await asyncio.to_thread(store.may_mutate, sid, _owner_of(request)):
         raise HTTPException(404, "unknown session")
     ok = await agent_svc.cancel(sid)
     return {"ok": ok}

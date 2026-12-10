@@ -120,7 +120,24 @@ async function runUpdate(args = []) {
   const active = paths.readActive();
 
   if (active && active.version === release) {
-    console.log(`atlas update: already at ${release}`);
+    // Same-version interrupted install: repair the venv instead of
+    // no-op claiming success (the documented repair entry point).
+    const installRoot = path.join(paths.INSTALL_DIR, release);
+    const { venvHealthy, bootstrapVenv } = require("./install");
+    if (fs.existsSync(installRoot) && !(await venvHealthy(installRoot))) {
+      const repairLock = acquireLock();
+      try {
+        console.log(`atlas update: repairing broken venv at ${installRoot}`);
+        await bootstrapVenv(installRoot);
+        if (!(await cliWorks(installRoot)))
+          throw new Error("repaired version failed its version check");
+        console.log(`atlas update: repaired ${release}`);
+      } finally {
+        repairLock();
+      }
+    } else {
+      console.log(`atlas update: already at ${release}`);
+    }
     return;
   }
   if (args.includes("--check")) {

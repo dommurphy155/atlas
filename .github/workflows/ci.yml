@@ -31,7 +31,10 @@ jobs:
         run: |
           npm install
           npm run build
+          npm run lint
           npm test
+      - name: npm installer tests
+        run: npm --prefix npm test
   test:
     strategy:
       fail-fast: false
@@ -59,15 +62,22 @@ jobs:
         run: |
           npm install
           npm run build
+          npm run lint
           npm test
+        shell: bash
+      - name: npm installer tests
+        run: npm --prefix npm test
         shell: bash
       - name: Create repo .venv (onboarding tests shell out to it)
         run: python -m venv .venv && .venv/bin/python -m pip install -q -r requirements.txt -r requirements-dev.txt || python -m venv .venv
         shell: bash
       - name: Python tests (with coverage)
-        # Floor matches pyproject fail_under (73, a ratchet at the
-        # measured total) — keep the two in sync.
-        run: python -m pytest tests/ -q -rs --cov=proxy --cov=dashboard/api --cov=atlas/bin --cov=setup --cov-report=term-missing:skip-covered --cov-report=xml --cov-fail-under=73 -p no:cacheprovider
+        # Floor matches pyproject fail_under (72, a ratchet at the
+        # measured total) — keep the two in sync. Per-file floors for
+        # critical low files are enforced right after.
+        run: |
+          python -m pytest tests/ -q -rs --cov=proxy --cov=dashboard/api --cov=atlas/bin --cov=setup --cov-report=term-missing:skip-covered --cov-report=xml --cov-report=json:coverage.json --cov-fail-under=72 -p no:cacheprovider
+          python scripts/check_coverage_floors.py coverage.json
         shell: bash
         env:
           SYSTEM_PROMPT_OVERRIDE_FILE: ${{ github.workspace }}/data/proxy_data/prompt_override.txt

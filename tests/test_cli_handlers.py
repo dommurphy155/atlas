@@ -70,7 +70,8 @@ def test_cli_colour_and_run_helpers(cli, monkeypatch):
     assert cli.green("x") == "[green]x[/green]"
     assert cli.checkmark(True) == "[green]✔[/green]"
     assert cli.warn("w").startswith("[yellow]")
-    assert cli.has_systemctl() in (True, False)
+    import shutil as _sh
+    assert cli.has_systemctl() is (_sh.which("systemctl") is not None)
     assert cli.get_proxy_url().startswith("http://")
     # _run with a missing binary exits 1 (no traceback).
     with pytest.raises(SystemExit) as ei:

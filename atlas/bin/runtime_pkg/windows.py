@@ -231,6 +231,13 @@ class WindowsRuntime:
             return False, f"could not parse tasklist output: {exc}"
 
         if running:
+            # Liveness alone is not identity: a recycled PID must not
+            # report "running" and block start() forever. Require the
+            # CIM command line to name the proxy (fail-closed).
+            from .base import pid_identity_ok
+            if not pid_identity_ok(pid, markers=("proxy.main",)):
+                pidfile.unlink(missing_ok=True)
+                return False, "not running"
             return True, f"running (pid={pid})"
 
         pidfile.unlink(missing_ok=True)
@@ -291,8 +298,8 @@ def run_powershell_local(script: str, timeout: float = 30.0) -> subprocess.Compl
     Kept here (next to the only caller) so runtime.py stays import-safe on
     POSIX — the WindowsRuntime path is only taken on Windows.
     """
-    import shutil as _sh
-    ps = _sh.which("pwsh") or _sh.which("powershell") or _sh.which("powershell.exe")
+    from .base import _powershell_path
+    ps = _powershell_path()
     if not ps:
         return None
     try:

@@ -16,13 +16,6 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 
 
-@pytest.fixture()
-def _db_env(tmp_path, monkeypatch):
-    monkeypatch.setenv("DASHBOARD_DATA_DIR", str(tmp_path))
-    from dashboard.api import db
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "atlas.db")
-    db.init_db()
-    return tmp_path
 
 
 # ---------------------------------------------------------------------------

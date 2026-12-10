@@ -28,14 +28,6 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "atlas" / "bin"))
 
 
-@pytest.fixture
-def _db_env(tmp_path, monkeypatch):
-    """Isolated dashboard DB (mirrors test_chat_platform_cache_security)."""
-    monkeypatch.setenv("DASHBOARD_DATA_DIR", str(tmp_path))
-    from dashboard.api import db
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "atlas.db")
-    db.init_db()
-    return tmp_path
 
 
 # ---------------------------------------------------------------------------
@@ -249,9 +241,22 @@ def test_rollback_github_restores_head(tmp_path, monkeypatch):
 # 6. pid identity guard
 # ---------------------------------------------------------------------------
 def test_pid_identity_self_python():
-    from runtime_pkg.base import _pid_identity_state, pid_identity_ok, pid_is_ours
-    assert _pid_identity_state(os.getpid(), ("python",)) is True
-    assert pid_identity_ok(os.getpid(), markers=("python",)) is True
+    from runtime_pkg.base import (
+        _argv_matches_markers,
+        _pid_identity_state,
+        pid_identity_ok,
+        pid_is_ours,
+    )
+    # Anchored matching: a bare interpreter with no -m token is NOT ours
+    # for any marker (substring matching would have passed it).
+    assert _pid_identity_state(os.getpid(), ("python",)) is False
+    assert pid_identity_ok(os.getpid(), markers=("python",)) is False
+    # The anchored matcher itself: python exe + discrete -m token passes;
+    # marker embedded in a longer path/arg does not.
+    assert _argv_matches_markers(["python", "-m", "proxy.main"], ("proxy.main",)) is True
+    assert _argv_matches_markers(["python.exe", "myproxy.main"], ("proxy.main",)) is False
+    assert _argv_matches_markers(["python", "--label=proxy.main"], ("proxy.main",)) is False
+    assert _argv_matches_markers(["/bin/cat", "-m", "proxy.main"], ("proxy.main",)) is False
     # pid_is_ours() with default markers looks for Atlas processes —
     # the pytest process is (correctly) not one.
     assert pid_is_ours(os.getpid()) is False
@@ -292,6 +297,8 @@ def test_windows_identity_requires_marker_in_commandline(monkeypatch):
     orig_name = base.os.name
     try:
         monkeypatch.setattr(base.os, "name", "nt")
+        # Trusted PowerShell resolution must not depend on PATH in tests.
+        monkeypatch.setattr(base, "_powershell_path", lambda: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
         monkeypatch.setattr(
             base, "_run_quiet",
             fake_run_factory("python.exe C:\\other\\app.py"))
@@ -444,18 +451,33 @@ def test_auth_gate_non_ascii_token_is_401_not_crash():
 
 
 def test_forward_empty_pool_is_503_not_bare_500():
-    """next_key() raising on an empty pool must surface as a clean 503."""
-    import inspect
+    """Behavioural: drive ProxyCore.forward() with an empty pool.
 
-    from proxy.proxy import ProxyCore
-    src = inspect.getsource(ProxyCore.forward)
-    assert "No keys available" in src or "next_key" in src
-    # Behavioral: an empty pool raises ValueError from next_key, which
-    # forward() now converts. Drive the conversion directly.
+    The previous version asserted on source text (inspect.getsource) —
+    deleting the 503 handler kept it green. This drives the real
+    coroutine with a dummy client (next_key raises before any I/O).
+    """
+    import httpx as _httpx
+
     from proxy.keypool import KeyPool
-    pool = KeyPool([])
-    with pytest.raises(ValueError):
-        pool.next_key()
+    from proxy.proxy import ProxyCore
+
+    async def main():
+        core = ProxyCore(KeyPool([]))
+        core.client = _httpx.AsyncClient()  # never used: pool raises first
+        try:
+            resp = await core.forward(
+                "POST", "https://upstream.invalid/v1/chat/completions",
+                body=b'{"model":"m","messages":[]}',
+                request_id="rid-empty-pool",
+            )
+        finally:
+            await core.client.aclose()
+        assert resp.status_code == 503
+        body = resp.body.decode()
+        assert "No upstream API keys are configured" in body
+
+    asyncio.run(main())
 
 
 def test_keypool_reload_prunes_by_id():

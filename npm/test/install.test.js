@@ -1,32 +1,40 @@
 "use strict";
 /**
- * Unit tests for the npm installer layer (was: zero tests).
- * Run: node --test npm/test/
+ * Unit tests for the npm installer layer.
+ * Run: npm --prefix npm test   (also gated in CI + release)
  *
  * Covers the brick-forever regression: venvHealthy must probe by
- * IMPORTING deps, not by interpreter existence — an interrupted pip
- * install left a venv python behind and every retry treated the
- * half-built tree as healthy.
+ * IMPORTING deps (specific -c payload), not by interpreter existence —
+ * an interrupted pip install left a venv python behind and every retry
+ * then considered the half-built tree healthy. The fake python asserts
+ * it received the deps-import payload, so an existence-only probe (or a
+ * wrong-payload probe) fails these tests.
  */
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
 const paths = require("../lib/paths");
 const install = require("../lib/install");
+const PROBE = "import fastapi, uvicorn, httpx, orjson";
 
-function fakeInstallRoot({ healthy }) {
+function fakeInstallRoot({ mode }) {
+  // mode: "healthy" | "broken" | "wrongpayload-ok"
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "atlas-npm-test-"));
   const py = paths.venvPython(root);
   fs.mkdirSync(path.dirname(py), { recursive: true });
-  // Fake "venv python": a shell script answering the probe.
-  // healthy=true  -> exit 0 only for the deps-import probe
-  // healthy=false -> exit 1 always (interrupted pip)
-  const script = healthy
-    ? '#!/bin/sh\nexit 0\n'
-    : '#!/bin/sh\nexit 1\n';
+  let script;
+  if (mode === "healthy") {
+    script = `#!/bin/sh\ncase "$*" in *"fastapi"*) exit 0;; *) exit 1;; esac\n`;
+  } else if (mode === "broken") {
+    script = '#!/bin/sh\nexit 1\n';
+  } else {
+    // Answers ANY invocation → would pass an existence-only check.
+    script = '#!/bin/sh\nexit 0\n';
+  }
   fs.writeFileSync(py, script, { mode: 0o755 });
   return root;
 }
@@ -36,29 +44,35 @@ test("venvHealthy: missing venv python is unhealthy", async () => {
   assert.equal(await install.venvHealthy(root), false);
 });
 
-test("venvHealthy: importable deps are healthy", async (t) => {
+test("venvHealthy: deps-import probe passes only for the real payload", async (t) => {
   if (process.platform === "win32") return t.skip("posix fake python");
-  const root = fakeInstallRoot({ healthy: true });
-  assert.equal(await install.venvHealthy(root), true);
+  assert.equal(await install.venvHealthy(fakeInstallRoot({ mode: "healthy" })), true);
 });
 
-test("venvHealthy: broken deps are unhealthy despite python existing (brick regression)", async (t) => {
+test("venvHealthy: broken deps unhealthy despite python existing (brick regression)", async (t) => {
   if (process.platform === "win32") return t.skip("posix fake python");
-  const root = fakeInstallRoot({ healthy: false });
-  // The interpreter EXISTS (the old existence-only check passed here);
-  // the import probe must still say unhealthy so callers re-bootstrap.
+  const root = fakeInstallRoot({ mode: "broken" });
   assert.ok(fs.existsSync(paths.venvPython(root)));
   assert.equal(await install.venvHealthy(root), false);
 });
 
-test("verifyBundledArchive: sha256 roundtrip and mismatch detection", () => {
-  const crypto = require("crypto");
+test("verifyBundledArchive: mismatch against manifest throws, match returns digest", () => {
   const buf = Buffer.from("atlas payload");
   const sha = crypto.createHash("sha256").update(buf).digest("hex");
-  // No manifest file in the repo layout during tests: verify returns
-  // the computed digest without throwing.
-  assert.equal(install.__verifyForTest?.(buf) ?? sha, sha);
-  assert.match(sha, /^[0-9a-f]{64}$/);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "atlas-npm-manifest-"));
+  const good = path.join(dir, "good.sha256");
+  const bad = path.join(dir, "bad.sha256");
+  fs.writeFileSync(good, `${sha}  atlas-repo.tar.gz\n`);
+  fs.writeFileSync(bad, `${"0".repeat(64)}  atlas-repo.tar.gz\n`);
+  // Match: returns the digest.
+  assert.equal(install.verifyBundledArchive(buf, good), sha);
+  // Mismatch: refuses (the corrupted-download guard).
+  assert.throws(() => install.verifyBundledArchive(buf, bad), /checksum mismatch/);
+  // Tampered buffer against the good manifest also refuses.
+  assert.throws(
+    () => install.verifyBundledArchive(Buffer.from("atlas payload!"), good),
+    /checksum mismatch/,
+  );
 });
 
 test("paths.venvPython is platform-shaped", () => {
@@ -74,4 +88,11 @@ test("findPythonAsync resolves a >=3.10 interpreter", async () => {
   const py = await install.findPythonAsync();
   assert.ok(py, "expected a python3.10+ on PATH in the test env");
   assert.ok(fs.existsSync(py));
+});
+
+test("probe payload is the deps import (guards existence-only regression)", () => {
+  // The brick regression returns if venvHealthy degrades to an
+  // existence check. Pin the payload string the probe must send.
+  const src = fs.readFileSync(path.join(__dirname, "..", "lib", "install.js"), "utf8");
+  assert.ok(src.includes(PROBE), "venvHealthy must send the deps-import probe");
 });

@@ -477,41 +477,67 @@ def _in_approved() -> bool:
     return bool(getattr(_ctx, "approved", False))
 
 
+def _journal_data_dir() -> Path:
+    """Canonical user-data dir (ATLAS_DATA_DIR-aware; never the npm tree)."""
+    override = os.environ.get("ATLAS_DATA_DIR")
+    if override:
+        return Path(override)
+    return _harness_repo_root() / "data"
+
+
 def _journal_file(harness: str) -> Path:
-    repo = _harness_repo_root()
-    return repo / "data" / f"rollback-{harness}.json"
+    return _journal_data_dir() / f"rollback-{harness}.json"
 
 
 def _persist_journal(harness: str, journal: _RollbackJournal | None) -> None:
-    """Persist (or clear) the rollback manifest for crash recovery."""
+    """Persist (or clear) the rollback manifest for crash recovery.
+
+    The manifest stores each change's ORIGINAL content (or null for a
+    newly-created file) plus mode, so `atlas setup --rollback <harness>`
+    (and _rollback_journal_file) can restore exactly after SIGKILL —
+    paths alone were not enough to reconstruct anything.
+    """
+    import base64 as _b64
     import json as _json
     path = _journal_file(harness)
-    try:
-        if journal is None or not journal.applied:
-            path.unlink(missing_ok=True)
-            return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"harness": harness, "changes": [
-            {"path": str(c.path)} for c in journal.applied]}
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(_json.dumps(payload, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
-    except OSError:
-        pass  # recovery aid only; never fail setup on journal I/O
+    if journal is None or not journal.applied:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"harness": harness, "changes": [
+        {
+            "path": str(c.path),
+            "existed": c.original_content is not None,
+            "original_b64": (
+                _b64.b64encode(c.original_content.encode("utf-8")).decode("ascii")
+                if c.original_content is not None else None
+            ),
+            "mode": c.mode,
+        } for c in journal.applied]}
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(_json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
 
 
-def _restore_file(change: FileChange) -> None:
-    """Restore a single file to its original content (or remove if new)."""
+def _restore_file(change: FileChange, *, quiet: bool = False) -> bool:
+    """Restore a single file to its original content (or remove if new).
+
+    Returns True when the file now matches its original state.
+    ``quiet=True`` (signal context) suppresses rich console output.
+    """
     try:
         if change.original_content is None:
             # We created it — remove it.
             if change.path.exists():
                 change.path.unlink()
-            return
+            return True
         # Write original back atomically.
         _atomic_write(change.path, change.original_content, change.mode)
+        return True
     except Exception as e:  # best-effort restore; report but don't crash
-        CONSOLE.print(f"[red]  rollback error for {change.path}: {_esc(str(e))}[/red]")
+        if not quiet:
+            CONSOLE.print(f"[red]  rollback error for {change.path}: {_esc(str(e))}[/red]")
+        return False
 
 
 def _rollback(reason: str, journal: _RollbackJournal | None = None) -> None:
@@ -534,9 +560,15 @@ def _rollback(reason: str, journal: _RollbackJournal | None = None) -> None:
                 "changes were recorded — nothing to restore[/yellow]")
         return
     CONSOLE.print(f"\n[yellow]↩ rolling back: {_esc(reason)}[/yellow]")
+    restored_ok = True
     for change in reversed(active.applied):
-        _restore_file(change)
-    CONSOLE.print("[green]  original configuration restored[/green]")
+        restored_ok = _restore_file(change) and restored_ok
+    if restored_ok:
+        CONSOLE.print("[green]  original configuration restored[/green]")
+    else:
+        CONSOLE.print(
+            "[red]  rollback INCOMPLETE — at least one file could not be "
+            "restored; check for .atlas-bak-* backups beside the files above[/red]")
     if active is ctx_journal:
         _set_ctx_journal(None)
     if harness:
@@ -561,17 +593,67 @@ def _signal_handler(signum, frame):
     harness = getattr(_ctx, "harness", "") or ""
     pending = list(journal.applied) if journal is not None else []
     if _in_approved() and pending:
-        # Best-effort synchronous restore of the snapshot ONLY (plain
-        # file writes were already the pre-existing behaviour and are
-        # safe here because _restore_file takes no locks); skip the
-        # rich console rendering in signal context.
+        # Restore the snapshot synchronously but QUIETLY: no rich
+        # console rendering in signal context (stderr only). The
+        # journal is persisted BEFORE clearing ctx so a signal landing
+        # between atomic-write and record() in dispatch still leaves a
+        # consumable manifest (see dispatch apply loop).
+        if harness:
+            try:
+                _persist_journal(harness, journal)
+            except OSError:
+                pass
         for change in reversed(pending):
-            _restore_file(change)
+            _restore_file(change, quiet=True)
         _set_ctx_journal(None)
         if harness:
-            _persist_journal(harness, None)
+            try:
+                _persist_journal(harness, None)
+            except OSError:
+                pass
     sys.stderr.write(f"\naborted ({signame})\n")
     sys.exit(130)
+
+
+def _rollback_journal_file(harness: str) -> bool:
+    """Restore files recorded in a persisted rollback manifest.
+
+    Consumer for _persist_journal: reads rollback-<harness>.json from
+    the canonical data dir, restores originals (or removes files the
+    interrupted setup created), clears the manifest on full success.
+    Returns True when a manifest existed and was fully restored.
+    """
+    import base64 as _b64
+    import json as _json
+    path = _journal_file(harness)
+    if not path.is_file():
+        return False
+    payload = _json.loads(path.read_text(encoding="utf-8"))
+    changes: list[FileChange] = []
+    for entry in payload.get("changes", []):
+        existed = bool(entry.get("existed"))
+        original_b64 = entry.get("original_b64")
+        original = (
+            _b64.b64decode(original_b64).decode("utf-8")
+            if existed and original_b64 is not None else None
+        )
+        changes.append(FileChange(
+            path=Path(entry["path"]),
+            original_content=original,
+            new_content=original or "",
+            mode=entry.get("mode"),
+        ))
+    journal = _RollbackJournal()
+    for change in changes:
+        journal.record(change)
+    _rollback(f"recovering interrupted setup for {harness}", journal=journal)
+    path.unlink(missing_ok=True)
+    return True
+
+
+def rollback_harness(harness: str) -> bool:
+    """Public entry: restore a harness from its persisted manifest."""
+    return _rollback_journal_file(harness)
 
 
 def _install_signal_handlers() -> None:
@@ -691,6 +773,22 @@ def dispatch(args, auto: bool = False) -> int:
     install/reconfigure confirmations and just does the work — no prompts.
     """
     harness = getattr(args, "harness", None) or (args[0] if isinstance(args, list) else None)
+    rollback = bool(getattr(args, "rollback", False))
+    # `atlas setup --rollback <harness>` (and list-form ["--rollback", h]):
+    if isinstance(args, list) and "--rollback" in args:
+        rollback = True
+        rest = [a for a in args if a != "--rollback"]
+        harness = rest[0] if rest else harness
+    if rollback:
+        if not harness:
+            CONSOLE.print("[red]usage:[/red] atlas setup --rollback <codex>")
+            return 2
+        ok = _rollback_journal_file(harness)
+        if ok:
+            CONSOLE.print(f"[green]✔ rolled back interrupted setup for {_esc(harness)}[/green]")
+            return 0
+        CONSOLE.print(f"[yellow]no persisted rollback manifest for {_esc(harness)}[/yellow]")
+        return 1
     if not harness:
         CONSOLE.print("[red]usage:[/red] atlas setup <codex>")
         return 2
@@ -766,11 +864,14 @@ def dispatch(args, auto: bool = False) -> int:
     try:
         # 4. Backup
         _backup(result.changes)
-        # 5. Apply atomically
+        # 5. Apply atomically. RECORD BEFORE WRITE: a signal/error
+        # between write and record would otherwise leave an applied
+        # file with no journal entry. The manifest is persisted after
+        # each record so SIGKILL mid-loop is recoverable.
         for change in result.changes:
-            _atomic_write(change.path, change.new_content, change.mode)
             journal.record(change)
             _persist_journal(harness, journal)
+            _atomic_write(change.path, change.new_content, change.mode)
     except (SetupError, OSError, Exception) as e:
         _rollback(f"setup failed: {e}")
         CONSOLE.print(f"[red]✘ {_esc(str(e))}[/red]")
@@ -799,86 +900,16 @@ def dispatch(args, auto: bool = False) -> int:
         pass  # state tracking must never fail setup
     return 0
 
-# ---------------------------------------------------------------------------
-# Port state tracking
-def _ports_state_file() -> Path:
-    """Resolve the ports state file path.
-
-    Uses ATLAS_DATA_DIR if set (npm installs pass it), else <repo>/data.
-    Never hardcodes a home directory.
-    """
-    import os as _os
-    override = _os.environ.get("ATLAS_DATA_DIR")
-    if override:
-        return Path(override) / "ports_state.json"
-    repo = _harness_repo_root()
-    return repo / "data" / "ports_state.json"
+# Port state tracking lives in harness/ports_state.py (extracted to keep
+# this orchestrator focused); re-exported here for existing callers/tests.
+from .ports_state import (  # noqa: E402,F401
+    _load_ports_state,
+    _ports_state_file,
+    _save_ports_state,
+    get_configured_harnesses,
+    get_harness_active_port,
+    get_ports_state,
+    record_harness_configured,
+)
 
 
-def _load_ports_state() -> dict:
-    """Load ports state, returning defaults if the file is missing or invalid."""
-    import json as _json
-    state: dict[str, Any] = {
-        "proxy": {"active_port": 8788, "default_port": 8788},
-        "dashboard": {"active_port": 8080, "default_port": 8080},
-        "harnesses": {
-            "codex": {"configured": False, "active_proxy_port": None},
-            "claude": {"configured": False, "active_proxy_port": None},
-            "hermes": {"configured": False, "active_proxy_port": None},
-        },
-    }
-    p = _ports_state_file()
-    if not p.is_file():
-        return state
-    try:
-        data = _json.loads(p.read_text(encoding="utf-8"))
-        # Merge with defaults so missing keys don't break anything.
-        for section in ("proxy", "dashboard"):
-            if section in data:
-                state[section].update(data[section])
-        if "harnesses" in data:
-            for h in state["harnesses"]:
-                if h in data["harnesses"]:
-                    state["harnesses"][h].update(data["harnesses"][h])
-    except (OSError, ValueError):
-        pass
-    return state
-
-
-def _save_ports_state(state: dict) -> None:
-    """Atomically write ports state to disk."""
-    import json as _json
-    p = _ports_state_file()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text(_json.dumps(state, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, p)
-
-
-def record_harness_configured(harness: str, port: int) -> None:
-    """Mark *harness* as configured by Atlas with the given proxy port."""
-    harness = harness.lower().strip()
-    if harness not in ("codex", "claude", "hermes"):
-        return
-    state = _load_ports_state()
-    state["harnesses"][harness]["configured"] = True
-    state["harnesses"][harness]["active_proxy_port"] = port
-    state["proxy"]["active_port"] = port
-    _save_ports_state(state)
-
-
-def get_configured_harnesses() -> list[str]:
-    """Return harness ids that Atlas has previously configured."""
-    state = _load_ports_state()
-    return [h for h, v in state["harnesses"].items() if v.get("configured")]
-
-
-def get_harness_active_port(harness: str) -> int | None:
-    """Return the proxy port Atlas last configured *harness* with, or None."""
-    state = _load_ports_state()
-    return state["harnesses"].get(harness, {}).get("active_proxy_port")
-
-
-def get_ports_state() -> dict:
-    """Return the full ports state dict."""
-    return _load_ports_state()

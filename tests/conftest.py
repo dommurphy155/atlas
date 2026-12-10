@@ -24,6 +24,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 for _p in (REPO_ROOT, REPO_ROOT / "atlas" / "bin"):
@@ -37,3 +39,17 @@ _SESSION_DATA_DIR = os.environ.get("DASHBOARD_DATA_DIR") or tempfile.mkdtemp(
     prefix="atlas-pytest-data-"
 )
 os.environ.setdefault("DASHBOARD_DATA_DIR", _SESSION_DATA_DIR)
+
+
+@pytest.fixture()
+def _db_env(tmp_path, monkeypatch):
+    """Isolated dashboard DB fixture (single definition, used suite-wide).
+
+    Previously copy-pasted into 4+ test files with subtle drift risk.
+    Pins DB_PATH into tmp_path and initialises schema before the test.
+    """
+    monkeypatch.setenv("DASHBOARD_DATA_DIR", str(tmp_path))
+    from dashboard.api import db
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "atlas.db")
+    db.init_db()
+    return tmp_path

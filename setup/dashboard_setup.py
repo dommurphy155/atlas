@@ -160,10 +160,9 @@ def ensure_admin(repo: Path, venv_py: Path, prompt_fn) -> tuple[bool, str]:
     so tests drive it without a TTY). Behaviour:
       * admin already exists -> keep it, (True, "already exists")
       * prompt -> confirm -> strength check -> create via subprocess
-    Passwords are read visibly: the wizard is a one-shot local console
-    setup and hidden getpass input confused users (deliberate, documented
-    in wizard._prompt_password). The value still travels on stdin to the
-    child, never argv.
+    Passwords are read with echo disabled (wizard._prompt_password uses
+    Prompt.ask(password=True)/getpass on a TTY). The value travels on
+    stdin to the child, never argv.
     """
     if admin_exists(repo, venv_py):
         return True, "already exists"

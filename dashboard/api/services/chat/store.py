@@ -126,18 +126,22 @@ def init_chat_tables() -> None:
                 if stable:
                     # Adopt legacy ownerless rows + re-stamp any digest
                     # that is not the stable key (single-admin: every row
-                    # belongs to the one admin).
+                    # belongs to the one admin). Only stamp the version
+                    # once the key was actually applied — stamping v2
+                    # with no admin yet permanently orphans pre-setup rows.
                     conn.execute(
                         "UPDATE chat_session SET owner=? WHERE owner=''",
                         (stable,))
                     conn.execute(
                         "UPDATE chat_session SET owner=? WHERE owner != ?",
                         (stable, stable))
-                conn.execute(
-                    "INSERT INTO chat_meta(key,value) VALUES('owner_migration','2') "
-                    "ON CONFLICT(key) DO UPDATE SET value='2'")
+                    conn.execute(
+                        "INSERT INTO chat_meta(key,value) VALUES('owner_migration','2') "
+                        "ON CONFLICT(key) DO UPDATE SET value='2'")
         except Exception:
-            pass
+            import logging
+            logging.getLogger(__name__).warning(
+                "chat owner migration failed; will retry next boot", exc_info=True)
 
 
 def owner_key() -> str:
@@ -163,10 +167,10 @@ def owner_key() -> str:
 def restamp_owner(old_owner: str, new_owner: str) -> int:
     """Re-stamp every chat row from ``old_owner`` to ``new_owner``.
 
-    Single-admin safety net for any path that legitimately rotates the
-    owner key (the function is a no-op when either key is empty or they
-    already match). Runs under the write lock so a concurrent create
-    cannot stamp the old key after the sweep.
+    Called by security.rotate_owner_key() — the single rotation path.
+    No-op when either key is empty or they already match. Runs under
+    the write lock so a concurrent create cannot stamp the old key
+    after the sweep.
     """
     if not old_owner or not new_owner or old_owner == new_owner:
         return 0
@@ -189,10 +193,21 @@ def _now() -> int:
 # Sessions
 # ---------------------------------------------------------------------------
 def create_session(agent: str, title: str = "", model: str = "",
-                   cwd: str = "", owner: str = "") -> dict[str, Any]:
+                   cwd: str = "", owner: str = "",
+                   max_active: int | None = None) -> dict[str, Any]:
     sid = _uid()
     ts = _now()
-    with db.connect() as conn:
+    # write_lock makes (cap check + insert) atomic. When max_active is
+    # given, the cap counts rows this owner currently OWNS (created
+    # sessions), not merely busy turns — the old router check read
+    # busy_ids() outside any lock (TOCTOU) and never bounded creation.
+    with db.write_lock() as conn:
+        if max_active is not None and owner:
+            n = conn.execute(
+                "SELECT COUNT(*) AS n FROM chat_session WHERE owner=?",
+                (owner,)).fetchone()["n"]
+            if n >= max_active:
+                raise ValueError("session limit reached")
         conn.execute(
             "INSERT INTO chat_session (id,agent,title,model,cwd,status,"
             "agent_ref,created_at,updated_at,owner) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -200,6 +215,13 @@ def create_session(agent: str, title: str = "", model: str = "",
              "", ts, ts, owner),
         )
     return get_session(sid)  # type: ignore[return-value]
+
+
+def owned_session_count(owner: str) -> int:
+    with db.connect() as conn:
+        return int(conn.execute(
+            "SELECT COUNT(*) AS n FROM chat_session WHERE owner=?",
+            (owner,)).fetchone()["n"])
 
 
 def get_session(sid: str, owner: str = "") -> dict[str, Any] | None:

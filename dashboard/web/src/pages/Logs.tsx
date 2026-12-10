@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, errorMessage } from "../lib/api";
+import { api, errorMessage, type LogLine } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
 import { useLiveSocket } from "../lib/useLiveSocket";
 import { Card, PageHead, Empty, clock } from "../components/ui";
@@ -12,7 +12,7 @@ const TONE: Record<string, string> = {
 };
 
 export default function Logs() {
-  const [lines, setLines] = useState<any[]>([]);
+  const [lines, setLines] = useState<LogLine[]>([]);
   const [level, setLevel] = useState("");
   const [q, setQ] = useState("");
   const [live, setLive] = useState(true);

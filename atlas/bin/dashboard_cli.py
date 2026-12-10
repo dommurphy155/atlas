@@ -169,21 +169,26 @@ def cmd_stop(args) -> int:
     if pid is None:
         CONSOLE.print("[yellow]Dashboard not running.[/yellow]")
         return 0
-    # Strict re-verification before signalling: an unverifiable PID
-    # (state None) is reported by _dashboard_pid for status, but must
-    # never become a kill target on the strength of liveness alone.
-    # FAIL CLOSED on verifier errors too: an exception while checking
-    # identity must refuse the kill, not fall through to os.kill.
-    verified = False
+    # Strict re-verification before signalling, tri-state:
+    #   True  -> verified ours: signal.
+    #   False -> PROVABLY foreign: refuse unconditionally (the
+    #            ATLAS_ALLOW_UNVERIFIABLE_PID_KILL override must never
+    #            authorise killing a known-stranger process).
+    #   None  -> unverifiable: refuse unless the explicit override is set.
+    # FAIL CLOSED on verifier exceptions too.
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from runtime_pkg.base import _pid_identity_state
-        verified = _pid_identity_state(pid, ("dashboard.api",)) is True
+        state = _pid_identity_state(pid, ("dashboard.api",))
     except Exception:
         CONSOLE.print(
             "[red]Dashboard pid identity check failed; refusing to signal it.[/red]")
         return 1
-    if not verified \
+    if state is False:
+        CONSOLE.print(
+            "[red]Dashboard pidfile names a foreign process; refusing to signal it.[/red]")
+        return 1
+    if state is None \
             and os.environ.get("ATLAS_ALLOW_UNVERIFIABLE_PID_KILL") != "1":
         CONSOLE.print(
             "[yellow]Dashboard pid identity could not be verified; "

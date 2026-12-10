@@ -178,7 +178,10 @@ def _health_url(repo_root: Path) -> str:
       3. The fork's compiled-in default.
     """
     port: int | None = None
-    bp = repo_root / "data" / "bound_port"
+    # Canonical data dir (ATLAS_DATA_DIR-aware via base.data_dir); the
+    # proxy writes bound_port there on startup (see proxy/main.py).
+    from .base import data_dir as _base_data_dir
+    bp = _base_data_dir(repo_root) / "bound_port"
     if bp.exists():
         try:
             v = int(bp.read_text().strip())

@@ -206,26 +206,39 @@ def _trim_messages(messages: list[dict], max_tokens: int) -> list[dict]:
             break
 
     # If a single trimmable message is still over budget, truncate its content
+    replacements: dict[int, Any] = {}
     if total > max_tokens and trimmable:
         remaining_budget = max_tokens - sum(_message_tokens(m) for m in protected)
         if remaining_budget > 0:
-            # Truncate each remaining message proportionally
-            trimmable = [
-                _trim_message_content(m, remaining_budget // len(trimmable))
-                for m in trimmable
-            ]
+            # Truncate each remaining message proportionally.
+            # _trim_message_content copies dicts, so track replacements BY
+            # ORIGINAL INDEX — an id()-based rebuild silently drops every
+            # truncated copy (the copy has a new id), which can erase the
+            # user's last message in precisely the rescue scenario.
+            for idx, msg in enumerate(trimmable):
+                if isinstance(msg, dict):
+                    replacements[idx] = _trim_message_content(
+                        msg, remaining_budget // len(trimmable))
 
-    # Retain the original order and remove only messages that were trimmed.
-    # Object identity avoids accidentally retaining a removed duplicate message.
-    kept_ids = {id(m) for m in trimmable}
-    return [
-        m for m in messages
-        if isinstance(m, dict)
-        and (
-            m.get("role", "") in ("system", "developer")
-            or id(m) in kept_ids
-        )
-    ]
+    # Rebuild in original order by position. Messages removed by the
+    # front-trimming loop are absent from `trimmable`; track that by a
+    # kept-index set computed from identity BEFORE any replacement copies
+    # were made for the surviving tail positions.
+    kept_trimmable_ids = {id(m) for m in trimmable}
+    trimmable_pos = 0
+    out: list[Any] = []
+    for m in messages:
+        if isinstance(m, dict) and m.get("role", "") in ("system", "developer"):
+            out.append(m)
+            continue
+        if id(m) not in kept_trimmable_ids:
+            continue  # trimmed from the front
+        out.append(replacements.get(trimmable_pos, m))
+        trimmable_pos += 1
+        # Non-dict entries were classified as trimmable above; they pass
+        # through here only if still kept (never silently dropped by the
+        # isinstance filter that used to guard this rebuild).
+    return out
 
 
 def _strip_internal_from_messages(messages: list[dict]) -> list[dict]:

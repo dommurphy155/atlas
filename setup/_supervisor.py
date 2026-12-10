@@ -93,8 +93,16 @@ def uninstall_runtime(repo: Path) -> tuple[bool, str]:
 
 
 def _remove_own_shim(repo: Path) -> str | None:
-    """Unlink ~/.local/bin/atlas{,.cmd} iff it references this repo."""
+    """Unlink ~/.local/bin/atlas{,.cmd} iff it references THIS repo exactly.
+
+    Token-based match (not raw substring): the repo path must appear as
+    a complete quoted argv token in the shim, so uninstalling one
+    checkout cannot delete a sibling checkout's shim whose path merely
+    shares a prefix (e.g. /home/u/atlas vs /home/u/atlas-fork).
+    """
     bin_dir = Path.home() / ".local" / "bin"
+    target = Path(repo).expanduser().resolve()
+    targets = {str(target), target.as_posix()}
     removed: list[str] = []
     for name in ("atlas", "atlas.cmd"):
         shim = bin_dir / name
@@ -104,7 +112,13 @@ def _remove_own_shim(repo: Path) -> str | None:
             body = shim.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if str(repo) in body:
+        # Shim lines look like: exec "<python>" "<repo>/atlas/bin/atlas" "$@"
+        owned = any(
+            f'"{t}/atlas/bin/atlas"' in body or f'"{t}\\atlas\\bin\\atlas"' in body
+            or f"'{t}/atlas/bin/atlas'" in body
+            for t in targets
+        )
+        if owned:
             try:
                 shim.unlink()
                 removed.append(str(shim))
