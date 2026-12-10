@@ -14,7 +14,6 @@ from ..deps import (
     client_ip,
     rate_limit,
     require_csrf,
-    require_reauth_strict,
     require_session,
 )
 

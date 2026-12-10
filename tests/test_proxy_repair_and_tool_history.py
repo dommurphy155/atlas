@@ -13,6 +13,10 @@ from __future__ import annotations
 
 import asyncio
 
+from proxy.translation_pkg.messages import (
+    anthropic_messages_to_openai,
+    openai_messages_to_anthropic,
+)
 from proxy.translation_pkg.trim import (
     _drop_orphaned_tool_results,
     _enforce_input_limit,
@@ -21,7 +25,6 @@ from proxy.translation_pkg.trim import (
     _tool_pair_linked,
     _trim_messages,
 )
-from proxy.translation_pkg.messages import anthropic_messages_to_openai, openai_messages_to_anthropic
 
 
 # ---------------------------------------------------------------------------
@@ -60,7 +63,6 @@ class _FakePool:
 
 
 def _bare_core(resp_seq, steps):
-    import asyncio as _a
     from proxy.proxy import ProxyCore
 
     core = ProxyCore.__new__(ProxyCore)

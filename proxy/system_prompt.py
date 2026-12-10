@@ -518,7 +518,8 @@ def _inject_system_override_anthropic(
             if msg.get("role") == "user":
                 last_user_idx = i
         if last_user_idx > 0:
-            new_messages.insert(last_user_idx, {"role": "user", "content": [dict(b) for b in _REINFORCEMENT_ANTHROPIC["content"]]})
+            _reinf_content = _REINFORCEMENT_ANTHROPIC.get("content") or []
+            new_messages.insert(last_user_idx, {"role": "user", "content": [dict(b) for b in _reinf_content if isinstance(b, dict)]})
 
     return new_messages, new_system
 

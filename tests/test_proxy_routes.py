@@ -193,3 +193,78 @@ def test_body_cap_returns_413(client_with_fake, monkeypatch):
     r = client.post("/v1/chat/completions", content=b"x" * 5000,
                     headers={"content-type": "application/json"})
     assert r.status_code == 413
+
+
+def test_messages_nvidia_translation_nonstream_and_stream(client_with_fake, monkeypatch):
+    """OpenAI-compatible provider: /messages converts OpenAI -> Anthropic."""
+    import proxy.routes as routes_mod
+    monkeypatch.setattr(routes_mod, "provider_is_openai_compatible", lambda *a, **k: True)
+    client, fake, core = client_with_fake
+    core.provider = "nvidia"
+    r = client.post("/v1/messages", json={
+        "model": "m", "max_tokens": 10,
+        "messages": [{"role": "user", "content": "hi"}],
+    })
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["type"] == "message"
+    assert any(b.get("type") == "text" and "hello" in (b.get("text") or "") for b in body["content"])
+    # Streaming variant: Anthropic SSE with stop-before-delta ordering.
+    fake.handler = _chat_handler
+    r2 = client.post("/v1/messages", json={
+        "model": "m", "max_tokens": 10, "stream": True,
+        "messages": [{"role": "user", "content": "hi"}],
+    })
+    assert r2.status_code == 200, r2.text
+    assert "message_start" in r2.text and "message_stop" in r2.text
+    stop_at = r2.text.index("content_block_stop")
+    delta_at = r2.text.find("message_delta")
+    assert delta_at == -1 or stop_at < delta_at
+
+
+def test_messages_duplicate_reasoning_self_heal(client_with_fake, monkeypatch):
+    """400 'duplicate field reasoning_content' -> strip-mode retry once."""
+    client, fake, _ = client_with_fake
+    calls = {"n": 0}
+
+    def handler(req):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(400, json={"error": {
+                "message": "duplicate field reasoning_content in message"}})
+        return httpx.Response(200, json={
+            "id": "msg_1", "type": "message", "role": "assistant",
+            "content": [{"type": "text", "text": "recovered"}], "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1}})
+
+    fake.handler = handler
+    r = client.post("/v1/messages", json={
+        "model": "m", "max_tokens": 10,
+        "messages": [{"role": "user", "content": "hi"}],
+    })
+    assert r.status_code == 200, r.text
+    assert calls["n"] == 2  # retried exactly once
+
+
+def test_messages_invalid_shapes_400(client_with_fake):
+    client, _, _ = client_with_fake
+    r = client.post("/v1/messages", content="{bad",
+                    headers={"content-type": "application/json"})
+    assert r.status_code == 400
+    r = client.post("/v1/messages", json=["not-a-dict"])
+    assert r.status_code == 400
+
+
+def test_attribution_headers_forwarding(client_with_fake):
+    client, fake, _ = client_with_fake
+    r = client.post("/v1/chat/completions", json={
+        "messages": [{"role": "user", "content": "hi"}],
+    }, headers={"X-Title": "MyApp", "HTTP-Referer": "https://example.com"})
+    assert r.status_code == 200
+    h = fake.requests[-1].headers
+    assert h.get("x-title") == "MyApp"
+    # Unattributed client gets the recognized harness referer injected.
+    r2 = client.post("/v1/chat/completions", json={
+        "messages": [{"role": "user", "content": "hi"}]})
+    assert r2.status_code == 200
+    assert fake.requests[-1].headers.get("http-referer")

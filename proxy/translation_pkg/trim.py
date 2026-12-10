@@ -285,6 +285,7 @@ def _drop_orphaned_tool_results(messages: list[dict]) -> list[dict]:
                 isinstance(b, dict) and b.get("type") == "tool_result" for b in content
             )
             if block_level:
+                assert isinstance(content, list)
                 for b in content:
                     if isinstance(b, dict) and b.get("type") == "tool_result":
                         tid = b.get("tool_use_id")

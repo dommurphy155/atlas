@@ -47,7 +47,6 @@ from proxy.translation_pkg.trim import (  # noqa: E402
 )
 from proxy.utils import dumps, loads  # noqa: E402
 
-
 # ---------------------------------------------------------------------------
 # Mock upstream plumbing (mirrors test_nvidia_compat.py)
 # ---------------------------------------------------------------------------

@@ -5,14 +5,12 @@ session concurrency limits, exponential lockout, audit HMAC chain.
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import hmac
 import json
 import os
 import secrets
 import threading
-from datetime import datetime, timezone
 
 from . import db
 from .config import (
