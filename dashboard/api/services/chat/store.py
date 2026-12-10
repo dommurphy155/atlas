@@ -202,7 +202,12 @@ def create_session(agent: str, title: str = "", model: str = "",
     # sessions), not merely busy turns — the old router check read
     # busy_ids() outside any lock (TOCTOU) and never bounded creation.
     with db.write_lock() as conn:
-        if max_active is not None and owner:
+        if max_active is not None:
+            if not owner:
+                # Fail closed: a capped create with no owner identity
+                # must never insert unchecked (the old `and owner`
+                # escape let empty-owner creates bypass the cap).
+                raise ValueError("session limit reached")
             n = conn.execute(
                 "SELECT COUNT(*) AS n FROM chat_session WHERE owner=?",
                 (owner,)).fetchone()["n"]

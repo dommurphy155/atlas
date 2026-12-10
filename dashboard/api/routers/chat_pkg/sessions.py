@@ -290,16 +290,26 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
             discovered = None
         if not discovered or not discovered.get("resumable"):
             raise HTTPException(404, "unknown session")
+        try:
+            _cap = int(store.get_settings().get("chat_max_active", "8"))
+        except Exception:
+            _cap = 8
+
         def _adopt() -> dict:
+            # Same atomic owned-row cap as new_session — adoption must
+            # not bypass chat_max_active.
             created = store.create_session(discovered["agent"],
                                            discovered.get("title", ""), "",
                                            discovered.get("cwd", ""),
-                                           owner=owner)
+                                           owner=owner, max_active=_cap)
             # Carry the discovered id over so the provider resumes it, not a new one.
             store.update_session(created["id"], agent_ref=sid)
             return store.get_session(created["id"]) or created
 
-        sess = await asyncio.to_thread(_adopt)
+        try:
+            sess = await asyncio.to_thread(_adopt)
+        except ValueError:
+            raise HTTPException(429, "session limit reached") from None
         # The adopted row now shadows the discovered entry; drop the cached
         # discovery rows for that agent so lists don't double-show it.
         try:

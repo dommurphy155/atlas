@@ -503,7 +503,15 @@ def _persist_journal(harness: str, journal: _RollbackJournal | None) -> None:
     if journal is None or not journal.applied:
         path.unlink(missing_ok=True)
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
+    # The manifest contains full original file contents (config files
+    # may hold secrets): owner-only dir + 0600 file, mirroring the
+    # audit anchor. Never write it world-readable via the umask default.
+    if not path.parent.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
     payload = {"harness": harness, "changes": [
         {
             "path": str(c.path),
@@ -514,9 +522,19 @@ def _persist_journal(harness: str, journal: _RollbackJournal | None) -> None:
             ),
             "mode": c.mode,
         } for c in journal.applied]}
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(_json.dumps(payload, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(_json.dumps(payload, indent=2))
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _restore_file(change: FileChange, *, quiet: bool = False) -> bool:
@@ -628,6 +646,13 @@ def _rollback_journal_file(harness: str) -> bool:
     path = _journal_file(harness)
     if not path.is_file():
         return False
+    # Harden a pre-existing world-readable manifest before reading its
+    # secret-bearing contents (written by older builds at umask default).
+    try:
+        if path.stat().st_mode & 0o077:
+            os.chmod(path, 0o600)
+    except OSError:
+        pass
     payload = _json.loads(path.read_text(encoding="utf-8"))
     changes: list[FileChange] = []
     for entry in payload.get("changes", []):
