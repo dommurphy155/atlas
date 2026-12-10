@@ -38,7 +38,7 @@ from .translation import (
     prepare_messages_body,
     split_sse_frames,
 )
-from .utils import dumps, is_openai_done_frame, loads, request_id
+from .utils import discard_pending_chunk, dumps, is_openai_done_frame, loads, next_chunk_shielded, request_id
 
 log = get_logger(__name__)
 
@@ -509,20 +509,27 @@ async def _stream_openai_to_anthropic(rid: str, upstream_url: str, payload: byte
         _last_at = _started_at
         _buf = b""
         _frames: list[bytes] = []
+        _pending = None
         while True:
             try:
-                raw = await asyncio.wait_for(_aiter.__anext__(), timeout=_keepalive_interval)
-            except asyncio.TimeoutError:
+                raw, _pending = await next_chunk_shielded(_aiter, _pending, timeout=_keepalive_interval)
+                if _pending is not None:
+                    raise TimeoutError
+            except (asyncio.TimeoutError, TimeoutError):
                 _now = time.monotonic()
                 _fb = float(STREAM_FIRST_BYTE_TIMEOUT or 0)
                 _idle = float(STREAM_IDLE_TIMEOUT or 0)
                 if _first_at is None and _fb > 0 and (_now - _started_at) > _fb:
+                    await discard_pending_chunk(_pending)
+                    _pending = None
                     yield _sse_event("error", {
                         "type": "error",
                         "error": {"type": "api_error", "message": "Upstream produced no output; retry the turn"},
                     })
                     return
                 if _first_at is not None and _idle > 0 and (_now - _last_at) > _idle:
+                    await discard_pending_chunk(_pending)
+                    _pending = None
                     yield _sse_event("error", {
                         "type": "error",
                         "error": {"type": "api_error", "message": "Upstream stream stalled; retry the turn"},

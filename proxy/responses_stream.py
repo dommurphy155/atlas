@@ -18,7 +18,7 @@ from .responses_tools import (
 )
 from .routes import _sse_event
 from .translation import split_sse_frames
-from .utils import is_openai_done_frame, loads
+from .utils import discard_pending_chunk, is_openai_done_frame, loads, next_chunk_shielded
 
 log = get_logger(__name__)
 
@@ -68,19 +68,26 @@ async def translate_response_stream(resp, *, response_id: str, item_id: str, mod
     last_content_at = stream_started_at
     frames_to_process: list[bytes] = []
 
+    _pending = None
     while True:
         try:
-            raw = await asyncio.wait_for(aiter.__anext__(), timeout=keepalive_interval)
-        except asyncio.TimeoutError:
+            raw, _pending = await next_chunk_shielded(aiter, _pending, timeout=keepalive_interval)
+            if _pending is not None:
+                raise TimeoutError
+        except (asyncio.TimeoutError, TimeoutError):
             now = time.monotonic()
             fb = float(STREAM_FIRST_BYTE_TIMEOUT or 0)
             idle = float(STREAM_IDLE_TIMEOUT or 0)
             if first_content_at is None and fb > 0 and (now - stream_started_at) > fb:
                 log.warning("req=%s responses stream first-content timeout after %.0fs", rid, fb)
+                await discard_pending_chunk(_pending)
+                _pending = None
                 yield _failed_event(response_id, model_name, "Upstream produced no output; retry the turn")
                 return
             if first_content_at is not None and idle > 0 and (now - last_content_at) > idle:
                 log.warning("req=%s responses stream idle timeout after %.0fs", rid, idle)
+                await discard_pending_chunk(_pending)
+                _pending = None
                 yield _failed_event(response_id, model_name, "Upstream stream stalled; retry the turn")
                 return
             # No Responses-API keepalive event exists; an SSE comment is
