@@ -31,8 +31,33 @@ def _env_bool(name: str, default: str = "0") -> bool:
 # The dashboard is a local admin surface. It always binds to loopback — a
 # wildcard or LAN bind would expose an RCE-capable console (chat agents and
 # real terminals) to the network. nginx on the same host proxies to it.
+# NOTE: _resolve_env_file() is defined further down this module; the port
+# lookup below uses the same three-candidate rule inline (defined before
+# use would require moving the helper — keep the rule identical).
+def _env_file_int(key: str) -> int | None:
+    explicit = os.environ.get("ATLAS_ENV_FILE")
+    candidates = [Path(explicit)] if explicit else []
+    if os.environ.get("ATLAS_DATA_DIR"):
+        candidates.append(Path(os.environ["ATLAS_DATA_DIR"]) / ".env")
+    candidates.append(REPO_ROOT / ".env")
+    for cand in candidates:
+        try:
+            if cand.exists():
+                for line in cand.read_text(
+                        encoding="utf-8", errors="replace").splitlines():
+                    s = line.strip()
+                    if s.startswith(f"{key}="):
+                        v = s.split("=", 1)[1].strip()
+                        if v.isdigit() and 1 <= int(v) <= 65535:
+                            return int(v)
+        except OSError:
+            continue
+    return None
+
+
 APP_HOST = "127.0.0.1"
-APP_PORT = _env_int("DASHBOARD_PORT", "8080")
+_dash_port = _env_file_int("DASHBOARD_PORT")
+APP_PORT = _dash_port if _dash_port is not None else _env_int("DASHBOARD_PORT", "8080")
 # Canonical address the UI and CLI should print/use.
 APP_URL = f"http://{APP_HOST}:{APP_PORT}"
 
@@ -45,7 +70,13 @@ DATA_DIR = Path(os.environ.get("DASHBOARD_DATA_DIR", str(Path(os.environ["ATLAS_
 DB_PATH = Path(os.environ.get("DASHBOARD_DB", str(DATA_DIR / "atlas.db")))
 
 # Proxy base — the admin API reads live state from the running proxy over HTTP.
-PROXY_BASE = os.environ.get("ATLAS_PROXY_URL", "http://127.0.0.1:8788")
+# ATLAS_PROXY_URL wins when set explicitly; otherwise derive from the same
+# .env every other component reads, so the dashboard never talks to the
+# compiled-in 8788 after the user selected a custom proxy port.
+_proxy_port = _env_file_int("LISTEN_PORT")
+PROXY_BASE = os.environ.get("ATLAS_PROXY_URL") or (
+    f"http://127.0.0.1:{_proxy_port}" if _proxy_port is not None
+    else "http://127.0.0.1:8788")
 
 # Session policy
 SESSION_COOKIE = "atlas_session"

@@ -55,6 +55,43 @@ def env_file_path(repo_root: Path) -> Path:
     return repo_root / ".env"
 
 
+def env_file_port(repo_root: Path, key: str) -> int | None:
+    """Read an integer KEY from the resolved .env, or None.
+
+    The non-systemd launchers (tmux/nohup/windows/launchd) cannot inject
+    ``EnvironmentFile=``; they pass this value explicitly so the proxy
+    binds the port ``atlas ports`` selected instead of the compiled-in
+    8788 default. .env outranks the ambient shell env here, exactly as it
+    does in the port resolvers.
+    """
+    try:
+        for ln in env_file_path(repo_root).read_text(
+                encoding="utf-8", errors="replace").splitlines():
+            s = ln.strip()
+            if s.startswith(f"{key}="):
+                v = s.split("=", 1)[1].strip()
+                if v.isdigit() and 1 <= int(v) <= 65535:
+                    return int(v)
+    except OSError:
+        pass
+    return None
+
+
+def proxy_launch_env(repo_root: Path, base: dict | None = None) -> dict:
+    """Child environment for proxy.main: os.environ + .env LISTEN_PORT.
+
+    Only LISTEN_PORT is overridden — every other setting already reaches
+    the proxy via the service's EnvironmentFile or the ambient env, and
+    re-implementing .env parsing for the whole file here would create a
+    second, drifting surface.
+    """
+    env = dict(os.environ if base is None else base)
+    port = env_file_port(repo_root, "LISTEN_PORT")
+    if port is not None:
+        env["LISTEN_PORT"] = str(port)
+    return env
+
+
 def load_runtime():
     """Load this module by file location, without mutating ``sys.path``.
 

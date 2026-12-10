@@ -49,21 +49,27 @@ def get_atlas_base_url(repo: Path | None = None) -> str:
     """Resolve the current Atlas proxy base URL at call time.
 
     Reads LISTEN_PORT so port changes propagate to all adapters.  Priority:
-    env LISTEN_PORT -> .env LISTEN_PORT -> proxy.config.LISTEN_PORT -> 8788.
-    Bind address is always 127.0.0.1.
+    .env LISTEN_PORT -> env LISTEN_PORT -> proxy.config.LISTEN_PORT -> 8788.
+    The .env file edits the canonical way (``atlas ports``) writes is
+    authoritative: the service is started from it (systemd EnvironmentFile
+    / explicit launcher env), so an ambient shell variable must never make
+    harness setup point at a port nothing is listening on.  Bind address
+    is always 127.0.0.1.
     """
     import os  # os is already imported at module top; local import for clarity
 
     if repo is None:
         repo = _harness_repo_root()
 
-    # Env var takes precedence.
-    env_port = os.environ.get("LISTEN_PORT")
-    if env_port and env_port.isdigit():
-        return f"http://127.0.0.1:{int(env_port)}"
-
-    # .env is authoritative for the running service (systemd EnvironmentFile).
-    env_file = repo / ".env"
+    # .env is authoritative for the running service. Resolve it the same
+    # way every writer does (ATLAS_ENV_FILE > ATLAS_DATA_DIR/.env >
+    # <repo>/.env) — reading only <repo>/.env made harness setup fall back
+    # to 8788 on npm installs, silently ignoring the selected port.
+    try:
+        from runtime_pkg.base import env_file_path as _env_file_path
+        env_file = _env_file_path(repo)
+    except Exception:
+        env_file = repo / ".env"
     if env_file.exists():
         try:
             for ln in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -73,6 +79,12 @@ def get_atlas_base_url(repo: Path | None = None) -> str:
                         return f"http://127.0.0.1:{int(v)}"
         except OSError:
             pass
+
+    # Env var next (launchers inject the .env value explicitly; an ambient
+    # shell LISTEN_PORT only wins when .env has no opinion).
+    env_port = os.environ.get("LISTEN_PORT")
+    if env_port and env_port.isdigit():
+        return f"http://127.0.0.1:{int(env_port)}"
 
     # Fall back to proxy.config default.
     sys.path.insert(0, str(repo))

@@ -35,7 +35,9 @@ from .base import (
     detect_env,
     detect_os,
     env_file_path,
+    env_file_port,
     load_runtime,
+    proxy_launch_env,
     shlex_quote,
 )
 from .factory import (
@@ -71,7 +73,8 @@ __all__ = [
     "CREATE_BREAKAWAY_FROM_JOB", "TMUX_BINARIES", "OSFamily", "Runtime",
     "RuntimeEnv", "RuntimeInfo", "RuntimeMode", "TailLogsMixin",
     "data_dir", "data_dir_override", "detect_env", "detect_os",
-    "env_file_path", "load_runtime", "shlex_quote",
+    "env_file_path", "env_file_port", "load_runtime", "proxy_launch_env",
+    "shlex_quote",
     "HEALTH_POLL_S", "HEALTH_TIMEOUT_S", "RUNTIME_FILE_NAME",
     "build_runtime", "check_health", "get_runtime", "install_runtime",
     "load_runtime_choice", "save_runtime_choice",

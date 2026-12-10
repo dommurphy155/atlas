@@ -181,15 +181,56 @@ def has_systemctl() -> bool:
     return shutil.which("systemctl") is not None
 
 
+def _env_file_port(key: str) -> int | None:
+    """Read KEY from the resolved .env (ATLAS_ENV_FILE > ATLAS_DATA_DIR >
+    <repo>/.env) — the file ``atlas ports`` persists selections to."""
+    try:
+        from runtime_pkg.base import env_file_port as _efp
+        return _efp(REPO_ROOT, key)
+    except Exception:
+        pass
+    candidates = [os.environ.get("ATLAS_ENV_FILE"),
+                  str(Path(os.environ["ATLAS_DATA_DIR"]) / ".env")
+                  if os.environ.get("ATLAS_DATA_DIR") else None,
+                  str(REPO_ROOT / ".env")]
+    for cand in candidates:
+        if not cand:
+            continue
+        p = Path(cand)
+        if p.exists():
+            for ln in p.read_text(encoding="utf-8", errors="replace").splitlines():
+                if ln.strip().startswith(f"{key}="):
+                    v = ln.split("=", 1)[1].strip()
+                    if v.isdigit() and 1 <= int(v) <= 65535:
+                        return int(v)
+    return None
+
+
 def get_proxy_url() -> str:
-    return os.environ.get("ATLAS_PROXY_URL", "http://127.0.0.1:8788")
+    if os.environ.get("ATLAS_PROXY_URL"):
+        return os.environ["ATLAS_PROXY_URL"]
+    port = _env_file_port("LISTEN_PORT")
+    if port is not None:
+        return f"http://127.0.0.1:{port}"
+    raw = os.environ.get("LISTEN_PORT", "")
+    if raw.isdigit():
+        return f"http://127.0.0.1:{int(raw)}"
+    return "http://127.0.0.1:8788"
 
 
 def _resolve_listen() -> tuple[str, int]:
-    """Return (host, port) from .env / ATLAS_LISTEN_* / built-in default.
+    """Return (host, port) — .env first, then the proxy.config import.
 
-    Runs the actual config import when possible — single source of truth.
+    ``atlas status``/``doctor`` used to import proxy.config directly,
+    which only sees the process environment — never the .env file — so
+    on a custom port they probed (and reported) 8788 while the proxy
+    listened on the selected port. .env is the persisted selection and
+    what every launcher injects, so it wins; the import stays as the
+    fallback for hosts with no .env opinion.
     """
+    dotenv_port = _env_file_port("LISTEN_PORT")
+    if dotenv_port is not None:
+        return os.environ.get("LISTEN_HOST", "127.0.0.1"), dotenv_port
     sys.path.insert(0, str(REPO_ROOT))
     try:
         _cfg = _quiet_proxy_config_import()

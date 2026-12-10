@@ -54,17 +54,13 @@ def dashboard_log_file(repo: Path) -> Path:
 def dashboard_config(repo: Path, venv_py: Path) -> dict:
     """Read the dashboard's effective host/port without importing the app."""
     # Read from the resolved .env first (same file the running service
-    # reads: ATLAS_ENV_FILE > ATLAS_DATA_DIR/.env > <repo>/.env).
-    from setup.core import env_file as _resolved_env_file
-    env_path = _resolved_env_file(repo)
-    dash_port = "8080"
-    if env_path.exists():
-        for line in env_path.read_text().splitlines():
-            line = line.strip()
-            if line.startswith("DASHBOARD_PORT="):
-                dash_port = line.split("=", 1)[1]
-                break
-    os.environ.setdefault("DASHBOARD_PORT", dash_port)
+    # reads: ATLAS_ENV_FILE > ATLAS_DATA_DIR/.env > <repo>/.env), via
+    # setup.core.dashboard_port so the "8080" default lives in exactly
+    # one place. The resolved value is then exported so the app import
+    # below (which now also reads .env) agrees with it.
+    from setup.core import dashboard_port as _resolved_dash_port
+    dash_port = str(_resolved_dash_port(repo))
+    os.environ["DASHBOARD_PORT"] = dash_port
 
     sys.path.insert(0, str(repo))
     try:

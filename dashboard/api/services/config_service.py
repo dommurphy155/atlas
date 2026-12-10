@@ -132,7 +132,9 @@ def read_env() -> dict[str, Any]:
         raw = parse_env(ENV_FILE.read_text(encoding="utf-8", errors="replace"))
     cfg = _proxy_config()
     defaults = {
-        "LISTEN_HOST": "127.0.0.1", "LISTEN_PORT": "8788",
+        # The compiled-in default is an example, not the user's selection:
+        # the dashboard's own resolved .env port is the honest fallback.
+        "LISTEN_HOST": "127.0.0.1", "LISTEN_PORT": str(cfg.LISTEN_PORT),
         "MAX_RETRIES": "5", "MAX_CONCURRENT_PER_KEY": "24",
         "COOLDOWN_BASE_SECONDS": "45.0", "SUSPEND_SECONDS": "600.0",
         "MODEL_CONTEXT_WINDOW": "200000", "MAX_INPUT_TOKENS": "180000",
@@ -255,6 +257,15 @@ def write_env(values: dict[str, str], backup: bool = True) -> dict[str, Any]:
     ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
     ENV_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
     os.chmod(ENV_FILE, 0o600)
+    # A LISTEN_PORT edit through the dashboard must move ports_state.json
+    # with it — otherwise `atlas ports` and the harness registry keep
+    # reporting (and syncing from) the old port.
+    if "LISTEN_PORT" in safe:
+        try:
+            from ..ports_state import sync_ports_state
+            sync_ports_state(int(safe["LISTEN_PORT"]))
+        except Exception:
+            pass  # .env remains authoritative; state is a mirror
     return {"ok": True, "backup": backup_path,
             "note": "Applied on next proxy restart."}
 

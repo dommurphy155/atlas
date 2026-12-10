@@ -351,7 +351,12 @@ def test_pc_interactive_menu_change_proxy(ports_env, monkeypatch):
 
 
 def test_pc_sync_harnesses_skip_and_update(ports_env, monkeypatch, tmp_path):
-    """Fake harness.core module: one harness not on old port (skip), one updated."""
+    """Fake harness.core module: one already on the new port (skip), one updated.
+
+    The middle harness sits on neither the old nor the new port (a partial
+    earlier change stranded it) — it must be repaired onto the new port,
+    not skipped forever.
+    """
     import types as _types
 
     change = _types.SimpleNamespace(path=tmp_path / "cfg.toml", new_content="x", mode=0o600)
@@ -363,6 +368,8 @@ def test_pc_sync_harnesses_skip_and_update(ports_env, monkeypatch, tmp_path):
 
         def config_state(self):
             if self.hid == "skipme":
+                return {"endpoint": "http://127.0.0.1:9100/v1", "points_at_proxy": True}
+            if self.hid == "stranded":
                 return {"endpoint": "http://127.0.0.1:1111/v1", "points_at_proxy": True}
             return {"endpoint": "http://127.0.0.1:9001/v1", "points_at_proxy": True}
 
@@ -374,7 +381,7 @@ def test_pc_sync_harnesses_skip_and_update(ports_env, monkeypatch, tmp_path):
 
     fake_core = _types.ModuleType("harness.core")
     fake_core._load_adapter = lambda hid: Adapter(hid)
-    fake_core.get_configured_harnesses = lambda: ["skipme", "upd"]
+    fake_core.get_configured_harnesses = lambda: ["skipme", "stranded", "upd"]
     fake_core.record_harness_configured = lambda hid, port: None
     fake_core._backup = lambda changes: None
     fake_core._atomic_write = lambda path, content, mode: path.write_text(content)
@@ -391,6 +398,7 @@ def test_pc_sync_harnesses_skip_and_update(ports_env, monkeypatch, tmp_path):
 
     out = pc._sync_harnesses(9001, 9100)
     assert "skipping" in out["skipme"]
+    assert "updated" in out["stranded"]
     assert "updated" in out["upd"]
 
 

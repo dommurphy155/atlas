@@ -101,7 +101,30 @@ Optional, local, and rather good.
 atlas dashboard start
 ```
 
-Then open **http://localhost:8080**.
+Then open **http://localhost:8080** (or whatever dashboard port you selected
+during installation).
+
+### Ports
+
+The installer asks which local ports to use — proxy (example `8788`) and
+dashboard (example `8080`) — and persists your choices in `.env`
+(`LISTEN_PORT` / `DASHBOARD_PORT`, mirrored to `data/ports_state.json`).
+Every component (proxy, dashboard, `atlas status`, harness setup and the
+runtime launchers) reads that one selection, and reinstalling never
+silently reverts it to the defaults.
+
+```bash
+atlas ports                       # interactive menu
+atlas ports show                  # current proxy/dashboard ports
+atlas ports proxy 9000            # change the proxy port
+atlas ports dashboard 9001        # change the dashboard port
+atlas ports set 9000 9001         # change both
+```
+
+Changing the proxy port updates `.env`, the persisted state, the running
+service and every harness Atlas configured (Claude Code, Codex, Hermes),
+in that order — an occupied or invalid port is rejected explicitly, never
+silently swapped for another one.
 
 Eleven views: Overview, Keypool, Models & Routing, Integrations, Live Requests, Analytics, Logs, Configuration, System, Security — plus the Chat workspace below.
 

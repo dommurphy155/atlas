@@ -3,7 +3,7 @@
 import time
 
 from .base import *
-from .base import TailLogsMixin, pid_is_ours
+from .base import TailLogsMixin, pid_is_ours, proxy_launch_env
 
 # ---- nohup (POSIX fallback) ----------------------------------------------
 
@@ -34,6 +34,7 @@ class NohupRuntime(TailLogsMixin):
                 stdout=fh, stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
                 cwd=str(self.repo_root),
+                env=proxy_launch_env(self.repo_root),
                 start_new_session=True,
             )
         self.pid_file.parent.mkdir(parents=True, exist_ok=True)

@@ -260,6 +260,13 @@ def _dashboard_running() -> bool:
 
 def _restart_proxy() -> bool:
     """Restart the proxy service using the configured runtime. Returns True on success."""
+    # The systemd path reads .env via EnvironmentFile and ignores this;
+    # the tmux/nohup/windows/launchd launchers now inject LISTEN_PORT from
+    # .env themselves. Exporting ATLAS_PROXY_URL keeps any helper that
+    # resolves the proxy URL from the environment pointed at the new port
+    # instead of a stale compiled-in default.
+    os.environ.setdefault(
+        "ATLAS_PROXY_URL", f"http://{HOST}:{get_proxy_port()}")
     try:
         rt = _get_runtime()
     except Exception as e:
@@ -356,7 +363,6 @@ def _sync_harnesses(old_port: int, new_port: int) -> dict[str, str]:
         CONSOLE.print(f"[yellow]  Could not load harness module: {e}[/yellow]")
         return results
 
-    old_base = f"http://{HOST}:{old_port}"
     new_base = f"http://{HOST}:{new_port}"
     new_openai = f"{new_base}/v1"
 
@@ -381,20 +387,17 @@ def _sync_harnesses(old_port: int, new_port: int) -> dict[str, str]:
             continue
 
         endpoint = cs.get("endpoint", "") or ""
-        points_at_proxy = cs.get("points_at_proxy", False)
 
-        # Only update if the harness currently routes to the old proxy port
-        should_update = False
-        if points_at_proxy:
-            # Determine if the endpoint matches the old port
-            if old_base in endpoint or f":{old_port}/" in endpoint:
-                should_update = True
-        else:
-            # Not routed to proxy at all — skip
-            should_update = False
-
-        if not should_update:
-            results[harness_id] = "already not on old proxy port — skipping"
+        # Update any Atlas-configured harness that is NOT already on the
+        # new port. The previous rule only touched configs sitting exactly
+        # on the old port — after a partial/failed earlier change (or a
+        # reinstall that reverted .env) a harness could be stranded on a
+        # third port forever, still "configured" but pointing nowhere.
+        already_new = bool(endpoint) and (
+            new_base in endpoint or f":{new_port}/" in endpoint
+            or endpoint.rstrip("/").endswith(f":{new_port}"))
+        if already_new:
+            results[harness_id] = f"already on {new_openai} — skipping"
             continue
 
         # Plan and apply the change
@@ -576,8 +579,12 @@ def _apply_proxy_port(new_port: int, interactive: bool = True) -> int:
 
     CONSOLE.print(f"\n[bold]Changing proxy port: {current} -> {new_port}[/bold]")
 
-    # Persist to .env
+    # Persist FIRST (.env + ports_state.json) so no failure below can leave
+    # the two disagreeing — previously state was written last, which is how
+    # ports_state.json ended up contradicting .env on this very host.
     _write_env_port("LISTEN_PORT", new_port)
+    _update_state(new_proxy_port=new_port)
+    os.environ["LISTEN_PORT"] = str(new_port)
     CONSOLE.print(green(f"  [OK] Proxy port updated: {current} -> {new_port}"))
     CONSOLE.print(green("  [OK] Configuration saved."))
 
@@ -607,9 +614,6 @@ def _apply_proxy_port(new_port: int, interactive: bool = True) -> int:
         status = "OK" if "updated" in msg or "already" in msg else "WARN"
         CONSOLE.print(f"  [{status}] {harness_id}: {msg}")
 
-    # Update state
-    _update_state(new_proxy_port=new_port)
-
     CONSOLE.print()
     CONSOLE.print(green(f"New API endpoint: {proxy_base_url(new_port)}"))
     return 0
@@ -636,8 +640,10 @@ def _apply_dashboard_port(new_port: int, interactive: bool = True) -> int:
 
     CONSOLE.print(f"\n[bold]Changing dashboard port: {current} -> {new_port}[/bold]")
 
-    # Persist to .env
+    # Persist FIRST (.env + ports_state.json) — see _apply_proxy_port.
     _write_env_port("DASHBOARD_PORT", new_port)
+    _update_state(new_dashboard_port=new_port)
+    os.environ["DASHBOARD_PORT"] = str(new_port)
     CONSOLE.print(green(f"  [OK] Dashboard port updated: {current} -> {new_port}"))
     CONSOLE.print(green("  [OK] Configuration saved."))
 
@@ -653,9 +659,6 @@ def _apply_dashboard_port(new_port: int, interactive: bool = True) -> int:
     if not _dashboard_running():
         CONSOLE.print(red("  [ERR] Dashboard did not become healthy on the new port."))
         return 1
-
-    # Update state
-    _update_state(new_dashboard_port=new_port)
 
     CONSOLE.print()
     CONSOLE.print(green(f"New dashboard URL: {dashboard_url(new_port)}"))
@@ -697,6 +700,8 @@ def _apply_both_ports(proxy_port: int, dashboard_port: int, interactive: bool = 
     if proxy_port != current_proxy:
         CONSOLE.print(f"\n[bold]Proxy port: {current_proxy} -> {proxy_port}[/bold]")
         _write_env_port("LISTEN_PORT", proxy_port)
+        _update_state(new_proxy_port=proxy_port)
+        os.environ["LISTEN_PORT"] = str(proxy_port)
         CONSOLE.print(green(f"  [OK] Proxy port updated: {current_proxy} -> {proxy_port}"))
         CONSOLE.print("  Restarting proxy...")
         if not _restart_proxy():
@@ -721,6 +726,8 @@ def _apply_both_ports(proxy_port: int, dashboard_port: int, interactive: bool = 
     if dashboard_port != current_dash:
         CONSOLE.print(f"\n[bold]Dashboard port: {current_dash} -> {dashboard_port}[/bold]")
         _write_env_port("DASHBOARD_PORT", dashboard_port)
+        _update_state(new_dashboard_port=dashboard_port)
+        os.environ["DASHBOARD_PORT"] = str(dashboard_port)
         CONSOLE.print(green(f"  [OK] Dashboard port updated: {current_dash} -> {dashboard_port}"))
         CONSOLE.print("  Restarting dashboard...")
         if not _restart_dashboard():
@@ -731,8 +738,6 @@ def _apply_both_ports(proxy_port: int, dashboard_port: int, interactive: bool = 
             if not _dashboard_running():
                 CONSOLE.print(red("  [ERR] Dashboard did not become healthy."))
                 rc = 1
-
-    _update_state(new_proxy_port=proxy_port, new_dashboard_port=dashboard_port)
 
     CONSOLE.print()
     CONSOLE.print(green(f"New API endpoint: {proxy_base_url(proxy_port)}"))

@@ -1,7 +1,7 @@
 """Tmux runtime."""
 
 from .base import *
-from .base import TailLogsMixin, _run_quiet
+from .base import TailLogsMixin, _run_quiet, env_file_port
 
 # ---- tmux ----------------------------------------------------------------
 
@@ -37,8 +37,13 @@ class TmuxRuntime(TailLogsMixin):
         # BOTH paths quoted: venv_py previously went unquoted into a
         # bash -lc string, so a repo path with spaces/semicolons broke
         # (or worse, executed) — log_file was already quoted.
+        # tmux inherits this process's env, not the service .env — inject
+        # the selected LISTEN_PORT explicitly or the proxy binds 8788 no
+        # matter what `atlas ports` persisted.
+        port = env_file_port(self.repo_root, "LISTEN_PORT")
+        prefix = f"LISTEN_PORT={port} " if port is not None else ""
         cmd = (
-            f"exec {shlex_quote(str(self.venv_py))} -m proxy.main 2>&1 | "
+            f"exec {prefix}{shlex_quote(str(self.venv_py))} -m proxy.main 2>&1 | "
             f"tee -a {shlex_quote(str(self.log_file))}"
         )
         r = self._run(

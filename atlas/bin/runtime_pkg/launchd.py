@@ -50,6 +50,12 @@ class LaunchdRuntime(TailLogsMixin):
             # npm: launchd does not inherit the shim environment either.
             env_vars["ATLAS_DATA_DIR"] = override
             env_vars["ATLAS_ENV_FILE"] = str(env_file_path(self.repo_root))
+        # launchd cannot read EnvironmentFile — inject the selected port
+        # explicitly or a custom `atlas ports` choice binds 8788.
+        from .base import env_file_port
+        _lp = env_file_port(self.repo_root, "LISTEN_PORT")
+        if _lp is not None:
+            env_vars["LISTEN_PORT"] = str(_lp)
         env_block = "".join(
             f"    <key>{esc(k)}</key>\n    <string>{esc(v)}</string>\n"
             for k, v in env_vars.items()

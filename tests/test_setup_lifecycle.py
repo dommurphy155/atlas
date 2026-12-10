@@ -51,12 +51,14 @@ def test_core_key_prefix_ok():
 
 
 def test_core_proxy_port_priority(tmp_path, monkeypatch):
+    # .env is authoritative (it is what every launcher injects); the
+    # ambient shell LISTEN_PORT only wins when .env has no opinion.
     monkeypatch.setenv("LISTEN_PORT", "9999")
-    assert core.proxy_port(tmp_path) == 9999
-    monkeypatch.delenv("LISTEN_PORT")
     envf = core.env_file(tmp_path)
     envf.parent.mkdir(parents=True, exist_ok=True)
     envf.write_text("LISTEN_PORT=7777\n")
+    assert core.proxy_port(tmp_path) == 7777
+    monkeypatch.delenv("LISTEN_PORT")
     assert core.proxy_port(tmp_path) == 7777
     assert core.health_url(tmp_path).endswith("/health")
 
@@ -172,15 +174,13 @@ def test_wizard_dashboard_section_configured_not_started(tmp_path, monkeypatch):
 # wizard run loop (supervisor/keys/dashboard seams mocked)
 # ---------------------------------------------------------------------------
 def test_wizard_run_no_keys_fails(tmp_path, monkeypatch):
-    monkeypatch.setattr(core, "ensure_proxy_port", lambda repo, p: (p, False))
-    monkeypatch.setattr(core, "ensure_dashboard_port", lambda repo, p: (p, False))
+    monkeypatch.setattr(wizard, "_ports_section", lambda repo: (8788, 8080))
     monkeypatch.setattr(wizard, "_collect_keys", lambda repo: [])
     assert wizard.run_wizard(tmp_path, REPO / ".venv/bin/python") == 1
 
 
 def test_wizard_run_start_failure(tmp_path, monkeypatch):
-    monkeypatch.setattr(core, "ensure_proxy_port", lambda repo, p: (p, False))
-    monkeypatch.setattr(core, "ensure_dashboard_port", lambda repo, p: (p, False))
+    monkeypatch.setattr(wizard, "_ports_section", lambda repo: (8788, 8080))
     monkeypatch.setattr(wizard, "_collect_keys", lambda repo: ["sk-x"])
     monkeypatch.setattr(wizard, "_save_keys", lambda repo, keys: (1, 1))
     monkeypatch.setattr(core, "write_runtime_provider", lambda *a, **k: None)
@@ -189,8 +189,7 @@ def test_wizard_run_start_failure(tmp_path, monkeypatch):
 
 
 def test_wizard_run_happy_path(tmp_path, monkeypatch):
-    monkeypatch.setattr(core, "ensure_proxy_port", lambda repo, p: (p, False))
-    monkeypatch.setattr(core, "ensure_dashboard_port", lambda repo, p: (p, False))
+    monkeypatch.setattr(wizard, "_ports_section", lambda repo: (8788, 8080))
     monkeypatch.setattr(wizard, "_collect_keys", lambda repo: ["sk-x"])
     monkeypatch.setattr(wizard, "_save_keys", lambda repo, keys: (1, 1))
     monkeypatch.setattr(core, "write_runtime_provider", lambda *a, **k: None)

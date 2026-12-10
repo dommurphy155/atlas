@@ -193,6 +193,66 @@ def _collect_keys(repo: Path) -> list[str]:
     return keys
 
 
+def _prompt_port(label: str, current: int, example: int,
+                 other: int | None = None) -> int:
+    """Prompt until the user picks a valid, free port (never silent fallback).
+
+    The example is the shipped default, shown as an example only — the
+    persisted/current value is the pre-filled answer, so re-running the
+    installer keeps a custom port instead of reverting to the default.
+    Occupied/invalid input re-prompts with the reason; EOF keeps *current*.
+    """
+    while True:
+        try:
+            raw = Prompt.ask(
+                f"{label} port (e.g. {example})", default=str(current))
+        except (EOFError, KeyboardInterrupt):
+            return current
+        try:
+            port = int(str(raw).strip())
+            core.validate_port(port)
+        except (TypeError, ValueError):
+            CONSOLE.print(f"  [red]Invalid port {raw!r} — enter an integer "
+                          f"between 1 and 65535.[/red]")
+            continue
+        if other is not None and port == other:
+            CONSOLE.print(f"  [red]Port {port} is already the other Atlas "
+                          f"port — choose a different one.[/red]")
+            continue
+        if core._can_bind("127.0.0.1", port):
+            return port
+        CONSOLE.print(f"  [red]Port {port} is occupied — choose another "
+                      f"port (or free it and retry).[/red]")
+
+
+def _ports_section(repo: Path) -> tuple[int, int]:
+    """PORTS: ask for proxy + dashboard ports BEFORE anything depends on them.
+
+    Selected values are persisted to .env + ports_state.json immediately,
+    so the proxy start, dashboard start, harness picker and every later
+    ``atlas`` invocation all read the same effective ports. Re-running the
+    installer offers the persisted ports as the current values — a custom
+    selection (8000/9000…) is never silently reverted to 8788/8080.
+    """
+    _section("PORTS")
+    CONSOLE.print("Choose the local ports Atlas will use. Press Enter to keep "
+                  "the current value.")
+    current_proxy = core._env_port(repo, "LISTEN_PORT") or core.PROXY_DEFAULT_PORT
+    current_dash = core._env_port(repo, "DASHBOARD_PORT") or core.DASHBOARD_DEFAULT_PORT
+    proxy_p = _prompt_port("Proxy", current_proxy, core.PROXY_DEFAULT_PORT,
+                           other=current_dash)
+    dash_p = _prompt_port("Dashboard", current_dash, core.DASHBOARD_DEFAULT_PORT,
+                          other=proxy_p)
+    # Persist BEFORE starting/configuring anything that depends on them.
+    core.persist_port(repo, "LISTEN_PORT", proxy_p)
+    core.persist_port(repo, "DASHBOARD_PORT", dash_p)
+    CONSOLE.print(f"  [green]✓[/green] Proxy port:    [bold]{proxy_p}[/bold] "
+                  f"(http://127.0.0.1:{proxy_p}/v1)")
+    CONSOLE.print(f"  [green]✓[/green] Dashboard port: [bold]{dash_p}[/bold] "
+                  f"(http://127.0.0.1:{dash_p})")
+    return proxy_p, dash_p
+
+
 def _save_keys(repo: Path, keys: list[str]) -> tuple[int, int]:
     """Save keys, return (newly_added, total_on_disk)."""
     target = core.key_file(repo)
@@ -367,13 +427,9 @@ def _dashboard_section(repo: Path, venv_py: Path) -> dict:
 
 def run_wizard(repo: Path, venv_py: Path) -> int:
     """Run the simplified setup flow. Returns 0 on success, 1 on failure."""
-    # Pick bindable ports up front so the banner and every component agree.
-    proxy_p, proxy_changed = core.ensure_proxy_port(repo, 8788)
-    dash_p, dash_changed = core.ensure_dashboard_port(repo, 8080)
-    if proxy_changed:
-        CONSOLE.print(f"[dim]Port 8788 is occupied. Using port {proxy_p} instead.[/dim]")
-    if dash_changed:
-        CONSOLE.print(f"[dim]Port 8080 is occupied. Using port {dash_p} instead.[/dim]")
+    # PORTS first: the user's selection is persisted before the proxy,
+    # dashboard or any harness is configured to depend on it.
+    proxy_p, dash_p = _ports_section(repo)
 
     _intro(proxy_p, dash_p)
 
@@ -435,7 +491,14 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
     # ---- Step 5c: Optional CLI harness picker ----
     _cli_picker_section(repo, venv_py)
 
-    # ---- Step 6: Summary + exit ----
+    # ---- Step 6: Summary + exit (actual selected ports, always shown) ----
+    _section("SUMMARY")
+    CONSOLE.print(f"  Proxy:     http://127.0.0.1:{core.proxy_port(repo)} "
+                  f"(LISTEN_PORT)")
+    CONSOLE.print(f"  Dashboard: http://127.0.0.1:{core.dashboard_port(repo)} "
+                  f"(DASHBOARD_PORT)")
+    CONSOLE.print("  Change anytime: atlas ports proxy <port> / "
+                  "atlas ports dashboard <port>")
     _show_exit(repo, True, shim_ok, dash_result)
 
     return 0

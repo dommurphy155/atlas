@@ -385,5 +385,12 @@ def change_port(new_port: int) -> dict[str, Any]:
         out.append(f"DASHBOARD_PORT={int(new_port)}")
     ENV_FILE.write_text("\n".join(out) + "\n", encoding="utf-8")
     os.chmod(ENV_FILE, 0o600)
+    # Keep ports_state.json in lockstep with .env (the CLI change-port
+    # path already did; this one silently desynced).
+    try:
+        from ..ports_state import sync_ports_state
+        sync_ports_state(dashboard=int(new_port))
+    except Exception:
+        pass  # .env remains authoritative; state is a mirror
     return {"ok": True, "port": int(new_port),
             "note": "Applied on next dashboard restart."}

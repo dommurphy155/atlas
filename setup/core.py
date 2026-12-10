@@ -313,24 +313,35 @@ def uninstall_runtime(repo: Path) -> tuple[bool, str]:
 # ---------------------------------------------------------------------------
 # Proxy config
 # ---------------------------------------------------------------------------
-def proxy_port(repo: Path) -> int:
-    """Resolve the port the proxy will bind to.
+PROXY_DEFAULT_PORT = 8788
+DASHBOARD_DEFAULT_PORT = 8080
 
-    Priority: LISTEN_PORT env -> .env LISTEN_PORT -> proxy.config.LISTEN_PORT
-    -> 8788.
-    """
-    envp = os.environ.get("LISTEN_PORT")
-    if envp and envp.isdigit():
-        return int(envp)
-    # .env (written by ensure_proxy_port on a port collision) is authoritative
-    # for the running service, which reads it via EnvironmentFile.
+
+def _env_port(repo: Path, key: str) -> int | None:
+    """Read KEY from the resolved .env (the authoritative port file)."""
     resolved_env = env_file(repo)
     if resolved_env.exists():
         for ln in resolved_env.read_text(encoding="utf-8", errors="replace").splitlines():
-            if ln.strip().startswith("LISTEN_PORT="):
+            if ln.strip().startswith(f"{key}="):
                 v = ln.split("=", 1)[1].strip()
-                if v.isdigit():
+                if v.isdigit() and 1 <= int(v) <= 65535:
                     return int(v)
+    return None
+
+
+def proxy_port(repo: Path) -> int:
+    """Resolve the port the proxy will bind to.
+
+    Priority: .env LISTEN_PORT -> env LISTEN_PORT -> proxy.config.LISTEN_PORT
+    -> 8788. .env is where ``atlas ports`` persists the user's selection and
+    what every launcher injects, so it outranks an ambient shell variable.
+    """
+    dotenv_port = _env_port(repo, "LISTEN_PORT")
+    if dotenv_port is not None:
+        return dotenv_port
+    envp = os.environ.get("LISTEN_PORT")
+    if envp and envp.isdigit():
+        return int(envp)
     sys.path.insert(0, str(repo))
     try:
         from proxy.config import LISTEN_PORT  # type: ignore
@@ -449,26 +460,120 @@ def write_env_port(repo: Path, key: str, value: int) -> None:
             pass
 
 
-def ensure_proxy_port(repo: Path, preferred: int = 8788) -> tuple[int, bool]:
-    """Pick a bindable proxy port, persist it to .env, return (port, changed).
+def validate_port(port: int) -> None:
+    if not (1 <= int(port) <= 65535):
+        raise ValueError(f"Port {port} is out of valid range (1-65535)")
 
-    Sets LISTEN_PORT so the proxy, health checks and CLI all agree. No-op when
-    the preferred port is free.
+
+def dashboard_port(repo: Path) -> int:
+    """Resolve the configured dashboard port (.env -> env -> default 8080)."""
+    dotenv_port = _env_port(repo, "DASHBOARD_PORT")
+    if dotenv_port is not None:
+        return dotenv_port
+    envp = os.environ.get("DASHBOARD_PORT")
+    if envp and envp.isdigit():
+        return int(envp)
+    return DASHBOARD_DEFAULT_PORT
+
+
+def _ports_state_file(repo: Path) -> Path:
+    return data_dir(repo) / "ports_state.json"
+
+
+def sync_ports_state(repo: Path, proxy: int | None = None,
+                     dashboard: int | None = None) -> None:
+    """Mirror the effective ports into data/ports_state.json.
+
+    .env stays the single source of truth; this keeps the state file a
+    faithful copy instead of a competing one (``atlas ports show``, the
+    harness registry and the dashboard read it). Unrelated keys —
+    including per-harness configuration records — are preserved.
     """
-    port, changed = find_available_port(preferred)
-    if changed:
-        write_env_port(repo, "LISTEN_PORT", port)
-        os.environ["LISTEN_PORT"] = str(port)
-    return port, changed
+    state_file = _ports_state_file(repo)
+    state: dict = {}
+    if state_file.exists():
+        try:
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+        except Exception:
+            state = {}
+    if not isinstance(state, dict):
+        state = {}
+    state.setdefault("proxy", {})
+    state.setdefault("dashboard", {})
+    entry_p = state["proxy"] if isinstance(state["proxy"], dict) else {}
+    entry_d = state["dashboard"] if isinstance(state["dashboard"], dict) else {}
+    entry_p.setdefault("default_port", PROXY_DEFAULT_PORT)
+    entry_d.setdefault("default_port", DASHBOARD_DEFAULT_PORT)
+    if proxy is not None:
+        entry_p["active_port"] = int(proxy)
+    if dashboard is not None:
+        entry_d["active_port"] = int(dashboard)
+    state["proxy"], state["dashboard"] = entry_p, entry_d
+    state.setdefault("harnesses", {})
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = state_file.with_name(state_file.name + ".tmp")
+    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, state_file)
 
 
-def ensure_dashboard_port(repo: Path, preferred: int = 8080) -> tuple[int, bool]:
-    """Pick a bindable dashboard port, persist it to .env, return (port, changed)."""
-    port, changed = find_available_port(preferred)
-    if changed:
-        write_env_port(repo, "DASHBOARD_PORT", port)
-        os.environ["DASHBOARD_PORT"] = str(port)
-    return port, changed
+def persist_port(repo: Path, key: str, port: int) -> int:
+    """Persist one chosen port to .env + ports_state.json + process env."""
+    validate_port(port)
+    write_env_port(repo, key, int(port))
+    os.environ[key] = str(int(port))
+    if key == "LISTEN_PORT":
+        sync_ports_state(repo, proxy=int(port))
+    elif key == "DASHBOARD_PORT":
+        sync_ports_state(repo, dashboard=int(port))
+    return int(port)
+
+
+def ensure_proxy_port(repo: Path, preferred: int | None = None) -> tuple[int, bool]:
+    """Return the proxy port to install with, persisting a new selection.
+
+    Priority: explicit *preferred* -> the user's persisted .env choice ->
+    the compiled default. A persisted custom port is NEVER replaced by a
+    default (or scanned aside) when it is merely occupied right now —
+    reinstalls on a machine where Atlas already runs used to silently
+    revert 9000 to 8788 and rewrite the listening service's config.
+    Occupied persisted/explicit ports are reported via ``changed=False``
+    and left untouched for the caller to surface — NEVER silently
+    swapped without updating every dependent file. Only a free port is
+    accepted; the returned bool reports whether .env was (re)written.
+    """
+    if preferred is not None:
+        validate_port(preferred)
+        chosen = int(preferred)
+    else:
+        chosen = _env_port(repo, "LISTEN_PORT") or PROXY_DEFAULT_PORT
+    if not _can_bind("127.0.0.1", chosen):
+        # Occupied (typically the already-running Atlas itself). Keep the
+        # persisted choice verbatim — writing a different port here would
+        # desync .env from the live listener and every dependent config.
+        os.environ["LISTEN_PORT"] = str(chosen)
+        return chosen, False
+    if _env_port(repo, "LISTEN_PORT") == chosen:
+        os.environ["LISTEN_PORT"] = str(chosen)
+        return chosen, False
+    persist_port(repo, "LISTEN_PORT", chosen)
+    return chosen, True
+
+
+def ensure_dashboard_port(repo: Path, preferred: int | None = None) -> tuple[int, bool]:
+    """Dashboard counterpart of :func:`ensure_proxy_port` (same contract)."""
+    if preferred is not None:
+        validate_port(preferred)
+        chosen = int(preferred)
+    else:
+        chosen = _env_port(repo, "DASHBOARD_PORT") or DASHBOARD_DEFAULT_PORT
+    if not _can_bind("127.0.0.1", chosen):
+        os.environ["DASHBOARD_PORT"] = str(chosen)
+        return chosen, False
+    if _env_port(repo, "DASHBOARD_PORT") == chosen:
+        os.environ["DASHBOARD_PORT"] = str(chosen)
+        return chosen, False
+    persist_port(repo, "DASHBOARD_PORT", chosen)
+    return chosen, True
 
 
 __all__ = [

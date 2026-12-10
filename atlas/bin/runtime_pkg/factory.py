@@ -171,24 +171,29 @@ def _health_url(repo_root: Path) -> str:
     """Resolve the actual proxy port for this repo.
 
     Priority:
-      1. ``data/bound_port`` — written by the running proxy with the port
-         it actually bound to. Honors port-collision fallback at runtime.
-      2. ``proxy.config.LISTEN_PORT`` — the configured default (fork: 8000,
-         NOT prod's 8000).
-      3. The fork's compiled-in default.
+      1. ``.env`` LISTEN_PORT — the user's persisted selection, which every
+         launcher injects. This used to be skipped entirely, so a custom
+         port was health-checked on 8788 and the installer reported a
+         healthy custom-port proxy as failed (and vice versa).
+      2. ``data/bound_port`` — written by the running proxy with the port
+         it actually bound to. Only consulted when .env has no opinion:
+         it is a leftover from a previous run and outranking .env made a
+         stale 8788 shadow a newly selected 9000 indefinitely.
+      3. env / ``proxy.config.LISTEN_PORT``.
+      4. The compiled-in default.
     """
-    port: int | None = None
-    # Canonical data dir (ATLAS_DATA_DIR-aware via base.data_dir); the
-    # proxy writes bound_port there on startup (see proxy/main.py).
     from .base import data_dir as _base_data_dir
-    bp = _base_data_dir(repo_root) / "bound_port"
-    if bp.exists():
-        try:
-            v = int(bp.read_text().strip())
-            if 1 <= v <= 65535:
-                port = v
-        except (ValueError, OSError):
-            pass
+    from .base import env_file_port
+    port = env_file_port(repo_root, "LISTEN_PORT")
+    if port is None:
+        bp = _base_data_dir(repo_root) / "bound_port"
+        if bp.exists():
+            try:
+                v = int(bp.read_text().strip())
+                if 1 <= v <= 65535:
+                    port = v
+            except (ValueError, OSError):
+                pass
     if port is None:
         try:
             sys.path.insert(0, str(repo_root))

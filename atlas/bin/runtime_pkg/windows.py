@@ -3,7 +3,13 @@
 import time
 
 from .base import *
-from .base import _popen_detached, _run_quiet, _tail_text, data_dir
+from .base import (
+    _popen_detached,
+    _run_quiet,
+    _tail_text,
+    data_dir,
+    proxy_launch_env,
+)
 
 
 # ---- Windows Task Scheduler -------------------------------------------------
@@ -122,7 +128,8 @@ class WindowsRuntime:
                     stdout=log,
                     stderr=subprocess.STDOUT,
                     close_fds=True,
-                    env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+                    env={**proxy_launch_env(self.repo_root),
+                         "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
                 )
             pidfile.write_text(str(proc.pid), encoding="utf-8")
             # Do not report "started" blindly: confirm the process survives startup.

@@ -61,29 +61,32 @@ class TestFindAvailablePort:
 
 
 class TestEnsurePorts:
-    def test_writes_env_on_collision(self, tmp_path, monkeypatch):
+    """ensure_* contract after the port-authority fix: a preferred port is
+    the user's explicit choice. Occupied preferred ports are kept verbatim
+    (never silently scanned aside — that desynced .env from dependent
+    configs); a free preferred port is persisted. ``find_available_port``
+    remains the scanning helper for callers that explicitly want a scan.
+    """
+
+    def test_occupied_preferred_is_kept_not_scanned(self, tmp_path, monkeypatch):
         # Pin env-file resolution to the tmp repo: ATLAS_ENV_FILE /
         # ATLAS_DATA_DIR are ambient on npm-style installs, and
         # core.env_file() honours them (cleanup Stage 1.3). Without this
         # pin the test would write/read a real user .env.
         monkeypatch.delenv("ATLAS_ENV_FILE", raising=False)
         monkeypatch.delenv("ATLAS_DATA_DIR", raising=False)
-        # ensure_proxy_port() sets os.environ["LISTEN_PORT"] by design;
-        # isolate it so the ephemeral fallback port cannot leak into
-        # later tests that resolve the proxy URL from the environment.
         monkeypatch.delenv("LISTEN_PORT", raising=False)
         monkeypatch.setenv("LISTEN_PORT", "")
         s = _hold(0)
         port = s.getsockname()[1]
         try:
             chosen, changed = core.ensure_proxy_port(tmp_path, preferred=port)
-            assert changed is True
-            env = (tmp_path / ".env").read_text()
-            assert f"LISTEN_PORT={chosen}" in env
+            assert chosen == port          # never silently port+1
+            assert changed is False        # .env not rewritten to a stranger port
         finally:
             s.close()
 
-    def test_no_env_when_free(self, tmp_path, monkeypatch):
+    def test_free_preferred_is_persisted(self, tmp_path, monkeypatch):
         monkeypatch.delenv("ATLAS_ENV_FILE", raising=False)
         monkeypatch.delenv("ATLAS_DATA_DIR", raising=False)
         monkeypatch.delenv("LISTEN_PORT", raising=False)
@@ -92,8 +95,6 @@ class TestEnsurePorts:
         port = s.getsockname()[1]
         s.close()
         chosen, changed = core.ensure_proxy_port(tmp_path, preferred=port)
-        assert changed is False
-        # .env should not have been created with a LISTEN_PORT override.
-        env = tmp_path / ".env"
-        if env.exists():
-            assert "LISTEN_PORT=" not in env.read_text()
+        assert chosen == port
+        assert changed is True
+        assert f"LISTEN_PORT={port}" in (tmp_path / ".env").read_text()
