@@ -145,36 +145,43 @@ def _effective_model_label(repo: Path, provider: str, selected: str) -> str:
 def _final_summary(repo: Path, *, provider: str, model: str,
                    proxy_p: int, dash_p: int,
                    configured_agents: list[str]) -> None:
-    """Final installation output: ready line, endpoints, provider/model,
-    configured agents + their test commands, and GET STARTED commands.
+    """Final installation output in the intro's panel style.
 
-    Replaces the old weak SUMMARY section + SETUP COMPLETE box: one
-    block, actual configured ports, no repeated branding.
+    One bordered box (same cyan Panel the ATLAS brand uses): ready line,
+    endpoints, provider/model, configured agents + their test commands,
+    and GET STARTED commands. Actual configured ports, no repeated
+    branding, no second completion panel.
     """
-    CONSOLE.print()
-    CONSOLE.print("[green]✓ Atlas is ready.[/green]")
-    CONSOLE.print(f"Proxy       http://127.0.0.1:{proxy_p}")
-    CONSOLE.print(f"Dashboard   http://127.0.0.1:{dash_p}")
+    lines = [
+        "[green]✓ Atlas is ready.[/green]",
+        "",
+        f"Proxy       http://127.0.0.1:{proxy_p}",
+        f"Dashboard   http://127.0.0.1:{dash_p}",
+    ]
     prov_label = {"kilo": "Kilo", "openrouter": "OpenRouter",
                   "nvidia": "NVIDIA"}.get(provider, provider.title())
-    CONSOLE.print(f"Provider    {prov_label}")
+    lines.append(f"Provider    {prov_label}")
     if model:
-        CONSOLE.print(f"Model       {model}")
+        lines.append(f"Model       {model}")
     if configured_agents:
         names = ", ".join(_configured_label(s) for s in configured_agents)
-        CONSOLE.print(f"Agents      {names}")
-        CONSOLE.print("[dim]Test with:[/dim]")
+        lines.append(f"Agents      {names}")
+        lines.append("[dim]Test with:[/dim]")
         for slug in configured_agents:
             cmd = _harness_test_cmd(slug)
             if cmd:
-                CONSOLE.print(f"  {cmd}")
+                lines.append(f"  {cmd}")
+    lines += [
+        "",
+        "[bold]GET STARTED[/bold]",
+        "atlas              Launch Atlas",
+        "atlas dashboard    Open dashboard",
+        "atlas status       Check status",
+        "atlas switch       Change provider or model",
+        "atlas setup        Configure a coding agent",
+    ]
     CONSOLE.print()
-    CONSOLE.print("[bold]GET STARTED[/bold]")
-    CONSOLE.print("atlas              Launch Atlas")
-    CONSOLE.print("atlas dashboard    Open dashboard")
-    CONSOLE.print("atlas status       Check status")
-    CONSOLE.print("atlas switch       Change provider or model")
-    CONSOLE.print("atlas setup        Configure a coding agent")
+    _panel("\n".join(lines))
 
 
 def _cli_picker_section(repo: Path, venv_py: Path) -> list[str]:
