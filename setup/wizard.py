@@ -2,9 +2,11 @@
 
 Flow (one command):
     1. Bootstrap   — detect OS, check Python >= 3.10, create venv, install deps
-    2. Collect keys — prompt for OpenRouter API key(s), save to key file
+    2. Provider    — pick Kilo (no key) / OpenRouter / NVIDIA; Kilo gets a
+                     free-model picker; keyed providers collect API keys
+                     (EOF/non-interactive defaults to Kilo, no keys needed)
     3. Start proxy — launch with a supervisor so it stays alive after exit
-    4. Verify      — confirm /health is up and keys are loaded
+    4. Verify      — confirm /health is up and keys are loaded (Kilo: health only)
     5. (Optional)  — install the `atlas` CLI shim for later stop/status
     6. (Optional)  — set the dashboard password and start the dashboard
     7. Exit        — report success, tell user how to stop
@@ -309,6 +311,182 @@ def _verify(repo: Path, expected_keys: int) -> tuple[bool, str]:
     return True, f"healthy on 127.0.0.1:{port} with {len(actual_keys)} key(s)"
 
 
+_PROVIDER_CHOICES = [
+    ("1", "Kilo — Free models, no API key", "kilo"),
+    ("2", "OpenRouter — Free and paid models, API keys", "openrouter"),
+    ("3", "NVIDIA — Free models, NVIDIA API keys", "nvidia"),
+]
+_KILO_DEFAULT_MODEL = "kilo-auto/free"
+
+
+def _pick_provider() -> str:
+    """Provider picker (first credential step). EOF/non-TTY → kilo.
+
+    Non-interactive installs cannot enter API keys, so the approved
+    default is Kilo (option A): the install completes with no keys.
+    Interactive behaviour is unchanged — the picker is offered first and
+    Enter keeps the Kilo default.
+    """
+    _section("PROVIDER")
+    CONSOLE.print("Choose how Atlas connects to AI models. You can change "
+                  "the provider and model later using [bold]atlas switch[/bold].")
+    for num, label, _slug in _PROVIDER_CHOICES:
+        CONSOLE.print(f"  [cyan]{num}[/cyan]  {label}")
+    try:
+        choice = Prompt.ask("Selection", choices=["1", "2", "3"], default="1")
+    except (EOFError, KeyboardInterrupt):
+        CONSOLE.print("  [dim]No selection (EOF) — defaulting to Kilo "
+                      "(no API key).[/dim]")
+        return "kilo"
+    slug = next((s for n, _l, s in _PROVIDER_CHOICES if n == choice), "kilo")
+    return slug
+
+
+def _kilo_models(repo: Path) -> list:
+    """Dynamic Kilo free-tier catalogue for the model picker.
+
+    Uses the CLI's own discovery (atlas/bin/models.kilo_models) so the
+    wizard and `atlas switch` show the identical free-only list. Any
+    failure (offline, timeout) returns [] — the picker then offers the
+    alias default instead of blocking the install.
+    """
+    import asyncio as _asyncio
+    sys.path.insert(0, str(repo / "atlas"))
+    try:
+        from bin.models import kilo_models  # noqa: WPS433
+        return _asyncio.run(kilo_models(repo, free_only=True))
+    except Exception:
+        return []
+    finally:
+        try:
+            sys.path.remove(str(repo / "atlas"))
+        except ValueError:
+            pass
+
+
+def _pick_kilo_model(repo: Path) -> str:
+    """Second screen after Kilo: pick the model (dynamic, free-only).
+
+    Same numbered-list presentation as `atlas switch`. EOF/failure →
+    the verified free-tier alias default; never blocks installation.
+    """
+    _section("KILO MODEL")
+    models = _kilo_models(repo)
+    if not models:
+        CONSOLE.print("  [dim]Could not fetch the Kilo catalogue — using "
+                      f"{_KILO_DEFAULT_MODEL} (free auto-routing).[/dim]")
+        return _KILO_DEFAULT_MODEL
+    CONSOLE.print(f"  {len(models)} free models available anonymously:")
+    for i, m in enumerate(models, start=1):
+        ctx = f" {m.context_length // 1000}k ctx" if m.context_length >= 1000 else ""
+        CONSOLE.print(f"  [cyan]{i}[/cyan]  {m.id}{ctx}")
+    CONSOLE.print(f"  [cyan]0[/cyan]  {_KILO_DEFAULT_MODEL} (auto-routing, recommended)")
+    try:
+        raw = Prompt.ask("Selection (0 for auto-routing)", default="0").strip()
+    except (EOFError, KeyboardInterrupt):
+        return _KILO_DEFAULT_MODEL
+    if raw == "0" or not raw:
+        return _KILO_DEFAULT_MODEL
+    if raw.isdigit():
+        n = int(raw)
+        if 1 <= n <= len(models):
+            return models[n - 1].id
+    # id / substring match, switch-style
+    low = raw.lower()
+    for m in models:
+        if m.id.lower() == low or low in m.id.lower():
+            return m.id
+    CONSOLE.print(f"  [yellow]Unknown selection {raw!r} — using "
+                  f"{_KILO_DEFAULT_MODEL}.[/yellow]")
+    return _KILO_DEFAULT_MODEL
+
+
+def _collect_nv_keys(repo: Path) -> list[str]:
+    """Prompt for NVIDIA API key(s); saved to nvda_data/keys.txt.
+
+    Mirrors _collect_keys (existing-kept, add-another loop, prefix hint).
+    EOF with nothing collected aborts the NVIDIA branch (caller falls
+    back to Kilo rather than starting a keyed provider with no keys).
+    """
+    target = core.nv_key_file(repo)
+    existing = core.read_keys(target)
+    _section("NVIDIA KEYS")
+    if existing:
+        CONSOLE.print(f"  [dim]{len(existing)} key(s) already saved in {target}[/dim]")
+        try:
+            if not Confirm.ask("Add more keys?", default=False):
+                return existing
+        except (EOFError, KeyboardInterrupt):
+            return existing
+    keys = list(existing)
+    while True:
+        try:
+            key = Prompt.ask("NVIDIA API key", default="", password=True).strip()
+        except (EOFError, KeyboardInterrupt):
+            key = ""
+        if not key:
+            break
+        if key in keys:
+            CONSOLE.print("  [yellow]already saved[/yellow]")
+            continue
+        if not key.startswith("nvapi-"):
+            CONSOLE.print(
+                "  [yellow]⚠ warning: does not look like an NVIDIA key "
+                "(expected 'nvapi-' prefix) — saving anyway[/yellow]"
+            )
+        keys.append(key)
+        CONSOLE.print("  [green]✓ Key saved[/green]")
+        try:
+            if not Confirm.ask("Add another API key?", default=False):
+                break
+        except (EOFError, KeyboardInterrupt):
+            break
+    return keys
+
+
+def _save_nv_keys(repo: Path, keys: list[str]) -> tuple[int, int]:
+    target = core.nv_key_file(repo)
+    added = core.append_keys(target, keys)
+    total = len(core.read_keys(target))
+    return added, total
+
+
+def _verify_selected(repo: Path, provider: str, expected_keys: int,
+                     key_path: Path | None) -> tuple[bool, str]:
+    """Health + (for keyed providers) key-presence verification.
+
+    Kilo needs no key: health (+ provider sanity via /health keyless flag
+    when present) is the whole check.
+    """
+    healthy, hmsg = core.health_check(repo, timeout=15.0)
+    if not healthy:
+        return False, f"proxy not healthy: {hmsg}"
+    port = core.proxy_port(repo)
+    if provider == "kilo":
+        return True, (f"healthy on 127.0.0.1:{port} — Kilo needs no API key "
+                      f"(free tier, 200 req/hour/IP)")
+    if key_path is not None:
+        actual = core.read_keys(key_path)
+        if len(actual) < expected_keys:
+            return False, (f"expected {expected_keys} key(s) in {key_path}, "
+                           f"found {len(actual)}")
+        return True, (f"healthy on 127.0.0.1:{port} with {len(actual)} key(s)")
+    return True, f"healthy on 127.0.0.1:{port}"
+
+
+def _start_and_verify_selected(repo: Path, venv_py: Path, provider: str,
+                               expected_keys: int,
+                               key_path: Path | None) -> tuple[bool, str]:
+    osmod = _os_module()
+    ok, msg = _start_with_supervisor(repo, osmod)
+    if not ok:
+        return False, msg
+    ok, vmsg = _verify_selected(repo, provider, expected_keys, key_path)
+    if not ok:
+        return False, vmsg
+    return True, vmsg
+
+
 def _start_and_verify(repo: Path, venv_py: Path, expected_keys: int
                       ) -> tuple[bool, str]:
     """Start the proxy with a supervisor and verify it is healthy with keys loaded."""
@@ -439,23 +617,49 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
 
     osmod = _os_module()
 
-    # ---- Step 2: Collect keys ----
-    keys = _collect_keys(repo)
-    if not keys:
-        CONSOLE.print("\n[red]✘ No keys provided — cannot start the proxy "
-                      "without OpenRouter keys.[/red]")
-        CONSOLE.print("  Re-run the installer and enter at least one key.")
-        return 1
+    # ---- Step 2: Provider + credentials ----
+    # Provider picker FIRST. EOF/non-interactive → Kilo (approved option A)
+    # so keyless installs complete without API keys. Interactive users
+    # keep the full choice; OpenRouter/NVIDIA collect keys as before.
+    provider = _pick_provider()
+    selected_model = ""
+    expected_keys = 0
+    key_path: Path | None = None
+    if provider == "kilo":
+        selected_model = _pick_kilo_model(repo)
+        CONSOLE.print(f"  [green]✓ Kilo selected[/green] — model "
+                      f"[bold]{selected_model}[/bold], no API key needed.")
+    elif provider == "nvidia":
+        nv_keys = _collect_nv_keys(repo)
+        if not nv_keys:
+            CONSOLE.print("\n[yellow]No NVIDIA key entered — falling back to "
+                          "Kilo (no API key).[/yellow]")
+            provider = "kilo"
+            selected_model = _pick_kilo_model(repo)
+        else:
+            _added, _total = _save_nv_keys(repo, nv_keys)
+            CONSOLE.print(f"  [dim]Add more keys anytime: {core.nv_key_file(repo)}[/dim]")
+            expected_keys = len(nv_keys)
+            key_path = core.nv_key_file(repo)
+    else:  # openrouter
+        keys = _collect_keys(repo)
+        if not keys:
+            CONSOLE.print("\n[red]✘ No keys provided — cannot start the proxy "
+                          "without OpenRouter keys.[/red]")
+            CONSOLE.print("  Re-run the installer and enter at least one key.")
+            return 1
+        _added, _total = _save_keys(repo, keys)
+        CONSOLE.print(f"  [dim]Add more keys anytime: {core.key_file(repo)}[/dim]")
+        expected_keys = len(keys)
+        key_path = core.key_file(repo)
 
-    added, total = _save_keys(repo, keys)
-    CONSOLE.print(f"  [dim]Add more keys anytime: {core.key_file(repo)}[/dim]")
-
-    # Write runtime provider config (OpenRouter only)
-    core.write_runtime_provider(repo, "openrouter")
+    # Write runtime provider config (provider + model together)
+    core.write_runtime_provider(repo, provider, selected_model)
 
     # ---- Step 3: Start proxy with supervisor (stays alive) ----
     _section("STARTING ATLAS")
-    started_ok, message = _start_and_verify(repo, venv_py, len(keys))
+    started_ok, message = _start_and_verify_selected(
+        repo, venv_py, provider, expected_keys, key_path)
 
     if not started_ok:
         CONSOLE.print("\n[red]✗ Proxy failed to start.[/red]")
@@ -466,7 +670,11 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
 
     CONSOLE.print("  [green]✓[/green] Proxy running")
     CONSOLE.print("  [green]✓[/green] Connection healthy")
-    CONSOLE.print(f"  [green]✓[/green] {total} API key loaded")
+    if provider == "kilo":
+        CONSOLE.print("  [green]✓[/green] Kilo free tier active — no API key "
+                      "loaded (200 req/hour/IP anonymous allowance)")
+    else:
+        CONSOLE.print(f"  [green]✓[/green] {expected_keys} API key loaded")
 
     # ---- Step 4: Optional CLI shim ----
     # npm installs already register `atlas` globally, so the shim would be a
@@ -516,7 +724,8 @@ def main() -> int:
         print()
         print("Usage:  python -m setup.wizard")
         print()
-        print("Flow: bootstrap -> enter OpenRouter keys -> start proxy -> verify -> exit.")
+        print("Flow: bootstrap -> choose provider (Kilo/OpenRouter/NVIDIA) -> "
+              "start proxy -> verify -> exit.")
         print("Run interactively; no arguments required.")
         return 0
 

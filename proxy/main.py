@@ -36,6 +36,7 @@ from .config import (
     get_force_default_model,
     get_key_file,
     get_key_prefix,
+    get_provider_config,
     is_loopback_bind,
     log,
     reload_system_prompt_override,
@@ -80,15 +81,23 @@ def _configure_runtime() -> None:
             pass
 
 
+def _provider_requires_key() -> bool:
+    """True when the active provider serves through an API-key pool."""
+    try:
+        return get_provider_config().requires_key
+    except KeyError:
+        return True
+
+
 def _load_provider_keys() -> list[str]:
     """Load keys from the provider-appropriate file.
 
     Returns keys from the active provider's key file. OpenRouter uses
-    KEY_FILE, NVIDIA uses NV_KEY_FILE.
+    KEY_FILE, NVIDIA uses NV_KEY_FILE via the registry. Keyless providers
+    (Kilo) have no key file to load — callers must check
+    ``_provider_requires_key()`` first (lifespan does).
     """
-    if PROVIDER == "nvidia":
-        return load_keys(NV_KEY_FILE)
-    return load_keys(KEY_FILE)
+    return load_keys(get_key_file())
 
 
 # Public alias retained for the test-suite / external callers.
@@ -117,60 +126,73 @@ def _reload_keys_for_provider() -> list[str]:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    _keyless = not _provider_requires_key()
+
     # --- Shuffle key file in-place before pool construction (startup only) ---
     # Randomises key order so fresh boots don't hammer the same keys in
     # sequence after repeated local testing/restarts.
     # Pure-Python (replaces `shuf`) so it works on macOS too.
+    # Keyless providers have no key file — skip entirely.
     _key_file = KEY_FILE
-    try:
-        import random
-        with open(_key_file, encoding="utf-8") as f:
-            lines = [ln for ln in f.read().splitlines() if ln.strip()]
-        random.shuffle(lines)
-        tmp = Path(str(_key_file) + ".tmp")
-        # Create the temp file owner-only. A plain open() takes the mode from
-        # the umask (0644 here), and os.replace() carries that mode onto the
-        # real key file — leaving pooled credentials world-readable.
-        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write("\n".join(lines) + "\n")
-        os.replace(tmp, _key_file)
-        os.chmod(_key_file, 0o600)
-    except FileNotFoundError:
-        pass  # no key file yet — pool starts empty and hot-reloads
-    except Exception as e:
-        log.warning("key-file shuffle failed (non-fatal): %s", e)
+    if not _keyless:
+        try:
+            import random
+            with open(_key_file, encoding="utf-8") as f:
+                lines = [ln for ln in f.read().splitlines() if ln.strip()]
+            random.shuffle(lines)
+            tmp = Path(str(_key_file) + ".tmp")
+            # Create the temp file owner-only. A plain open() takes the mode from
+            # the umask (0644 here), and os.replace() carries that mode onto the
+            # real key file — leaving pooled credentials world-readable.
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+                f.write("\n".join(lines) + "\n")
+            os.replace(tmp, _key_file)
+            os.chmod(_key_file, 0o600)
+        except FileNotFoundError:
+            pass  # no key file yet — pool starts empty and hot-reloads
+        except Exception as e:
+            log.warning("key-file shuffle failed (non-fatal): %s", e)
 
-    keys = _reload_keys_for_provider()
+    if _keyless:
+        # Keyless provider (Kilo): no keys to load, no pool, no reloader.
+        # next_key() returns the keyless identity; retry/cooldown machinery
+        # applies to the single anonymous identity.
+        pool = KeyPool.keyless()
+        log.info("Keyless provider %s — no API keys required (mode=keyless)", PROVIDER)
+    else:
+        keys = _reload_keys_for_provider()
 
-    if not keys:
-        log.warning(
-            "No keys found yet. Expected file: %s (one %s key per line). "
-            "Proxy will start and auto-load keys as they become available.",
-            get_key_file(),
-            get_key_prefix(),
-        )
-        keys = []  # Start with empty pool, will be populated
-
-    pool_mode = "partial_sticky"
-    log.info("Loaded %d %s keys (mode=%s)", len(keys), PROVIDER, pool_mode)
-    pool = KeyPool(keys, mode=pool_mode) if keys else KeyPool([], mode=pool_mode)
-
-    # For OpenRouter, preserve existing fallback behavior
-    if PROVIDER == "openrouter" and not keys:
-        fallback_keys = load_keys(FALLBACK_KEY_FILE)
-        if fallback_keys:
+        if not keys:
             log.warning(
-                "Primary keys file missing – using fallback %s (%d keys)",
-                FALLBACK_KEY_FILE,
-                len(fallback_keys),
+                "No keys found yet. Expected file: %s (one %s key per line). "
+                "Proxy will start and auto-load keys as they become available.",
+                get_key_file(),
+                get_key_prefix(),
             )
-            pool = KeyPool(fallback_keys)
+            keys = []  # Start with empty pool, will be populated
+
+        pool_mode = "partial_sticky"
+        log.info("Loaded %d %s keys (mode=%s)", len(keys), PROVIDER, pool_mode)
+        pool = KeyPool(keys, mode=pool_mode) if keys else KeyPool([], mode=pool_mode)
+
+        # For OpenRouter, preserve existing fallback behavior
+        if PROVIDER == "openrouter" and not keys:
+            fallback_keys = load_keys(FALLBACK_KEY_FILE)
+            if fallback_keys:
+                log.warning(
+                    "Primary keys file missing – using fallback %s (%d keys)",
+                    FALLBACK_KEY_FILE,
+                    len(fallback_keys),
+                )
+                pool = KeyPool(fallback_keys)
 
     core = ProxyCore(pool, provider=PROVIDER)
 
-    # Start background key reloader
-    reload_task = asyncio.create_task(_reload_keys_periodically(pool))
+    # Start background key reloader (keyless providers have nothing to reload)
+    reload_task = (
+        None if _keyless else asyncio.create_task(_reload_keys_periodically(pool))
+    )
 
     await core.start()
     # Primary wiring: app.state (handlers use get_proxy). The module
@@ -189,7 +211,8 @@ async def lifespan(app: FastAPI):
         get_force_default_model(),
     )
     yield
-    reload_task.cancel()
+    if reload_task is not None:
+        reload_task.cancel()
     await core.stop()
     app.state.proxy_core = None
     routes.proxy = None
@@ -199,8 +222,10 @@ async def lifespan(app: FastAPI):
 async def _reload_keys_periodically(pool: KeyPool) -> None:
     """Periodically reload keys from file and update pool.
 
-    Uses the active provider's key file (see _load_provider_keys).
-    Also hot-reloads system prompt override (shared).
+    Uses the active provider's key file (see _load_provider_keys). Also
+    hot-reloads the system prompt override. Never called for keyless
+    providers (lifespan skips the task) — but guards anyway so a stray
+    call can never rotate an anonymous identity.
 
     Change detection is content-based, not mtime-based: we compare the
     parsed key list against the pool's current keys.  This means rapid

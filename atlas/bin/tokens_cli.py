@@ -76,7 +76,7 @@ def active_provider(repo_root: Path) -> str:
 
         data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
         provider = str(data.get("provider") or "").strip().lower()
-        if provider in ("openrouter", "nvidia"):
+        if provider in ("openrouter", "nvidia", "kilo"):
             return provider
     except Exception:
         pass
@@ -241,10 +241,14 @@ def provider_for(model: str, active: str) -> str:
     """Upstream label for a model id.
 
     OpenRouter model ids are namespaced (`vendor/model`); NVIDIA NIM
-    ids start with `nvidia/`. Anything else is reported as its owner
-    prefix, falling back to the active provider for unnamespaced ids.
+    ids start with `nvidia/`. Kilo serves the same namespaced ids, so
+    active=kilo is labelled KILO for any id (kilo-auto/* included).
+    Anything else is reported as its owner prefix, falling back to the
+    active provider for unnamespaced ids.
     """
     m = (model or "").strip()
+    if (active or "").lower() == "kilo":
+        return "KILO"
     if not m:
         return active.upper() if active else "UNKNOWN"
     if "/" in m:

@@ -42,7 +42,7 @@ class _FakePool:
         self.marks = []
         self._n = 0
 
-    async def mark_error(self, key_idx, status, count=None):
+    async def mark_error(self, key_idx, status, count=None, retry_after=None):
         self.marks.append((key_idx, status))
 
     async def mark_success(self, key_idx, latency=None):

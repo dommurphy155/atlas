@@ -1,0 +1,794 @@
+Atlas — Full Provider Refactor, Kilo Integration & Setup Wizard
+
+PHASE 0: RESCOPE, FULL AUDIT & IMPLEMENTATION PLAN
+
+IMPORTANT: THIS IS A PLANNING-ONLY TASK. DO NOT MAKE ANY CODE CHANGES.
+
+We are preparing to introduce a third provider into Atlas called Kilo. Before implementation, we need to consolidate the existing provider architecture, integrate Kilo throughout Atlas, improve OpenRouter model discovery and update the initial setup wizard.
+
+This is a potentially sensitive change because providers are connected to multiple parts of Atlas. A mistake could break request routing, configuration persistence, model selection, restart behaviour, installation or existing provider functionality.
+
+I want you to approach this as a senior engineer reviewing an existing production codebase.
+
+Do not rush. Do not assume you understand the architecture from previous conversations. Read the actual project again and establish exactly how everything currently works.
+
+Your immediate job is to produce a detailed implementation plan and checklist, send it to me in this Telegram conversation and wait for my approval.
+
+Absolutely no implementation before approval.
+
+⸻
+
+1. INITIAL RECONNAISSANCE — READ EVERYTHING RELEVANT
+
+Start by establishing the current state of the project.
+
+Inspect the repository, understand its architecture and trace the existing provider integrations.
+
+Start with:
+
+* Repository structure and entry points.
+* Existing provider implementations.
+* Proxy request lifecycle.
+* Provider selection and configuration.
+* CLI command structure.
+* Installation and setup wizard.
+* Model discovery mechanisms.
+* Runtime configuration and persistence.
+* Existing test coverage.
+* Documentation and user-facing instructions.
+
+Check the Git state before doing anything.
+
+Establish:
+
+* Current branch.
+* Current commit.
+* Whether the working tree is clean.
+* Existing uncommitted changes.
+* Whether the branch is ahead of or behind its upstream.
+* Any outstanding changes that must not be overwritten.
+
+Do not reset, checkout, stash, commit, rebase or otherwise modify Git state.
+
+Do not assume paths or filenames. Discover them from the repository.
+
+Build a dependency map
+
+Find every location where NVIDIA and OpenRouter are currently implemented or referenced.
+
+I specifically want to understand:
+
+1. Where provider-specific request construction happens.
+2. Where upstream URLs are selected.
+3. Where authentication headers are constructed.
+4. Where provider configuration is loaded.
+5. Where provider and model selections are persisted.
+6. Where the proxy routes requests.
+7. Where streaming is handled.
+8. Where model lists originate.
+9. Where CLI arguments select providers.
+10. Where the setup wizard determines the initial provider.
+11. Where the dashboard displays provider information, if applicable.
+12. Where tests and fixtures depend on the existing provider structure.
+
+Trace the actual execution path rather than relying on filenames or assumptions.
+
+Identify any provider-specific code that has accidentally been placed in generic proxy or CLI modules.
+
+The result should be a clear picture of the existing architecture and its dependencies.
+
+⸻
+
+2. PROVIDER REFACTOR — CREATE providers.py
+
+Our first architectural objective is to consolidate NVIDIA and OpenRouter into a single dedicated file called:
+
+providers.py
+
+The intention is to make future provider additions and removals much easier.
+
+Currently, NVIDIA and OpenRouter provider logic is distributed across the project. Find exactly where it lives and establish how to extract it safely.
+
+Intended architecture
+
+We should have one clear location responsible for provider-specific behaviour.
+
+This should include the relevant provider-specific functionality for:
+
+* NVIDIA.
+* OpenRouter.
+* Kilo (once introduced).
+
+The generic proxy should remain responsible for generic proxy functionality. Do not move unrelated application logic into providers.py just to make the file larger.
+
+Important requirements
+
+I want existing provider implementations extracted and reorganised, not unnecessarily rewritten.
+
+In particular:
+
+* Preserve NVIDIA’s existing behaviour.
+* Preserve OpenRouter’s existing behaviour.
+* Preserve existing authentication mechanisms.
+* Preserve request and response formats.
+* Preserve streaming.
+* Preserve retries and error handling.
+* Preserve timeout behaviour.
+* Preserve model handling.
+* Preserve any existing provider-specific headers.
+* Preserve configuration and runtime selection behaviour.
+
+Do not introduce an unnecessarily complicated provider framework.
+
+Do not add lazy imports simply to work around poor architecture.
+
+Do not introduce dead code, unused abstractions, duplicate implementations or unnecessary compatibility wrappers.
+
+Do not introduce circular imports.
+
+Check whether a provider registry or existing abstraction already exists before introducing another one.
+
+The resulting architecture should be straightforward to understand and maintain.
+
+Before implementation, determine:
+
+* The best location for providers.py.
+* Which existing functions and classes should move.
+* Which functions should remain in their existing modules.
+* Which imports will need updating.
+* Whether any existing modules will become redundant.
+* Whether configuration handling needs to change.
+* How to avoid changing existing runtime behaviour.
+
+I want a proposed file-by-file migration plan.
+
+Do not start extracting anything during this planning phase.
+
+⸻
+
+3. KILO PROVIDER — RESEARCH AND INTEGRATION DESIGN
+
+Add a new provider named:
+
+kilo
+
+Kilo exposes an API endpoint that does not require an API key for the free service.
+
+Endpoint:
+
+https://api.kilo.ai/api/gateway/chat/completions
+
+Here is a known working request:
+
+curl -X POST 'https://api.kilo.ai/api/gateway/chat/completions' \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "openrouter/free",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Say exactly: KILO FREE OK"
+      }
+    ],
+    "max_tokens": 16
+  }'
+
+This is the starting point for the integration.
+
+Kilo is intended to provide access to free-tier OpenRouter models without requiring users to supply their own OpenRouter API keys.
+
+However, do not assume that it behaves identically to the OpenRouter API just because the model identifiers are compatible.
+
+3.1 Official documentation research
+
+Before deciding how to implement Kilo, research its official documentation and current API behaviour.
+
+Investigate:
+
+* Exact endpoint requirements.
+* Required and optional headers.
+* Authentication requirements.
+* Supported model identifiers.
+* Whether openrouter/free is an alias or a specific routing mechanism.
+* Whether individual free model IDs are supported.
+* Whether an API endpoint exists for listing available models.
+* Whether model discovery is dynamic.
+* Supported generation parameters.
+* Maximum token behaviour.
+* Temperature and sampling parameters.
+* Streaming support.
+* Streaming response format.
+* Tool/function calling support, if available.
+* Error response formats.
+* Rate limits.
+* Rate-limit response headers.
+* Retry and cooldown guidance.
+* Any model-specific limitations.
+* Whether provider-side restrictions affect how requests should be routed.
+
+Prioritise official Kilo documentation and primary sources.
+
+Use secondary sources only where official documentation does not answer something.
+
+Clearly distinguish verified facts from assumptions.
+
+Do not invent supported parameters or model capabilities.
+
+3.2 Kilo implementation requirements
+
+Kilo should integrate with Atlas through the new provider structure.
+
+Requirements:
+
+* No Kilo API key should be required.
+* No unnecessary API-key setup should be shown.
+* The correct Kilo endpoint must be used.
+* The selected model must be passed correctly.
+* Existing Atlas client authentication must remain separate from upstream provider authentication.
+* Streaming must work if the API supports it.
+* Existing Atlas request handling must remain compatible.
+* Error handling must not break the existing proxy.
+* HTTP 429 and other rate-limit responses must be handled properly.
+* Respect provider-supplied cooldown information and retry headers where available.
+* Do not silently route Kilo requests through NVIDIA or OpenRouter.
+
+Investigate which existing OpenAI-compatible features Atlas expects to support and document any Kilo limitations.
+
+Do not promise feature parity without verification.
+
+3.3 Rate limits and outbound proxy configuration
+
+I understand Kilo may impose a limit of approximately 200 requests per hour per IP.
+
+This figure must be researched and verified against current documentation. Do not hardcode it until confirmed.
+
+Investigate whether Kilo documents any legitimate outbound proxy configuration.
+
+Atlas must handle rate limits responsibly:
+
+* Respect HTTP 429 responses.
+* Honour documented cooldown periods.
+* Avoid uncontrolled retries.
+* Avoid request storms.
+* Provide useful error messages.
+* Avoid losing requests unnecessarily.
+
+Do not implement rotating proxy pools, multiple source IPs or similar mechanisms for the purpose of circumventing Kilo’s per-IP quotas.
+
+If legitimate proxy configuration is documented, assess whether a normal outbound proxy setting would be useful for connectivity or network routing, without using it to multiply quotas.
+
+Do not invent functionality or tell users a proxy list will increase their quota.
+
+If there is no legitimate documented use for a proxy-list feature, leave it out and explain why.
+
+⸻
+
+4. CLI INTEGRATION
+
+Once the provider architecture and Kilo implementation have been planned, update the CLI integration.
+
+This needs to be investigated carefully because provider selection currently affects several different commands and configuration mechanisms.
+
+4.1 Atlas restart
+
+Currently, provider selection supports commands along the lines of:
+
+atlas restart --openrouter <model>
+atlas restart --nvidia <model>
+
+We need to support:
+
+atlas restart --kilo <model>
+
+The new argument must follow the existing conventions.
+
+Investigate:
+
+* Existing argument parsing.
+* Provider normalisation.
+* Model override handling.
+* Configuration persistence.
+* Runtime provider selection.
+* How the restart process applies the new configuration.
+* Whether the running process actually picks up the selected provider.
+
+The Kilo argument must select Kilo and the requested model correctly.
+
+Preserve all existing NVIDIA and OpenRouter arguments.
+
+Do not introduce a second provider-selection mechanism.
+
+Be especially careful not to overwrite an existing model selection or reset unrelated runtime settings when a provider is selected.
+
+4.2 Atlas switch
+
+The existing interactive command:
+
+atlas switch
+
+must support all three providers.
+
+The user should be able to:
+
+1. Select NVIDIA.
+2. Select OpenRouter.
+3. Select Kilo.
+
+After selecting a provider, the user should be able to select the appropriate model.
+
+Kilo must only offer supported free-tier model options.
+
+The interface should be consistent with the current Atlas CLI style, clean and easy to understand.
+
+Investigate how the current switch command works before designing changes.
+
+Check:
+
+* Provider selection.
+* Model selection.
+* Model validation.
+* Existing model defaults.
+* Configuration persistence.
+* Runtime updates.
+* Error handling.
+* Behaviour when model discovery fails.
+* Behaviour when switching between providers.
+
+Do not break the existing switch functionality.
+
+4.3 Fix OpenRouter model discovery
+
+There is also an existing issue with atlas switch not picking up some newer OpenRouter models.
+
+This needs investigating and addressing as part of the work.
+
+Find out why certain models are missing.
+
+Potential areas to investigate include:
+
+* Model-list API source.
+* API response parsing.
+* Pagination.
+* Filtering.
+* Free-model identification.
+* Caching.
+* Cache expiry.
+* Model ID validation.
+* Stale hardcoded lists.
+* Request failures.
+* Incomplete model metadata.
+* Sorting or display limits.
+
+Do not assume any of these are the cause.
+
+Identify the actual issue from the code and available API behaviour.
+
+The objective is to make OpenRouter model discovery reliable and current.
+
+Prefer dynamic discovery where the existing architecture supports it.
+
+Do not replace a dynamic model catalogue with another manually maintained list.
+
+The fix must preserve current model-selection behaviour and not accidentally expose unavailable or unsupported models.
+
+⸻
+
+5. SETUP WIZARD — PROVIDER SELECTION
+
+This is a major user-facing change.
+
+We need to introduce provider selection into the initial Atlas setup wizard.
+
+The provider selection should become the first major choice in the setup process.
+
+The wording and presentation should be professional, concise and easy to understand.
+
+Do not simply paste the descriptions below into the CLI. Improve the presentation while retaining their meaning.
+
+New initial screen
+
+Suggested heading:
+
+Choose your AI provider
+
+Suggested description:
+
+Choose how Atlas connects to AI models. You can change your provider and model later using atlas switch.
+
+Option 1 — Kilo Free
+
+Kilo — Free models, no API key
+
+* Access compatible free-tier OpenRouter models.
+* No API key required.
+* Uses Kilo’s free service.
+* Subject to Kilo’s published rate limits and availability.
+
+The user should understand that this option does not require configuring an OpenRouter API key.
+
+If selected:
+
+1. Set Kilo as the selected provider.
+2. Initialise the relevant provider configuration.
+3. Set the appropriate default model based on verified Kilo behaviour.
+4. Ensure the provider is persisted correctly.
+5. Continue through the existing installation process.
+6. Display a useful explanation of how to change providers later.
+7. Explain how to configure OpenRouter or NVIDIA credentials later if the user wants to switch.
+
+Do not assume that selecting Kilo means Atlas should skip all other setup functionality.
+
+Trace the current installation process and preserve all unrelated steps.
+
+Option 2 — OpenRouter
+
+OpenRouter — Your API keys, your choice of models
+
+* Supports paid and free models.
+* Requires an OpenRouter API key.
+* Uses the existing Atlas OpenRouter integration.
+
+If selected:
+
+Follow the existing OpenRouter setup flow.
+
+Do not unnecessarily redesign or rewrite the existing OpenRouter key configuration.
+
+Preserve the current handling of multiple configured keys where supported and permitted by the provider’s terms.
+
+Option 3 — NVIDIA
+
+NVIDIA — Free AI models
+
+* Access NVIDIA’s available free models.
+* Requires the existing NVIDIA credential/configuration mechanism.
+* Free access may have slower response times and availability restrictions.
+
+If selected:
+
+Follow the existing NVIDIA installation and configuration flow.
+
+Do not break existing NVIDIA key handling.
+
+Setup wizard design
+
+The three options should be clearly differentiated.
+
+Use appropriate formatting, numbering and short descriptions.
+
+Avoid overwhelming the user with technical details.
+
+The user should know what they are choosing and whether an API key is required.
+
+The wizard should still support any existing skip or non-interactive installation options.
+
+Do not break automated installations or existing command-line setup flows.
+
+⸻
+
+6. PROVIDER CONFIGURATION AND DATA DIRECTORIES
+
+Investigate the existing Atlas data-directory architecture before proposing new paths.
+
+The intended Kilo data directory is:
+
+~/atlas/data/kilo_data/
+
+However, verify whether this matches the actual runtime data-directory mechanism and whether Atlas also supports npm-installed or other installation layouts.
+
+Do not blindly hardcode a home-directory path.
+
+Use the existing canonical data-directory handling.
+
+If the proposed directory is correct, Kilo-specific data should live there.
+
+Do not create configuration files unnecessarily.
+
+Do not introduce configuration values that duplicate existing runtime configuration.
+
+Establish:
+
+* How the selected provider is stored.
+* How the selected model is stored.
+* How provider configuration is loaded.
+* How setup initialises provider-specific data.
+* How future provider additions will fit into the design.
+
+Credential configuration
+
+When Kilo is selected, make it clear that no API key is necessary.
+
+Also tell users where they can configure NVIDIA and OpenRouter API keys later.
+
+Find those actual locations and commands in the existing codebase.
+
+Do not invent paths or instructions.
+
+The user should be able to switch providers later without reinstalling Atlas.
+
+⸻
+
+7. FULL PROJECT INTEGRATION AUDIT
+
+Do not treat this as a change limited to providers.py and the CLI.
+
+Search the entire repository for assumptions that only NVIDIA and OpenRouter exist.
+
+Identify every affected component.
+
+At minimum, inspect:
+
+* Provider registration.
+* Proxy routing.
+* Request construction.
+* Authentication.
+* Model selection.
+* Model discovery.
+* Model validation.
+* Runtime configuration.
+* Configuration persistence.
+* Restart handling.
+* Switch handling.
+* Setup wizard.
+* Installation process.
+* Dashboard provider information.
+* Logging.
+* Error handling.
+* Health checks.
+* Tests.
+* Test fixtures.
+* Documentation.
+* CLI help output.
+* Examples.
+* Any other provider-specific references.
+
+Only include components that are genuinely affected.
+
+Do not modify unrelated files simply because you found them.
+
+Pay particular attention to stale provider lists, conditional statements and default-provider fallbacks that might silently exclude Kilo.
+
+The application should have a consistent understanding of all three providers.
+
+⸻
+
+8. TESTING AND VERIFICATION PLAN
+
+Before implementation, inspect the existing tests and identify exactly how each planned change will be verified.
+
+Build a test matrix.
+
+At minimum, the eventual implementation must verify:
+
+Provider extraction
+
+* NVIDIA still works through providers.py.
+* OpenRouter still works through providers.py.
+* Imports resolve correctly.
+* No circular imports.
+* No duplicated provider implementations.
+* Generic proxy behaviour remains unchanged.
+
+Kilo
+
+* Correct endpoint.
+* Correct request payload.
+* No API key required.
+* Correct model identifier.
+* Correct response handling.
+* Streaming, if supported.
+* Correct handling of HTTP errors.
+* Correct handling of HTTP 429.
+* Correct cooldown/backoff behaviour.
+
+CLI
+
+* atlas restart --kilo <model>.
+* Existing NVIDIA restart argument.
+* Existing OpenRouter restart argument.
+* Correct model persistence.
+* Correct runtime provider selection.
+* atlas switch supports all three providers.
+* Switching between providers works.
+* Invalid model selections are handled properly.
+
+Model discovery
+
+* OpenRouter newer model discovery.
+* Existing free-model discovery.
+* Model filtering.
+* Cache behaviour.
+* Failure handling.
+* Kilo model availability and supported identifiers.
+
+Setup wizard
+
+* Kilo selection.
+* OpenRouter selection.
+* NVIDIA selection.
+* Correct initial provider persistence.
+* Correct default model.
+* Existing skip behaviour.
+* Existing non-interactive installation behaviour.
+* Existing credential configuration remains functional.
+
+Regression testing
+
+Existing functionality must not be sacrificed to introduce Kilo.
+
+Identify the tests needed to protect existing behaviour.
+
+Do not assume mocked tests prove that a real API integration works.
+
+During implementation, distinguish clearly between:
+
+* Unit tests.
+* Integration tests.
+* Mocked API tests.
+* Real upstream API tests.
+
+If an upstream service cannot be reached or verified, explicitly report that limitation.
+
+Do not claim a test passed unless it was actually executed.
+
+⸻
+
+9. IMPLEMENTATION RISKS
+
+I want a dedicated risk assessment before approval.
+
+Identify potential breakage in:
+
+* Provider imports and module dependencies.
+* Request routing.
+* Streaming.
+* Configuration migration.
+* Runtime provider persistence.
+* Model overrides.
+* CLI argument compatibility.
+* Interactive switch behaviour.
+* Installation and setup.
+* Existing key rotation.
+* OpenRouter model discovery.
+* Rate-limit handling.
+* Data-directory compatibility.
+
+For each risk provide:
+
+1. What could break.
+2. Why it could break.
+3. Which files or functions are involved.
+4. How the implementation will prevent it.
+5. How it will be tested.
+
+Pay particular attention to changes that could accidentally reset configuration or cause Atlas to fall back to NVIDIA or OpenRouter when Kilo is selected.
+
+⸻
+
+10. REQUIRED OUTPUT — SEND ME THE PLAN IN TELEGRAM
+
+Once you have completed the repository audit and documentation research, send me a structured report in this Telegram conversation.
+
+Do not send me a generic summary.
+
+I want an actual implementation plan based on the code you have inspected.
+
+Use the following structure:
+
+A. Current architecture
+
+Explain briefly how NVIDIA and OpenRouter currently work.
+
+Identify the relevant files, functions and execution paths.
+
+B. Proposed providers.py structure
+
+Show what will move into providers.py, what will stay where it is and how the provider integrations will connect to the existing proxy.
+
+Include a proposed file structure.
+
+C. Kilo research findings
+
+Document:
+
+* Verified endpoint.
+* Authentication requirements.
+* Model identifiers.
+* Model discovery.
+* Supported request parameters.
+* Streaming capabilities.
+* Rate limits.
+* Error handling.
+* Any restrictions.
+
+Include links to primary documentation.
+
+Separate verified information from anything that remains uncertain.
+
+D. CLI changes
+
+Explain the exact changes to:
+
+* atlas restart.
+* atlas switch.
+* OpenRouter model discovery.
+* Provider/model persistence.
+
+Include the actual files and functions involved.
+
+E. Setup wizard changes
+
+Show how the new three-option provider selection will look.
+
+Explain what happens after each selection.
+
+Explain how existing setup flows will be preserved.
+
+F. Configuration and data directories
+
+Show where provider configuration and user credentials currently live.
+
+Explain where Kilo-specific configuration will live and how the installation layout affects the path.
+
+G. File-by-file implementation plan
+
+Provide an ordered list of exact files expected to change and what each change will accomplish.
+
+Do not guess file paths. Base this on your actual inspection.
+
+H. Testing checklist
+
+Provide a checklist of tests that will be run after implementation.
+
+Identify any tests that need adding or updating.
+
+I. Risk assessment
+
+Highlight the most likely breakages and the safeguards planned to prevent them.
+
+J. Outstanding questions
+
+If there are decisions that genuinely require my input, ask them here.
+
+Do not ask questions that can be answered by inspecting the code or official documentation.
+
+Do not make assumptions about anything that could materially change the implementation.
+
+⸻
+
+11. APPROVAL GATE — ABSOLUTELY NO CHANGES YET
+
+This is the most important instruction.
+
+DO NOT IMPLEMENT ANYTHING IN THIS TASK.
+
+Do not:
+
+* Create providers.py.
+* Modify existing files.
+* Add the Kilo provider.
+* Change CLI commands.
+* Change the setup wizard.
+* Change configuration.
+* Create directories.
+* Modify tests.
+* Install dependencies.
+* Update documentation.
+* Commit changes.
+* Make any other modifications.
+
+This phase is strictly for inspection, research, planning and reporting.
+
+Once you have delivered the report in this Telegram conversation, STOP.
+
+Wait for me to review the plan and explicitly approve implementation.
+
+If I request changes to the plan, update the plan.
+
+Only after explicit approval should you begin implementation.
+
+When implementation is eventually approved, follow the agreed plan, make small targeted changes, verify each stage and maintain existing NVIDIA and OpenRouter functionality.
+
+The priority is correctness, architectural cleanliness and backward compatibility. Not speed, not the number of files changed, and not producing the largest possible refactor.
+
+I want a maintainable provider architecture that makes adding the fourth and fifth providers significantly easier than it is today.

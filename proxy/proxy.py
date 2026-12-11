@@ -54,6 +54,7 @@ from .config import (
     get_force_default_model,  # noqa: F401 — monkeypatch seam
     get_logger,
     get_models_url,
+    get_provider_config,
     provider_is_openai_compatible,
 )
 from .keypool import KeyPool
@@ -69,12 +70,16 @@ log = get_logger(__name__)
 def _is_free_tier_model(body: bytes | None, provider: str) -> bool:
     """True when the effective upstream model belongs to the free tier.
 
-    NVIDIA's catalogue is the free tier the semaphore exists to protect
-    (~32 worker concurrency upstream). On OpenRouter a model is free
-    when its slug carries the ``:free`` suffix. Everything else is paid
-    and must not be capped by FREE_MODEL_MAX_CONCURRENT.
+    ``free_tier_always`` providers (NVIDIA's worker-capped catalogue, Kilo's
+    per-IP anonymous quota) are always capped. On OpenRouter a model is
+    free when its slug carries the ``:free`` suffix. Everything else is
+    paid and must not be capped by FREE_MODEL_MAX_CONCURRENT.
     """
-    if provider == "nvidia":
+    try:
+        cfg = get_provider_config(provider)
+    except KeyError:
+        cfg = None
+    if cfg is not None and cfg.free_tier_always:
         return True
     if not body:
         return False
@@ -86,6 +91,45 @@ def _is_free_tier_model(body: bytes | None, provider: str) -> bool:
         return False
     model = str(parsed.get("model") or "")
     return model.endswith(":free")
+
+
+def _retry_after_seconds(headers: Any) -> float | None:
+    """Parse a Retry-After header (delta-seconds or HTTP-date) → seconds.
+
+    Returns None when absent/unparseable. Only a floor for cooldowns —
+    callers clamp it. HTTP-date form is resolved against now.
+    """
+    try:
+        raw = headers.get("retry-after") if headers is not None else None
+    except Exception:
+        return None
+    if raw is None:
+        return None
+    raw = str(raw).strip()
+    if not raw:
+        return None
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+        dt = parsedate_to_datetime(raw)
+        if dt is not None and dt.tzinfo is not None:
+            import datetime as _dt
+            delta = (dt - _dt.datetime.now(tz=_dt.timezone.utc)).total_seconds()
+            return max(0.0, delta)
+    except Exception:
+        return None
+    return None
+
+
+def _retry_after_of(resp: Any) -> float | None:
+    """Retry-After from a response-like object, None-safe."""
+    try:
+        return _retry_after_seconds(getattr(resp, "headers", None))
+    except Exception:
+        return None
 
 
 def _redact_error_body(data: bytes) -> str:
@@ -185,17 +229,22 @@ class ProxyCore(_StreamForwardMixin):
             self.client = None
 
     async def _prewarm(self) -> None:
-        if self.pool.total == 0:
+        if self.pool.keyless_mode:
+            # Keyless providers (Kilo): nothing to authenticate with, but a
+            # credential-free GET still warms TLS/DNS for the gateway.
+            headers: dict[str, str] = {}
+        elif self.pool.total == 0:
             log.warning("Skipping TLS prewarm - no keys available yet")
             return
-
+        else:
+            _k, _, _ = self.pool.next_key()
+            headers = {"Authorization": f"Bearer {_k}"}
         assert self.client is not None
-        key, _, _ = self.pool.next_key()
         models_url = get_models_url()
         try:
             resp = await self.client.get(
                 models_url,
-                headers={"Authorization": f"Bearer {key}"},
+                headers=headers,
                 timeout=10.0,
             )
             await resp.aread()
@@ -227,14 +276,26 @@ class ProxyCore(_StreamForwardMixin):
             )
 
     def _headers(
-        self, key: str, extra: dict[str, str] | None = None
+        self, key: str | None, extra: dict[str, str] | None = None
     ) -> dict[str, str]:
-        h = {
-            "Authorization": f"Bearer {key}",
+        """Upstream headers for one attempt.
+
+        Keyless providers (auth_mode ``"none"`` — Kilo) must NOT receive an
+        Authorization header at all: a dummy Bearer may break the anonymous
+        fallback upstream, and there is no credential to send anyway. The
+        pooled path is unchanged (Bearer on every attempt).
+        """
+        h: dict[str, str] = {
             "Content-Type": "application/json",
             "HTTP-Referer": UPSTREAM_REFERER,
             "X-Title": UPSTREAM_TITLE,
         }
+        try:
+            auth_mode = get_provider_config(self.provider).auth_mode
+        except KeyError:
+            auth_mode = "bearer"
+        if auth_mode == "bearer" and key:
+            h["Authorization"] = f"Bearer {key}"
         if extra:
             h.update(extra)
         return h
@@ -596,7 +657,10 @@ class ProxyCore(_StreamForwardMixin):
                         _repaired = await self._repair_success_response(resp_r, status_r, data_r, key_idx_r, request_id, t0)
                         return _repaired, status_r, resp_r
                     # Still failing — record and try next repair step.
-                    await self.pool.mark_error(key_idx_r, status_r)
+                    await self.pool.mark_error(
+                        key_idx_r, status_r,
+                        retry_after=_retry_after_of(resp_r) if status_r == 429 else None,
+                    )
                     status = status_r
                     resp = resp_r
                 finally:
@@ -719,7 +783,10 @@ class ProxyCore(_StreamForwardMixin):
                         request_id, key_idx, _cls,
                     )
             elif status not in (400, 404, 422):
-                await self.pool.mark_error(key_idx, status)
+                await self.pool.mark_error(
+                    key_idx, status,
+                    retry_after=_retry_after_of(resp) if status == 429 else None,
+                )
             return None
         # Empty 200 is a failed turn: bounded retry, then loud 502.
         if _is_empty_response_body(resp.content):
@@ -814,7 +881,10 @@ class ProxyCore(_StreamForwardMixin):
             status = resp.status_code
 
             if status in RETRY_STATUSES and attempt < MAX_RETRIES:
-                await self.pool.mark_error(key_idx, status)
+                await self.pool.mark_error(
+                    key_idx, status,
+                    retry_after=_retry_after_of(resp) if status == 429 else None,
+                )
                 log.warning(
                     "req=%s key_idx=%d status=%d attempt=%d — retrying",
                     request_id,
@@ -870,14 +940,22 @@ class ProxyCore(_StreamForwardMixin):
             try:
                 key, key_idx, is_healthy = self.pool.next_key()
             except ValueError:
-                # Empty pool (no keys loaded): honest 503, not a bare 500
-                # from an uncaught raise before the retry try block.
+                # Empty pool (keyed provider, no keys loaded — or a keyless
+                # pool's pool object replaced by an empty one): honest 503,
+                # not a bare 500 from an uncaught raise before the retry
+                # try block. Keyless providers never reach here (their
+                # next_key never raises); the message stays truthful either
+                # way because keyless mode is checked first below.
+                if self.pool.keyless_mode:
+                    msg = "Kilo is temporarily cooling down (rate limit). Try again shortly."
+                else:
+                    msg = "No upstream API keys are configured. Add a key and retry."
                 log.warning("req=%s no keys available in pool — fast-failing with 503", request_id)
                 return JSONResponse(
                     status_code=503,
                     content={
                         "error": {
-                            "message": "No upstream API keys are configured. Add a key and retry.",
+                            "message": msg,
                             "type": "proxy_error",
                             "code": 503,
                         }
@@ -888,6 +966,12 @@ class ProxyCore(_StreamForwardMixin):
             # MAX_RETRIES attempts against keys that will almost certainly fail.
             if not is_healthy and attempt == 0:
                 s = self.pool.stats()
+                if self.pool.keyless_mode:
+                    _msg = ("Upstream is temporarily rate-limited (cooldown). "
+                            "Try again shortly.")
+                else:
+                    _msg = ("All upstream API keys are temporarily unavailable "
+                            "(cooldown/suspended). Try again shortly.")
                 log.warning(
                     "req=%s all keys unhealthy (healthy=%d cooling=%d suspended=%d) — fast-failing with 503",
                     request_id, s["healthy"], s["cooling"], s["suspended"],
@@ -896,7 +980,7 @@ class ProxyCore(_StreamForwardMixin):
                     status_code=503,
                     content={
                         "error": {
-                            "message": "All upstream API keys are temporarily unavailable (cooldown/suspended). Try again shortly.",
+                            "message": _msg,
                             "type": "proxy_error",
                             "code": 503,
                         }
@@ -972,10 +1056,11 @@ class ProxyCore(_StreamForwardMixin):
                         request_id, key_idx,
                     )
             elif status not in (400, 404, 422):
-                if not (
+                _gate = (
                     self.provider == "openrouter"
                     and _is_agentic_harness_gate(status, data)
-                ):
+                )
+                if not _gate:
                     await self.pool.mark_error(key_idx, status)
         except Exception:  # noqa: BLE001 — classification must never leak slots
             log.warning(
