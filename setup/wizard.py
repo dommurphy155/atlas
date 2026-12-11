@@ -57,13 +57,17 @@ def _panel(body: str) -> None:
                         expand=False))
 
 
-def _intro(proxy_port: int = 8788, dash_port: int = 8080) -> None:
+def _intro() -> None:
+    """Brand panel — the first thing shown, before any questions.
+
+    Port numbers are deliberately not in the panel: they don't exist yet
+    at this point. The ports section below confirms the chosen values, and
+    the summary always shows the final ports.
+    """
     body = (
         "[bold]ATLAS PROXY[/bold]\n\n"
         "One proxy. Any AI coding agent.\n"
-        "Connect your tools and start building.\n\n"
-        f"Proxy     localhost:{proxy_port}\n"
-        f"Dashboard localhost:{dash_port}"
+        "Connect your tools and start building."
     )
     _panel(body)
 
@@ -241,8 +245,7 @@ def _ports_section(repo: Path) -> tuple[int, int]:
     selection (8000/9000…) is never silently reverted to 8788/8080.
     """
     _section("PORTS")
-    CONSOLE.print("Choose the local ports Atlas will use. Press Enter to keep "
-                  "the current value.")
+    CONSOLE.print("Press Enter to keep the current value.")
     current_proxy = core._env_port(repo, "LISTEN_PORT") or core.PROXY_DEFAULT_PORT
     current_dash = core._env_port(repo, "DASHBOARD_PORT") or core.DASHBOARD_DEFAULT_PORT
     proxy_p = _prompt_port("Proxy", current_proxy, core.PROXY_DEFAULT_PORT,
@@ -609,11 +612,12 @@ def _dashboard_section(repo: Path, venv_py: Path) -> dict:
 
 def run_wizard(repo: Path, venv_py: Path) -> int:
     """Run the simplified setup flow. Returns 0 on success, 1 on failure."""
-    # PORTS first: the user's selection is persisted before the proxy,
+    # Brand first: the panel is the first thing the user sees.
+    _intro()
+
+    # PORTS second: the user's selection is persisted before the proxy,
     # dashboard or any harness is configured to depend on it.
     proxy_p, dash_p = _ports_section(repo)
-
-    _intro(proxy_p, dash_p)
 
     osmod = _os_module()
 
@@ -731,15 +735,12 @@ def main() -> int:
 
     repo = core.repo_root()
 
-    # ---- Step 1: Bootstrap ----
-    CONSOLE.print(f"[dim]→ Python {sys.version_info.major}.{sys.version_info.minor}[/dim]")
-    CONSOLE.print("[dim]→ Preparing environment[/dim]")
+    # ---- Step 1: Bootstrap (silent; the panel is the first thing shown) ----
     try:
         venv_py = core.bootstrap(repo)
     except RuntimeError as e:
-        CONSOLE.print(f"[red]✗ Bootstrap failed: {e}[/red]")
+        CONSOLE.print(f"[red]✗ Setup failed while preparing the environment: {e}[/red]")
         return 1
-    CONSOLE.print("[green]✓ Dependencies installed[/green]")
 
     return run_wizard(repo, venv_py)
 

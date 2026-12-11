@@ -34,7 +34,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# ---- Check Python 3.10+
+# ---- Check Python 3.10+ (silent on success — installers stay quiet until asked)
 if ! command -v python3 >/dev/null 2>&1; then
   echo "[!] python3 not found — install Python 3.10+ and re-run." >&2; exit 1
 fi
@@ -44,10 +44,7 @@ v = sys.version_info[:2]
 if v < (3, 10):
     print(f"[!] python3 is {v[0]}.{v[1]}; Atlas requires 3.10+", file=sys.stderr)
     sys.exit(7)
-print(f"→ python3 {v[0]}.{v[1]}")
 PY
-
-echo "→ repo: $REPO_ROOT  (os=$OS)"
 
 # ---- Dry-run: bootstrap only
 if [ $DRY_RUN -eq 1 ]; then
@@ -99,15 +96,13 @@ print(msg)
   exit 0
 fi
 
-# ---- Create venv
+# ---- Create venv (quiet; failures still loud)
 if [ ! -x "$REPO_ROOT/.venv/bin/python" ]; then
-  echo "→ creating virtualenv"
   python3 -m venv "$REPO_ROOT/.venv"
   [ -x "$REPO_ROOT/.venv/bin/python" ] || { echo "[!] venv creation failed"; exit 1; }
 fi
 
-# ---- Install dependencies
-echo "→ installing dependencies"
+# ---- Install dependencies (quiet)
 "$REPO_ROOT/.venv/bin/python" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
 "$REPO_ROOT/.venv/bin/python" -m pip install --quiet -r "$REPO_ROOT/requirements.txt" || { echo "[!] pip install failed"; exit 1; }
 

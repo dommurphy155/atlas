@@ -196,14 +196,16 @@ def deps_importable(repo: Path, venv_py: Path) -> bool:
 
 
 def bootstrap(repo: Path) -> Path:
-    """Full bootstrap: data dirs → venv → deps. Returns the venv python path."""
+    """Full bootstrap: data dirs → venv → deps. Returns the venv python path.
+
+    Silent on success (the wizard owns the terminal); failures still raise
+    so the caller can report them.
+    """
     ensure_data_dirs(repo)
     if not venv_python_exists(repo):
-        print("→ creating virtualenv...", flush=True)
         if not create_venv(repo):
             raise RuntimeError("failed to create virtualenv")
     if not deps_importable(repo, venv_python(repo)):
-        print("→ installing dependencies...", flush=True)
         if not install_requirements(repo, venv_python(repo)):
             raise RuntimeError("failed to install requirements")
     return venv_python(repo)

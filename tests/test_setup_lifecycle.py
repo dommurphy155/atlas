@@ -95,7 +95,7 @@ def test_wizard_console_and_panels(capsys):
     assert wizard._make_console() is not None
     wizard._panel("[bold]hi[/bold]")
     wizard._section("Keys")
-    wizard._intro(8788, 8080)
+    wizard._intro()
     wizard._complete()
     out = capsys.readouterr().out
     assert "hi" in out and "Keys" in out
