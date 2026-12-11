@@ -4,8 +4,8 @@ Cross-platform by construction — no systemd, no shell, no ``&``. The dashboard
 is launched as a detached child of this process (Windows: new process group;
 POSIX: new session) and then polled over loopback HTTP until it answers.
 
-Passwords are read with echo disabled by the wizard
-(wizard._prompt_password, getpass) and are handed to the setup child
+Passwords are read visibly by the wizard (wizard._prompt_password — the
+user must see what they type) and are handed to the setup child
 on stdin, never as an argv element: argv is world-readable via ``ps``
 and ``/proc/<pid>/cmdline``, while stdin is not.
 """
@@ -156,9 +156,8 @@ def ensure_admin(repo: Path, venv_py: Path, prompt_fn) -> tuple[bool, str]:
     so tests drive it without a TTY). Behaviour:
       * admin already exists -> keep it, (True, "already exists")
       * prompt -> confirm -> strength check -> create via subprocess
-    Passwords are read with echo disabled (wizard._prompt_password uses
-    Prompt.ask(password=True)/getpass on a TTY). The value travels on
-    stdin to the child, never argv.
+    Passwords are read visibly (wizard._prompt_password). The value
+    travels on stdin to the child, never argv.
     """
     if admin_exists(repo, venv_py):
         return True, "already exists"

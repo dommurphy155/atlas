@@ -131,6 +131,54 @@ def _shim_header() -> str:
     return "Atlas CLI - installed by the cross-platform installer."
 
 
+def _shim_version() -> str:
+    """CLI version stamped into shims at install time (npm/package.json).
+
+    The stamp lets a re-run tell 'already on this version' from 'stale
+    shim pointing at an older checkout' without executing the CLI.
+    """
+    # setup/_supervisor.py -> repo root is two levels up.
+    pkg = Path(__file__).resolve().parent.parent / "npm" / "package.json"
+    try:
+        import json
+        return str(json.loads(pkg.read_text(encoding="utf-8")).get("version") or "")
+    except Exception:
+        return ""
+
+
+def _shim_owns_repo(path: Path, repo: Path) -> bool:
+    """True iff *path* is a shim this installer wrote for *repo* exactly.
+
+    Token match (the repo must appear as a complete quoted argv token),
+    mirroring _remove_own_shim: a sibling checkout sharing a path prefix
+    (atlas vs atlas-fork) must never be mistaken for ours.
+    """
+    if not path.is_file():
+        return False
+    try:
+        body = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    target = Path(repo).expanduser().resolve()
+    targets = {str(target), target.as_posix()}
+    return any(
+        f'"{t}/atlas/bin/atlas"' in body or f'"{t}\\atlas\\bin\\atlas"' in body
+        or f"'{t}/atlas/bin/atlas'" in body
+        for t in targets
+    )
+
+
+def _shim_stamp_ok(path: Path) -> bool:
+    """True iff the shim carries the current version stamp."""
+    ver = _shim_version()
+    if not ver or not path.is_file():
+        return False
+    try:
+        return f"# Atlas CLI v{ver}" in path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+
+
 def _resolve_install_dir(repo) -> Path:
     """Return the Atlas install dir as a fully-resolved absolute path.
 
@@ -154,11 +202,26 @@ def _shim_quote(p: str | Path) -> str:
 
 
 def make_posix_shim(repo: Path, bin_dir: Path) -> tuple[bool, str]:
-    """Install the POSIX CLI wrapper without overwriting an existing command."""
+    """Install/update the POSIX CLI wrapper without hijacking foreign installs.
+
+    Idempotent contract (the wizard calls this unconditionally):
+      * no `atlas` on PATH           -> install fresh
+      * our own shim, current stamp  -> keep (no duplicate, no rewrite)
+      * our own shim, stale stamp    -> update in place
+      * a foreign `atlas`            -> leave it untouched, report it
+    """
     existing = _atlas_on_path()
+    ver = _shim_version()
+    stamp = f"# Atlas CLI v{ver}" if ver else f"# {_shim_header()}"
 
     if existing:
-        return True, f"Atlas command already exists at {existing}; skipped."
+        existing_path = Path(existing)
+        if _shim_owns_repo(existing_path, repo):
+            if _shim_stamp_ok(existing_path):
+                return True, f"Atlas CLI already installed at {existing} (v{ver}); up to date."
+            # Our shim, old stamp: fall through and rewrite in place.
+        else:
+            return True, f"Atlas command already exists at {existing}; left untouched."
 
     python = core.venv_python(repo)
     target = repo / "atlas" / "bin" / "atlas"
@@ -175,6 +238,7 @@ def make_posix_shim(repo: Path, bin_dir: Path) -> tuple[bool, str]:
     shim.write_text(
         "#!/bin/sh\n"
         f"# {_shim_header()}\n"
+        f"{stamp}\n"
         f'exec "{python}" "{target}" "$@"\n',
         encoding="utf-8",
     )
@@ -187,7 +251,8 @@ def make_posix_shim(repo: Path, bin_dir: Path) -> tuple[bool, str]:
 
     on_path = str(bin_dir) in os.environ.get("PATH", "").split(os.pathsep)
     hint = "" if on_path else f" Add {bin_dir} to PATH (or reopen a shell)."
-    return True, f"Installed CLI wrapper: {shim}.{hint}"
+    verb = "Updated" if existing else "Installed"
+    return True, f"{verb} CLI wrapper: {shim}.{hint}"
 
 
 def _persist_posix_path(bin_dir: Path) -> None:
@@ -257,8 +322,11 @@ def make_windows_shim(repo, bin_dir=None):
     # checkout, a deleted /tmp test dir) must not be silently hijacked: the
     # last installer to run would win and earlier installs would break.  Match
     # the POSIX path's behaviour (see make_posix_shim) and stand down, naming
-    # the command that already owns the name.
+    # the command that already owns the name. Our own shim is updated in
+    # place when its version stamp is stale.
     existing_cmd = bin_dir / "atlas.cmd"
+    ver = _shim_version()
+    stamp = f"rem Atlas CLI v{ver}" if ver else f"rem {_shim_header()}"
     if existing_cmd.is_file():
         try:
             current = existing_cmd.read_text(encoding="utf-8", errors="replace")
@@ -267,8 +335,10 @@ def make_windows_shim(repo, bin_dir=None):
         if target_arg not in current:
             return True, (
                 f"Atlas command already exists at {existing_cmd} (points at a "
-                f"different install); skipped. Remove it to reinstall."
+                f"different install); left untouched."
             )
+        if ver and f"rem Atlas CLI v{ver}" in current:
+            return True, f"Atlas CLI already installed at {existing_cmd} (v{ver}); up to date."
 
     # --- PowerShell / cmd wrapper (atlas.cmd) ---
     # %* is deliberately UNQUOTED: quoting it ("\"%*\"") collapses every
@@ -280,6 +350,7 @@ def make_windows_shim(repo, bin_dir=None):
     cmd_shim = bin_dir / "atlas.cmd"
     cmd_shim.write_text(
         '@echo off\r\n'
+        f'{stamp}\r\n'
         'setlocal\r\n'
         f'"{py_arg}" "{target_arg}" %*\r\n'
         'endlocal & exit /b %ERRORLEVEL%\r\n',
@@ -294,9 +365,11 @@ def make_windows_shim(repo, bin_dir=None):
     # characters.  sh does not expand '%', so this uses the raw path rather
     # than the cmd-escaped one.
     posix_shim = bin_dir / "atlas"
+    _posix_stamp = f"# Atlas CLI v{ver}\n" if ver else ""
     posix_shim.write_text(
         "#!/bin/sh\n"
         f"# {_shim_header()}\n"
+        f"{_posix_stamp}"
         f'exec "{python}" "{target}" "$@"\n',
         encoding="utf-8",
         newline="",

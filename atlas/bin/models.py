@@ -36,7 +36,8 @@ class Model:
     provider: str                              # "openrouter" | "nvidia" | "kilo"
     pricing: dict = field(default_factory=dict)   # raw pricing dict (strings → float)
     context_length: int = 0
-    modalities: list[str] = field(default_factory=list)  # ["text"], ["text","image"], etc.
+    modalities: list[str] = field(default_factory=list)  # INPUT ["text"], ["text","image"], etc.
+    output_modalities: list[str] = field(default_factory=list)  # OUTPUT; [] = unknown/legacy cache
     tasks: list[str] = field(default_factory=list)       # ["conversational"], ["coding"], etc.
     architecture: str = ""
     benchmarks: dict = field(default_factory=dict)
@@ -120,28 +121,31 @@ def save_cache(repo_root: Path, provider: str, models: list[Model]) -> None:
 # Ranking + filtering
 # ---------------------------------------------------------------------------
 
-# Static workload weights for ranking (best-first).
+# Ranking: general-purpose chat first (the picker serves ordinary chat and
+# coding agents), then coding/agentic strength, a small context bonus, and
+# free/leaderboard signal only as tie-breakers. Reasoning ids are NOT
+# rewarded here — reasoning-only models are filtered out below unless they
+# also answer ordinary chat (conversational task + chat params).
 _RANK_WEIGHTS = {
-    "modalities_text_only": 20,
-    "task_conversational": 15,
-    "task_coding": 40,
-    "task_agentic": 35,
-    "task_reasoning": 30,
-    "context_length": 0.0005,
-    "free_bonus": 30,             # tie-breaker: free models slightly preferred
-    "score_hint": 50.0,           # provider signal (leaderboard rank) — scales by value
+    "task_conversational": 100,
+    "task_coding": 25,
+    "task_agentic": 15,
+    "context_length": 0.00002,    # 1M ctx ≈ +20, small tie-break only
+    "free_bonus": 5,              # tie-breaker, never quality
+    "score_hint": 10.0,           # leaderboard/popularity signal (tie-break)
+    "reasoning_penalty": -30,     # reasoning-flavoured ids sort below plain chat
 }
 
 
 def rank(models: list[Model]) -> list[Model]:
-    """Rank models for coding/reasoning/agentic workloads (best first)."""
+    """Rank models for general chat / coding-agent workloads (best first)."""
 
     def score(m: Model) -> float:
         s = 0.0
-        if m.is_text_only:
-            s += _RANK_WEIGHTS["modalities_text_only"]
         for t in m.tasks:
             s += _RANK_WEIGHTS.get(f"task_{t}", 0)
+        if _is_reasoning_model(m):
+            s += _RANK_WEIGHTS["reasoning_penalty"]
         s += m.context_length * _RANK_WEIGHTS["context_length"]
         if m.is_free:
             s += _RANK_WEIGHTS["free_bonus"]
@@ -151,24 +155,139 @@ def rank(models: list[Model]) -> list[Model]:
     return sorted(models, key=score, reverse=True)
 
 
-def filter_relevant(models: list[Model]) -> list[Model]:
-    """Drop models that are clearly irrelevant for a coding agent:
-    embeddings / audio / speech / moderation / rerank / transcription.
+# ---------------------------------------------------------------------------
+# Chat-usability classification (single source for every picker)
+# ---------------------------------------------------------------------------
 
-    Keep text LLMs (including ones that also handle image INPUT, as long
-    as the primary output modality is text — e.g. vision-capable chat models).
+# Markers that a catalogue entry does not produce ordinary chat text:
+#  - tool-constrained decoders (answer only with tool calls)
+#  - classifier / decoder / detector / guard / safety / PII / entity-extraction
+#    heads, translators, audio/video generators and detectors
+#  - reasoning/decision-only heads (no chat generation surface)
+# The catalogue marks these via description, supported_parameters, output
+# modalities, or the id itself; _is_tool_only / _is_reasoning_model /
+# _is_chat_usable read exactly those signals — no per-picker blocklists.
+_TOOL_ONLY_MARKERS = (
+    "never generates text",
+    "only returns",
+    "constrained decoding",
+    "toolcall is a constrained",
+    "requires a non-empty 'tools'",
+)
+_CLASSIFIER_MARKERS = (
+    "classifier", "classification model", "detector", "guard model",
+    "safety model", "content moderation", "pii", "named entity",
+    "entity extraction", "gliner", "synthetic video", "ising",
+    "calibration model", "translate-", "-translate", "translation model",
+    "speech-to-text", "text-to-speech", "audio generation",
+    "image generation", "video generation", "music generation",
+    "audio generation model", "song generation", "decider", "topic control",
+)
+_DECISION_ONLY_MARKERS = (
+    "decision-only", "decision only", "reasoning-only", "reasoning only",
+    "only reasons", "does not answer", "no chat",
+)
+
+
+def _model_blob(m: Model) -> str:
+    """Lowercased id+name+description blob used by the classifiers."""
+    parts = [m.id, m.name, str(m.raw.get("description", "") if isinstance(m.raw, dict) else "")]
+    return " ".join(p for p in parts if p).lower()
+
+
+def _supported_params(m: Model) -> set[str]:
+    if not isinstance(m.raw, dict):
+        return set()
+    raw = m.raw.get("supported_parameters") or []
+    return {str(p).lower() for p in raw if isinstance(raw, (list, tuple))}
+
+
+def _is_tool_only(m: Model) -> bool:
+    """True when the model cannot answer plain chat (tool-choice only).
+
+    Signals: catalogue text saying so, an id naming a toolcall model, or a
+    supported-parameter surface with tool-calling but no generation knobs
+    (no temperature/max_tokens/top_p) — the live-verified ScaleDown shape.
     """
-    BAD = {"embeddings", "audio", "speech", "moderation", "rerank", "transcription"}
-    result = []
-    for m in models:
-        if not m.modalities:
-            continue
-        if BAD & set(m.modalities):
-            continue
-        if "text" not in m.modalities:
-            continue
-        result.append(m)
-    return result
+    blob = _model_blob(m)
+    if any(k in blob for k in _TOOL_ONLY_MARKERS):
+        return True
+    mid = m.id.lower()
+    if "toolcall" in mid or "/tool" in mid:
+        return True
+    params = _supported_params(m)
+    if params and "tools" in params and not (params & {"temperature", "max_tokens", "max_completion_tokens", "top_p"}):
+        return True
+    return False
+
+
+def _is_reasoning_model(m: Model) -> bool:
+    """True when the model is branded as a reasoning/decision model."""
+    mid = m.id.lower()
+    last = mid.split("/")[-1]
+    if "reasoning" in last or last.endswith("-r1") or "-r1-" in last or "thinking" in last:
+        return True
+    blob = _model_blob(m)
+    return any(k in blob for k in _DECISION_ONLY_MARKERS)
+
+
+def _is_chat_usable(m: Model) -> bool:
+    """True when *m* can serve an ordinary text conversation.
+
+    Requires text output, excludes tool-only and classifier/detector-style
+    heads (via id/description markers), and requires a chat generation
+    surface: either a conversational task signal, a `tools`+sampling
+    parameter surface (Kilo/OR entries), or — for minimal catalogues like
+    NVIDIA's id-only rows — a plain instruct/chat id that also parses as a
+    general chat model. Reasoning branding alone does not exclude a model
+    that also answers chat (verified live); it only demotes it in rank().
+    """
+    if not m.modalities:
+        return False
+    if "text" not in m.modalities:
+        return False
+    # Input surface: pure non-chat heads (embeddings/rerank/moderation/
+    # transcription) never chat. Audio/vision/file INPUT is fine — plenty
+    # of general chat models (muse-ember, nemotron-omni) accept them.
+    if {"embeddings", "rerank", "moderation", "transcription"} & set(m.modalities):
+        return False
+    # Output surface: must generate text, and text must be the primary
+    # output. Audio/image/video-out rows (Lyria music, TTS, image gen)
+    # are not chat models even when a text side-channel exists.
+    if m.output_modalities and "text" not in m.output_modalities:
+        return False
+    if m.output_modalities and len(m.output_modalities) > 1 and "text" != m.output_modalities[0]:
+        # Primary output is not text (e.g. text+audio music models).
+        return False
+    if _is_tool_only(m):
+        return False
+    blob = _model_blob(m)
+    mid = m.id.lower()
+    if any(k in blob for k in _CLASSIFIER_MARKERS):
+        return False
+    if any(k in mid for k in ("guard", "safety", "gliner", "detector", "decider", "translate", "ising", "nvclip", "clip", "cosmos", "pii")):
+        return False
+    if any(k in blob for k in _DECISION_ONLY_MARKERS):
+        return False
+    params = _supported_params(m)
+    if "conversational" in m.tasks:
+        return True
+    if params & {"temperature", "max_tokens", "max_completion_tokens"}:
+        return True
+    # Minimal-catalogue rows (NVIDIA): plain instruct/chat ids only.
+    last = mid.split("/")[-1]
+    return any(k in last for k in ("instruct", "chat", "-it", "inst"))
+
+
+def filter_relevant(models: list[Model]) -> list[Model]:
+    """Keep only models usable for ordinary chat / coding-agent work.
+
+    Drops embeddings/audio/speech/moderation/rerank/transcription by
+    modality, tool-constrained decoders, classifier/guard/detector heads,
+    and entries whose catalogue gives no text output or no chat surface.
+    Vision-*input* chat models are kept (text output is what matters).
+    """
+    return [m for m in models if _is_chat_usable(m)]
 
 
 def filter_free_only(models: Iterable[Model]) -> list[Model]:
@@ -272,14 +391,20 @@ def _finalize_openrouter(models: list[Model], free_only: bool) -> list[Model]:
 
 def _parse_openrouter(item: dict, score_hint: float = 0.0) -> Model:
     arch = item.get("architecture", {}) or {}
-    # OpenRouter nests modalities inside architecture.input_modalities
+    # OpenRouter nests modalities inside architecture.input_modalities;
+    # output_modalities is the generation surface (audio-out rows such as
+    # Lyria music models must never look like text chat).
     modalities = list(arch.get("input_modalities", []) or [])
+    output_modalities = list(arch.get("output_modalities", []) or [])
     if not modalities:
         # Fall back: parse from architecture.modality string ("text+image+file->text")
         mod_str = arch.get("modality", "")
         if mod_str:
             lhs = mod_str.split("->")[0]
             modalities = [m.strip() for m in lhs.split("+") if m.strip()]
+    if not output_modalities and arch.get("modality"):
+        rhs = str(arch["modality"]).split("->")[-1]
+        output_modalities = [m.strip() for m in rhs.split("+") if m.strip()]
 
     return Model(
         id=item.get("id", ""),
@@ -288,6 +413,7 @@ def _parse_openrouter(item: dict, score_hint: float = 0.0) -> Model:
         pricing=item.get("pricing", {}) or {},
         context_length=int(item.get("context_length", 0) or 0),
         modalities=modalities,
+        output_modalities=output_modalities,
         tasks=_infer_or_tasks(item),
         architecture=arch.get("modality", arch.get("architecture", "")),
         benchmarks=item.get("benchmarks", {}) or {},
@@ -366,36 +492,44 @@ def _parse_nvidia(item: dict) -> Model:
     mid = item.get("id", "")
     name = mid.split("/")[-1] if "/" in mid else mid
     lower = mid.lower()
-    # Infer capabilities from the slug.
+    # Infer capabilities from the slug. NVIDIA serves chat LLMs plus
+    # embedding/rerank/audio/video/detector/guard heads under one /models
+    # list; filter_relevant() (via _is_chat_usable) keeps only chat rows.
     modalities: list[str] = []
+    output_modalities: list[str] = []
     tasks: list[str] = []
-    is_llm = True
-    if any(b in lower for b in _NVIDIA_BAD_SLUGS):
-        is_llm = False
     if "embed" in lower:
         modalities = ["embeddings"]
+        output_modalities = ["embeddings"]
     elif "rerank" in lower:
         modalities = ["rerank"]
+        output_modalities = ["rerank"]
     elif "asr" in lower or "parakeet" in lower or "canary" in lower or "whisper" in lower:
         modalities = ["audio"]
-        is_llm = False
+        output_modalities = ["text"]
     elif "tts" in lower or "speech" in lower:
-        modalities = ["speech"]
-        is_llm = False
-    elif "vision" in lower or "vila" in lower or "cosmos" in lower:
+        modalities = ["text"]
+        output_modalities = ["speech"]
+    elif "detect" in lower or "detector" in lower or "guard" in lower or "safety" in lower:
+        modalities = ["text"]
+        output_modalities = ["text"]
+        tasks = []
+    elif "vision" in lower or "vl" in lower.split("/")[-1] or "omni" in lower:
         modalities = ["text", "image"]
+        output_modalities = ["text"]
     else:
         modalities = ["text"]
+        output_modalities = ["text"]
 
-    if is_llm:
+    if output_modalities == ["text"] and modalities and "text" in modalities:
         if "coder" in lower or "code" in lower:
             tasks.append("coding")
-        if "reasoning" in lower or "r1" in lower.split("/")[-1] or "thinking" in lower:
-            tasks.append("reasoning")
-        if "instruct" in lower or "chat" in lower or is_llm:
+        if "instruct" in lower or "chat" in lower or "-it" in lower:
             tasks.append("conversational")
-        if not tasks:
-            tasks = ["conversational"]
+        elif not _is_reasoning_model_name(lower):
+            # Plain catalogue ids (llama-*, mistral-*, kimi-*, glm-*) are
+            # general chat/instruct models even without the word in the id.
+            tasks.append("conversational")
     return Model(
         id=mid,
         name=name,
@@ -403,12 +537,18 @@ def _parse_nvidia(item: dict) -> Model:
         pricing={},
         context_length=0,
         modalities=modalities,
+        output_modalities=output_modalities,
         tasks=tasks,
         architecture="",
         benchmarks={},
         score_hint=0.0,
         raw=item,
     )
+
+
+def _is_reasoning_model_name(lower_id: str) -> bool:
+    last = lower_id.split("/")[-1]
+    return "reasoning" in last or "thinking" in last or last.endswith("-r1")
 
 
 # ---------------------------------------------------------------------------
@@ -475,11 +615,17 @@ def _finalize_kilo(models: list[Model], free_only: bool) -> list[Model]:
 def _parse_kilo(item: dict) -> Model:
     arch = item.get("architecture", {}) or {}
     modalities = list(arch.get("input_modalities", []) or [])
+    output_modalities = list(arch.get("output_modalities", []) or [])
     if not modalities:
         mod_str = str(arch.get("modality", "") or "")
         if "->" in mod_str:
             lhs = mod_str.split("->")[0]
             modalities = [m.strip() for m in lhs.split("+") if m.strip()]
+    if not output_modalities:
+        mod_str = str(arch.get("modality", "") or "")
+        if "->" in mod_str:
+            rhs = mod_str.split("->")[-1]
+            output_modalities = [m.strip() for m in rhs.split("+") if m.strip()]
     if not modalities:
         modalities = ["text"]
     pricing = dict(item.get("pricing", {}) or {})
@@ -496,6 +642,7 @@ def _parse_kilo(item: dict) -> Model:
         pricing=pricing,
         context_length=int(item.get("context_length", 0) or 0),
         modalities=modalities,
+        output_modalities=output_modalities,
         tasks=tasks,
         architecture=str(arch.get("modality", "") or ""),
         benchmarks={},

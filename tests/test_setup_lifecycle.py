@@ -96,9 +96,11 @@ def test_wizard_console_and_panels(capsys):
     wizard._panel("[bold]hi[/bold]")
     wizard._section("Keys")
     wizard._intro()
-    wizard._complete()
     out = capsys.readouterr().out
     assert "hi" in out and "Keys" in out
+    # Brand is exactly ATLAS + tagline (no extra wording).
+    assert "ATLAS PROXY" not in out
+    assert "Connect your tools" not in out
 
 
 def test_wizard_save_and_collect_keys(tmp_path, monkeypatch):
@@ -153,11 +155,45 @@ def test_wizard_dashboard_section_declined(tmp_path, monkeypatch):
 
 
 def test_wizard_dashboard_section_admin_failure_never_raises(tmp_path, monkeypatch):
-    monkeypatch.setattr(wizard.Confirm, "ask", staticmethod(lambda *a, **k: True))
+    # Confirm=True on the initial "Configure the dashboard now?" — the
+    # retry loop asks again only for recoverable password errors; a
+    # generic failure message loops through the same retry/skip offer.
+    # First call fails recoverably, second (after retry) also fails, and
+    # the test ends by declining the retry via Confirm sequence below.
     import setup.dashboard_setup as dash
     monkeypatch.setattr(dash, "ensure_admin", lambda *a, **k: (False, "pw mismatch"))
+    answers = iter([True, False])  # configure? yes -> try again? no (skip)
+    monkeypatch.setattr(wizard.Confirm, "ask",
+                        staticmethod(lambda *a, **k: next(answers, False)))
     res = wizard._dashboard_section(tmp_path, REPO / ".venv/bin/python")
-    assert res["wanted"] is True and res["ok"] is False and "mismatch" in res["detail"]
+    assert res["wanted"] is True and res["ok"] is False
+    assert res["detail"] == "skipped by user"
+
+
+def test_wizard_dashboard_password_mismatch_retries(capsys, tmp_path, monkeypatch):
+    """Mismatch shows the exact short line, then re-prompts (never abandons)."""
+    import setup.dashboard_setup as dash
+    calls = {"n": 0}
+
+    def flaky_ensure(repo, py, prompt_fn):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return False, "passwords did not match"
+        return True, "admin created"
+
+    monkeypatch.setattr(dash, "ensure_admin", flaky_ensure)
+    monkeypatch.setattr(dash, "start_detached", lambda repo, py: (False, "nope", None))
+    answers = iter([True,   # configure dashboard?
+                    True,   # try again after mismatch?
+                    False])  # start dashboard now? no
+    monkeypatch.setattr(wizard.Confirm, "ask",
+                        staticmethod(lambda *a, **k: next(answers, False)))
+    res = wizard._dashboard_section(tmp_path, REPO / ".venv/bin/python")
+    out = capsys.readouterr().out
+    assert "Passwords don't match." in out
+    assert "Could not set up the dashboard admin" not in out
+    assert calls["n"] == 2
+    assert res["detail"] == "configured, not started"
 
 
 # ---------------------------------------------------------------------------
@@ -275,7 +311,8 @@ def test_wizard_run_happy_path(tmp_path, monkeypatch):
                         lambda repo, py, provider, n, key_path: (True, "ok"))
     monkeypatch.setattr(wizard, "_os_module", lambda: object())
     monkeypatch.setattr(wizard, "_dashboard_section", lambda repo, py: {"wanted": False, "ok": False})
-    monkeypatch.setattr(wizard, "_cli_picker_section", lambda repo, py: None)
+    monkeypatch.setattr(wizard, "_cli_picker_section", lambda repo, py: [])
+    monkeypatch.setattr(wizard, "_install_cli_shim", lambda repo, osmod: (True, "Installed CLI wrapper: x"))
     monkeypatch.delenv("ATLAS_NPM_INSTALL", raising=False)
     monkeypatch.setattr(wizard.Confirm, "ask", staticmethod(lambda *a, **k: False))
     assert wizard.run_wizard(tmp_path, REPO / ".venv/bin/python") == 0

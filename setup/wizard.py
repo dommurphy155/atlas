@@ -7,7 +7,7 @@ Flow (one command):
                      (EOF/non-interactive defaults to Kilo, no keys needed)
     3. Start proxy — launch with a supervisor so it stays alive after exit
     4. Verify      — confirm /health is up and keys are loaded (Kilo: health only)
-    5. (Optional)  — install the `atlas` CLI shim for later stop/status
+    5. (Optional)  — ensure the `atlas` CLI shim (install or update, never asked)
     6. (Optional)  — set the dashboard password and start the dashboard
     7. Exit        — report success, tell user how to stop
 
@@ -61,22 +61,12 @@ def _intro() -> None:
     """Brand panel — the first thing shown, before any questions.
 
     Port numbers are deliberately not in the panel: they don't exist yet
-    at this point. The ports section below confirms the chosen values, and
-    the summary always shows the final ports.
+    at this point. The network section below confirms the chosen values,
+    and the final summary always shows the final ports.
     """
     body = (
-        "[bold]ATLAS PROXY[/bold]\n\n"
-        "One proxy. Any AI coding agent.\n"
-        "Connect your tools and start building."
-    )
-    _panel(body)
-
-
-def _complete() -> None:
-    body = (
-        "[bold]✓ SETUP COMPLETE[/bold]\n\n"
-        "Atlas is ready to use.\n\n"
-        "Run atlas -h for available commands."
+        "[bold]ATLAS[/bold]\n\n"
+        "One proxy. Any coding agent."
     )
     _panel(body)
 
@@ -95,14 +85,109 @@ _CLI_PICKER = [
     ("3", "Hermes", "hermes"),
 ]
 
+# Verified per-agent test commands, sourced from the harness adapters
+# themselves (atlas/bin/harness/*/verify_cmd) so the final summary can
+# never drift from what dispatch prints. Fallback mirrors the adapters'
+# current values if the package cannot be imported (offline/minimal env).
+_TEST_CMDS_FALLBACK = {
+    "claude": 'claude -p "say Claude Code configured and working"',
+    "codex": 'codex exec "working"',
+    "hermes": 'hermes -z "say Hermes configured and working"',
+}
 
-def _cli_picker_section(repo: Path, venv_py: Path) -> None:
+
+def _harness_test_cmd(slug: str) -> str:
+    """The adapter's own verify_cmd for *slug*, or the mirrored fallback."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "atlas" / "bin"))
+        try:
+            from harness.core import _load_adapter  # noqa: WPS433
+            cmd = getattr(_load_adapter(slug), "verify_cmd", "") or ""
+            if cmd:
+                return cmd
+        finally:
+            try:
+                sys.path.remove(str(Path(__file__).resolve().parent.parent / "atlas" / "bin"))
+            except ValueError:
+                pass
+    except Exception:
+        pass
+    return _TEST_CMDS_FALLBACK.get(slug, "")
+
+
+def _configured_label(slug: str) -> str:
+    return next((label for _n, label, s in _CLI_PICKER if s == slug), slug.title())
+
+
+def _effective_model_label(repo: Path, provider: str, selected: str) -> str:
+    """The model the running proxy will actually serve after this install.
+
+    Wizard picks are persisted by write_runtime_provider(); a keyed
+    provider with no explicit pick resolves through the proxy's own
+    registry defaults, so read the persisted file the proxy itself reads.
+    """
+    if selected:
+        return selected
+    try:
+        import json as _json
+        rp = core.runtime_provider_file(repo)
+        if rp.exists():
+            data = _json.loads(rp.read_text(encoding="utf-8", errors="replace"))
+            if str(data.get("provider") or "").lower() == provider:
+                model = str(data.get("model") or "").strip()
+                if model:
+                    return model
+    except Exception:
+        pass
+    return ""
+
+
+def _final_summary(repo: Path, *, provider: str, model: str,
+                   proxy_p: int, dash_p: int,
+                   configured_agents: list[str]) -> None:
+    """Final installation output: ready line, endpoints, provider/model,
+    configured agents + their test commands, and GET STARTED commands.
+
+    Replaces the old weak SUMMARY section + SETUP COMPLETE box: one
+    block, actual configured ports, no repeated branding.
+    """
+    CONSOLE.print()
+    CONSOLE.print("[green]✓ Atlas is ready.[/green]")
+    CONSOLE.print(f"Proxy       http://127.0.0.1:{proxy_p}")
+    CONSOLE.print(f"Dashboard   http://127.0.0.1:{dash_p}")
+    prov_label = {"kilo": "Kilo", "openrouter": "OpenRouter",
+                  "nvidia": "NVIDIA"}.get(provider, provider.title())
+    CONSOLE.print(f"Provider    {prov_label}")
+    if model:
+        CONSOLE.print(f"Model       {model}")
+    if configured_agents:
+        names = ", ".join(_configured_label(s) for s in configured_agents)
+        CONSOLE.print(f"Agents      {names}")
+        CONSOLE.print("[dim]Test with:[/dim]")
+        for slug in configured_agents:
+            cmd = _harness_test_cmd(slug)
+            if cmd:
+                CONSOLE.print(f"  {cmd}")
+    CONSOLE.print()
+    CONSOLE.print("[bold]GET STARTED[/bold]")
+    CONSOLE.print("atlas              Launch Atlas")
+    CONSOLE.print("atlas dashboard    Open dashboard")
+    CONSOLE.print("atlas status       Check status")
+    CONSOLE.print("atlas switch       Change provider or model")
+    CONSOLE.print("atlas setup        Configure a coding agent")
+
+
+def _cli_picker_section(repo: Path, venv_py: Path) -> list[str]:
     """Offer to configure a coding harness via the shared `atlas setup` path.
 
     Runs the real harness dispatch in-process (the exact code `atlas setup
     <harness>` runs) so harness installs stay in one place. The chosen setup's
     own output is shown; any failure is a warning, never a failed install.
     Skipping (or a non-TTY / EOF) leaves the rest of the install untouched.
+
+    Returns the slugs actually configured (verified or already-configured),
+    so the final summary can list exactly those agents and their test
+    commands — never agents the user did not configure.
     """
     _section("CLI PICKER")
     CONSOLE.print("Atlas can automatically configure your preferred coding agent.")
@@ -116,9 +201,9 @@ def _cli_picker_section(repo: Path, venv_py: Path) -> None:
     try:
         choice = Prompt.ask("Selection", choices=["1", "2", "3", "4", "5"], default="5")
     except (EOFError, KeyboardInterrupt):
-        return
+        return []
     if choice == "5":
-        return
+        return []
 
     if choice == "4":
         targets = [s for _n, _l, s in _CLI_PICKER]
@@ -128,9 +213,10 @@ def _cli_picker_section(repo: Path, venv_py: Path) -> None:
         targets = [slug] if slug else []
         auto = False
     if not targets:
-        return
+        return []
 
     # Invoke the SAME entry point as the `atlas setup <harness>` command.
+    configured: list[str] = []
     sys.path.insert(0, str(repo / "atlas" / "bin"))
     try:
         from harness import dispatch  # noqa: WPS433
@@ -140,14 +226,18 @@ def _cli_picker_section(repo: Path, venv_py: Path) -> None:
             # install on the main thread and harness output interleaves;
             # sequential is honest and barely slower.)
             for s in targets:
-                dispatch([s], auto=True)
+                rc = dispatch([s], auto=True)
+                if rc == 0:
+                    configured.append(s)
         else:
             # dispatch() takes a list (or an argparse namespace) — a bare
             # string resolved to harness=None and printed usage/exit 2, so
             # single-harness picks never configured anything ("All" worked
             # because it passed [s]).
             rc = dispatch([targets[0]])
-            if rc != 0:
+            if rc == 0:
+                configured.append(targets[0])
+            else:
                 CONSOLE.print(f"[yellow]⚠ {targets[0]} setup did not complete cleanly "
                               f"(exit {rc}); continuing.[/yellow]")
     except Exception as e:  # never fail the install on a harness problem
@@ -157,6 +247,7 @@ def _cli_picker_section(repo: Path, venv_py: Path) -> None:
             sys.path.remove(str(repo / "atlas" / "bin"))
         except ValueError:
             pass
+    return configured
 
 
 def _collect_keys(repo: Path) -> list[str]:
@@ -236,7 +327,8 @@ def _prompt_port(label: str, current: int, example: int,
 
 
 def _ports_section(repo: Path) -> tuple[int, int]:
-    """PORTS: ask for proxy + dashboard ports BEFORE anything depends on them.
+    """NETWORK CONFIG: ask for proxy + dashboard ports BEFORE anything
+    depends on them.
 
     Selected values are persisted to .env + ports_state.json immediately,
     so the proxy start, dashboard start, harness picker and every later
@@ -244,7 +336,7 @@ def _ports_section(repo: Path) -> tuple[int, int]:
     installer offers the persisted ports as the current values — a custom
     selection (8000/9000…) is never silently reverted to 8788/8080.
     """
-    _section("PORTS")
+    _section("NETWORK CONFIG")
     CONSOLE.print("Press Enter to keep the current value.")
     current_proxy = core._env_port(repo, "LISTEN_PORT") or core.PROXY_DEFAULT_PORT
     current_dash = core._env_port(repo, "DASHBOARD_PORT") or core.DASHBOARD_DEFAULT_PORT
@@ -508,10 +600,12 @@ def _start_and_verify(repo: Path, venv_py: Path, expected_keys: int
 def _show_exit(repo: Path, started_ok: bool,
                shim_ok: bool | None = None,
                dash: dict | None = None) -> None:
-    if started_ok:
-        CONSOLE.print()
-        _complete()
-    else:
+    """Failure exit only — success is reported by _final_summary().
+
+    (The old SETUP COMPLETE box is gone: run_wizard prints one final
+    summary block instead, so there is no second completion panel.)
+    """
+    if not started_ok:
         CONSOLE.print("\n[red]✗ Setup failed.[/red]")
         log = core.log_file(repo)
         if log.exists():
@@ -519,16 +613,15 @@ def _show_exit(repo: Path, started_ok: bool,
 
 
 def _prompt_password(prompt: str) -> str:
-    """Read a secret with echo disabled where the terminal allows it.
+    """Read the dashboard password visible as the user types.
 
-    The previous visible-echo behaviour shoulder-surfed API keys and
-    the dashboard password into terminal scrollback/logs. On a real
-    TTY we now use getpass (no echo); piped stdin in tests falls back
-    to a plain read (no terminal to hide from). Prompt.ask(password=True)
-    renders as dots/other where supported and never echoes the value.
+    Owner requirement: the user must see their own password while typing
+    (hidden input caused repeated typos). The value is read in-process
+    only — never logged, never placed in argv (dashboard_setup hands it
+    to the setup child on stdin). piped stdin in tests behaves the same.
     """
     try:
-        return Prompt.ask(prompt, default="", password=True)
+        return Prompt.ask(prompt, default="")
     except (EOFError, KeyboardInterrupt):
         return ""
 
@@ -555,19 +648,34 @@ def _dashboard_section(repo: Path, venv_py: Path) -> dict:
     result["wanted"] = True
 
     # ---- Admin (single creation path) ----
-    try:
-        ok, msg = dash.ensure_admin(repo, venv_py, _prompt_password)
-    except (EOFError, KeyboardInterrupt):
-        result["detail"] = "cancelled"
-        return result
-    except Exception as e:  # never let dashboard setup break the install
-        result["detail"] = f"admin setup failed: {e}"
-        CONSOLE.print(f"[red]✘ {result['detail']}[/red]")
-        return result
-    if not ok:
-        result["detail"] = msg
-        CONSOLE.print(f"[red]✘ Could not set up the dashboard admin: {msg}[/red]")
-        return result
+    # Recoverable input errors (mismatch / too short / empty) loop here:
+    # show the exact short message, offer skip, and retry until created
+    # or the user explicitly declines. Only non-recoverable failures
+    # (setup crash, already-exists) leave this section.
+    while True:
+        try:
+            ok, msg = dash.ensure_admin(repo, venv_py, _prompt_password)
+        except (EOFError, KeyboardInterrupt):
+            result["detail"] = "cancelled"
+            return result
+        except Exception as e:  # never let dashboard setup break the install
+            result["detail"] = f"admin setup failed: {e}"
+            CONSOLE.print(f"[red]✘ {result['detail']}[/red]")
+            return result
+        if ok:
+            break
+        if msg == "passwords did not match":
+            CONSOLE.print("[red]✘ Passwords don't match.[/red]")
+        else:
+            CONSOLE.print(f"[red]✘ {msg}[/red]")
+        try:
+            if not Confirm.ask("Try again? (No = skip dashboard admin setup)",
+                               default=True):
+                result["detail"] = "skipped by user"
+                return result
+        except (EOFError, KeyboardInterrupt):
+            result["detail"] = "skipped by user"
+            return result
     if msg == "already exists":
         CONSOLE.print("[yellow]A dashboard admin already exists — keeping it.[/yellow]")
     else:
@@ -680,41 +788,38 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
     else:
         CONSOLE.print(f"  [green]✓[/green] {expected_keys} API key loaded")
 
-    # ---- Step 4: Optional CLI shim ----
+    # ---- Step 4: CLI shim — always ensured, never asked ----
     # npm installs already register `atlas` globally, so the shim would be a
-    # duplicate. GitHub installs never set ATLAS_NPM_INSTALL and still get the
-    # prompt.
+    # duplicate. Every other install gets install-or-update in the
+    # background: existing own shim updated if stale, foreign `atlas`
+    # left untouched, absent shim installed.
     shim_ok: bool | None = None
     shim_msg = "skipped"
     if os.environ.get("ATLAS_NPM_INSTALL"):
         shim_msg = "skipped (npm provides the atlas command)"
     else:
         _section("CLI")
-        if core.is_windows() or Confirm.ask("Install Atlas CLI?", default=True):
-            shim_ok, shim_msg = _install_cli_shim(repo, osmod)
-            shim_style = "[green]✓[/green]" if shim_ok else "[red]✘[/red]"
-            CONSOLE.print(f"  {shim_style} CLI installed" if shim_ok else f"  {shim_style} {shim_msg}")
-            if not shim_ok:
-                CONSOLE.print("[yellow]The Atlas proxy is running; only the 'atlas' "
-                              "convenience command is unavailable.[/yellow]")
-                CONSOLE.print(f"[dim]  Invoke the CLI directly: "
-                              f"{core.venv_python(repo)} {repo / 'atlas' / 'bin' / 'atlas'}[/dim]")
+        shim_ok, shim_msg = _install_cli_shim(repo, osmod)
+        shim_style = "[green]✓[/green]" if shim_ok else "[red]✘[/red]"
+        CONSOLE.print(f"  {shim_style} {shim_msg}" if shim_ok else f"  {shim_style} {shim_msg}")
+        if not shim_ok:
+            CONSOLE.print("[yellow]The Atlas proxy is running; only the 'atlas' "
+                          "convenience command is unavailable.[/yellow]")
+            CONSOLE.print(f"[dim]  Invoke the CLI directly: "
+                          f"{core.venv_python(repo)} {repo / 'atlas' / 'bin' / 'atlas'}[/dim]")
 
     # ---- Step 5: Optional dashboard (onboarding lives entirely here) ----
     _section("DASHBOARD")
     dash_result = _dashboard_section(repo, venv_py)
 
-    # ---- Step 5c: Optional CLI harness picker ----
-    _cli_picker_section(repo, venv_py)
+    # ---- Step 5c: Optional coding-agent picker ----
+    configured_agents = _cli_picker_section(repo, venv_py)
 
-    # ---- Step 6: Summary + exit (actual selected ports, always shown) ----
-    _section("SUMMARY")
-    CONSOLE.print(f"  Proxy:     http://127.0.0.1:{core.proxy_port(repo)} "
-                  f"(LISTEN_PORT)")
-    CONSOLE.print(f"  Dashboard: http://127.0.0.1:{core.dashboard_port(repo)} "
-                  f"(DASHBOARD_PORT)")
-    CONSOLE.print("  Change anytime: atlas ports proxy <port> / "
-                  "atlas ports dashboard <port>")
+    # ---- Step 6: Final summary (actual configured values, one block) ----
+    effective_model = _effective_model_label(repo, provider, selected_model)
+    _final_summary(repo, provider=provider, model=effective_model,
+                   proxy_p=core.proxy_port(repo), dash_p=core.dashboard_port(repo),
+                   configured_agents=configured_agents)
     _show_exit(repo, True, shim_ok, dash_result)
 
     return 0

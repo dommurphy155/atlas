@@ -49,6 +49,47 @@ def test_rank_and_filters():
     assert [x.id for x in m.filter_free_only([a, b])] == ["big"]
 
 
+def test_chat_usability_filter_excludes_tool_only_and_non_chat():
+    """Shared catalogue gate: tool-only decoders, audio-out music models,
+    and classifier/guard heads never reach a picker; genuine chat models
+    (incl. audio/vision-input ones) do."""
+    tool_only = _model(
+        id="scaledown/toolcall:free", name="ScaleDown: Toolcall (free)",
+        tasks=["coding"],
+        raw={"description": "Constrained Decoding Model. It never generates text "
+                            "or content: it only returns tool choices.",
+             "supported_parameters": ["tool_choice", "tools"]},
+    )
+    music = _model(
+        id="google/lyria-3-pro-preview", name="Lyria 3 Pro",
+        modalities=["text", "image"], output_modalities=["text", "audio"],
+        tasks=["conversational"],
+        raw={"description": "Music generation model for songs."},
+    )
+    guard = _model(id="nvidia/llama-3.1-nemoguard-8b-topic-control",
+                   tasks=[], raw={})
+    reasoning_only = _model(
+        id="acme/deep-thinker", name="Deep Thinker", tasks=["reasoning"],
+        raw={"description": "A reasoning-only model. It does not answer chat questions."},
+    )
+    chat = _model(id="meta/muse-ember-1.1:free", name="Muse Ember",
+                  modalities=["text", "image", "audio"],
+                  output_modalities=["text"], tasks=["conversational"])
+    kept = [x.id for x in m.filter_relevant(
+        [tool_only, music, guard, reasoning_only, chat])]
+    assert kept == ["meta/muse-ember-1.1:free"]
+    assert m._is_tool_only(tool_only) is True
+    assert m._is_chat_usable(chat) is True
+
+
+def test_rank_prefers_general_chat_over_reasoning_branding():
+    chat = _model(id="acme/plain-chat", tasks=["conversational"], context_length=32000)
+    reasoning = _model(id="acme/big-reasoning-r1", tasks=["reasoning", "conversational"],
+                       context_length=1_000_000)
+    ranked = m.rank([reasoning, chat])
+    assert ranked[0].id == "acme/plain-chat"
+
+
 def test_cache_roundtrip_and_ttl(tmp_path):
     models = [_model()]
     m.save_cache(tmp_path, "openrouter", models)
