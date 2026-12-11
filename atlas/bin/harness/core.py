@@ -799,6 +799,32 @@ def _confirm(prompt: str) -> bool:
         return False
 
 
+def _configured_suffix(display: str) -> str:
+    """'installed and configured with port N' suffix (dynamic, never hardcoded).
+
+    Reads the same .env LISTEN_PORT every harness writer uses, via
+    get_atlas_base_url(); falls back to no suffix if unresolvable.
+    """
+    try:
+        from urllib.parse import urlparse
+        port = urlparse(get_atlas_base_url()).port
+        if port:
+            return f"installed and configured with port {port}"
+    except Exception:
+        pass
+    return f"{display} installed and configured"
+
+
+def _success_line(adapter, *, already: bool) -> str:
+    """Success line with the actual configured proxy port appended."""
+    suffix = _configured_suffix(adapter.display)
+    if already:
+        if "configured with port" in suffix:
+            return f"[green]✔ {_esc(adapter.display)} already {suffix}.[/green]"
+        return f"[green]✔ {_esc(adapter.display)} already configured.[/green]"
+    return f"[green]✔ {_esc(adapter.display)} {suffix}.[/green]"
+
+
 def dispatch(args, auto: bool = False) -> int:
     """Entry point for ``atlas setup <harness>``.
 
@@ -895,7 +921,7 @@ def dispatch(args, auto: bool = False) -> int:
             pass  # health check must never block setup
 
     if not result.changes:
-        CONSOLE.print(f"[green]✔ {_esc(adapter.display)} already configured.[/green]")
+        CONSOLE.print(_success_line(adapter, already=True))
         if adapter.verify_cmd:
             CONSOLE.print("[dim]Test with:[/dim]")
             CONSOLE.print(f"  {adapter.verify_cmd}")
@@ -925,7 +951,7 @@ def dispatch(args, auto: bool = False) -> int:
     # 6. Verify (best-effort; never raises)
     ok, vmsg = adapter.verify()
     if ok:
-        CONSOLE.print(f"[green]✔ {_esc(adapter.display)} installed and configured.[/green]")
+        CONSOLE.print(_success_line(adapter, already=False))
         if adapter.verify_cmd:
             CONSOLE.print("[dim]Test with:[/dim]")
             CONSOLE.print(f"  {adapter.verify_cmd}")
