@@ -12,14 +12,14 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from . import prettylog as pl
 from .config import (
     LISTEN_HOST,
-    PROXY_KEEPALIVE_SECONDS,
-    STREAM_FIRST_BYTE_TIMEOUT,
-    STREAM_IDLE_TIMEOUT,
     LISTEN_PORT,
     MODEL_CONTEXT_WINDOW,
     PAYLOAD_DIR,
     PROVIDER,
+    PROXY_KEEPALIVE_SECONDS,
     SAVE_PAYLOAD_FILES,
+    STREAM_FIRST_BYTE_TIMEOUT,
+    STREAM_IDLE_TIMEOUT,
     VERSION,
     get_chat_url,
     get_default_model,
@@ -38,7 +38,15 @@ from .translation import (
     prepare_messages_body,
     split_sse_frames,
 )
-from .utils import PendingPull, discard_pending_chunk, dumps, is_openai_done_frame, loads, next_chunk_shielded, request_id
+from .utils import (
+    PendingPull,
+    discard_pending_chunk,
+    dumps,
+    is_openai_done_frame,
+    loads,
+    next_chunk_shielded,
+    request_id,
+)
 
 log = get_logger(__name__)
 
@@ -124,6 +132,7 @@ async def root(request: Request) -> dict[str, Any]:
             "GET  /health/keys",
         ],
         "keys_loaded": proxy.pool.stats()["total"],
+        "keyless": bool(proxy.pool.stats().get("keyless")),
     }
 
 
@@ -158,6 +167,7 @@ async def stats(request: Request) -> dict[str, Any]:
         "healthy_keys": stats["healthy"],
         "cooling_keys": stats["cooling"],
         "suspended_keys": stats["suspended"],
+        "keyless": bool(stats.get("keyless")),
     }
 
 

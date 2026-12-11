@@ -368,6 +368,7 @@ _PROVIDER_SHORT = {
     "anthropic": "ANTHROPIC",
     "openrouter": "OPENAI",
     "nvidia": "OPENAI",
+    "kilo": "KILO",
     "messages": "ANTHROPIC",
     "chat/completions": "OPENAI",
     "responses": "OPENAI",
@@ -879,6 +880,15 @@ DEGRADED_RATIO = 0.9  # healthy/total below this ⇒ ⚠ DEGRADED
 
 
 def keys_health(stats: dict[str, Any], *, logger: logging.Logger | None = None) -> None:
+    if stats.get("keyless"):
+        cooling = stats.get("cooling", 0)
+        dot = DOT_WARN if cooling else DOT_GOOD
+        _emit(
+            logging.INFO,
+            f"KEYLESS {dot} provider needs no API key "
+            f"(cooling={cooling} inflight={stats.get('in_flight', 0)})",
+        )
+        return
     total = stats.get("total", 0)
     healthy = stats.get("healthy", 0)
     cooling = stats.get("cooling", 0)

@@ -58,9 +58,30 @@ class KeyPool:
     the least-loaded healthy key. (The former ``full_sticky``/retire mode
     served only the abandoned HuggingFace provider and was removed with
     it — it had no callers.)
+
+    Keyless mode (``KeyPool.keyless()``) serves providers that need no API
+    key at all (Kilo anonymous free tier). There is no pool entry and no
+    key string: ``next_key()`` returns ``(None, -1, healthy)`` so callers
+    can branch on ``requires_key`` instead of ever building a Bearer
+    header. ``acquire``/``release`` are no-ops; ``mark_success`` clears
+    the shared cooldown; ``mark_error`` applies the same exponential
+    backoff to the single anonymous identity plus an optional
+    ``retry_after`` floor (e.g. a provider 429 Retry-After) so keyless
+    retries cannot storm one IP. Stats report ``keyless: True``.
     """
 
+    # Identity returned by next_key() in keyless mode. -1 can never be a
+    # real pool index (real indexes are >= 0), so a keyless request can
+    # never accidentally address a pool slot.
+    KEYLESS_INDEX = -1
+
     def __init__(self, keys: list[str], mode: str = "partial_sticky") -> None:
+        self._factory_keyless: bool = False
+        self._keyless_cooldown_until: float = 0.0
+        self._keyless_consecutive_errors: int = 0
+        self._keyless_total_requests: int = 0
+        self._keyless_total_errors: int = 0
+        self._keyless_in_flight: int = 0
         self.mode: str = mode
         self._sticky_idx: int | None = None
         if not keys:
@@ -88,6 +109,36 @@ class KeyPool:
         self._next_id = self._n
         self._lock = asyncio.Lock()
 
+    @classmethod
+    def keyless(cls) -> KeyPool:
+        """Pool for a provider that needs no API key (anonymous tier).
+
+        ``next_key()`` never raises and never returns a credential; the
+        shared anonymous identity carries one cooldown so provider 429s
+        back off instead of storming. ``reload_keys`` is a no-op here —
+        there is nothing to load.
+        """
+        pool = cls.__new__(cls)
+        pool._factory_keyless = True
+        pool._keyless_cooldown_until = 0.0
+        pool._keyless_consecutive_errors = 0
+        pool._keyless_total_requests = 0
+        pool._keyless_total_errors = 0
+        pool._keyless_in_flight = 0
+        pool.mode = "keyless"
+        pool._sticky_idx = None
+        pool._keys = []
+        pool._n = 0
+        pool._idx = 0
+        pool._by_id = {}
+        pool._next_id = 0
+        pool._lock = asyncio.Lock()
+        return pool
+
+    @property
+    def keyless_mode(self) -> bool:
+        return self._factory_keyless
+
     async def reload_keys(self, new_keys: list[str]) -> tuple[int, int, int]:
         """Reload keys from new list, preserving state of existing keys.
 
@@ -102,6 +153,8 @@ class KeyPool:
         Empty ``new_keys`` is a no-op: we never discard a healthy existing
         pool because of a transient empty read.
         """
+        if self._factory_keyless:
+            return (0, 0, 0)
         if not new_keys:
             log.warning("reload_keys called with empty list — keeping existing pool")
             return (0, 0, self._n)
@@ -163,7 +216,7 @@ class KeyPool:
     def total(self) -> int:
         return self._n
 
-    def next_key(self) -> tuple[str, int, bool]:
+    def next_key(self) -> tuple[str | None, int, bool]:
         """
         Return the next key for a request — partial-sticky + round-robin.
 
@@ -188,7 +241,16 @@ class KeyPool:
 
         Selection never blocks waiting for a slot — the caller's in_flight
         accounting + cooldown handles backpressure at a higher level.
+
+        Keyless mode: returns ``(None, KEYLESS_INDEX, healthy)`` where
+        ``healthy`` is False only while the shared anonymous identity is
+        inside a cooldown window (callers fast-fail with 503 instead of
+        storming a rate-limited IP).
         """
+        if self._factory_keyless:
+            now = time.monotonic()
+            healthy = self._keyless_cooldown_until <= now
+            return None, self.KEYLESS_INDEX, healthy
         if self._n == 0:
             raise ValueError("No keys available in pool")
 
@@ -261,6 +323,9 @@ class KeyPool:
 
     async def acquire(self, index: int) -> None:
         """Increment in-flight count when a request starts using this key."""
+        if self._factory_keyless:
+            self._keyless_in_flight += 1
+            return
         async with self._lock:
             info = self._by_id.get(index)
             if info is not None:
@@ -268,12 +333,20 @@ class KeyPool:
 
     async def release(self, index: int) -> None:
         """Decrement in-flight count when a request finishes (success or fail)."""
+        if self._factory_keyless:
+            self._keyless_in_flight = max(0, self._keyless_in_flight - 1)
+            return
         async with self._lock:
             info = self._by_id.get(index)
             if info is not None:
                 info.in_flight = max(0, info.in_flight - 1)
 
     async def mark_success(self, index: int, latency_ms: float = 0.0) -> None:
+        if self._factory_keyless:
+            self._keyless_cooldown_until = 0.0
+            self._keyless_consecutive_errors = 0
+            self._keyless_total_requests += 1
+            return
         async with self._lock:
             info = self._by_id.get(index)
             if info is None:
@@ -288,8 +361,36 @@ class KeyPool:
             info.last_latency_ms = latency_ms
 
     async def mark_error(
-        self, index: int, status: int, *, count: bool | str = False
+        self, index: int, status: int, *, count: bool | str = False,
+        retry_after: float | None = None,
     ) -> None:
+        # Keyless mode: one shared anonymous identity. Request faults
+        # (400/404/422, and non-retryable 4xx without an auth count) never
+        # cool it — same carve-out as the pooled path below. Retryable
+        # statuses apply exponential backoff; an explicit retry_after
+        # (e.g. provider 429 Retry-After) is a floor, never shortened.
+        if self._factory_keyless:
+            self._keyless_total_requests += 1
+            if status in (400, 404, 422):
+                return
+            if not count and status not in RETRY_STATUSES and status != 401:
+                return
+            self._keyless_total_errors += 1
+            self._keyless_consecutive_errors += 1
+            backoff = min(
+                COOLDOWN_BASE_SECONDS * (2 ** (self._keyless_consecutive_errors - 1)),
+                COOLDOWN_MAX_SECONDS,
+            )
+            if retry_after is not None and retry_after > 0:
+                backoff = max(backoff, min(float(retry_after), COOLDOWN_MAX_SECONDS))
+            until = time.monotonic() + backoff
+            if until > self._keyless_cooldown_until:
+                self._keyless_cooldown_until = until
+            log.warning(
+                "Keyless identity cooldown %.0fs (status=%s, consecutive=%d)",
+                backoff, status, self._keyless_consecutive_errors,
+            )
+            return
         # count=False (default): only 401 / RETRY_STATUSES / 5xx count.
         # count=True: full auth counting (cooldown + suspension) — for
         #   caller-classified credential failures where suspension is
@@ -419,6 +520,18 @@ class KeyPool:
                 )
 
     def stats(self) -> dict[str, Any]:
+        if self._factory_keyless:
+            now = time.monotonic()
+            cooling = 1 if self._keyless_cooldown_until > now else 0
+            return {
+                "total": 1,
+                "healthy": 1 - cooling,
+                "cooling": cooling,
+                "suspended": 0,
+                "in_flight": self._keyless_in_flight,
+                "keyless": True,
+                "mode": self.mode,
+            }
         now = time.monotonic()
         healthy = cooling = suspended = 0
         in_flight = 0
@@ -442,6 +555,23 @@ class KeyPool:
         }
 
     def detailed_stats(self) -> list[dict[str, Any]]:
+        if self._factory_keyless:
+            now = time.monotonic()
+            cooling = self._keyless_cooldown_until > now
+            return [{
+                "index": self.KEYLESS_INDEX,
+                "state": "COOLING" if cooling else "HEALTHY",
+                "in_flight": self._keyless_in_flight,
+                "consecutive_errors": self._keyless_consecutive_errors,
+                "total_requests": self._keyless_total_requests,
+                "total_errors": self._keyless_total_errors,
+                "last_status": 0,
+                "last_latency_ms": 0.0,
+                "cooldown_remaining_s": max(
+                    0.0, round(self._keyless_cooldown_until - now, 1)
+                ),
+                "keyless": True,
+            }]
         now = time.monotonic()
         out: list[dict[str, Any]] = []
         for pos, info in enumerate(self._keys):

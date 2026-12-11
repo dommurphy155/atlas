@@ -135,7 +135,13 @@ def ensure_data_dirs(repo: Path) -> None:
     """Create data subdirectories used by the proxy and installer."""
     base = data_dir(repo)
     (base / "openrouter_data").mkdir(parents=True, exist_ok=True)
+    (base / "nvda_data").mkdir(parents=True, exist_ok=True)
     (base / "proxy_data").mkdir(parents=True, exist_ok=True)
+
+
+def nv_key_file(repo: Path) -> Path:
+    """NVIDIA key file (nvda_data/keys.txt) under the canonical data dir."""
+    return data_dir(repo) / "nvda_data" / "keys.txt"
 
 
 def create_venv(repo: Path, quiet: bool = True) -> bool:
@@ -356,7 +362,12 @@ def health_url(repo: Path) -> str:
 
 def write_runtime_provider(repo: Path, provider: str = "openrouter",
                            model: str = "") -> None:
-    """Write data/proxy_data/runtime_provider.json so the proxy uses OpenRouter."""
+    """Write data/proxy_data/runtime_provider.json for *provider*+*model*.
+
+    Provider and model are always written together: the proxy resolves the
+    runtime model scoped to the recorded provider, so a kilo selection
+    carries its kilo model and an openrouter selection carries its model.
+    """
     rp = runtime_provider_file(repo)
     rp.parent.mkdir(parents=True, exist_ok=True)
     payload = {"provider": provider, "model": model, "timestamp": int(time.time())}

@@ -18,10 +18,10 @@ Quick reference (env vars):
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
 from pathlib import Path
 
 from .logger import get_logger, log
+from .providers import ProviderConfig, build_providers
 
 
 # ---------------------------------------------------------------------------
@@ -81,80 +81,33 @@ FALLBACK_KEY_FILE: str = _env(
 )
 
 # ---------------------------------------------------------------------------
-# Provider registry
+# Provider registry — defined in providers.py, built here from DATA_DIR
 # ---------------------------------------------------------------------------
-@dataclass(frozen=True)
-class ProviderConfig:
-    """Immutable per-provider configuration.
+# The registry itself (ProviderConfig rows for openrouter / nvidia / kilo)
+# lives in proxy/providers.py so adding a provider is one row. config.py
+# builds it once from the canonical DATA_DIR and re-exports the public
+# names below — existing importers keep working unchanged.
+_PROVIDERS_BUILT: dict[str, ProviderConfig] = build_providers(DATA_DIR)
+PROVIDERS: dict[str, ProviderConfig] = _PROVIDERS_BUILT
 
-    Centralises base URL, key prefix, default model, and key file paths so
-    that provider-specific logic lives in one place instead of scattered
-    ``if PROVIDER == ...`` checks throughout the codebase.
-    """
-    name: str
-    base_url: str
-    key_prefix: str
-    default_model: str
-    key_file: str
-    key_label: str
-    chat_path: str = "/chat/completions"
-    models_path: str = "/models"
+OPENROUTER_CONFIG: ProviderConfig = PROVIDERS["openrouter"]
+NVIDIA_CONFIG: ProviderConfig = PROVIDERS["nvidia"]
+KILO_CONFIG: ProviderConfig = PROVIDERS["kilo"]
 
-    @property
-    def chat_url(self) -> str:
-        return f"{self.base_url}{self.chat_path}"
-
-    @property
-    def models_url(self) -> str:
-        return f"{self.base_url}{self.models_path}"
-
-
-# OpenRouter provider
-OPENROUTER_BASE_URL: str = _env(
-    "ATLAS_OPENROUTER_BASE_URL",
-    _env("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
-)
-OPENROUTER_CHAT: str = f"{OPENROUTER_BASE_URL}/chat/completions"
-OPENROUTER_MESSAGES: str = f"{OPENROUTER_BASE_URL}/messages"
-OPENROUTER_MODELS: str = f"{OPENROUTER_BASE_URL}/models"
-
-OPENROUTER_CONFIG = ProviderConfig(
-    name="openrouter",
-    base_url=OPENROUTER_BASE_URL,
-    key_prefix="sk-",
-    default_model=_env("ATLAS_OPENROUTER_MODEL", _env("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free")),
-    key_file=KEY_FILE,
-    key_label="OpenRouter",
-)
-
-# NVIDIA provider
-NV_BASE_URL: str = _env(
-    "ATLAS_NV_BASE_URL", "https://integrate.api.nvidia.com/v1"
-)
-NV_KEY_PREFIX: str = "nvapi-"
-# Defaults derive from DATA_DIR (like KEY_FILE) so npm installs honour
-# ATLAS_DATA_DIR; _env overrides above still win when set explicitly.
-NV_KEY_FILE: str = _env(
-    "ATLAS_NV_KEYS_FILE", str(Path(DATA_DIR) / "nvda_data" / "keys.txt")
-)
+# Back-compat globals (other modules/tests read these directly).
+OPENROUTER_BASE_URL: str = OPENROUTER_CONFIG.base_url
+OPENROUTER_CHAT: str = OPENROUTER_CONFIG.chat_url
+OPENROUTER_MESSAGES: str = OPENROUTER_CONFIG.messages_url
+OPENROUTER_MODELS: str = OPENROUTER_CONFIG.models_url
+NV_BASE_URL: str = NVIDIA_CONFIG.base_url
+NV_KEY_PREFIX: str = NVIDIA_CONFIG.key_prefix
+NV_KEY_FILE: str = NVIDIA_CONFIG.key_file
 NV_DEAD_KEYS_FILE: str = _env(
     "ATLAS_NV_DEAD_KEYS_FILE", str(Path(DATA_DIR) / "nvda_data" / "dead_keys.txt")
 )
-NV_DEFAULT_MODEL: str = _env("ATLAS_NV_MODEL", "nvidia/llama-3.3-70b-instruct")
-
-NVIDIA_CONFIG = ProviderConfig(
-    name="nvidia",
-    base_url=NV_BASE_URL,
-    key_prefix=NV_KEY_PREFIX,
-    default_model=NV_DEFAULT_MODEL,
-    key_file=NV_KEY_FILE,
-    key_label="NVIDIA",
-)
-
-PROVIDERS: dict[str, ProviderConfig] = {
-    "openrouter": OPENROUTER_CONFIG,
-    "nvidia": NVIDIA_CONFIG,
-}
+NV_DEFAULT_MODEL: str = NVIDIA_CONFIG.default_model
+KILO_BASE_URL: str = KILO_CONFIG.base_url
+KILO_DEFAULT_MODEL: str = KILO_CONFIG.default_model
 
 
 # ---------------------------------------------------------------------------
@@ -166,7 +119,7 @@ PROVIDERS: dict[str, ProviderConfig] = {
 def _load_runtime_provider() -> str:
     """Read provider from runtime config file (written by the Atlas CLI).
 
-    Returns ``openrouter`` or ``nvidia``.
+    Returns ``openrouter``, ``nvidia`` or ``kilo``.
     Falls back to ``ATLAS_PROVIDER`` env var, then ``openrouter``.
     """
     try:
@@ -180,19 +133,49 @@ def _load_runtime_provider() -> str:
                 return "nvidia"
             if provider in ("openrouter", "or"):
                 return "openrouter"
+            if provider in ("kilo",):
+                return "kilo"
+            if provider:
+                log.warning(
+                    "Unknown provider %r in %s — ignoring, falling back "
+                    "to env/default", provider, RUNTIME_PROVIDER_FILE)
     except Exception as e:
         log.warning("Failed to load runtime provider from %s: %s", RUNTIME_PROVIDER_FILE, e)
-    return _env("ATLAS_PROVIDER", "openrouter")
+    env_provider = _env("ATLAS_PROVIDER", "openrouter").lower()
+    if env_provider in ("nvidia", "nv"):
+        return "nvidia"
+    if env_provider in ("openrouter", "or"):
+        return "openrouter"
+    if env_provider == "kilo":
+        return "kilo"
+    if env_provider:
+        log.warning("Unknown ATLAS_PROVIDER %r — defaulting to openrouter", env_provider)
+    return "openrouter"
 
 
-def _load_runtime_model() -> str | None:
-    """Read model override from runtime config file (any provider)."""
+# ---------------------------------------------------------------------------
+# Model resolution — provider-scoped
+# ---------------------------------------------------------------------------
+# The runtime_provider.json model override belongs to the provider recorded
+# alongside it. Applying it under a DIFFERENT active provider (e.g. an
+# OpenRouter id while kilo is active) would send an unroutable model to the
+# wrong upstream, so resolution is scoped: the override only wins when the
+# file's provider matches. Writers (CLI/dashboard/wizard) always write
+# provider+model together, so a scoped miss simply means "no override for
+# this provider yet" → registry default.
+def _load_runtime_model_for(provider: str) -> str | None:
+    """Runtime model override, only if the file's provider matches."""
     try:
         import json as _json
         from pathlib import Path as _Path
         p = _Path(RUNTIME_PROVIDER_FILE)
         if p.is_file():
             data = _json.loads(p.read_text(encoding="utf-8"))
+            file_provider = str(data.get("provider") or "").lower()
+            file_provider = {"nv": "nvidia", "or": "openrouter"}.get(
+                file_provider, file_provider)
+            if file_provider and file_provider != provider:
+                return None
             model = data.get("model", "").strip()
             if model:
                 return model
@@ -201,30 +184,39 @@ def _load_runtime_model() -> str | None:
     return None
 
 
+def _load_runtime_model() -> str | None:
+    """Runtime model override for the active provider (scoped).
+
+    Retained for callers/tests that read the raw override; the resolved
+    per-provider globals below use ``_load_runtime_model_for`` directly.
+    """
+    return _load_runtime_model_for(PROVIDER)
+
+
 PROVIDER: str = _load_runtime_provider()
-"""Active provider: ``openrouter`` (default) or ``nvidia``.
+"""Active provider: ``openrouter`` (default), ``nvidia`` or ``kilo``.
 
 Determined at import time from the runtime config file written by the
 Atlas CLI.  ``get_provider()`` / ``get_provider_config()`` are the
 preferred accessors at call sites."""
 
 
-# ---------------------------------------------------------------------------
-# Model resolution
-# ---------------------------------------------------------------------------
-def _load_or_default_model() -> str:
-    """Runtime model override (from runtime_provider.json) wins over env/env-default."""
-    model = _load_runtime_model()
-    if model:
-        return model
-    return _env("ATLAS_OPENROUTER_MODEL", _env("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free"))
+def _resolve_model(provider: str) -> str:
+    """Effective default model for *provider*: runtime override → registry."""
+    runtime = _load_runtime_model_for(provider)
+    if runtime:
+        return runtime
+    return PROVIDERS[provider].default_model
 
 
-OPENROUTER_MODEL: str = _load_or_default_model()
+OPENROUTER_MODEL: str = _resolve_model("openrouter")
 """Default OpenRouter model injected when the client omits ``model``."""
 
-NV_MODEL: str = _load_runtime_model() or NV_DEFAULT_MODEL
+NV_MODEL: str = _resolve_model("nvidia")
 """Resolved NVIDIA model: runtime config → env → built-in default."""
+
+KILO_MODEL: str = _resolve_model("kilo")
+"""Resolved Kilo model: runtime config → env → kilo-auto/free alias."""
 
 
 # ---------------------------------------------------------------------------
@@ -233,8 +225,7 @@ NV_MODEL: str = _load_runtime_model() or NV_DEFAULT_MODEL
 FORCE_DEFAULT_MODEL: bool = _env_bool("FORCE_DEFAULT_MODEL", True)
 """Global override. When True (default), the client's ``model`` is replaced
 with the provider's configured default. When False, the client's model
-passes through — same as setting both ``FORCE_DEFAULT_MODEL_OR`` and
-``FORCE_DEFAULT_MODEL_NV`` to False."""
+passes through — same as setting all per-provider flags to False."""
 
 FORCE_DEFAULT_MODEL_OR: bool = _env_bool("FORCE_DEFAULT_MODEL_OR", FORCE_DEFAULT_MODEL)
 """When True, override the client-sent model with ``OPENROUTER_MODEL``.
@@ -244,6 +235,15 @@ FORCE_DEFAULT_MODEL_NV: bool = _env_bool("FORCE_DEFAULT_MODEL_NV", FORCE_DEFAULT
 """When True, override the client-sent model with ``NV_MODEL``.
 Takes precedence over the global flag when this env var is explicitly set."""
 
+FORCE_DEFAULT_MODEL_KILO: bool = _env_bool("FORCE_DEFAULT_MODEL_KILO", FORCE_DEFAULT_MODEL)
+"""When True, override the client-sent model with the resolved Kilo model."""
+
+_FORCE_BY_PROVIDER: dict[str, bool] = {
+    "openrouter": FORCE_DEFAULT_MODEL_OR,
+    "nvidia": FORCE_DEFAULT_MODEL_NV,
+    "kilo": FORCE_DEFAULT_MODEL_KILO,
+}
+
 
 def get_force_default_model() -> bool:
     """Return the force-override flag for the *active* provider.
@@ -252,77 +252,86 @@ def get_force_default_model() -> bool:
     per-provider flag while preserving backwards compatibility for
     deployments that only set the global ``FORCE_DEFAULT_MODEL``.
     """
-    if PROVIDER == "nvidia":
-        return FORCE_DEFAULT_MODEL_NV
-    return FORCE_DEFAULT_MODEL_OR
+    return _FORCE_BY_PROVIDER.get(PROVIDER, FORCE_DEFAULT_MODEL_OR)
 
 
 def get_provider() -> str:
-    """Return the active provider: ``openrouter`` or ``nvidia``."""
+    """Return the active provider: ``openrouter``, ``nvidia`` or ``kilo``."""
     return PROVIDER
 
 
 def get_provider_config(name: str | None = None) -> ProviderConfig:
-    """Return the ``ProviderConfig`` for *name* (defaults to active provider)."""
-    if name is None:
-        name = PROVIDER
-    return PROVIDERS.get(name, OPENROUTER_CONFIG)
+    """Return the ``ProviderConfig`` for *name* (defaults to active provider).
 
-
-# Providers whose upstream API is OpenAI-format (need Anthropic↔OpenAI
-# response translation on the /messages endpoint). OpenRouter has a native
-# Anthropic-compatible /messages endpoint and does not need translation.
-_OPENAI_COMPATIBLE_PROVIDERS: frozenset[str] = frozenset({"nvidia"})
-
-
-def provider_is_openai_compatible(name: str | None = None) -> bool:
-    """True if *name* (defaults to active provider) uses an OpenAI-format API.
-
-    Such providers expose only ``/chat/completions`` (no native Anthropic
-    /messages endpoint), so responses must be translated Anthropic↔OpenAI.
+    An unknown name is a programming/config error, not a silent OpenRouter
+    fallback: it raises KeyError so the misconfiguration surfaces loudly
+    instead of routing traffic to the wrong upstream with the wrong keys.
     """
     if name is None:
         name = PROVIDER
-    return name in _OPENAI_COMPATIBLE_PROVIDERS
+    try:
+        return PROVIDERS[name]
+    except KeyError:
+        raise KeyError(
+            f"unknown provider {name!r} — registered: {sorted(PROVIDERS)}"
+        ) from None
+
+
+def provider_requires_key(name: str | None = None) -> bool:
+    """True if *name* serves through an API-key pool (all but keyless)."""
+    return get_provider_config(name).requires_key
+
+
+def provider_is_openai_compatible(name: str | None = None) -> bool:
+    """True if *name* uses an OpenAI-format API without native /messages.
+
+    Such providers expose only ``/chat/completions`` (no native Anthropic
+    /messages endpoint), so responses must be translated Anthropic↔OpenAI.
+    Derived from the registry's ``native_messages`` flag.
+    """
+    return not get_provider_config(name).native_messages
+
+
+def provider_strict_param_compat(name: str | None = None) -> bool:
+    """True if *name* needs the strict NVIDIA-style body-folding pass."""
+    return get_provider_config(name).strict_param_compat
 
 
 def get_chat_url() -> str:
     """Upstream chat/completions URL for the active provider."""
-    if PROVIDER == "nvidia":
-        return NVIDIA_CONFIG.chat_url
-    return OPENROUTER_CHAT
+    return get_provider_config().chat_url
 
 
 def get_messages_url() -> str:
     """Upstream messages URL for the active provider.
 
-    Only OpenRouter exposes a native /messages endpoint; NVIDIA is
-    OpenAI-compatible, so it reuses the chat/completions URL (see get_chat_url).
+    Only OpenRouter exposes a native /messages endpoint; OpenAI-compatible
+    providers reuse the chat/completions URL (see get_chat_url).
     """
-    if PROVIDER == "nvidia":
-        return get_chat_url()
-    return OPENROUTER_MESSAGES
+    cfg = get_provider_config()
+    return cfg.messages_url if cfg.native_messages else cfg.chat_url
 
 
 def get_models_url() -> str:
     """Upstream models URL for the active provider."""
-    if PROVIDER == "nvidia":
-        return NVIDIA_CONFIG.models_url
-    return OPENROUTER_MODELS
+    return get_provider_config().models_url
+
+
+_RESOLVED_MODELS: dict[str, str] = {
+    "openrouter": OPENROUTER_MODEL,
+    "nvidia": NV_MODEL,
+    "kilo": KILO_MODEL,
+}
 
 
 def get_default_model() -> str:
     """Default model for the active provider."""
-    if PROVIDER == "nvidia":
-        return NV_MODEL
-    return OPENROUTER_MODEL
+    return _RESOLVED_MODELS[PROVIDER]
 
 
 def get_key_file() -> str:
     """Key file path for the active provider."""
-    if PROVIDER == "nvidia":
-        return NV_KEY_FILE
-    return KEY_FILE
+    return get_provider_config().key_file
 
 
 def get_fallback_key_file() -> str:
@@ -331,10 +340,8 @@ def get_fallback_key_file() -> str:
 
 
 def get_key_prefix() -> str:
-    """Key prefix for the active provider."""
-    if PROVIDER == "nvidia":
-        return NV_KEY_PREFIX
-    return "sk-"
+    """Key prefix for the active provider ('' for keyless providers)."""
+    return get_provider_config().key_prefix
 
 
 # ---------------------------------------------------------------------------
@@ -633,14 +640,16 @@ __all__ = [
     "NV_KEY_FILE", "NV_DEAD_KEYS_FILE",
     # Provider registry
     "ProviderConfig", "PROVIDERS",
-    "PROVIDER", "get_provider", "get_provider_config", "provider_is_openai_compatible",
+    "PROVIDER", "get_provider", "get_provider_config", "provider_requires_key",
+    "provider_is_openai_compatible", "provider_strict_param_compat",
     "OPENROUTER_BASE_URL", "OPENROUTER_CHAT", "OPENROUTER_MESSAGES",
     "OPENROUTER_MODELS",
     "OPENROUTER_MODEL", "OPENROUTER_CONFIG",
     "NV_BASE_URL", "NV_KEY_PREFIX", "NV_DEFAULT_MODEL", "NV_MODEL", "NVIDIA_CONFIG",
+    "KILO_BASE_URL", "KILO_DEFAULT_MODEL", "KILO_MODEL", "KILO_CONFIG",
     # Model override
     "FORCE_DEFAULT_MODEL", "FORCE_DEFAULT_MODEL_OR",
-    "FORCE_DEFAULT_MODEL_NV",
+    "FORCE_DEFAULT_MODEL_NV", "FORCE_DEFAULT_MODEL_KILO",
     "get_force_default_model",
     # URL / model / key resolution
     "get_chat_url", "get_messages_url", "get_models_url",

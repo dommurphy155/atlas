@@ -35,7 +35,7 @@ class _FakePool:
     def __init__(self):
         self.marks = []  # (key_idx, status)
 
-    async def mark_error(self, key_idx, status, count=None):
+    async def mark_error(self, key_idx, status, count=None, retry_after=None):
         self.marks.append((key_idx, status))
 
     async def mark_success(self, key_idx, latency=None):
@@ -117,7 +117,7 @@ def test_forward_repair_429_no_original_penalty(monkeypatch):
         async def release(self, i):
             pass
 
-        async def mark_error(self, i, status, count=None):
+        async def mark_error(self, i, status, count=None, retry_after=None):
             marks.append((i, status))
 
         async def mark_success(self, i, latency=None):

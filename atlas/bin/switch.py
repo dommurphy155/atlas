@@ -1,7 +1,7 @@
 """Interactive `atlas switch` command — provider + model picker.
 
 Flow:
-  1. Provider menu (OpenRouter / NVIDIA)
+  1. Provider menu (Kilo / OpenRouter / NVIDIA)
   2. Fetch live models for the chosen provider (cached, 6h TTL)
   3. Numbered model list with search-by-substring
   4. Save the selection via the existing runtime_provider.json mechanism
@@ -270,9 +270,7 @@ def _render_model_table_paginated(page_items, favs, start_offset=0) -> tuple[Tab
 
 
 def _cache_slug_for_provider(provider_label: str) -> str:
-    return {"OpenRouter": "openrouter", "NVIDIA": "nvidia"}.get(
-        provider_label, provider_label.lower()
-    )
+    return _slug(provider_label)
 
 
 # ---------------------------------------------------------------------------
@@ -294,6 +292,15 @@ def _pick_provider() -> str | None:
     return PROVIDER_MENU[int(choice) - 1].label
 
 
+def _label_for_slug(slug: str) -> str:
+    """Display label for a provider slug, derived from PROVIDER_MENU."""
+    from bin.models import PROVIDER_MENU
+    for p in PROVIDER_MENU:
+        if p.key == slug:
+            return p.label
+    return slug.capitalize()
+
+
 # ---------------------------------------------------------------------------
 # Top-level: fetch + pick + save + restart
 # ---------------------------------------------------------------------------
@@ -304,11 +311,18 @@ async def _fetch_for_provider(provider_slug: str):
         return await models_mod.openrouter_models(REPO_ROOT, free_only=True)
     if provider_slug == "nvidia":
         return await models_mod.nvidia_models(REPO_ROOT)
+    if provider_slug == "kilo":
+        return await models_mod.kilo_models(REPO_ROOT, free_only=True)
     return []
 
 
 def _slug(label: str) -> str:
-    return {"OpenRouter": "openrouter", "NVIDIA": "nvidia"}.get(label, label.lower())
+    """Provider slug for a display label, derived from PROVIDER_MENU."""
+    from bin.models import PROVIDER_MENU
+    for p in PROVIDER_MENU:
+        if p.label == label:
+            return p.key
+    return label.lower()
 
 
 def _do_restart() -> None:
@@ -340,7 +354,7 @@ def _do_restart() -> None:
 def cmd_switch(args) -> int:
     """Interactive provider + model switcher.
 
-    Usage: atlas switch [--openrouter|--nvidia] [model]
+    Usage: atlas switch [--openrouter|--nvidia|--kilo] [model]
     A provider flag skips the provider menu; a positional model picks it
     directly for that provider (no picker). "skip" is meaningless here.
     """
@@ -351,9 +365,9 @@ def cmd_switch(args) -> int:
 
     # Direct pick: atlas switch --nvidia <model> — save + offer restart,
     # no interactive menu.
-    if provider_arg in ("openrouter", "nvidia") and model_arg:
+    if provider_arg in ("openrouter", "nvidia", "kilo") and model_arg:
         provider_slug = provider_arg
-        label = "OpenRouter" if provider_slug == "openrouter" else "NVIDIA"
+        label = _label_for_slug(provider_slug)
         _save_selected(provider_slug, model_arg)
         CONSOLE.print(f"\n[green]✓ Selected {model_arg}[/green] on [bold]{label}[/bold]")
         CONSOLE.print(f"[dim]  Saved to {RUNTIME_PROVIDER_FILE}[/dim]")
@@ -365,8 +379,8 @@ def cmd_switch(args) -> int:
             CONSOLE.print("[dim]Restart later with: atlas restart[/dim]")
         return 0
 
-    if provider_arg in ("openrouter", "nvidia"):
-        label = "OpenRouter" if provider_arg == "openrouter" else "NVIDIA"
+    if provider_arg in ("openrouter", "nvidia", "kilo"):
+        label = _label_for_slug(provider_arg)
         provider_slug = provider_arg
     else:
         label = _pick_provider()

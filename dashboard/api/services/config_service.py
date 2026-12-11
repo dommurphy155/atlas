@@ -56,13 +56,14 @@ def resolved() -> dict[str, Any]:
     cfg = _proxy_config()
     runtime = read_runtime_provider()
     provider = (runtime.get("provider") or "").lower()
-    if provider not in ("openrouter", "nvidia"):
+    if provider not in ("openrouter", "nvidia", "kilo"):
         provider = cfg.PROVIDER
     return {
         "provider": provider,
         "default_model": runtime.get("model") or cfg.get_default_model(),
         "listen": f"{cfg.LISTEN_HOST}:{cfg.LISTEN_PORT}",
-        "key_file": str(cfg.KEY_FILE),
+        "key_file": str(cfg.get_key_file()),
+        "requires_key": bool(cfg.provider_requires_key(provider)),
         "runtime_provider_file": str(cfg.RUNTIME_PROVIDER_FILE),
         "context_window": cfg.MODEL_CONTEXT_WINDOW,
         "force_default_model": cfg.get_force_default_model(),
@@ -75,7 +76,7 @@ def resolved() -> dict[str, Any]:
 
 
 def providers() -> list[str]:
-    return ["openrouter", "nvidia"]
+    return ["kilo", "openrouter", "nvidia"]
 
 
 def read_runtime_provider() -> dict[str, Any]:

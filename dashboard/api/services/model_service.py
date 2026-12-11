@@ -78,6 +78,9 @@ def catalogue(provider: str, refresh: bool = False,
                                                      free_only=free_only))
         elif slug == "nvidia":
             models = asyncio.run(m.nvidia_models(ATLAS_ROOT, ttl=ttl))
+        elif slug == "kilo":
+            models = asyncio.run(m.kilo_models(ATLAS_ROOT, ttl=ttl,
+                                               free_only=free_only))
         else:
             models = []
     except Exception as exc:  # noqa: BLE001 — surface, never crash

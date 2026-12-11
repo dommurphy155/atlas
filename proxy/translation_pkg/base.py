@@ -16,7 +16,7 @@ from ..config import (
     PROVIDER,
     REASONING_MODE,
     get_logger,
-    provider_is_openai_compatible,
+    provider_strict_param_compat,
 )
 from ..system_prompt import (
     _inject_system_override_anthropic,
@@ -313,7 +313,11 @@ def _apply_nvidia_compat(body: dict[str, Any]) -> dict[str, Any]:
 
 
 def _is_nvidia() -> bool:
-    return provider_is_openai_compatible()
+    # Retained name for existing callers/tests. Semantics is now the
+    # registry's strict_param_compat flag: True only for NVIDIA. Kilo is
+    # OpenAI-compatible (needs translation) but tolerant — it must NOT
+    # receive NVIDIA's strict param-stripping pass.
+    return provider_strict_param_compat()
 
 
 # ---------------------------------------------------------------------------

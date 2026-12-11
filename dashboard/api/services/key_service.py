@@ -17,7 +17,28 @@ from .config_service import _proxy_config
 
 
 def _key_file() -> Path:
-    return Path(_proxy_config().KEY_FILE)
+    # Resolve through the registry getter (provider-scoped). Fall back to
+    # the KEY_FILE module global when it has been monkeypatched away from
+    # the registry value (tests + operator overrides patch the global).
+    cfg = _proxy_config()
+    registry_path = cfg.get_key_file()
+    global_path = getattr(cfg, "KEY_FILE", registry_path)
+    if global_path != registry_path and cfg.PROVIDER == "openrouter":
+        return Path(global_path)
+    return Path(registry_path)
+
+
+def keyless_active() -> bool:
+    """True when the active provider needs no key (Kilo anonymous tier).
+
+    Key management must refuse cleanly under a keyless provider — there is
+    no key file to read or write, and silently falling through to the
+    OpenRouter file was the old bug this replaces.
+    """
+    try:
+        return not _proxy_config().provider_requires_key()
+    except Exception:  # noqa: BLE001 — dashboard must stay up
+        return False
 
 
 def _dead_file() -> Path:
@@ -79,6 +100,8 @@ def list_keys(masked: bool = True) -> list[dict]:
     """
     if not masked:
         raise ValueError("list_keys only returns masked metadata")
+    if keyless_active():
+        return []
     cfg = _proxy_config()
     prefix = cfg.get_key_prefix()
     live = _live_by_index()
@@ -135,6 +158,9 @@ def _live_by_index() -> dict:
 
 
 def pool_summary() -> dict:
+    if keyless_active():
+        return {"total": 0, "enabled": 0, "disabled": 0, "live": {},
+                "keyless": True}
     keys = list_keys()
     live = _live_by_index()
     enabled = [k for k in keys if k["enabled"]]
@@ -154,6 +180,8 @@ def set_enabled(fingerprint_to_toggle: str, enabled: bool) -> bool:
     Serialized under the key-file lock so a concurrent import cannot be
     lost to the atomic replace.
     """
+    if keyless_active():
+        return False
     p = _key_file()
     if not p.exists():
         return False
@@ -204,6 +232,10 @@ def _atomic_write(p: Path, text: str) -> None:
 
 def import_keys(raw_keys: list[str]) -> dict:
     """Append+dedupe new keys — identical semantics to the CLI."""
+    if keyless_active():
+        return {"added": 0, "duplicates": 0, "rejected": 0, "keyless": True,
+                "error": "Active provider (kilo) needs no API key; "
+                         "keys cannot be imported while it is active."}
     with _key_file_lock():
         return _import_keys_locked(raw_keys)
 
@@ -255,6 +287,8 @@ def remove_key(fingerprint_to_remove: str) -> bool:
     dead-key side file is written: earlier docs claimed one; the proxy's
     own retirement path handles provider dead-key bookkeeping.)
     """
+    if keyless_active():
+        return False
     p = _key_file()
     if not p.exists():
         return False

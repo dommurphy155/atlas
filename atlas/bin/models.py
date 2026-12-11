@@ -1,7 +1,7 @@
 """Atlas model discovery, ranking and caching layer.
 
 Reusable abstraction over the upstream model catalogues:
-OpenRouter and NVIDIA.  Both are PUBLIC APIs — no auth required.
+OpenRouter, NVIDIA and Kilo.  All are PUBLIC APIs — no auth required.
 Each provider has a parser, a discovery entry point, and ranking is
 shared via `rank()` + `filter_relevant()`.
 
@@ -11,6 +11,7 @@ Public surface:
     filter_relevant() — drop embeddings/audio/speech/moderation/rerank
     openrouter_models()  — async, returns list[Model] for OpenRouter
     nvidia_models()      — async, returns list[Model] for NVIDIA
+    kilo_models()        — async, returns list[Model] for Kilo (free-only)
     PROVIDER_MENU  — list of ProviderMenu entries for the picker
 """
 from __future__ import annotations
@@ -32,7 +33,7 @@ class Model:
     """A single model returned by a provider catalogue."""
     id: str
     name: str
-    provider: str                              # "openrouter" | "nvidia"
+    provider: str                              # "openrouter" | "nvidia" | "kilo"
     pricing: dict = field(default_factory=dict)   # raw pricing dict (strings → float)
     context_length: int = 0
     modalities: list[str] = field(default_factory=list)  # ["text"], ["text","image"], etc.
@@ -190,22 +191,47 @@ OPENROUTER_SORTS = [
 ]
 
 
-async def _fetch_openrouter_raw(sort: str, limit: int = 200) -> list[dict]:
-    """Fetch a single page from OpenRouter sorted by `sort`."""
-    url = f"{OPENROUTER_URL}/models?output_modalities=text&sort={sort}&limit={limit}"
+async def _fetch_openrouter_pages(sort: str, page_size: int = 100,
+                                   max_pages: int = 12) -> list[dict]:
+    """Fetch the full OpenRouter catalogue for one sort, paginated.
+
+    OpenRouter supports ``limit``/``offset`` paging (verified live:
+    distinct rows per offset). The old single-page-of-200 fetch made
+    every model outside the top 200 per sort structurally invisible —
+    newer/low-usage models never appeared in any picker. Paging is
+    bounded (``max_pages``); a short page ends the walk, as does an
+    empty page. Duplicate ids across pages are harmless (merged by id).
+    """
+    rows: list[dict] = []
     async with httpx.AsyncClient(timeout=20.0) as c:
-        r = await c.get(url)
-        r.raise_for_status()
-        return r.json().get("data", [])
+        for page in range(max_pages):
+            url = (f"{OPENROUTER_URL}/models?output_modalities=text"
+                   f"&sort={sort}&limit={page_size}&offset={page * page_size}")
+            r = await c.get(url)
+            r.raise_for_status()
+            batch = r.json().get("data", [])
+            if not batch:
+                break
+            rows.extend(batch)
+            if len(batch) < page_size:
+                break
+    return rows
+
+
+async def _fetch_openrouter_raw(sort: str, limit: int = 200) -> list[dict]:
+    """Back-compat wrapper: first ``limit`` rows of the paginated fetch."""
+    rows = await _fetch_openrouter_pages(sort, page_size=min(limit, 100))
+    return rows[:limit]
 
 
 async def openrouter_models(repo_root: Path, ttl: int = CACHE_TTL_SECONDS,
                              free_only: bool = True) -> list[Model]:
     """Fetch OpenRouter models — public, no key.
 
-    Strategy: pull 200 models with each sort, merge by id, take the best
-    `score_hint` (popularity-weighted). Then filter to text LLMs, optionally
-    to free-only, and rank.
+    Strategy: paginate each sort's catalogue (bounded), merge by id, take
+    the best `score_hint` (popularity-weighted). Then filter to text LLMs,
+    optionally to free-only, and rank. Pagination matters: a single page
+    per sort hid every model outside the top 200.
     """
     cached = load_cached(repo_root, "openrouter", ttl)
     if cached is not None:
@@ -386,17 +412,111 @@ def _parse_nvidia(item: dict) -> Model:
 
 
 # ---------------------------------------------------------------------------
+# Kilo
+# ---------------------------------------------------------------------------
+
+KILO_URL = "https://ai-gateway.kilo.ai/api/v1"
+# Free-tier auto-routing aliases Kilo exposes without an account. Both are
+# verified anonymous-free via the documented gateway (see
+# proxy/providers.py). Paid/alias entries without isFree are never shown.
+KILO_FREE_ALIASES = {"kilo-auto/free", "openrouter/free"}
+
+
+def _kilo_is_free(item: dict) -> bool:
+    """True only for models genuinely usable on the anonymous free tier."""
+    if item.get("isFree") is True:
+        return True
+    mid = str(item.get("id", ""))
+    return mid.endswith(":free") or mid in KILO_FREE_ALIASES
+
+
+async def _fetch_kilo_raw() -> list[dict]:
+    """Fetch Kilo models — public, no auth (documented gateway)."""
+    async with httpx.AsyncClient(timeout=30.0) as c:
+        r = await c.get(f"{KILO_URL}/models")
+        r.raise_for_status()
+        return r.json().get("data", [])
+
+
+async def kilo_models(repo_root: Path, ttl: int = CACHE_TTL_SECONDS,
+                      free_only: bool = True) -> list[Model]:
+    """Fetch Kilo models, free-tier only by default.
+
+    Kilo's catalogue is its own (never reuse OpenRouter's list): 400+
+    entries, but only a handful are free for anonymous use. The filter is
+    explicit: ``isFree`` true, a ``:free`` suffix, or a verified free
+    auto-routing alias. Paid models are never offered for keyless serving.
+    On outage/failure returns [] (callers fall back to the alias default).
+    """
+    cached = load_cached(repo_root, "kilo", ttl)
+    if cached is not None:
+        return _finalize_kilo(cached, free_only=free_only)
+
+    try:
+        rows = await _fetch_kilo_raw()
+    except httpx.HTTPError:
+        return []
+
+    models = [_parse_kilo(row) for row in rows if row.get("id")]
+    models = filter_relevant(models)
+    if free_only:
+        models = [m for m in models if _kilo_is_free(m.raw)]
+    models = rank(models)
+    save_cache(repo_root, "kilo", models)
+    return models
+
+
+def _finalize_kilo(models: list[Model], free_only: bool) -> list[Model]:
+    if free_only:
+        models = [m for m in models if _kilo_is_free(m.raw)]
+    return rank(models)
+
+
+def _parse_kilo(item: dict) -> Model:
+    arch = item.get("architecture", {}) or {}
+    modalities = list(arch.get("input_modalities", []) or [])
+    if not modalities:
+        mod_str = str(arch.get("modality", "") or "")
+        if "->" in mod_str:
+            lhs = mod_str.split("->")[0]
+            modalities = [m.strip() for m in lhs.split("+") if m.strip()]
+    if not modalities:
+        modalities = ["text"]
+    pricing = dict(item.get("pricing", {}) or {})
+    # Kilo reports pricing per-token in some entries; normalize to $0 for
+    # free-tier rows so Model.is_free agrees with the catalogue flag.
+    if _kilo_is_free(item):
+        pricing.setdefault("prompt", "0")
+        pricing.setdefault("completion", "0")
+    tasks = _infer_or_tasks(item)
+    return Model(
+        id=item.get("id", ""),
+        name=item.get("name", item.get("id", "")),
+        provider="kilo",
+        pricing=pricing,
+        context_length=int(item.get("context_length", 0) or 0),
+        modalities=modalities,
+        tasks=tasks,
+        architecture=str(arch.get("modality", "") or ""),
+        benchmarks={},
+        score_hint=0.0,
+        raw=item,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Provider menu
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class ProviderMenu:
-    key: str           # "openrouter" | "nvidia"
+    key: str           # "openrouter" | "nvidia" | "kilo"
     label: str         # "OpenRouter"
     description: str
 
 
 PROVIDER_MENU = [
+    ProviderMenu("kilo", "Kilo", "Free models, no API key (anonymous tier)"),
     ProviderMenu("openrouter", "OpenRouter", "400+ models, free tier, agentic leaderboard"),
     ProviderMenu("nvidia", "NVIDIA", "NIM inference endpoints, no key required"),
 ]

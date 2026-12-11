@@ -249,25 +249,30 @@ def test_wizard_dashboard_section_configured_not_started(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 def test_wizard_run_no_keys_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(wizard, "_ports_section", lambda repo: (8788, 8080))
+    monkeypatch.setattr(wizard, "_pick_provider", lambda: "openrouter")
     monkeypatch.setattr(wizard, "_collect_keys", lambda repo: [])
     assert wizard.run_wizard(tmp_path, REPO / ".venv/bin/python") == 1
 
 
 def test_wizard_run_start_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(wizard, "_ports_section", lambda repo: (8788, 8080))
+    monkeypatch.setattr(wizard, "_pick_provider", lambda: "openrouter")
     monkeypatch.setattr(wizard, "_collect_keys", lambda repo: ["sk-x"])
     monkeypatch.setattr(wizard, "_save_keys", lambda repo, keys: (1, 1))
     monkeypatch.setattr(core, "write_runtime_provider", lambda *a, **k: None)
-    monkeypatch.setattr(wizard, "_start_and_verify", lambda repo, py, n: (False, "boom"))
+    monkeypatch.setattr(wizard, "_start_and_verify_selected",
+                        lambda repo, py, provider, n, key_path: (False, "boom"))
     assert wizard.run_wizard(tmp_path, REPO / ".venv/bin/python") == 1
 
 
 def test_wizard_run_happy_path(tmp_path, monkeypatch):
     monkeypatch.setattr(wizard, "_ports_section", lambda repo: (8788, 8080))
+    monkeypatch.setattr(wizard, "_pick_provider", lambda: "openrouter")
     monkeypatch.setattr(wizard, "_collect_keys", lambda repo: ["sk-x"])
     monkeypatch.setattr(wizard, "_save_keys", lambda repo, keys: (1, 1))
     monkeypatch.setattr(core, "write_runtime_provider", lambda *a, **k: None)
-    monkeypatch.setattr(wizard, "_start_and_verify", lambda repo, py, n: (True, "ok"))
+    monkeypatch.setattr(wizard, "_start_and_verify_selected",
+                        lambda repo, py, provider, n, key_path: (True, "ok"))
     monkeypatch.setattr(wizard, "_os_module", lambda: object())
     monkeypatch.setattr(wizard, "_dashboard_section", lambda repo, py: {"wanted": False, "ok": False})
     monkeypatch.setattr(wizard, "_cli_picker_section", lambda repo, py: None)

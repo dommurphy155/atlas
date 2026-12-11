@@ -760,6 +760,21 @@ def _do_import_keys(candidates_raw: list[str], dry_run: bool, label: str) -> int
         CONSOLE.print(yellow(f"  No keys found in {label}"))
         return 1
 
+    # Keyless providers (Kilo) have no key file — never silently write the
+    # OpenRouter file (or any file) for them.
+    try:
+        _cfg = _quiet_proxy_config_import()
+        if not _cfg.get_provider_config().requires_key:
+            ERR_CONSOLE.print(red(
+                "ERR: the active provider (kilo) needs no API key — "
+                "nothing to import. Switch providers with "
+                "`atlas switch` / `atlas restart --openrouter` first."))
+            return 1
+    except SystemExit:
+        raise
+    except Exception:
+        pass  # best-effort guard; _resolve_key_file below surfaces real errors
+
     key_file = _resolve_key_file()
     existing, raw_lines = _read_existing_keys(key_file)
 
@@ -869,8 +884,10 @@ HELP_TEXT = f"""
   [cyan]atlas[/cyan] restart              Restart (keeps current provider)
   [cyan]atlas[/cyan] restart --openrouter   Switch back to OpenRouter
   [cyan]atlas[/cyan] restart --nvidia --model MODEL
+  [cyan]atlas[/cyan] restart --kilo [MODEL]   Kilo free tier (no key); MODEL optional
   [cyan]atlas[/cyan] switch               Interactive provider + model picker
   [cyan]atlas[/cyan] switch --nvidia      Pick an NVIDIA model
+  [cyan]atlas[/cyan] switch --kilo        Pick a Kilo free model
 
 [bold]Insight[/bold]
   [cyan]atlas[/cyan] status               Service + HTTP + key summary
@@ -928,6 +945,7 @@ examples:
   atlas start                          Start the proxy
   atlas stop                           Stop the proxy
   atlas restart --openrouter minimax/mimax-m3:free  Restart + switch provider+model
+  atlas restart --kilo kilo-auto/free  Restart on Kilo (no key; model optional)
   atlas switch --nvidia                Restart + NVIDIA provider
   atlas install --dry-run              Preview the install without changes
   atlas uninstall --dry-run            Preview the removal without changes
@@ -946,6 +964,8 @@ examples:
                          help="Switch to OpenRouter provider")
         sp.add_argument("--nvidia", action="store_const", const="nvidia", dest="provider",
                          help="Switch to NVIDIA provider")
+        sp.add_argument("--kilo", action="store_const", const="kilo", dest="provider",
+                         help="Switch to Kilo provider (free models, no API key)")
         sp.add_argument("--skip", action="store_const", const="skip", dest="provider",
                          help="Restart without a provider override")
         sp.add_argument("model", nargs="?", default=None,
