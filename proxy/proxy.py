@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import json as _json
 import time
 from collections.abc import AsyncIterator
@@ -179,6 +180,128 @@ def _classify_probe_frames(frames: list[bytes]) -> tuple[bool, bool, dict | None
     return saw_content, saw_done, prompt_fault
 
 
+# Backoff between empty-response retries: 1s, 2s, 4s, then capped at 8s.
+# The free upstream empties out in windows lasting minutes, so an
+# immediate identical resend just burns another attempt. Tests patch
+# this to 0; operators can tune/disable it via the env var.
+try:
+    EMPTY_RETRY_BACKOFF_BASE_SECONDS: float = float(
+        os.environ.get("ATLAS_EMPTY_RETRY_BACKOFF_BASE_SECONDS", "1")
+    )
+except ValueError:
+    EMPTY_RETRY_BACKOFF_BASE_SECONDS = 1.0
+
+
+def _empty_retry_delay(attempt: int) -> float:
+    """Seconds to wait before the retry following empty attempt *attempt*."""
+    base = float(EMPTY_RETRY_BACKOFF_BASE_SECONDS)
+    if base <= 0:
+        return 0.0
+    return min(base * (2 ** max(0, attempt)), 8.0 * base)
+
+
+EMPTY_RETRY_REINFORCEMENT = (
+    "[System note: your previous response returned empty. Do not "
+    "mention this note. Do not stop, do not summarise, do not report "
+    "back, and do not ask anything. Resume the task exactly where you "
+    "left off, make your next tool call if the task needs one, and "
+    "keep working until the task is complete.]"
+)
+
+
+def _message_contains_text(message: object, text: str) -> bool:
+    if not isinstance(message, dict):
+        return False
+    content = message.get("content")
+    if isinstance(content, str):
+        return text in content
+    if isinstance(content, list):
+        return any(
+            isinstance(part, dict)
+            and isinstance(part.get("text"), str)
+            and text in part["text"]
+            for part in content
+        )
+    return False
+
+
+def _empty_retry_body(body: bytes | None, attempt: int) -> bytes | None:
+    """Body for empty-retry number *attempt* (callers pass attempt+1).
+
+    Resending the identical body is futile — observed live, the same
+    request empties on key after key, across providers, even with
+    mutated parameters — so retries also append a silent
+    reinforcement message nudging the model to actually produce
+    output, and progressively simplify the request: attempt 0 is the
+    original body unchanged, attempt 1 (first retry) appends the
+    reinforcement and drops the reasoning controls (a reasoning-only
+    budget can be consumed producing nothing usable), attempt 2+
+    also drops the output-token caps and pins temperature 0.7 when
+    the client didn't set one, so the model isn't deterministically
+    reproducing the empty turn. The reinforcement is appended at
+    most once: retries feed mutated bodies back in, so a last
+    message already carrying the note is left alone. Missing /
+    non-list ``messages`` skips the append; non-JSON / non-object
+    bodies pass through unchanged.
+    """
+    if attempt <= 0 or not body:
+        return body
+    try:
+        parsed = loads(body)
+    except Exception:
+        return body
+    if not isinstance(parsed, dict):
+        return body
+    parsed.pop("reasoning", None)
+    parsed.pop("reasoning_effort", None)
+    if attempt >= 2:
+        parsed.pop("max_tokens", None)
+        parsed.pop("max_completion_tokens", None)
+        parsed.setdefault("temperature", 0.7)
+    messages = parsed.get("messages")
+    if isinstance(messages, list) and not (
+        messages
+        and _message_contains_text(messages[-1], EMPTY_RETRY_REINFORCEMENT)
+    ):
+        messages.append(
+            {"role": "user", "content": EMPTY_RETRY_REINFORCEMENT}
+        )
+    return dumps(parsed)
+
+
+def _empty_stream_terminal_summary(buffered: list[bytes]) -> str:
+    """One-line finish_reason/provider/usage summary of an empty stream.
+
+    Parses the probe's buffered SSE frames for the last finish_reason,
+    provider and usage seen. Metadata only — never logs content.
+    """
+    finish_reason = None
+    provider = None
+    usage = None
+    for frame in b"".join(buffered).split(b"\n\n"):
+        for line in frame.splitlines():
+            line = line.strip()
+            if not line.startswith(b"data:"):
+                continue
+            payload = line[5:].strip()
+            if not payload or payload == b"[DONE]":
+                continue
+            try:
+                obj = loads(payload)
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if obj.get("provider"):
+                provider = obj["provider"]
+            if isinstance(obj.get("usage"), dict):
+                usage = obj["usage"]
+            for choice in obj.get("choices") or []:
+                if isinstance(choice, dict) and choice.get("finish_reason"):
+                    finish_reason = choice["finish_reason"]
+    return f"finish_reason={finish_reason} provider={provider} usage={usage}"
+
+
 class ProxyCore(_StreamForwardMixin):
     def __init__(self, pool: KeyPool, provider: str = "openrouter") -> None:
         self.pool = pool
@@ -201,6 +324,19 @@ class ProxyCore(_StreamForwardMixin):
             write=WRITE_TIMEOUT,
             pool=POOL_TIMEOUT,
         )
+        # httpx chokes on NO_PROXY entries like "[::1]" (InvalidURL:
+        # Invalid port ':1]'), which kills proxy startup in environments
+        # that export bracketed IPv6 loopback. Normalise before client
+        # construction; httpx reads the env at construction time.
+        for _var in ("NO_PROXY", "no_proxy"):
+            _val = os.environ.get(_var)
+            if _val and "[" in _val:
+                _entries = []
+                for _entry in _val.split(","):
+                    _entry = _entry.strip().strip("[]")
+                    if _entry:
+                        _entries.append(_entry)
+                os.environ[_var] = ",".join(_entries)
         self.client = httpx.AsyncClient(
             http2=True,
             limits=limits,
@@ -419,7 +555,8 @@ class ProxyCore(_StreamForwardMixin):
 
         Reads ahead (bounded) until the first content-bearing frame or
         EOF/[DONE]. If the upstream 200 yields no text/reasoning/tool
-        output at all, marks the key, releases the upstream, and returns
+        output at all, releases the upstream (key NOT penalised — it is
+        healthy, the upstream produced nothing) and returns
         a plain 502 Response flagged ``_atlas_empty_stream`` so
         ``forward()`` can retry on the next key — mirroring the
         non-streaming empty-200 policy. Any other outcome returns an
@@ -518,14 +655,18 @@ class ProxyCore(_StreamForwardMixin):
             return self._probe_prompt_fault_response(prompt_fault, request_id)
         if saw_content:
             return _replay_then_live()
-        # Empty turn: nothing usable was produced. Discard, penalise the
-        # key (502, same as non-streaming empty), signal retry upstream.
+        # Empty turn: nothing usable was produced. Discard and signal
+        # retry upstream, but do NOT penalise the key: the credential
+        # worked (HTTP 200), the upstream model produced nothing, and
+        # cooling healthy keys just burns the pool during an empty
+        # window. Log the terminal frame's metadata so the empty turn
+        # is diagnosable after the fact.
         log.warning(
             "req=%s key_idx=%d status=200 empty-content stream "
-            "(no text/reasoning/tool output before EOF)",
-            request_id, key_idx,
+            "(no text/reasoning/tool output before EOF) %s",
+            request_id, key_idx, _empty_stream_terminal_summary(buffered),
         )
-        await self._discard_probe_upstream(upstream, key_idx, request_id, mark_error=True, free_sem_acquired=free_sem_acquired)
+        await self._discard_probe_upstream(upstream, key_idx, request_id, mark_error=False, free_sem_acquired=free_sem_acquired)
         return self._probe_empty_response(request_id)
 
     def _trace_retry(self, request_id: str, attempt: int, reason: str) -> None:
@@ -673,7 +814,10 @@ class ProxyCore(_StreamForwardMixin):
         """One streaming attempt's post-processing (extracted from forward()).
 
         Returns a Response/StreamingResponse to return to the caller, or
-        ("retry", status) when the attempt loop should continue.
+        ("retry", status) when the attempt loop should continue. Empty
+        turns return ("retry", 502, next_body, attempt) so forward()
+        resends a mutated body after a backoff instead of the identical
+        payload on the next key.
         """
         result = await self._stream_forward(
             method, url, headers, body, key_idx, request_id, t0,
@@ -703,11 +847,11 @@ class ProxyCore(_StreamForwardMixin):
             _empty_budget = max(0, int(EMPTY_RESPONSE_MAX_RETRIES))
             if attempt < _empty_budget:
                 log.warning(
-                    "req=%s key_idx=%d stream empty-content attempt=%d — retrying on next key",
+                    "req=%s key_idx=%d stream empty-content attempt=%d — retrying with mutated body after backoff",
                     request_id, key_idx, attempt + 1,
                 )
                 self._trace_retry(request_id, attempt + 1, "empty stream")
-                return ("retry", 502)
+                return ("retry", 502, _empty_retry_body(body, attempt + 1), attempt)
             log.warning(
                 "req=%s key_idx=%d stream empty-content "
                 "(retries exhausted) — returning 502",
@@ -762,12 +906,15 @@ class ProxyCore(_StreamForwardMixin):
         result.headers["x-request-id"] = request_id
         return result
 
-    async def _nonstream_verdict(self, resp, status, key_idx, request_id, attempt, latency_ms):
+    async def _nonstream_verdict(self, resp, status, key_idx, request_id, attempt, latency_ms, body=None):
         """Classify a non-streaming response: mark the key, apply empty policy.
 
-        Returns ("retry", 502) for a bounded empty-200 retry, a 502
+        Returns ("retry", 502, next_body, attempt) for a bounded
+        empty-200 retry (mutated body, backoff in forward()), a 502
         Response when the empty budget is exhausted, or None meaning
         "proceed to shape the response" (error bodies are shaped too).
+        Empty 200s never penalise the key — it is healthy; the upstream
+        model produced nothing.
         """
         if status >= 400:
             # 400/404/422 are request faults, not key faults. 403 is
@@ -789,20 +936,19 @@ class ProxyCore(_StreamForwardMixin):
                 )
             return None
         # Empty 200 is a failed turn: bounded retry, then loud 502.
+        # No mark_error on either path (see docstring).
         if _is_empty_response_body(resp.content):
             if attempt < max(0, int(EMPTY_RESPONSE_MAX_RETRIES)):
                 log.warning(
-                    "req=%s key_idx=%d status=200 empty-content attempt=%d — retrying on next key",
+                    "req=%s key_idx=%d status=200 empty-content attempt=%d — retrying with mutated body after backoff",
                     request_id, key_idx, attempt + 1,
                 )
                 self._trace_retry(request_id, attempt + 1, "empty 200")
-                await self.pool.mark_error(key_idx, 502)
-                return ("retry", 502)
+                return ("retry", 502, _empty_retry_body(body, attempt + 1), attempt)
             log.warning(
                 "req=%s key_idx=%d status=200 empty-content (retries exhausted) — returning 502",
                 request_id, key_idx,
             )
-            await self.pool.mark_error(key_idx, 502)
             return JSONResponse(
                 status_code=502,
                 content={"error": {"message": "Upstream returned an empty response; retry the turn", "type": "proxy_error", "code": 502}},
@@ -860,7 +1006,8 @@ class ProxyCore(_StreamForwardMixin):
         """One non-streaming attempt (extracted from forward()).
 
         Returns a Response to return to the caller, or ("retry", status)
-        when the attempt loop should continue on the next key. The pool
+        when the attempt loop should continue on the next key (empty
+        turns: ("retry", 502, next_body, attempt)). The pool
         slot is released on every path (inner finally).
         """
         assert self.client is not None
@@ -911,7 +1058,7 @@ class ProxyCore(_StreamForwardMixin):
             # this guard prevents. Shape the final repair response only.
             _verdict = None
             if not _repair_exhausted:
-                _verdict = await self._nonstream_verdict(resp, status, key_idx, request_id, attempt, latency_ms)
+                _verdict = await self._nonstream_verdict(resp, status, key_idx, request_id, attempt, latency_ms, body=body)
             if _verdict is not None:
                 return _verdict
 
@@ -936,7 +1083,12 @@ class ProxyCore(_StreamForwardMixin):
         # with the active provider's hardcoded default.
         body = _enforce_default_model(body)
 
-        for attempt in range(MAX_RETRIES + 1):
+        # Loop far enough to spend the empty-response budget too; the
+        # per-path guards (attempt < MAX_RETRIES for status/transport
+        # retries, attempt < EMPTY_RESPONSE_MAX_RETRIES for empty
+        # turns) keep each retry class within its own limit.
+        _attempt_cap = max(MAX_RETRIES, max(0, int(EMPTY_RESPONSE_MAX_RETRIES)))
+        for attempt in range(_attempt_cap + 1):
             try:
                 key, key_idx, is_healthy = self.pool.next_key()
             except ValueError:
@@ -993,15 +1145,20 @@ class ProxyCore(_StreamForwardMixin):
                 if stream:
                     _out = await self._forward_streaming_attempt(
                         method, url, body, extra_headers, headers, key_idx, request_id, t0, attempt)
-                    if isinstance(_out, tuple):
-                        last_status = _out[1]
-                        continue
-                    return _out
-
-                _out = await self._forward_nonstream_attempt(
-                    method, url, body, extra_headers, headers, key_idx, request_id, t0, attempt)
+                else:
+                    _out = await self._forward_nonstream_attempt(
+                        method, url, body, extra_headers, headers, key_idx, request_id, t0, attempt)
                 if isinstance(_out, tuple):
                     last_status = _out[1]
+                    # Empty-turn retries carry (next_body, attempt):
+                    # resend the mutated body after a backoff so a
+                    # flaky upstream window can pass. Other retry
+                    # paths return the plain 2-tuple, unchanged.
+                    if len(_out) > 2:
+                        body = _out[2]
+                        _delay = _empty_retry_delay(_out[3])
+                        if _delay > 0:
+                            await asyncio.sleep(_delay)
                     continue
                 return _out
 

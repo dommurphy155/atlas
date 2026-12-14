@@ -622,9 +622,12 @@ NVIDIA_MAX_REPAIR_ATTEMPTS: int = _env_int("ATLAS_NV_MAX_REPAIR_ATTEMPTS", 4)
 STREAM_IDLE_TIMEOUT: float = _env_float(
     "ATLAS_STREAM_IDLE_TIMEOUT", _env_float("STREAM_IDLE_TIMEOUT", 60.0)
 )
-# Empty non-streaming 200s (choices present, no usable content) are
-# retried on the next key up to this many attempts before failing loudly.
-EMPTY_RESPONSE_MAX_RETRIES: int = _env_int("ATLAS_EMPTY_RESPONSE_MAX_RETRIES", 2)
+# Empty 200s (streamed or not: no usable content/reasoning/tool output)
+# are retried up to this many times before failing loudly. The free
+# upstream can empty out for minutes at a stretch, so the budget is
+# generous; retries back off and mutate the body (see proxy.py) rather
+# than resending it identically on the next key.
+EMPTY_RESPONSE_MAX_RETRIES: int = _env_int("ATLAS_EMPTY_RESPONSE_MAX_RETRIES", 5)
 
 
 # ---------------------------------------------------------------------------

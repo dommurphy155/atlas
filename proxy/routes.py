@@ -419,7 +419,7 @@ async def messages(request: Request) -> Response:
             anthropic_data = openai_response_to_anthropic(openai_data, rid=rid)
             # Empty conversion (no text, no thinking, no tool_use) is a
             # failed turn, not a successful empty message. The proxy
-            # layer already retries empty 200s on the next key; this
+            # layer already retries empty 200s with backoff/mutation; this
             # guard covers shapes it passes through (e.g. reasoning
             # promotion edge cases) so clients never see a silent
             # content:[] success.

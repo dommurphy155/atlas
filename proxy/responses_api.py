@@ -15,6 +15,8 @@ from .config import get_chat_url, get_logger
 from .responses_stream import translate_response_stream
 from .responses_tools import (
     _atlas_custom_tool_map,
+    _atlas_tool_call_info,
+    _atlas_tool_call_item,
     _atlas_flatten_namespace_tools,
     _atlas_tool_meta,
     _atlas_upstream_tool_name,
@@ -27,6 +29,74 @@ from .utils import dumps, loads, request_id
 log = get_logger(__name__)
 
 router = APIRouter()
+
+def _flatten_tool_output(output) -> str:
+    """Responses tool output -> chat-completions tool message content.
+
+    Codex returns output as a list of content blocks
+    (``[{"type": "input_text", "text": ...}]``). Chat-completions tool
+    messages must carry a plain string; forwarding the block list makes
+    strict upstreams 400 on the turn after any tool call.
+    """
+    if output is None:
+        return ""
+    if isinstance(output, str):
+        return output
+    if isinstance(output, list):
+        parts = []
+        for block in output:
+            if isinstance(block, dict):
+                if isinstance(block.get("text"), str):
+                    parts.append(block["text"])
+                elif block.get("type") in ("input_image", "image_url"):
+                    parts.append("[image output omitted]")
+                else:
+                    parts.append(dumps(block).decode("utf-8", "replace"))
+            elif block is not None:
+                parts.append(str(block))
+        return "\n".join(parts)
+    if isinstance(output, dict):
+        if isinstance(output.get("text"), str):
+            return output["text"]
+        return dumps(output).decode("utf-8", "replace")
+    return str(output)
+
+
+def _message_content(parts):
+    """Responses message content parts -> chat message content.
+
+    Text-only messages stay plain strings. Images are preserved as
+    ``image_url`` parts instead of being silently dropped.
+    """
+    if isinstance(parts, str):
+        return parts
+    if not isinstance(parts, list):
+        return ""
+    texts = []
+    multimodal = []
+    has_image = False
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        ptype = part.get("type")
+        if ptype in ("input_text", "output_text", "text") and part.get("text"):
+            texts.append(part["text"])
+            multimodal.append({"type": "text", "text": part["text"]})
+        elif ptype in ("input_image", "image_url"):
+            url = part.get("image_url") or part.get("url")
+            if isinstance(url, dict):
+                url = url.get("url")
+            if url:
+                has_image = True
+                multimodal.append({"type": "image_url", "image_url": {"url": url}})
+        elif ptype == "input_file":
+            name = part.get("filename") or "file"
+            texts.append(f"[attached file: {name}]")
+            multimodal.append({"type": "text", "text": f"[attached file: {name}]"})
+    if has_image:
+        return multimodal
+    return "\n".join(texts)
+
 
 
 @router.post("/v1/responses")
@@ -138,7 +208,7 @@ async def responses_api(request: Request) -> Response:
                 msgs.append({
                     "role": "tool",
                     "tool_call_id": item.get("call_id"),
-                    "content": item.get("output", ""),
+                    "content": _flatten_tool_output(item.get("output", "")),
                 })
                 continue
 
@@ -177,7 +247,7 @@ async def responses_api(request: Request) -> Response:
                             "name": _atlas_upstream_tool_name(
                                 item.get("name"),
                                 item.get("namespace"),
-                                namespace_meta,
+                                tool_meta,
                             ),
                             "arguments": args_str,
                         },
@@ -189,7 +259,7 @@ async def responses_api(request: Request) -> Response:
                 msgs.append({
                     "role": "tool",
                     "tool_call_id": item.get("call_id"),
-                    "content": item.get("output", ""),
+                    "content": _flatten_tool_output(item.get("output", "")),
                 })
                 continue
 
@@ -229,19 +299,18 @@ async def responses_api(request: Request) -> Response:
                 msgs.append({
                     "role": "tool",
                     "tool_call_id": item.get("call_id"),
-                    "content": item.get("output", ""),
+                    "content": _flatten_tool_output(item.get("output", "")),
                 })
                 continue
 
             role = item.get("role", "user")
             if role == "developer":
                 role = "system"
-            parts = item.get("content", [])
-            text = "\n".join(
-                p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text")
-            )
-            if text:
-                msgs.append({"role": role, "content": text})
+            if role not in ("system", "user", "assistant"):
+                continue
+            content = _message_content(item.get("content", []))
+            if content:
+                msgs.append({"role": role, "content": content})
         if msgs:
             body["messages"] = msgs
 
@@ -274,7 +343,68 @@ async def responses_api(request: Request) -> Response:
     )
 
     if not stream or not hasattr(resp, "body_iterator"):
-        return resp
+        # Non-streaming callers still expect a Responses object, not the
+        # upstream chat-completions JSON. Translate message + tool calls;
+        # pass upstream errors through untouched.
+        try:
+            payload_out = loads(resp.body) if getattr(resp, "body", None) else None
+        except Exception:
+            payload_out = None
+        if (
+            resp.status_code != 200
+            or not isinstance(payload_out, dict)
+            or payload_out.get("error")
+            or not payload_out.get("choices")
+        ):
+            return resp
+        choice = payload_out["choices"][0] or {}
+        message = choice.get("message") or {}
+        output = []
+        content = message.get("content")
+        if isinstance(content, list):
+            content = "".join(
+                part.get("text", "") for part in content
+                if isinstance(part, dict))
+        if content:
+            output.append({
+                "id": f"msg_{rid}",
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": str(content)}],
+            })
+        for i, tc in enumerate(message.get("tool_calls") or []):
+            fn = tc.get("function") or {}
+            name = fn.get("name") or ""
+            disp, ns, kind = _atlas_tool_call_info(
+                name, tool_meta, original_custom_tools)
+            args = fn.get("arguments") or ""
+            if isinstance(args, (dict, list)):
+                args = dumps(args).decode("utf-8", "replace")
+            output.append(_atlas_tool_call_item({
+                "id": tc.get("id") or f"call_{rid}_{i}",
+                "name": disp,
+                "upstream_name": name,
+                "namespace": ns,
+                "custom_kind": kind,
+                "args": str(args),
+            }))
+        usage = payload_out.get("usage") or {}
+        return JSONResponse(
+            content={
+                "id": f"resp_{rid}",
+                "object": "response",
+                "status": "completed",
+                "model": body.get("model"),
+                "output": output,
+                "usage": {
+                    "input_tokens": usage.get("prompt_tokens", 0),
+                    "output_tokens": usage.get("completion_tokens", 0),
+                    "total_tokens": usage.get("total_tokens", 0),
+                },
+            },
+            headers={"x-request-id": rid},
+        )
 
     response_id = f"resp_{rid}"
     item_id = f"msg_{rid}"

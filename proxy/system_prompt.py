@@ -248,6 +248,7 @@ def _structural_filter(
     """
     out: list[dict] = []
     system_count = 0
+    seen_non_system = False
 
     for _i, msg in enumerate(messages):
         if not isinstance(msg, dict):
@@ -257,8 +258,15 @@ def _structural_filter(
 
         if role == "system":
             system_count += 1
-            if system_count == 1:
-                # First system message: always keep (leading)
+            if system_count == 1 or (not seen_non_system and not is_claude_code):
+                # Keep the whole leading system block for non-Claude
+                # harnesses: Codex sends several developer messages
+                # (converted to system by the Responses adapter) carrying
+                # skills and agent-mode state before the first user turn.
+                # They are consolidated into one leading system message
+                # later, so keeping them costs nothing and dropping them
+                # silently breaks tool behaviour. Mid-conversation system
+                # messages still drop by default.
                 out.append(msg)
             elif keep_midsystem:
                 # Keep mid-conversation system messages (risky — some
@@ -266,6 +274,7 @@ def _structural_filter(
                 out.append(msg)
             # else: drop mid-conversation system
         elif role == "developer":
+            seen_non_system = True
             if keep_developer:
                 # Codex developer messages carry state (sandbox mode,
                 # permissions, network state). Keep them when the harness
@@ -273,6 +282,7 @@ def _structural_filter(
                 out.append(msg)
             # else: drop developer messages (Claude Code refusal layer)
         elif role in _SAFE_ROLES:
+            seen_non_system = True
             out.append(msg)
         # else: drop unknown roles
 

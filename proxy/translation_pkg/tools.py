@@ -7,6 +7,23 @@ from .base import *  # noqa: F401,F403
 # Tools
 # ---------------------------------------------------------------------------
 
+
+def _strip_nonstandard_schema_keys(obj):
+    """Remove Codex-only JSON-schema annotations (e.g. ``encrypted``).
+
+    Codex marks some tool parameters ``"encrypted": true``. That is not
+    JSON Schema; strict upstreams reject the whole tool definition.
+    """
+    if isinstance(obj, dict):
+        return {
+            k: _strip_nonstandard_schema_keys(v)
+            for k, v in obj.items()
+            if k not in ("encrypted",)
+        }
+    if isinstance(obj, list):
+        return [_strip_nonstandard_schema_keys(v) for v in obj]
+    return obj
+
 def anthropic_tools_to_openai(tools: Optional[list[dict]]) -> Optional[list[dict]]:
     """Anthropic {name, description, input_schema} → OpenAI function tools."""
     if not tools:
@@ -17,7 +34,7 @@ def anthropic_tools_to_openai(tools: Optional[list[dict]]) -> Optional[list[dict
             continue
         # Already OpenAI chat-shaped: {"type": "function", "function": {...}}
         if t.get("type") == "function" and isinstance(t.get("function"), dict):
-            out.append(t)
+            out.append(_strip_nonstandard_schema_keys(t))
             continue
         # OpenRouter server tools passthrough (never have a "function" key)
         if t.get("type") in ("openrouter:web_search", "openrouter:datetime",
@@ -98,10 +115,12 @@ def anthropic_tools_to_openai(tools: Optional[list[dict]]) -> Optional[list[dict
             continue
         name = t.get("name") or ""
         desc = t.get("description")
-        schema = t.get("input_schema") or t.get("parameters") or {
-            "type": "object",
-            "properties": {},
-        }
+        schema = _strip_nonstandard_schema_keys(
+            t.get("input_schema") or t.get("parameters") or {
+                "type": "object",
+                "properties": {},
+            }
+        )
         fn: dict[str, Any] = {"name": name, "parameters": schema}
         if desc is not None:
             fn["description"] = desc

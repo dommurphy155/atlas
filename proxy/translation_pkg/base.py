@@ -107,6 +107,10 @@ _STRIP_AFTER_NORMALIZE = frozenset(
         "conversation_id",
         "parent_response_id",
         "store",
+        "client_metadata",
+        "prompt_cache_key",
+        "prompt_cache_retention",
+        "safety_identifier",
         "truncation",
         "include",
         "text",  # Responses structured-output container

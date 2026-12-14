@@ -99,16 +99,21 @@ def _atlas_flatten_namespace_tools(items, existing_names=None):
         declared = item.get("tools")
         if not isinstance(declared, list):
             continue
-        for group in declared:
-            if not isinstance(group, dict) or group.get("type") != "namespace":
-                continue
-            namespace = group.get("name") or _ATLAS_DEFAULT_NAMESPACE
-            children = group.get("tools")
-            if not isinstance(children, list):
-                continue
-            for child in children:
-                if isinstance(child, dict) and child.get("name"):
-                    groups.append((namespace, child))
+        def _collect(entries, namespace):
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("type") == "namespace":
+                    ns = entry.get("name") or namespace
+                    children = entry.get("tools")
+                    if isinstance(children, list):
+                        _collect(children, ns)
+                elif entry.get("name"):
+                    # Direct tool declaration inside additional_tools,
+                    # not wrapped in a namespace group.
+                    groups.append((namespace, entry))
+
+        _collect(declared, _ATLAS_DEFAULT_NAMESPACE)
 
     if not groups:
         return [], {}
@@ -214,6 +219,30 @@ def _atlas_tool_call_info(name, tool_meta, custom_tools):
     return name, None, _atlas_custom_tool_kind(name, custom_tools)
 
 
+
+_JS_MARKERS = ("tools.", "await ", "const ", "let ", "var ", "function",
+               "=>", "text(", "exit(", "// @exec", "ALL_TOOLS")
+
+
+def _repair_exec_input(raw: str) -> str:
+    """Repair a plain-shell ``exec`` input into the JS Codex expects.
+
+    Codex's ``exec`` custom tool evaluates JavaScript; nested tools live
+    on the global ``tools`` object. Weaker models routinely send raw
+    shell (``cat file.txt``), which dies with a JS SyntaxError and loops.
+    When the input has no JS markers at all, wrap it as an
+    ``exec_command`` call so the intent still executes.
+    """
+    text = (raw or "").strip()
+    if not text or any(marker in text for marker in _JS_MARKERS):
+        return raw
+    import json as _json
+    return (
+        "const r = await tools.exec_command({cmd: "
+        + _json.dumps(text)
+        + "}); text(r.output);"
+    )
+
 def _atlas_tool_call_item(state, status="completed", include_args=True):
     """Build a Responses API output item for a tool call.
 
@@ -242,11 +271,16 @@ def _atlas_tool_call_item(state, status="completed", include_args=True):
         item["namespace"] = namespace
 
     if custom:
-        item["input"] = (
+        raw_input = (
             _atlas_unwrap_custom_tool_args(state.get("args", ""))
             if include_args
             else ""
         )
+        # Only Codex >=0.177's JS exec (functions namespace) needs the
+        # repair; older shell-style exec tools take raw shell.
+        if name == "exec" and include_args and namespace in (None, "functions"):
+            raw_input = _repair_exec_input(raw_input)
+        item["input"] = raw_input
     else:
         item["arguments"] = state.get("args", "") if include_args else ""
 

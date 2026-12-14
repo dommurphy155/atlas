@@ -42,6 +42,10 @@ async def translate_response_stream(resp, *, response_id: str, item_id: str, mod
     buf = b""
     tool_call_state = {}
     emitted_any = False
+    next_output_index = 0
+    message_output_index = None
+    finish_reason = None
+    usage = None
 
     yield _sse_event("response.created", {
         "type": "response.created",
@@ -136,10 +140,16 @@ async def translate_response_stream(resp, *, response_id: str, item_id: str, mod
                     yield _failed_event(response_id, model_name, message)
                     return
 
+                if isinstance(data.get("usage"), dict):
+                    usage = data["usage"]
                 choices = data.get("choices") or []
                 if not choices:
                     continue
+                if choices[0].get("finish_reason"):
+                    finish_reason = choices[0]["finish_reason"]
                 delta = choices[0].get("delta", {}) or {}
+                if not isinstance(delta, dict):
+                    delta = {}
 
                 # Reasoning-only deltas are still visible output — a turn
                 # that produced only reasoning is not a failure.
@@ -162,31 +172,49 @@ async def translate_response_stream(resp, *, response_id: str, item_id: str, mod
                         if idx not in tool_call_state:
                             tool_call_state[idx] = {
                                 "id": call_id or f"call_{rid}_{idx}",
+                                "synthetic_id": not call_id,
                                 "name": "",
-                                "upstream_name": name or "",
+                                "upstream_name": "",
                                 "namespace": None,
                                 "args": "",
                                 "custom_kind": None,
+                                "output_index": None,
                             }
 
                         state = tool_call_state[idx]
+                        if call_id and state.get("synthetic_id"):
+                            state["id"] = call_id
+                            state["synthetic_id"] = False
 
-                        # The upstream tool name may be a flattened
-                        # namespace-qualified name. Remember the original
-                        # name/namespace/type so the Responses API response
-                        # can be tagged the way Codex resolves it.
-                        if name and not state["upstream_name"]:
-                            state["upstream_name"] = name
+                        # Tool names may stream in fragments. Accumulate
+                        # until the full name is known; emitting
+                        # output_item.added with a partial/empty name makes
+                        # Codex reject the call as an unknown tool.
                         if name:
+                            prev = state["upstream_name"]
+                            if not prev or name.startswith(prev):
+                                state["upstream_name"] = name
+                            elif not prev.startswith(name):
+                                state["upstream_name"] = prev + name
                             disp, ns, kind = _atlas_tool_call_info(
-                                name, tool_meta, original_custom_tools
+                                state["upstream_name"], tool_meta,
+                                original_custom_tools,
                             )
                             state["name"] = disp
                             state["namespace"] = ns
                             state["custom_kind"] = kind
 
-                        if not state.get("added"):
+                        if isinstance(args_piece, (dict, list)):
+                            from .utils import dumps as _dumps
+                            args_piece = _dumps(args_piece).decode(
+                                "utf-8", "replace")
+                        elif args_piece is not None and not isinstance(args_piece, str):
+                            args_piece = str(args_piece)
+
+                        if state["upstream_name"] and not state.get("added"):
                             state["added"] = True
+                            state["output_index"] = next_output_index
+                            next_output_index += 1
                             emitted_any = True
                             if first_content_at is None:
                                 first_content_at = time.monotonic()
@@ -198,27 +226,36 @@ async def translate_response_stream(resp, *, response_id: str, item_id: str, mod
                             )
                             yield _sse_event("response.output_item.added", {
                                 "type": "response.output_item.added",
-                                "output_index": idx + 1,
+                                "output_index": state["output_index"],
                                 "item": item,
                             })
 
                         if args_piece:
                             state["args"] += args_piece
 
-                            if state["custom_kind"] not in _CUSTOM_TOOL_TYPES:
+                            if state.get("added") and state["custom_kind"] not in _CUSTOM_TOOL_TYPES:
                                 yield _sse_event("response.function_call_arguments.delta", {
                                     "type": "response.function_call_arguments.delta",
                                     "item_id": state["id"],
-                                    "output_index": idx + 1,
+                                    "output_index": state["output_index"],
                                     "delta": args_piece,
                                 })
 
                 content = delta.get("content")
+                if isinstance(content, list):
+                    content = "".join(
+                        part.get("text", "") for part in content
+                        if isinstance(part, dict)
+                    )
+                elif content is not None and not isinstance(content, str):
+                    content = str(content)
                 if content:
                     if not started_item:
+                        message_output_index = next_output_index
+                        next_output_index += 1
                         yield _sse_event("response.output_item.added", {
                             "type": "response.output_item.added",
-                            "output_index": 0,
+                            "output_index": message_output_index,
                             "item": {
                                 "id": item_id,
                                 "type": "message",
@@ -230,7 +267,7 @@ async def translate_response_stream(resp, *, response_id: str, item_id: str, mod
                         yield _sse_event("response.content_part.added", {
                             "type": "response.content_part.added",
                             "item_id": item_id,
-                            "output_index": 0,
+                            "output_index": message_output_index,
                             "content_index": 0,
                             "part": {"type": "output_text", "text": ""},
                         })
@@ -244,7 +281,7 @@ async def translate_response_stream(resp, *, response_id: str, item_id: str, mod
                     yield _sse_event("response.output_text.delta", {
                         "type": "response.output_text.delta",
                         "item_id": item_id,
-                        "output_index": 0,
+                        "output_index": message_output_index,
                         "content_index": 0,
                         "delta": content,
                     })
@@ -272,21 +309,27 @@ async def translate_response_stream(resp, *, response_id: str, item_id: str, mod
                 if isinstance(_data, dict):
                     _delta = (_data.get("choices") or [{}])[0].get("delta", {}) or {} if _data.get("choices") else {}
                     _content = _delta.get("content") if isinstance(_delta, dict) else None
+                    if isinstance(_content, list):
+                        _content = "".join(
+                            part.get("text", "") for part in _content
+                            if isinstance(part, dict))
                     if _content:
                         if not started_item:
+                            message_output_index = next_output_index
+                            next_output_index += 1
                             yield _sse_event("response.output_item.added", {
-                                "type": "response.output_item.added", "output_index": 0,
+                                "type": "response.output_item.added", "output_index": message_output_index,
                                 "item": {"id": item_id, "type": "message", "role": "assistant", "status": "in_progress", "content": []},
                             })
                             yield _sse_event("response.content_part.added", {
-                                "type": "response.content_part.added", "item_id": item_id, "output_index": 0, "content_index": 0,
+                                "type": "response.content_part.added", "item_id": item_id, "output_index": message_output_index, "content_index": 0,
                                 "part": {"type": "output_text", "text": ""},
                             })
                             started_item = True
                         emitted_any = True
                         text_so_far.append(_content)
                         yield _sse_event("response.output_text.delta", {
-                            "type": "response.output_text.delta", "item_id": item_id, "output_index": 0, "content_index": 0, "delta": _content,
+                            "type": "response.output_text.delta", "item_id": item_id, "output_index": message_output_index, "content_index": 0, "delta": _content,
                         })
                     _err = _data.get("error")
                     if isinstance(_err, dict):
@@ -295,21 +338,27 @@ async def translate_response_stream(resp, *, response_id: str, item_id: str, mod
                     for _tc in (_delta.get("tool_calls") or []) if isinstance(_delta, dict) else []:
                         _idx = _tc.get("index", 0)
                         _fn = _tc.get("function", {}) or {}
-                        _st = tool_call_state.setdefault(_idx, {"id": _tc.get("id") or f"call_{rid}_{_idx}", "name": "", "upstream_name": "", "namespace": None, "args": "", "custom_kind": None})
+                        _st = tool_call_state.setdefault(_idx, {"id": _tc.get("id") or f"call_{rid}_{_idx}", "synthetic_id": not _tc.get("id"), "name": "", "upstream_name": "", "namespace": None, "args": "", "custom_kind": None, "output_index": None})
                         if _fn.get("name") and not _st["upstream_name"]:
                             _st["upstream_name"] = _fn["name"]
                         if _fn.get("name"):
                             _disp, _ns, _kind = _atlas_tool_call_info(_fn["name"], tool_meta, original_custom_tools)
                             _st["name"], _st["namespace"], _st["custom_kind"] = _disp, _ns, _kind
-                        if not _st.get("added"):
+                        if _st["upstream_name"] and not _st.get("added"):
                             _st["added"] = True
+                            _st["output_index"] = next_output_index
+                            next_output_index += 1
                             emitted_any = True
                             yield _sse_event("response.output_item.added", {
-                                "type": "response.output_item.added", "output_index": _idx + 1,
+                                "type": "response.output_item.added", "output_index": _st["output_index"],
                                 "item": _atlas_tool_call_item(_st, status="in_progress", include_args=False),
                             })
                         if _fn.get("arguments"):
-                            _st["args"] += _fn["arguments"]
+                            _args = _fn["arguments"]
+                            if isinstance(_args, (dict, list)):
+                                from .utils import dumps as _dumps
+                                _args = _dumps(_args).decode("utf-8", "replace")
+                            _st["args"] += str(_args)
 
         full_text = "".join(text_so_far)
 
@@ -333,32 +382,65 @@ async def translate_response_stream(resp, *, response_id: str, item_id: str, mod
             })
             return
 
+        # Truncated/filtered upstream output must not be presented as a
+        # clean completion: Codex would execute partial tool arguments.
+        if finish_reason in ("length", "content_filter"):
+            yield _failed_event(
+                response_id, model_name,
+                f"Upstream stopped early ({finish_reason}); retry the turn")
+            return
         for _idx, tc in tool_call_state.items():
+            if not tc.get("upstream_name"):
+                yield _failed_event(
+                    response_id, model_name,
+                    "Upstream sent a tool call with no name; retry the turn")
+                return
+            if tc.get("output_index") is None:
+                tc["output_index"] = next_output_index
+                next_output_index += 1
+                tc["added"] = True
+                yield _sse_event("response.output_item.added", {
+                    "type": "response.output_item.added",
+                    "output_index": tc["output_index"],
+                    "item": _atlas_tool_call_item(
+                        tc, status="in_progress", include_args=False),
+                })
+            if tc.get("custom_kind") not in _CUSTOM_TOOL_TYPES and tc["args"]:
+                try:
+                    loads(tc["args"])
+                except Exception:
+                    yield _failed_event(
+                        response_id, model_name,
+                        "Upstream sent malformed tool arguments; retry the turn")
+                    return
+
+        for _idx, tc in sorted(tool_call_state.items(),
+                                key=lambda kv: kv[1]["output_index"]):
             if tc.get("custom_kind") in _CUSTOM_TOOL_TYPES:
-                custom_input = _atlas_unwrap_custom_tool_args(tc["args"])
+                custom_input = _atlas_tool_call_item(tc)["input"]
 
                 yield _sse_event("response.custom_tool_call_arguments.done", {
                     "type": "response.custom_tool_call_arguments.done",
                     "item_id": tc["id"],
-                    "output_index": _idx + 1,
+                    "output_index": tc["output_index"],
                     "input": custom_input,
                 })
 
                 yield _sse_event("response.output_item.done", {
                     "type": "response.output_item.done",
-                    "output_index": _idx + 1,
+                    "output_index": tc["output_index"],
                     "item": _atlas_tool_call_item(tc),
                 })
             else:
                 yield _sse_event("response.function_call_arguments.done", {
                     "type": "response.function_call_arguments.done",
                     "item_id": tc["id"],
-                    "output_index": _idx + 1,
+                    "output_index": tc["output_index"],
                     "arguments": tc["args"],
                 })
                 yield _sse_event("response.output_item.done", {
                     "type": "response.output_item.done",
-                    "output_index": _idx + 1,
+                    "output_index": tc["output_index"],
                     "item": _atlas_tool_call_item(tc),
                 })
 
@@ -366,20 +448,20 @@ async def translate_response_stream(resp, *, response_id: str, item_id: str, mod
             yield _sse_event("response.output_text.done", {
                 "type": "response.output_text.done",
                 "item_id": item_id,
-                "output_index": 0,
+                "output_index": message_output_index,
                 "content_index": 0,
                 "text": full_text,
             })
             yield _sse_event("response.content_part.done", {
                 "type": "response.content_part.done",
                 "item_id": item_id,
-                "output_index": 0,
+                "output_index": message_output_index,
                 "content_index": 0,
                 "part": {"type": "output_text", "text": full_text},
             })
             yield _sse_event("response.output_item.done", {
                 "type": "response.output_item.done",
-                "output_index": 0,
+                "output_index": message_output_index,
                 "item": {
                     "id": item_id,
                     "type": "message",
@@ -389,17 +471,18 @@ async def translate_response_stream(resp, *, response_id: str, item_id: str, mod
                 },
             })
 
-        final_output = []
+        _final = []
         for _idx, tc in tool_call_state.items():
-            final_output.append(_atlas_tool_call_item(tc))
+            _final.append((tc["output_index"], _atlas_tool_call_item(tc)))
         if started_item:
-            final_output.append({
+            _final.append((message_output_index, {
                 "id": item_id,
                 "type": "message",
                 "role": "assistant",
                 "status": "completed",
                 "content": [{"type": "output_text", "text": full_text}],
-            })
+            }))
+        final_output = [item for _, item in sorted(_final)]
 
         yield _sse_event("response.completed", {
             "type": "response.completed",
@@ -409,6 +492,11 @@ async def translate_response_stream(resp, *, response_id: str, item_id: str, mod
                 "status": "completed",
                 "model": model_name,
                 "output": final_output,
+                **({"usage": {
+                    "input_tokens": usage.get("prompt_tokens", 0),
+                    "output_tokens": usage.get("completion_tokens", 0),
+                    "total_tokens": usage.get("total_tokens", 0),
+                }} if usage else {}),
             },
         })
     finally:
