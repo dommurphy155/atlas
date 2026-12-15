@@ -519,16 +519,19 @@ def _load_system_prompt_override() -> str:
 
 
 SYSTEM_PROMPT_OVERRIDE = _load_system_prompt_override()
+# Import-time status is DEBUG, not INFO: proxy.config is imported by every
+# `atlas` CLI command, and this line used to print on every invocation
+# (switch, stop, start, …). `atlas logs` surfaces it once in its header.
 if SYSTEM_PROMPT_OVERRIDE:
-    log.info("Loaded system prompt override (%d chars)", len(SYSTEM_PROMPT_OVERRIDE))
+    log.debug("Loaded system prompt override (%d chars)", len(SYSTEM_PROMPT_OVERRIDE))
 elif not SYSTEM_PROMPT_OVERRIDE_ENABLED:
-    log.info(
+    log.debug(
         "System prompt override disabled by SYSTEM_PROMPT_OVERRIDE_ENABLED=false "
         "(file exists=%s at %s)",
         Path(SYSTEM_PROMPT_OVERRIDE_FILE).is_file(), SYSTEM_PROMPT_OVERRIDE_FILE,
     )
 else:
-    log.info("System prompt override file not found at %s", SYSTEM_PROMPT_OVERRIDE_FILE)
+    log.debug("System prompt override file not found at %s", SYSTEM_PROMPT_OVERRIDE_FILE)
 
 
 def reload_system_prompt_override() -> str:

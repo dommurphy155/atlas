@@ -106,14 +106,6 @@ CONSOLE = Console(force_terminal=_want_force_color() or None, highlight=False)
 # Errors go to stderr so stdout stays machine-readable (status/config are
 # routinely piped). Same styling/color policy as CONSOLE.
 ERR_CONSOLE = Console(stderr=True, force_terminal=_want_force_color() or None, highlight=False)
-try:
-    sys.path.insert(0, str(REPO_ROOT))
-    from proxy.config import VERSION as _PXY_VERSION
-    VERSION = _PXY_VERSION
-except Exception:
-    VERSION = "0.6.0"  # synced with npm/package.json (tests assert)
-
-
 def _quiet_proxy_config_import():
     """Import proxy.config without its import-time INFO log polluting stdout.
 
@@ -134,6 +126,13 @@ def _quiet_proxy_config_import():
         return _cfg
     finally:
         logging.disable(logging.NOTSET)
+
+
+try:
+    sys.path.insert(0, str(REPO_ROOT))
+    VERSION = _quiet_proxy_config_import().VERSION
+except Exception:
+    VERSION = "0.6.0"  # synced with npm/package.json (tests assert)
 
 # ---------------------------------------------------------------------------
 # Styling helpers
@@ -475,6 +474,17 @@ def cmd_logs(args) -> int:
     section("Atlas proxy — logs")
     rt = _current_runtime()
     CONSOLE.print(dim(f"  mode: {rt.info.label}"))
+    # The one place the override status is shown (suppressed everywhere
+    # else — see proxy/config.py import-time logging).
+    try:
+        _cfg = _quiet_proxy_config_import()
+        if _cfg.SYSTEM_PROMPT_OVERRIDE:
+            CONSOLE.print(dim(
+                f"  Loaded system prompt override "
+                f"({len(_cfg.SYSTEM_PROMPT_OVERRIDE)} chars)"))
+    except Exception:
+        pass
+    CONSOLE.print()
     return rt.logs(follow=True)
 
 

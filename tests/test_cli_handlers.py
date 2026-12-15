@@ -334,3 +334,43 @@ def test_switch_cmd_flow_happy_and_back(tmp_path, monkeypatch):
         return []
     monkeypatch.setattr(sw, "_fetch_for_provider", empty)
     assert sw.cmd_switch(_args()) == 1
+
+
+def test_switch_picker_page2_displayed_number(tmp_path, monkeypatch):
+    """Row numbers shown on page 2 (21…) are the numbers you type."""
+    import bin.switch as sw
+    from bin.models import Model
+    monkeypatch.setattr(sw, "PREFS_FILE", tmp_path / "prefs.json")
+    models = [Model(id=f"p/m{i}", name=f"M{i}", provider="openrouter") for i in range(45)]
+    import rich.prompt
+    monkeypatch.setattr(rich.prompt.Prompt, "ask", _answer_seq(["n", "21"]))
+    assert sw._pick_model_interactive(models, "OpenRouter") == "p/m20"
+    monkeypatch.setattr(rich.prompt.Prompt, "ask", _answer_seq(["n", "f21", "q"]))
+    assert sw._pick_model_interactive(models, "OpenRouter") is None
+    assert sw._load_favourites() >= {"p/m20"}
+
+
+def test_no_system_prompt_override_line_in_cli_output(tmp_path):
+    """Importing proxy.config / running the CLI must not print the
+    'Loaded system prompt override' line (only `atlas logs` shows it)."""
+    import os
+    import subprocess
+    override = tmp_path / "override.txt"
+    override.write_text("x" * 29351)
+    env = {**os.environ, "SYSTEM_PROMPT_OVERRIDE_FILE": str(override),
+           "SYSTEM_PROMPT_OVERRIDE_ENABLED": "true"}
+    for cmd in ([sys.executable, "-c", "import proxy.config"],
+                [sys.executable, str(REPO / "atlas" / "bin" / "atlas"), "--version"]):
+        r = subprocess.run(cmd, cwd=REPO, env=env, capture_output=True,
+                           text=True, timeout=60)
+        assert "Loaded system prompt override" not in r.stdout + r.stderr, cmd
+
+
+def test_cmd_logs_shows_override_once(cli, monkeypatch, capsys):
+    rt = FakeRuntime(running=True)
+    monkeypatch.setattr(cli, "_current_runtime", lambda: rt)
+    monkeypatch.setattr(cli, "_quiet_proxy_config_import",
+                        lambda: SimpleNamespace(SYSTEM_PROMPT_OVERRIDE="x" * 123))
+    assert cli.cmd_logs(_args()) == 0
+    out = capsys.readouterr().out
+    assert out.count("Loaded system prompt override (123 chars)") == 1

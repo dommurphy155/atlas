@@ -154,18 +154,20 @@ def _pick_model_interactive(models, provider_label: str) -> str | None | tuple:
         start = page * page_size
         page_items = filtered[start:start + page_size]
 
-        CONSOLE.print(f"\n[bold cyan]{provider_label}[/bold cyan] — {len(models)} models total")
+        CONSOLE.print()
+        header = f"[bold]{provider_label}[/bold] [dim]· {len(models)} models[/dim]"
         if query:
-            CONSOLE.print(f"[dim]search: [bold]{query}[/bold][/dim]")
+            header += f" [dim]· search[/dim] [bold]{query}[/bold] [dim]({total} match)[/dim]"
+        CONSOLE.print(header)
         if not page_items:
-            CONSOLE.print("[yellow]No models match — press / to change search, q to back out.[/yellow]")
+            CONSOLE.print("[yellow]  No models match — /term to change search, q to go back.[/yellow]")
         else:
             table, _, _ = _render_model_table_paginated(
                 page_items, favs, start_offset=start,
             )
             CONSOLE.print(table)
-            CONSOLE.print(f"\n[dim]page {page + 1}/{total_pages} • {total} match[/dim]")
-        CONSOLE.print("[dim]n/p next/prev • /term search • f<N> ★ row N • r refresh • q back • <number> pick[/dim]")
+        footer = f"page {page + 1}/{total_pages}" if total_pages > 1 else f"{total} models"
+        CONSOLE.print(f"[dim]  {footer} · number pick · n/p page · /term search · f<N> favourite · r refresh · q back[/dim]")
 
         # Single prompt — accept any of the above.
         raw = Prompt.ask(">").strip()
@@ -189,7 +191,7 @@ def _pick_model_interactive(models, provider_label: str) -> str | None | tuple:
             for p in (cache, meta):
                 if p.exists():
                     p.unlink()
-            CONSOLE.print("[yellow]Cache cleared.[/yellow]")
+            CONSOLE.print("[dim]  refreshing…[/dim]")
             return ("__refresh__",)
 
         # Page nav
@@ -210,8 +212,8 @@ def _pick_model_interactive(models, provider_label: str) -> str | None | tuple:
         # Favourite
         if low.startswith("f") and low[1:].isdigit():
             num = int(low[1:])
-            if 1 <= num <= len(page_items):
-                mid = page_items[num - 1].id
+            if start + 1 <= num <= start + len(page_items):
+                mid = page_items[num - start - 1].id
                 if mid in favs:
                     favs.discard(mid)
                     CONSOLE.print(f"[dim]unfavourited {mid}[/dim]")
@@ -220,15 +222,15 @@ def _pick_model_interactive(models, provider_label: str) -> str | None | tuple:
                     CONSOLE.print(f"[yellow]★ {mid}[/yellow]")
                 _save_favourites(favs)
             else:
-                CONSOLE.print(f"[red]row {num} not on this page (1-{len(page_items)})[/red]")
+                CONSOLE.print(f"[red]  no row {num} on this page ({start + 1}–{start + len(page_items)})[/red]")
             continue
 
-        # Number → pick
+        # Number → pick (the number shown in the table)
         if raw.isdigit():
             num = int(raw)
-            if 1 <= num <= len(page_items):
-                return page_items[num - 1].id
-            CONSOLE.print(f"[red]row {num} not on this page (1-{len(page_items)})[/red]")
+            if start + 1 <= num <= start + len(page_items):
+                return page_items[num - start - 1].id
+            CONSOLE.print(f"[red]  no row {num} on this page ({start + 1}–{start + len(page_items)})[/red]")
             continue
 
         # Otherwise: try to match by id or short-name
@@ -238,16 +240,16 @@ def _pick_model_interactive(models, provider_label: str) -> str | None | tuple:
         )
         if match:
             return match.id
-        CONSOLE.print(f"[red]don't understand: {raw!r}.  type a number, n/p, /term, f<N>, r, or q[/red]")
+        CONSOLE.print(f"[red]  don't understand: {raw!r} — number, n/p, /term, f<N>, r, or q[/red]")
 
 
 def _render_model_table_paginated(page_items, favs, start_offset=0) -> tuple[Table, int, int]:
     """Render a single page.  start_offset is the absolute index of the first
     item on this page in the full filtered list (used for display numbering
     so /<n> page-nav picks the right model)."""
-    table = Table(show_header=True, header_style="bold cyan", box=None, padding=(0, 1))
+    table = Table(show_header=True, header_style="dim", box=None, padding=(0, 1), pad_edge=False)
     table.add_column("#", style="dim", width=4, justify="right")
-    table.add_column("ID", style="bold", overflow="fold")
+    table.add_column("Model", overflow="fold")
     table.add_column("Tasks", style="dim", overflow="ellipsis")
     table.add_column("Ctx", style="dim", justify="right", width=6)
     table.add_column("Price", style="dim", width=10)
@@ -255,10 +257,10 @@ def _render_model_table_paginated(page_items, favs, start_offset=0) -> tuple[Tab
 
     for i, m in enumerate(page_items, start=start_offset + 1):
         is_fav = m.id in favs
-        tasks_str = ",".join(t for t in m.tasks if t != "conversational") or "chat"
+        tasks_str = ", ".join(t for t in m.tasks if t != "conversational") or "chat"
         ctx = _ctx_str(m)
         if m.is_free:
-            price = "[green]FREE[/green]"
+            price = "[green]free[/green]"
         elif m.prompt_price or m.completion_price:
             price = f"${m.prompt_price:g}/${m.completion_price:g}"
         else:
@@ -279,12 +281,14 @@ def _cache_slug_for_provider(provider_label: str) -> str:
 
 def _pick_provider() -> str | None:
     from bin.models import PROVIDER_MENU
-    CONSOLE.print("[bold]Atlas Model Switch[/bold]\n")
+    CONSOLE.print()
+    CONSOLE.print("[bold]Atlas[/bold] [dim]· switch provider / model[/dim]")
+    CONSOLE.print()
     for i, p in enumerate(PROVIDER_MENU, start=1):
-        CONSOLE.print(f"  {i}. [bold]{p.label}[/bold] — {p.description}")
+        CONSOLE.print(f"  [dim]{i}[/dim]  [bold]{p.label:<11}[/bold] [dim]{p.description}[/dim]")
     CONSOLE.print()
     choice = Prompt.ask(
-        "Choose a provider",
+        "Provider",
         choices=[str(i) for i in range(1, len(PROVIDER_MENU) + 1)],
         default="1",
         show_choices=False,
@@ -325,30 +329,46 @@ def _slug(label: str) -> str:
     return label.lower()
 
 
-def _do_restart() -> None:
-    """Restart the proxy to pick up the new model.
+def _do_restart() -> bool:
+    """Restart the proxy to pick up the new model. Returns success.
 
     Calls `<bin> stop` then `<bin> start` via subprocess, where `<bin>`
     is the configured CLI name (`ATLAS_BIN_NAME`, defaults to `atlas`).
-    The dev-box fork sets `ATLAS_BIN_NAME=atlas2` to coexist with prod's
-    `atlas` command; test installs leave it default. This avoids trying
-    to re-import the atlas CLI (which lives at `atlas/bin/atlas` with
-    no .py extension and would re-run its bootstrap).
+    Subprocess chatter (runtime line, stopping/starting banners) is
+    summarised to one line per step; full output only on failure.
     """
-    import os
     import subprocess
     bin_name = os.environ.get("ATLAS_BIN_NAME", "atlas")
-    for cmd in ([bin_name, "stop"], [bin_name, "start"]):
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    for action in ("stop", "start"):
+        result = subprocess.run([bin_name, action], capture_output=True,
+                                text=True, timeout=60)
         if result.returncode != 0:
-            CONSOLE.print(f"[red]{' '.join(cmd)} failed (exit {result.returncode}):[/red]")
-            if result.stdout:
-                CONSOLE.print(result.stdout)
-            if result.stderr:
-                CONSOLE.print(result.stderr)
-            return
-        if result.stdout:
-            CONSOLE.print(result.stdout, end="")
+            CONSOLE.print(f"[red]  {action} failed (exit {result.returncode})[/red]")
+            for out in (result.stdout, result.stderr):
+                if out and out.strip():
+                    CONSOLE.print(f"[dim]{out.strip()}[/dim]")
+            return False
+        # e.g. "OK: stopped atlas-proxy.service" -> "stopped atlas-proxy.service"
+        detail = ""
+        for line in (result.stdout or "").splitlines():
+            if line.startswith("OK:"):
+                detail = line[3:].strip()
+        CONSOLE.print(f"[dim]  {detail or action + ' ok'}[/dim]")
+    return True
+
+
+def _confirm_and_restart() -> None:
+    if Confirm.ask("Restart proxy now?", default=True):
+        if _do_restart():
+            CONSOLE.print("[green]✓[/green] Proxy restarted")
+    else:
+        CONSOLE.print("[dim]Restart later with: atlas restart[/dim]")
+
+
+def _report_selected(label: str, model: str) -> None:
+    CONSOLE.print()
+    CONSOLE.print(f"[green]✓[/green] [bold]{model}[/bold] [dim]· {label}[/dim]")
+    CONSOLE.print(f"[dim]  saved to {RUNTIME_PROVIDER_FILE}[/dim]")
 
 
 def cmd_switch(args) -> int:
@@ -369,14 +389,8 @@ def cmd_switch(args) -> int:
         provider_slug = provider_arg
         label = _label_for_slug(provider_slug)
         _save_selected(provider_slug, model_arg)
-        CONSOLE.print(f"\n[green]✓ Selected {model_arg}[/green] on [bold]{label}[/bold]")
-        CONSOLE.print(f"[dim]  Saved to {RUNTIME_PROVIDER_FILE}[/dim]")
-        if Confirm.ask("Restart proxy now?", default=True):
-            CONSOLE.print("[cyan]Restarting proxy...[/cyan]")
-            _do_restart()
-            CONSOLE.print("[green]✓ Proxy restarted[/green]")
-        else:
-            CONSOLE.print("[dim]Restart later with: atlas restart[/dim]")
+        _report_selected(label, model_arg)
+        _confirm_and_restart()
         return 0
 
     if provider_arg in ("openrouter", "nvidia", "kilo"):
@@ -403,11 +417,10 @@ def cmd_switch(args) -> int:
             return 0
 
     if not models:
-        CONSOLE.print(f"[red]No models available for {label}.[/red]")
+        CONSOLE.print(f"[red]  No models available for {label}.[/red]")
         CONSOLE.print("[dim]Tip: run `atlas switch` again — caching may have caught a transient error.[/dim]")
         return 1
 
-    CONSOLE.print(f"\n[green]{len(models)} models for {label}[/green]")
 
     # Interactive picker (handles its own loop, including refresh)
     chosen: str | None = None
@@ -425,9 +438,8 @@ def cmd_switch(args) -> int:
                 progress.add_task(f"Refetching {label} models...", total=None)
                 models = asyncio.run(_fetch_for_provider(provider_slug))
             if not models:
-                CONSOLE.print(f"[red]No models available for {label} after refresh.[/red]")
+                CONSOLE.print(f"[red]  No models available for {label} after refresh.[/red]")
                 return 1
-            CONSOLE.print(f"\n[green]{len(models)} models for {label}[/green]")
             continue
         chosen = result if isinstance(result, str) else None
         break
@@ -436,14 +448,7 @@ def cmd_switch(args) -> int:
         return 0
     # Save selection + restart
     _save_selected(provider_slug, chosen)
-    CONSOLE.print(f"\n[green]✓ Selected {chosen}[/green] on [bold]{label}[/bold]")
-    CONSOLE.print(f"[dim]  Saved to {RUNTIME_PROVIDER_FILE}[/dim]")
-
-    if Confirm.ask("Restart proxy now?", default=True):
-        CONSOLE.print("[cyan]Restarting proxy...[/cyan]")
-        _do_restart()
-        CONSOLE.print("[green]✓ Proxy restarted[/green]")
-    else:
-        CONSOLE.print("[dim]Restart later with: atlas restart[/dim]")
+    _report_selected(label, chosen)
+    _confirm_and_restart()
 
     return 0
