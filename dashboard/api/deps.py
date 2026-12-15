@@ -58,6 +58,33 @@ def client_ip(request: Request) -> str:
     return peer
 
 
+PROXY_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded", "via",
+                 "x-forwarded-host", "x-forwarded-proto")
+
+
+def is_direct_loopback(request: Request) -> bool:
+    """True only for a direct loopback connection, never a proxied one.
+
+    Threat model for local-trust session bootstrap (TUI): anyone who can
+    open a TCP connection to 127.0.0.1 already has local code execution /
+    shell on this machine, so a dashboard password adds nothing. BUT the
+    public dashboard is served by nginx on this same host proxying to
+    127.0.0.1 — those requests also arrive from a loopback peer. They are
+    distinguishable: nginx stamps X-Forwarded-For / X-Real-IP (and any
+    sane reverse proxy stamps some forwarding header). Presence of ANY
+    proxy header therefore denies local trust, even from loopback. A
+    remote attacker cannot remove headers nginx adds; a local attacker
+    who can forge a direct connection already owns the box.
+    """
+    peer = request.client.host if request.client else ""
+    try:
+        if not ipaddress.ip_address(peer).is_loopback:
+            return False
+    except ValueError:
+        return False
+    return not any(request.headers.get(h) for h in PROXY_HEADERS)
+
+
 def csrf_token_for(request: Request) -> str:
     """Read existing CSRF cookie or mint one."""
     return request.cookies.get(CSRF_COOKIE) or secrets.token_urlsafe(24)

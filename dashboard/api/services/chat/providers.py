@@ -702,12 +702,20 @@ class ClaudeAdapter(Adapter):
                     piece = delta.get("text") or ""
                     if piece:
                         return [Event("text_delta", text=piece, ref=ref)]
+                if delta.get("type") == "thinking_delta":
+                    piece = delta.get("thinking") or ""
+                    if piece:
+                        return [Event("thinking", text=piece, ref=ref)]
             return []
 
         if t == "assistant":
             out: list[Event] = []
             for block in _blocks((obj.get("message") or {}).get("content")):
-                if block.get("type") == "text":
+                if block.get("type") == "thinking":
+                    piece = block.get("thinking") or ""
+                    if piece:
+                        out.append(Event("thinking", text=piece, ref=ref))
+                elif block.get("type") == "text":
                     piece = block.get("text") or ""
                     # A non-partial stream already emitted these deltas.
                     if piece:
@@ -1094,6 +1102,11 @@ class CodexAdapter(Adapter):
             return [Event("server_request", name=method,
                           meta=json.dumps(payload), ref=ref)]
         # Notifications.
+        if method in ("item/reasoning/textDelta",
+                      "item/reasoning/summaryTextDelta",
+                      "item/plan/delta"):
+            piece = str(params.get("delta") or "")
+            return [Event("thinking", text=piece, ref=ref)] if piece else []
         if method == "item/agentMessage/delta":
             piece = str(params.get("delta") or "")
             return [Event("text_delta", text=piece, ref=ref)] if piece else []
@@ -1206,8 +1219,11 @@ class CodexAdapter(Adapter):
                               else "ok",
                               meta=_clip(str(item.get("aggregated_output") or "")),
                               ref=ref)]
+            if kind == "reasoning":
+                piece = str(item.get("text") or "")
+                return [Event("thinking", text=piece, ref=ref)] if piece else []
             if kind in ("file_change", "patch_apply", "mcp_tool_call",
-                        "reasoning", "web_search"):
+                        "web_search"):
                 return [Event("tool_result", text=item.get("id") or "",
                               name=kind, status="ok",
                               meta=_clip(json.dumps(item)[:MAX_TEXT_CHUNK]),

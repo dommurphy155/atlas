@@ -1,0 +1,4 @@
+# Atlas TUI (optional): terminal-only dashboard. Install into the Atlas venv:
+#   .venv/bin/pip install -r requirements-tui.txt
+# Kept out of requirements.txt so headless/proxy-only installs stay lean.
+textual==8.2.8

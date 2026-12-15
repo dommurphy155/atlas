@@ -293,8 +293,10 @@ def _notification(obj: dict[str, Any], ctx: dict[str, Any]) -> list[Event]:
     ref = str(params.get("sessionId") or ctx["session_id"] or "")
     # History replay (resume) and our own user echo never enter the
     # transcript; thought chunks are reasoning, not reply text.
+    if kind == "agent_thought_chunk" and not ctx["replay"]:
+        piece = str((update.get("content") or {}).get("text") or "")
+        return [Event("thinking", text=piece, ref=ref)] if piece else []
     if ctx["replay"] or kind in ("user_message_chunk",
-                                 "agent_thought_chunk",
                                  "available_commands_update",
                                  "usage_update", "plan",
                                  "current_mode_update",

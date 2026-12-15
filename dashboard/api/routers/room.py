@@ -216,6 +216,11 @@ class StoreAdapter:
     def get_room(self, owner, room_id):
         room = self._require(owner, room_id)
         members = self.store.list_members(room_id)
+        try:
+            from ..services.room import live as _live
+            members = _live.merge_members(members, room_id)
+        except Exception:
+            pass
         agg = self.store.ledger_aggregate(room_id)
         budgets = room.get("budgets") or {}
         board = self.store.board(room_id)

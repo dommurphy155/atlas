@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from . import live as _live
 from .safeguards import (
     AGENTS,
     CircuitBreaker,
@@ -69,13 +70,25 @@ class DelegationUnavailableError(RuntimeError):
     """Hermes cannot issue the delegation tool call (§2.6 fail-safe)."""
 
 
+def _tool_detail(tool: str, args: dict) -> str:
+    """One-line human detail for a tool call (never file content)."""
+    if not isinstance(args, dict):
+        return ""
+    for key in ("file_path", "path", "notebook_path", "command",
+                "pattern", "query", "url", "description"):
+        v = args.get(key)
+        if isinstance(v, str) and v:
+            return v.splitlines()[0][:160]
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # Adapter interface (fake/scripted agents in tests; harness adapters later)
 # ---------------------------------------------------------------------------
 
 @dataclass
 class AgentEvent:
-    kind: str  # text|tool|approval_request|delegation|result|usage
+    kind: str  # text|thinking|tool|approval_request|delegation|result|usage
     text: str = ""
     tool: str = ""
     args: dict[str, Any] = field(default_factory=dict)
@@ -87,6 +100,10 @@ class AgentEvent:
     @classmethod
     def text_event(cls, text: str) -> AgentEvent:
         return cls(kind="text", text=text)
+
+    @classmethod
+    def thinking_event(cls, text: str) -> AgentEvent:
+        return cls(kind="thinking", text=text)
 
     @classmethod
     def tool_event(cls, tool: str, args: dict | None = None) -> AgentEvent:
@@ -484,6 +501,14 @@ class RoomDispatcher:
                 pass
         return msg
 
+    def _member_status(self, agent: str, status: str) -> None:
+        fn = getattr(self.store, "set_member_status", None)
+        if fn:
+            try:
+                fn(self.room.id, agent, status)
+            except Exception:
+                pass
+
     def _system_card(self, card: str, body: str, chain_id: str | None = None,
                      task_id: str | None = None, **meta: Any) -> MessageRecord:
         return self._post("system", "card", body, task_id=task_id,
@@ -842,6 +867,8 @@ class RoomDispatcher:
             # Return-to-lead / human activations carry task_id for context
             # only; they must not move the task back to in_progress.
             self._set_task_state(task, "in_progress")
+        _live.begin(self.room.id, req.agent)
+        self._member_status(req.agent, "active")
         started_clock, started_real = self._now(), asyncio.get_event_loop().time()
         run.task = asyncio.current_task()
         try:
@@ -867,6 +894,8 @@ class RoomDispatcher:
                        asyncio.get_event_loop().time() - started_real)
             self._active = None
             run.done.set()
+        _live.finish(self.room.id, req.agent)
+        self._member_status(req.agent, "idle")
         self._finish_activation(req, ctx, run, state, wall)
         if chain:
             chain.harness_turns += state["tool_calls"]
@@ -995,9 +1024,17 @@ class RoomDispatcher:
     async def _handle_event(self, req: ActivationRequest, ctx: ActivationContext,
                             run: _ActiveRun, state: dict, event: AgentEvent) -> bool:
         chain = self._chain(req.chain_id)
+        if event.kind == "thinking":
+            _live.thinking(self.room.id, req.agent, event.text)
+            return True
         if event.kind == "text":
             # Agent prose is display-only: @mentions in it never wake anyone.
             if event.text:
+                _live.text(self.room.id, req.agent, event.text)
+                if state["text"] and \
+                        " ".join(state["text"][-1].split()) == \
+                        " ".join(event.text.split()):
+                    return True
                 state["text"].append(event.text)
                 self._post(req.agent, "text", event.text,
                            task_id=req.task_id, chain_id=req.chain_id)
@@ -1005,6 +1042,8 @@ class RoomDispatcher:
         if event.kind == "usage":
             state["tokens_in"] += int(event.usage.get("tokens_in", 0) or 0)
             state["tokens_out"] += int(event.usage.get("tokens_out", 0) or 0)
+            _live.usage(self.room.id, req.agent,
+                        int(event.usage.get("tokens_out", 0) or 0))
             self._token_warn(chain, state)
             return True
         if event.kind == "delegation":
@@ -1041,6 +1080,8 @@ class RoomDispatcher:
     async def _handle_tool(self, req: ActivationRequest, ctx: ActivationContext,
                            run: _ActiveRun, state: dict, event: AgentEvent) -> bool:
         state["tool_calls"] += 1
+        _live.tool(self.room.id, req.agent, event.tool,
+                   _tool_detail(event.tool, event.args))
         self._post(req.agent, "tool", event.tool, task_id=req.task_id,
                    chain_id=req.chain_id, tool=event.tool, args=event.args)
         if state["tool_calls"] > ctx.harness_turn_cap:
@@ -1121,6 +1162,7 @@ class RoomDispatcher:
             f"Don't-ask-again would bind: {req.agent} + {tool} + exact "
             f"command pattern + cwd {ctx.cwd} + expiry (max 24h), revocable.")
         self.store.record_approval(rec)
+        _live.awaiting_approval(self.room.id, req.agent, tool)
         self._post("system", "approval",
                    f"{req.agent} requests {tool}: {decision.reason}",
                    task_id=req.task_id, chain_id=req.chain_id,
@@ -1208,7 +1250,7 @@ class RoomDispatcher:
                     errors.append(f"budget.{key} must be a positive number")
         if isinstance(budget.get("max_harness_turns"), (int, float)):
             asked = int(budget["max_harness_turns"])
-            clamped = max(1, min(asked, self.config.harness_turns_ceiling))
+            clamped = max(15, min(asked, self.config.harness_turns_ceiling))
             if clamped != asked:
                 clamps.append(f"max_harness_turns {asked} clamped to {clamped} "
                               f"(per-activation ceiling; chain hard cap unchanged)")
@@ -1450,11 +1492,12 @@ class RoomDispatcher:
         # A RESULT card repeating identical text (plain chat reply, no
         # task/verdict/files) is a duplicate — suppress it. Task results
         # keep their card (verdict/checkpoint/handover live there).
-        _dup = (not req.task_id
-                and not result.payload.get("verdict")
+        _norm = lambda t: " ".join((t or "").split())
+        _dup = (not result.payload.get("verdict")
                 and not result.payload.get("files_changed")
                 and summary.strip()
-                and summary.strip() == partial.strip())
+                and (_norm(summary) in _norm(partial)
+                     or _norm(summary)[:120] in _norm(partial)))
         if not _dup:
             self._post(req.agent, "result", summary, task_id=req.task_id,
                        chain_id=req.chain_id, status=result.status,

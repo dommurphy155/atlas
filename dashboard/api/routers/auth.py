@@ -11,7 +11,8 @@ from ..config import (
     SESSION_ABSOLUTE_SECONDS,
     SESSION_COOKIE,
 )
-from ..deps import CSRF_COOKIE, client_ip, rate_limit, require_session
+from ..deps import (CSRF_COOKIE, client_ip, is_direct_loopback, rate_limit,
+                    require_session)
 
 router = APIRouter(prefix="/api", tags=["auth"])
 
@@ -120,6 +121,45 @@ def login(body: LoginBody, request: Request, response: Response) -> dict:
     return {"ok": True, "csrf_token": csrf}
 
 
+@router.post("/auth/local-session")
+def local_session(request: Request, response: Response) -> dict:
+    """Passwordless session for direct loopback clients (the TUI).
+
+    Local shell access already implies full control of this machine, so
+    demanding the dashboard password in a terminal on the box is theatre.
+    Only direct loopback qualifies: proxied requests (nginx public URL)
+    carry forwarding headers and are denied — see deps.is_direct_loopback
+    for the threat model. The minted session gets NO reauth stamp, so
+    step-up actions (password change, secret reveal) still demand the
+    password exactly as before.
+    """
+    if not is_direct_loopback(request):
+        security.audit("local_session_denied", "", client_ip(request))
+        raise HTTPException(403, "Local session is loopback-only")
+    rate_limit(request, 10, window=60)
+    admin = security.get_admin()
+    if not admin:
+        raise HTTPException(409, "Not configured")
+    peer = request.client.host if request.client else "127.0.0.1"
+    old = request.cookies.get(SESSION_COOKIE)
+    if old:
+        security.revoke_session(old)
+    sid = security.create_session(peer, request.headers.get("user-agent", ""))
+    with db.connect() as conn:
+        row = conn.execute("SELECT csrf_token FROM sessions WHERE id = ?",
+                           (security._hash_token(sid),)).fetchone()
+        csrf = row["csrf_token"]
+    # secure=False: this session is minted over plain-HTTP loopback, and a
+    # Secure cookie would never be sent back over http://127.0.0.1 (httpx
+    # and browsers both refuse) — every TUI request 401'd when
+    # DASHBOARD_PUBLIC_TLS=1. Safe here: only direct loopback can mint it,
+    # and the cookie is host-scoped to 127.0.0.1, never the public name.
+    _set_cookies(response, sid, csrf, secure=False)
+    security.audit("local_session", admin["username"], peer)
+    return {"ok": True, "csrf_token": csrf, "local": True,
+            "username": admin["username"]}
+
+
 @router.post("/auth/logout")
 def logout(request: Request, response: Response) -> dict:
     # Rate-limited, and the revoke+audit only happen for a session that
@@ -151,13 +191,14 @@ def me(request: Request) -> dict:
     }
 
 
-def _set_cookies(response: Response, sid: str, csrf: str) -> None:
+def _set_cookies(response: Response, sid: str, csrf: str,
+                 secure: bool = COOKIE_SECURE) -> None:
     response.set_cookie(
-        SESSION_COOKIE, sid, httponly=True, secure=COOKIE_SECURE,
+        SESSION_COOKIE, sid, httponly=True, secure=secure,
         samesite="strict", max_age=SESSION_ABSOLUTE_SECONDS, path="/",
     )
     # CSRF cookie is readable by JS (double-submit pattern).
     response.set_cookie(
-        CSRF_COOKIE, csrf, httponly=False, secure=COOKIE_SECURE,
+        CSRF_COOKIE, csrf, httponly=False, secure=secure,
         samesite="strict", max_age=SESSION_ABSOLUTE_SECONDS, path="/",
     )

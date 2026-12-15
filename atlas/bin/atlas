@@ -667,6 +667,36 @@ def cmd_tokens(args) -> int:
     return _lazy_dispatch("tokens_cli", args)
 
 
+def cmd_tui(args) -> int:
+    """Terminal-only dashboard (Textual). Optional dep: requirements-tui.txt.
+
+    The CLI shebang is env python3, so an activated foreign venv (or the
+    system python) may lack textual even when the Atlas .venv has it.
+    Re-exec under the Atlas venv python in that case.
+    """
+    sys.path.insert(0, str(REPO_ROOT))
+    try:
+        import textual  # noqa: F401
+    except ImportError:
+        venv_py = REPO_ROOT / ".venv" / "bin" / "python"
+        if (venv_py.is_file() and not os.environ.get("ATLAS_TUI_REEXEC")
+                and Path(sys.executable) != venv_py):
+            os.environ["ATLAS_TUI_REEXEC"] = "1"
+            os.execv(str(venv_py),
+                     [str(venv_py), str(Path(__file__).resolve()), "tui",
+                      *sys.argv[2:]])
+    try:
+        from tui.app import run
+    except ImportError as e:
+        if os.environ.get("ATLAS_DEBUG"):
+            raise
+        ERR_CONSOLE.print(red(f"ERR: TUI unavailable ({e})."))
+        ERR_CONSOLE.print(dim("Install it into the Atlas venv: "
+                              ".venv/bin/pip install -r requirements-tui.txt"))
+        return 1
+    return run()
+
+
 # ---------------------------------------------------------------------------
 # Dashboard subcommand (admin web UI) — delegates to dashboard_cli
 # ---------------------------------------------------------------------------
@@ -869,6 +899,7 @@ SUBCOMMANDS = {
     "setup":           cmd_setup,
     "ports":           cmd_ports,
     "tokens":          cmd_tokens,
+    "tui":             cmd_tui,
     "--version":       cmd_version,
     "-v":              cmd_version,
 }
@@ -902,6 +933,7 @@ HELP_TEXT = f"""
 [bold]Insight[/bold]
   [cyan]atlas[/cyan] status               Service + HTTP + key summary
   [cyan]atlas[/cyan] tokens               Token usage analytics (all recorded requests)
+  [cyan]atlas[/cyan] tui                  Terminal-only dashboard (Textual)
   [cyan]atlas[/cyan] logs                 Tail logs (journald or file)
   [cyan]atlas[/cyan] config               Show resolved config values
   [cyan]atlas[/cyan] doctor               Diagnose common problems
@@ -999,6 +1031,9 @@ examples:
 
     # tokens — read-only analytics over existing proxy records
     sub.add_parser("tokens", help="Show token usage analytics")
+
+    # tui — terminal-only dashboard
+    sub.add_parser("tui", help="Terminal-only dashboard (Textual)")
 
     # import-key / import-key-file
     sp_ik = sub.add_parser("import-key", help="Append a single API key to the key file")

@@ -79,6 +79,13 @@ class PersistentRoomStore:
                 seq=r["seq"], ts=float(r["ts"])))
         return out
 
+    def set_member_status(self, room_id: str, agent: str,
+                          status: str) -> None:
+        try:
+            store.update_member(room_id, agent, status=status)
+        except Exception:
+            pass
+
     # tasks ----------------------------------------------------------
     def upsert_task(self, task: TaskRecord) -> TaskRecord:
         existing = store.get_task(task.id) if task.id else None
@@ -236,21 +243,72 @@ class HermesApiAdapter:
             if self._interrupted:
                 yield AgentEvent.result("BLOCKED", "interrupted")
                 return
+            # Stream: thinking + text live, tool calls assembled.
+            calls_by_idx: dict[int, dict] = {}
+            round_text = ""
+            buf: list[str] = []
             async with httpx.AsyncClient(timeout=180, trust_env=False) as c:
-                r = await c.post(
-                    "http://127.0.0.1:8788/v1/chat/completions",
-                    headers={"Authorization": "Bearer dummy"},
-                    json={"model": "meta/muse-ember-1.1:free",
-                          "messages": messages, "tools": [tool]})
-                r.raise_for_status()
-                msg = r.json()["choices"][0]["message"]
-            calls = msg.get("tool_calls") or []
-            if msg.get("content"):
-                text = msg["content"]
-                yield AgentEvent.text_event(text)
+                async with c.stream(
+                        "POST",
+                        "http://127.0.0.1:8788/v1/chat/completions",
+                        headers={"Authorization": "Bearer <redacted>"},
+                        json={"model": "meta/muse-ember-1.1:free",
+                              "messages": messages, "tools": [tool],
+                              "stream": True}) as r:
+                    r.raise_for_status()
+                    async for line in r.aiter_lines():
+                        if self._interrupted:
+                            yield AgentEvent.result("BLOCKED",
+                                                    "interrupted")
+                            return
+                        if not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data)
+                        except ValueError:
+                            continue
+                        delta = ((chunk.get("choices") or [{}])[0]
+                                 .get("delta") or {})
+                        think = (delta.get("reasoning_content")
+                                 or delta.get("reasoning") or "")
+                        if think:
+                            yield AgentEvent.thinking_event(str(think))
+                        piece = delta.get("content") or ""
+                        if piece:
+                            round_text += piece
+                            buf.append(piece)
+                            if sum(map(len, buf)) >= 1500:
+                                yield AgentEvent.text_event(
+                                    "".join(buf))
+                                buf.clear()
+                        for tc in delta.get("tool_calls") or []:
+                            idx = int(tc.get("index") or 0)
+                            slot = calls_by_idx.setdefault(idx, {
+                                "id": "", "type": "function",
+                                "function": {"name": "",
+                                             "arguments": ""}})
+                            if tc.get("id"):
+                                slot["id"] = tc["id"]
+                            fn = tc.get("function") or {}
+                            if fn.get("name"):
+                                slot["function"]["name"] = fn["name"]
+                            if fn.get("arguments"):
+                                slot["function"]["arguments"] += \
+                                    fn["arguments"]
+            if buf:
+                yield AgentEvent.text_event("".join(buf))
+                buf.clear()
+            calls = [calls_by_idx[k] for k in sorted(calls_by_idx)]
+            if round_text:
+                text = round_text
             if not calls:
                 break
-            messages.append(msg)
+            messages.append({"role": "assistant",
+                             "content": round_text or None,
+                             "tool_calls": calls})
             for call in calls:
                 try:
                     env = json.loads(call["function"]["arguments"])
@@ -262,7 +320,14 @@ class HermesApiAdapter:
                 messages.append({
                     "role": "tool", "tool_call_id": call.get("id", ""),
                     "content": json.dumps(result)[:2000]})
-        yield AgentEvent.result("DONE", text[:4000] or "delegated")
+            # After delegating, Hermes gets one short closing round;
+            # the dispatcher already posted the delegation card, so
+            # instruct against dispatch boilerplate repeats.
+            messages.append({"role": "system", "content":
+                "Delegation dispatched and already shown in the room. "
+                "Reply with at most one short sentence, or nothing. "
+                "No task ids, no recap of what you sent."})
+        yield AgentEvent.result("DONE", text[:4000])
 
     async def interrupt(self, agent):
         self._interrupted = True

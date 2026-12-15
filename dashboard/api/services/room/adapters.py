@@ -1260,12 +1260,32 @@ class DispatcherAdapter:
             queue_before = len(delegate_mcp.load_queue(
                 Path(self.adapter.delegate_queue)))
         status, text = "failed", ""
+        buf: list[str] = []
+
+        def flushed() -> list:
+            if not buf:
+                return []
+            joined = "".join(buf)
+            buf.clear()
+            return [AgentEvent.text_event(joined)] if joined.strip() else []
+
         async for ev in self.adapter.activate(
                 prompt, envelope=envelope, digest=self.digest,
                 deadline_s=deadline):
-            if ev.kind in ("text_delta", "text") and ev.text:
-                yield AgentEvent.text_event(ev.text)
+            if ev.kind == "thinking" and ev.text:
+                yield AgentEvent.thinking_event(ev.text)
+            elif ev.kind in ("text_delta", "text") and ev.text:
+                # Coalesce stream fragments into group-chat messages:
+                # flush on paragraph break or a decent chunk, never
+                # one bubble per delta (the verbose screenshot).
+                buf.append(ev.text)
+                joined = "".join(buf)
+                if len(joined) >= 1500:
+                    for out in flushed():
+                        yield out
             elif ev.kind == "tool_use":
+                for out in flushed():
+                    yield out
                 if agent == "hermes" and (ev.name or "").lower() in (
                         "terminal", "edit", "execute", "execute_code",
                         "delegate_task", "write_file", "patch"):
@@ -1287,11 +1307,15 @@ class DispatcherAdapter:
                     args = {"detail": ev.meta[:500]}
                 yield AgentEvent.tool_event(ev.name or "tool", args)
             elif ev.kind == "contract_violation":
+                for out in flushed():
+                    yield out
                 yield AgentEvent.tool_event(
                     ev.name or "contract_violation",
                     {"contract_violation": ev.text})
             elif ev.kind == "done":
                 status = ev.status
+        for out in flushed():
+            yield out
         result = self.adapter.result
         if result is not None:
             text = result.text

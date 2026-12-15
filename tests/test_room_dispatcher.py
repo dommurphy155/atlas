@@ -354,7 +354,7 @@ def test_fan_out_max_two_delegations_per_hermes_activation(tmp_path):
 
 def test_harness_turn_cap_ends_activation_not_chain(tmp_path):
     env = envelope(budget={"max_harness_turns": 2})
-    tools = [AgentEvent.tool_event("read", {"path": f"src/{i}.py"}) for i in range(3)]
+    tools = [AgentEvent.tool_event("read", {"path": f"src/{i}.py"}) for i in range(17)]  # cap floor is 15
     scripts = {
         "hermes": [[AgentEvent.delegation(env), AgentEvent.result("DONE", "delegated")],
                    [AgentEvent.result("DONE", "noted the cap")]],
