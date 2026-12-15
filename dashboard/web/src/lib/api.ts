@@ -490,18 +490,18 @@ export const api = {
       `/chat/sessions/${sid}${agent ? `?agent=${encodeURIComponent(agent)}` : ""}`,
     ),
   chatNewSession: (agent: string, model = "", cwd = "", title = "",
-                   permissionMode = "") =>
+                   permissionMode = "", effort = "") =>
     req<{ session: import("../pages/chat/types").Session }>("/chat/sessions", {
       method: "POST",
       body: JSON.stringify({ agent, model, cwd, title,
-                             permission_mode: permissionMode }),
+                             permission_mode: permissionMode, effort }),
     }),
   chatSend: (sid: string, content: string, permissionMode = "", cwd = "",
-             attachmentIds: string[] = []) =>
+             attachmentIds: string[] = [], effort = "") =>
     req<{ ok: boolean; queued?: boolean; session_id?: string; adopted?: boolean }>(`/chat/sessions/${sid}/message`, {
       method: "POST",
       body: JSON.stringify({ content, permission_mode: permissionMode, cwd,
-                             attachment_ids: attachmentIds }),
+                             attachment_ids: attachmentIds, effort }),
     }, SEND_TIMEOUT),
   // Composer attachment upload: JSON base64 (CSRF middleware requires
   // application/json mutations; no multipart dependency). Generous
@@ -544,6 +544,11 @@ export const api = {
     req<OkResult>(`/chat/sessions/${sid}`, {
       method: "PATCH",
       body: JSON.stringify({ permission_mode: permissionMode }),
+    }),
+  chatSetEffort: (sid: string, effort: string) =>
+    req<OkResult>(`/chat/sessions/${sid}`, {
+      method: "PATCH",
+      body: JSON.stringify({ effort }),
     }),
   chatApprovalDecision: (sid: string, approvalId: string,
                          decision: "allow" | "always" | "deny") =>

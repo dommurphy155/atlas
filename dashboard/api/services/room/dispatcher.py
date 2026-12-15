@@ -1446,12 +1446,22 @@ class RoomDispatcher:
         if req.agent == "hermes":
             self._agent_failed.pop("hermes", None)
         summary = result.text or partial
-        self._post(req.agent, "result", summary, task_id=req.task_id,
-                   chain_id=req.chain_id, status=result.status,
-                   verdict=result.payload.get("verdict", ""),
-                   findings=result.payload.get("findings", []),
-                   files_changed=result.payload.get("files_changed", []),
-                   tests=result.payload.get("tests", ""))
+        # Dedupe: the agent's prose already posted as text message(s).
+        # A RESULT card repeating identical text (plain chat reply, no
+        # task/verdict/files) is a duplicate — suppress it. Task results
+        # keep their card (verdict/checkpoint/handover live there).
+        _dup = (not req.task_id
+                and not result.payload.get("verdict")
+                and not result.payload.get("files_changed")
+                and summary.strip()
+                and summary.strip() == partial.strip())
+        if not _dup:
+            self._post(req.agent, "result", summary, task_id=req.task_id,
+                       chain_id=req.chain_id, status=result.status,
+                       verdict=result.payload.get("verdict", ""),
+                       findings=result.payload.get("findings", []),
+                       files_changed=result.payload.get("files_changed", []),
+                       tests=result.payload.get("tests", ""))
 
         # Repeat / no-progress across activations (§2.7).
         repeat_key = (f"{req.chain_id}:{req.agent}:"

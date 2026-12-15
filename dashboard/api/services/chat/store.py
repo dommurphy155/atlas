@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS chat_session (
     agent_ref   TEXT NOT NULL DEFAULT '',
     turn_id     TEXT NOT NULL DEFAULT '',
     permission_mode TEXT NOT NULL DEFAULT '',
+    effort      TEXT NOT NULL DEFAULT '',
     created_at  INTEGER NOT NULL,
     updated_at  INTEGER NOT NULL
 );
@@ -126,6 +127,9 @@ def init_chat_tables() -> None:
         if "permission_mode" not in cols:
             conn.execute("ALTER TABLE chat_session ADD COLUMN "
                          "permission_mode TEXT NOT NULL DEFAULT ''")
+        if "effort" not in cols:
+            conn.execute("ALTER TABLE chat_session ADD COLUMN "
+                         "effort TEXT NOT NULL DEFAULT ''")
         # Per-row ownership: sessions are stamped with the creating session
         # cookie so one admin session cannot read/rename another's transcript.
         if "owner" not in cols:
@@ -240,6 +244,12 @@ def _now() -> int:
 # The three user-facing modes, in menu order. Legacy global values map
 # onto them: workspace/readonly were "ask-ish" restrictions, full is full.
 PERMISSION_MODES = ("ask", "approve_for_me", "full")
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+
+
+def normalize_effort(value: str | None) -> str:
+    e=(value or '').strip().lower()
+    return e if e in EFFORT_LEVELS else ''
 _LEGACY_PERMISSION_MODES = {"workspace": "ask", "readonly": "ask",
                             "manual": "ask", "auto": "approve_for_me"}
 
@@ -276,7 +286,7 @@ def session_permission_mode(sess: dict | None) -> str:
 def create_session(agent: str, title: str = "", model: str = "",
                    cwd: str = "", owner: str = "",
                    max_active: int | None = None,
-                   permission_mode: str = "") -> dict[str, Any]:
+                   permission_mode: str = "", effort: str = "") -> dict[str, Any]:
     sid = _uid()
     ts = _now()
     # Bound row fields regardless of caller (router also validates).
@@ -309,10 +319,10 @@ def create_session(agent: str, title: str = "", model: str = "",
                 raise ValueError("session limit reached")
         conn.execute(
             "INSERT INTO chat_session (id,agent,title,model,cwd,status,"
-            "agent_ref,created_at,updated_at,owner,permission_mode) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "agent_ref,created_at,updated_at,owner,permission_mode,effort) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (sid, agent, title or f"{agent} session", model, cwd, "idle",
-             "", ts, ts, owner, mode),
+             "", ts, ts, owner, mode, normalize_effort(effort)),
         )
     return get_session(sid)  # type: ignore[return-value]
 

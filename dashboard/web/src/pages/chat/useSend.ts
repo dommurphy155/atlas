@@ -98,7 +98,8 @@ export function useSend(deps: SendDeps) {
         if (draft) {
           const title = titleFromPrompt(text || attachments[0]?.name || "");
           const created = await api.chatNewSession(
-            draft.agent, "", draft.cwd || "", title, draft.permission_mode || "");
+            draft.agent, "", draft.cwd || "", title, draft.permission_mode || "",
+            localStorage.getItem(`atlas-effort-${sid}`) || "");
           materialised = {
             ...created.session,
             title,
@@ -156,7 +157,8 @@ export function useSend(deps: SendDeps) {
             : "";
         const r = await api.chatSend(
           targetSid, text, localMode, localCwd,
-          attachments.map((a) => a.id));
+          attachments.map((a) => a.id),
+          localStorage.getItem(`atlas-effort-${sid}`) || sessions.find((x) => x.id === sid)?.effort || "");
 
         // A session created from the default title should adopt its first
         // prompt as a name, so the sidebar reads like a conversation list

@@ -1099,7 +1099,14 @@ export default function RoomWorkspace({ user }: { user?: string }) {
                 ))}
               </div>
             </div>
-          ) : timeline.map(timelineCard)}
+          ) : timeline.filter((item, i) => {
+              /* Dedupe legacy duplicates: a RESULT card identical to the
+                 preceding agent message (same author/body, no task). */
+              if (item.kind !== "result" || item.task_id) return true;
+              const prev = timeline[i - 1];
+              return !(prev && prev.author === item.author
+                && prev.body.trim() === item.body.trim());
+            }).map(timelineCard)}
         </div>
 
         {pendingApprovals.length > 0 && (

@@ -695,7 +695,7 @@ html[data-awake="0"] *::after {
 }
 /* Chat workspace fills the available height at every viewport. */
 .chat-page { min-height: 0; }
-.main:has(.chat-page .chat-body) { min-height: 0; }
+.main:has(.chat-page .chat-body), .main:has(.chat-page .room-shell) { min-height: 0; }
 
 /* Phones: model rows stack (name/tasks above a full-width Switch), chat tab
    bar wraps instead of colliding with Split View, chat fills height. */
@@ -709,7 +709,7 @@ html[data-awake="0"] *::after {
   .chat-tabbar-ctl { flex: none; }
   .chat-session { align-items: flex-start; }
 }
-.main:has(.chat-page .chat-body) { height: 100dvh; }
+.main:has(.chat-page .chat-body), .main:has(.chat-page .room-shell) { height: 100dvh; }
 .chat-page { flex: 1 1 auto; min-height: 0; }
 .chat-body { flex: 1 1 auto; }
 @media (min-width: 901px) {
@@ -734,14 +734,14 @@ html[data-awake="0"] *::after {
    848px clipped .content), inflating the whole chain. Scope: only panes
    hosting the chat workspace become bounded flex columns; other pages keep
    normal document scrolling inside .content. */
-.content:has(.chat-page .chat-body) > .pane {
+.content:has(.chat-page .chat-body) > .pane, .content:has(.chat-page .room-shell) > .pane {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
-.content:has(.chat-page .chat-body) > .pane > * {
+.content:has(.chat-page .chat-body) > .pane, .content:has(.chat-page .room-shell) > .pane > * {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;

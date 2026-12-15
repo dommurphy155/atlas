@@ -135,11 +135,19 @@ export function useSlotOps(d: SlotOpsDeps) {
           after: Math.max(cur.after, atSeq ?? 0),
           messages: [...fetched, ...optimistic],
           events: (r.events || []) as ChatEvent[],
-          // Only a terminal-status refetch (atSeq set) ends the turn.
-          // Snapshot/resync refetches happen mid-turn and must not
-          // clear the streaming buffer or busy state.
-          streaming: atSeq !== undefined ? "" : cur.streaming,
-          busy: atSeq !== undefined ? false : cur.busy,
+          // Terminal refetch ends the turn; so does a server session
+          // already in a terminal state (done/failed) — a lost status
+          // frame must not wedge the UI at "Thinking…" forever after
+          // the reply landed. Mid-turn snapshot/resync (status active)
+          // preserves buffer + busy.
+          streaming: atSeq !== undefined
+            || ["done", "failed"].includes(r.session?.status ?? "")
+            ? "" : cur.streaming,
+          busy: atSeq !== undefined
+            || ["done", "failed"].includes(r.session?.status ?? "")
+            ? false : cur.busy,
+          activity: ["done", "failed"].includes(r.session?.status ?? "")
+            ? "" : cur.activity,
         };
       });
     } catch {

@@ -383,6 +383,44 @@ function MessageRow({
   );
 }
 
+
+/* Effort/reasoning selector: persisted per session (PATCH), drafts
+   carry it in localStorage into first send. Wired per harness:
+   Claude --effort, Codex effort/model_reasoning_effort, Hermes
+   reasoning_effort overlay. */
+function EffortSelect({ session, disabled }: { session: Session; disabled?: boolean }) {
+  const [effort, setEffort] = useState(
+    () => session.effort || localStorage.getItem(`atlas-effort-${session.id}`) || "");
+  useEffect(() => {
+    setEffort(session.effort || localStorage.getItem(`atlas-effort-${session.id}`) || "");
+  }, [session.id, session.effort]);
+  return (
+    <label className="effort-wrap" title="Reasoning effort for this chat">
+      <span>Effort</span>
+      <select
+        value={effort}
+        disabled={disabled}
+        aria-label="Reasoning effort"
+        onChange={(e) => {
+          const v = e.target.value;
+          setEffort(v);
+          if (v) localStorage.setItem(`atlas-effort-${session.id}`, v);
+          else localStorage.removeItem(`atlas-effort-${session.id}`);
+          if (!session.draft && session.source !== "history")
+            api.chatSetEffort(session.id, v).catch(() => {});
+        }}
+      >
+        <option value="">Default</option>
+        <option value="low">Low</option>
+        <option value="medium">Medium</option>
+        <option value="high">High</option>
+        <option value="xhigh">XHigh</option>
+        <option value="max">Max</option>
+      </select>
+    </label>
+  );
+}
+
 export default function Conversation({
   session,
   agents,
@@ -994,6 +1032,7 @@ export default function Conversation({
                 onChange={onPermissionChange}
                 disabled={readOnly}
               />
+              <EffortSelect session={session} disabled={readOnly} />
               <button
                 type="button"
                 onClick={() => fileInput.current?.click()}
@@ -1044,12 +1083,12 @@ export default function Conversation({
               <div className="chat-menu-wrap">
                 <button
                   onClick={() => setAgentMenu((v) => !v)}
-                  title="Start a new session with another agent"
-                  aria-label="Start a new session with another agent"
+                  title={`Currently ${session.display || session.agent}. Tap to start a new session with another agent (Claude / Codex / Hermes)`}
+                  aria-label={`Switch agent. Currently ${session.display || session.agent}; tap to choose another`}
                   aria-haspopup="menu"
                   aria-expanded={agentMenu}
                 >
-                  <ArrowLeftRight size={14} strokeWidth={1.75} /> <span>New agent</span>
+                  <ArrowLeftRight size={14} strokeWidth={1.75} /> <span>Switch agent · {session.display || session.agent}</span>
                 </button>
                 <Menu
                   open={agentMenu}

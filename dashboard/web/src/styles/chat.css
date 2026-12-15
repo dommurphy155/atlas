@@ -9,17 +9,20 @@
 /* Fill the viewport: app-shell is 100vh with a sticky topbar, so subtract it.
    `.main` is a flex column — it must pass height down to `.content`, which
    only grows the page when it hosts the workspace (via :has). */
-.main:has(.chat-page .chat-body) {
-  height: 100vh;
+.main:has(.chat-page .chat-body),
+.main:has(.chat-page .room-shell) {
+  height: 100dvh;
   min-height: 0;
   overflow: hidden;
 }
-.content:has(.chat-page .chat-body) {
+.content:has(.chat-page .chat-body),
+.content:has(.chat-page .room-shell) {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   /* Chat is a full workspace — let it use the entire content width, not the
      centered 1560px reading column used by the other pages. */
   max-width: none;
@@ -2127,3 +2130,13 @@
   color: var(--text-3);
 }
 .chat-session-search::-webkit-search-cancel-button { display: none; }
+
+/* Bug fix: menu wrappers must be the positioning anchor, otherwise
+   absolute GlassMenu/Menu anchors to a tall ancestor and opens
+   offscreen (folder/permissions/switch appeared to do nothing). */
+.chat-menu-wrap { position: relative; display: inline-flex; }
+.effort-wrap { display: inline-flex; align-items: center; gap: 5px; font-size: var(--t-xs); color: var(--text-2); }
+.effort-wrap select { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 3px 5px; font: inherit; }
+/* Composer flush to viewport bottom on every chat surface/size:
+   no content bottom padding, safe-area only. */
+.main .content:has(.chat-page.chat-body), .main .content:has(.room-shell) { padding-bottom: env(safe-area-inset-bottom, 0px); }

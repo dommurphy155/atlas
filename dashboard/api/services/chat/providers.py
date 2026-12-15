@@ -207,7 +207,7 @@ def _mode(turn: "Turn") -> str:
         return "approve_for_me"
 
 
-def child_env(agent: str = "", mode: str = "") -> dict[str, str]:
+def child_env(agent: str = "", mode: str = "", effort: str = "") -> dict[str, str]:
     """Environment for agent processes.
 
     Agents need a realistic environment (USER, TMPDIR, XDG_*, TZ, …) — a
@@ -238,7 +238,7 @@ def child_env(agent: str = "", mode: str = "") -> dict[str, str]:
         # Per-mode HERMES_HOME overlay: approvals.mode is config-only
         # (no CLI flag), so ask/smart need distinct config.yaml files
         # while sessions/state stay shared via symlinks.
-        home = ensure_hermes_home(mode or permission_mode())
+        home = ensure_hermes_home(mode or permission_mode(), effort)
         if home:
             env["HERMES_HOME"] = home
     env["CODEX_NON_INTERACTIVE"] = "1"
@@ -298,7 +298,7 @@ def child_env(agent: str = "", mode: str = "") -> dict[str, str]:
 # ---------------------------------------------------------------------------
 # Hermes per-mode home overlay
 # ---------------------------------------------------------------------------
-def ensure_hermes_home(mode: str) -> str:
+def ensure_hermes_home(mode: str, effort: str = "") -> str:
     """A HERMES_HOME whose config.yaml carries this mode's approvals.
 
     Hermes has no flag for approvals.mode (manual|smart|off) and no
@@ -327,7 +327,7 @@ def ensure_hermes_home(mode: str) -> str:
         base = os.environ.get("DASHBOARD_DATA_DIR", "").strip()
         root = (Path(base) if base
                 else Path(agent_workspace()).parent / ".atlas-dashboard")
-        overlay = root / "hermes-homes" / mode
+        overlay = root / "hermes-homes" / (mode + ("-" + effort if effort else ""))
         overlay.mkdir(parents=True, exist_ok=True)
         for entry in real.iterdir():
             if entry.name == "config.yaml":
@@ -349,7 +349,7 @@ def ensure_hermes_home(mode: str) -> str:
         sig = ""
         if src.is_file():
             st = src.stat()
-            sig = f"{st.st_mtime_ns}:{st.st_size}:{approvals}"
+            sig = f"{st.st_mtime_ns}:{st.st_size}:{approvals}:{effort}"
         if not dst.is_file() or not stamp.is_file() \
                 or stamp.read_text(errors="replace").strip() != sig:
             text = src.read_text(encoding="utf-8", errors="replace") \
@@ -375,6 +375,12 @@ def ensure_hermes_home(mode: str) -> str:
                     disp = {}
                 disp["show_reasoning"] = False
                 cfg["display"] = disp
+                if effort in ("low", "medium", "high", "xhigh", "max"):
+                    agent_cfg = cfg.get("agent")
+                    if not isinstance(agent_cfg, dict):
+                        agent_cfg = {}
+                    agent_cfg["reasoning_effort"] = effort
+                    cfg["agent"] = agent_cfg
                 text = yaml.safe_dump(cfg, sort_keys=False)
             except Exception:  # noqa: BLE001 — fall back to append
                 if text and not text.endswith("\n"):
@@ -426,6 +432,7 @@ class Turn:
     cwd: str = ""           # working directory for the turn
     fork: bool = False
     permission_mode: str = ""  # ask | approve_for_me | full ('' = default)
+    effort: str = ""  # low|medium|high|xhigh|max ('' = harness default)
     # Composer attachments resolved server-side (attachments.delivery_record):
     # [{id, kind, name, mime, path, images: [{path, mime}], note}].
     # Video arrives as extracted frame images; see attachments.py.
@@ -646,6 +653,8 @@ class ClaudeAdapter(Adapter):
             if not _safe_arg(turn.model):
                 return None
             cmd += ["--model", turn.model]
+        if turn.effort in ("low", "medium", "high", "xhigh", "max"):
+            cmd += ["--effort", turn.effort]
         return cmd
 
     def parse(self, line: str) -> list[Event]:
@@ -818,6 +827,8 @@ def codex_thread_params(turn: "Turn", mode: str) -> dict[str, Any]:
     }
     if turn.model and _safe_arg(turn.model):
         params["model"] = turn.model
+    if turn.effort in ("low", "medium", "high", "xhigh", "max"):
+        params["effort"] = turn.effort
     # modelProvider is deliberately NOT set: ~/.codex/config.toml already
     # points Codex at the Atlas proxy provider, and overriding it here
     # would bypass the operator's wiring.
@@ -923,6 +934,8 @@ class CodexAdapter(Adapter):
         else:
             cmd = [exe, "exec", *image_argv, *prompt_argv]
         cmd += ["--json", "--skip-git-repo-check"]
+        if turn.effort in ("low", "medium", "high", "xhigh", "max"):
+            cmd += ["-c", f'model_reasoning_effort="{turn.effort}"']
         # Fallback-only mapping (exec cannot ask mid-turn):
         #   ask            workspace-write + on-request + user reviewer:
         #                  boundary crossings blocked, not prompted.

@@ -68,17 +68,8 @@ def _resolve_shell(requested: str) -> str:
 async def new_terminal(body: NewTerminal, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
-    try:
-        # Fail closed: an unreadable settings row must not silently open a root
-        # shell. The flag defaults to True and only an explicit "false" disables.
-        require_reauth_flag = store.get_settings().get("terminal_require_reauth",
-                                                       "true") != "false"
-    except Exception:  # noqa: BLE001
-        require_reauth_flag = True
-    # Fresh password required (strict): a login-minted 15-min window must
-    # never be sufficient to spawn a shell — that was the audit finding.
-    if require_reauth_flag and not require_reauth_strict(request, body.password):
-        raise HTTPException(403, "password confirmation required")
+    # No password re-confirmation (Dominic): logged-in session + CSRF
+    # is the proof; opening a terminal must not re-ask.
     try:
         default_shell = store.get_settings().get("terminal_shell", "")
     except Exception:  # noqa: BLE001
@@ -129,9 +120,7 @@ async def delete_terminal(tid: str, request: Request,
     require_csrf(request)
     rate_limit(request, 30, window=60)
     password = (body.password if body else "") or ""
-    # Closing a terminal is not a step-up operation: the session is the proof.
-    if not require_reauth(request, password, allow_window=True):
-        raise HTTPException(403, "password confirmation required")
+    # Closing: session is the proof, no re-confirmation.
     if not term_svc.owned_by(tid, _owner_of(request)):
         raise HTTPException(404, "unknown terminal")
     return {"ok": term_svc.kill(tid)}

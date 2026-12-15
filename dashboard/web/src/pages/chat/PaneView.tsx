@@ -122,7 +122,9 @@ export default function PaneView(p: PaneViewProps) {
   return (
     <Conversation
       key={s.id}
-      session={{ ...s, status: data.busy ? "active" : s.status }}
+      session={{ ...s, status: data.busy
+        && s.status !== "done" && s.status !== "failed"
+        ? "active" : s.status }}
       agents={p.agents}
       messages={data.messages}
       events={data.events}

@@ -62,6 +62,7 @@ class NewSession(BaseModel):
     # Draft chats carry their chosen mode locally until first send;
     # materialising sends it here so it lands on the real row.
     permission_mode: str = Field(default="", max_length=32)
+    effort: str = Field(default="", max_length=16)
 
 
 class Message(BaseModel):
@@ -74,6 +75,7 @@ class Message(BaseModel):
     # Composer attachments uploaded via POST /chat/attachments.
     # Ids only — the server resolves + owner-checks them.
     attachment_ids: list[str] = Field(default_factory=list, max_length=8)
+    effort: str = Field(default="", max_length=16)
 
 
 class Rename(BaseModel):
@@ -82,6 +84,7 @@ class Rename(BaseModel):
     title: str | None = Field(default=None, max_length=300)
     permission_mode: str | None = Field(default=None, max_length=32)
     cwd: str | None = Field(default=None, max_length=4096)
+    effort: str | None = Field(default=None, max_length=16)
 
 
 class ApprovalDecision(BaseModel):
@@ -288,7 +291,8 @@ def new_session(body: NewSession, request: Request) -> dict:
     try:
         created = store.create_session(agent, body.title, body.model,
                                        cwd, owner=owner,
-                                       max_active=cap, permission_mode=mode)
+                                       max_active=cap, permission_mode=mode,
+                                       effort=store.normalize_effort(body.effort))
     except ValueError:
         raise HTTPException(429, "session limit reached") from None
     try:
@@ -431,6 +435,11 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
             await asyncio.to_thread(store.update_session, target_id, cwd=picked)
             sess_row = {**sess_row, "cwd": picked}
         await asyncio.to_thread(folders.record_recent, owner, picked)
+    if body.effort:
+        eff = store.normalize_effort(body.effort)
+        if sess_row.get("effort") != eff:
+            await asyncio.to_thread(store.update_session, target_id, effort=eff)
+            sess_row = {**sess_row, "effort": eff}
     if body.permission_mode:
         # Mode picked while this was a draft/history row (or changed
         # in another tab): persist before the turn so argv is built
@@ -492,6 +501,8 @@ async def rename_session(sid: str, body: Rename, request: Request) -> dict:
         fields["permission_mode"] = _valid_mode(body.permission_mode)
     if body.cwd is not None:
         fields["cwd"] = _valid_cwd(body.cwd)
+    if body.effort is not None:
+        fields["effort"] = store.normalize_effort(body.effort)
     if not fields:
         raise HTTPException(400, "nothing to update")
     store.update_session(sid, **fields)

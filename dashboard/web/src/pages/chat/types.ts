@@ -34,6 +34,7 @@ export type Session = {
   // Per-session permission mode; drafts carry it locally until the
   // first send materialises the row with it.
   permission_mode?: PermissionMode;
+  effort?: string;
   // Folder explicitly picked on a history row: rides the next send
   // and lands on the adopted row (discovered cwd alone must not).
   cwd_picked?: boolean;

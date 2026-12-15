@@ -10,10 +10,8 @@
   gap: 12px;
   min-height: 0;
   flex: 1;
-  /* Fill the viewport below topbar + page head + agent chips so the
-     timeline scrolls internally and the composer stays pinned. */
-  height: calc(100dvh - 228px);
-  min-height: 480px;
+  /* Fill remaining viewport height (parent chain is 100dvh flex via
+     chat.css :has rules); timeline scrolls, composer pinned flush. */
 }
 .room-shell.with-inspector {
   grid-template-columns: 264px minmax(0, 1fr) 360px;
@@ -418,9 +416,12 @@
 }
 @media (max-width: 820px) {
   .room-shell, .room-shell.with-inspector {
-    grid-template-columns: minmax(0, 1fr); height: auto; min-height: 0;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    min-height: 0;
   }
-  .room-timeline { max-height: 54dvh; }
+  .room-centre { min-height: 0; }
+  .room-timeline { max-height: none; flex: 1; min-height: 0; }
   .room-rail { overflow: visible; }
   .room-roster { display: none; }
   .room-rooms { padding: 8px; }

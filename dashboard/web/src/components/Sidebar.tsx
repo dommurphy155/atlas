@@ -165,11 +165,11 @@ export default function Sidebar({
   }, [current]);
 
   const onGroupHeader = (d: Destination) => {
+    /* Header click ONLY expands/collapses the dropdown — never navigates.
+       The user then chooses an undertab (Dominic: clicking a grouped tab
+       opened a page first and the dropdown only appeared on return). */
     const isOpen = !!expanded[d.id];
     setExpanded(isOpen ? {} : { [d.id]: true });
-    /* Expanding navigates to the last-used (or first) section; collapsing
-       just folds the undertabs away and stays on the current page. */
-    if (!isOpen) setPage(lastSection.current[d.id] ?? d.sections[0].id);
   };
 
   let lastGroup = "";

@@ -217,7 +217,7 @@ class Session:
             # merging would bury frames in log noise. Drained below.
             stderr=(asyncio.subprocess.PIPE if self._transport == "acp"
                     else asyncio.subprocess.STDOUT),
-            env=providers.child_env(self._agent(), providers._mode(turn)),
+            env=providers.child_env(self._agent(), providers._mode(turn), turn.effort),
             cwd=cwd,
             limit=STREAM_LIMIT,
             **kwargs,
@@ -393,6 +393,7 @@ class Session:
                               ref=ref, session_id=self.id,
                               cwd=cwd,
                               permission_mode=store.session_permission_mode(sess),
+                              effort=store.normalize_effort(sess.get("effort")),
                               attachments=attachments)
         # A fresh Claude session must be created under Atlas's own id so the
         # row id and the CLI session id agree from the first turn.
