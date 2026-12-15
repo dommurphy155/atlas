@@ -675,24 +675,34 @@ def cmd_tui(args) -> int:
     Re-exec under the Atlas venv python in that case.
     """
     sys.path.insert(0, str(REPO_ROOT))
+    sys.path.insert(0, str(REPO_ROOT / "atlas" / "bin"))
     try:
         import textual  # noqa: F401
     except ImportError:
-        venv_py = REPO_ROOT / ".venv" / "bin" / "python"
-        if (venv_py.is_file() and not os.environ.get("ATLAS_TUI_REEXEC")
-                and Path(sys.executable) != venv_py):
-            os.environ["ATLAS_TUI_REEXEC"] = "1"
-            os.execv(str(venv_py),
-                     [str(venv_py), str(Path(__file__).resolve()), "tui",
-                      *sys.argv[2:]])
+        # Self-heal, never dead-end: ensure venv + ALL deps (installs
+        # textual), then re-exec under the Atlas venv python.
+        import deps as _deps
+        venv_py = _deps.venv_python(REPO_ROOT)
+        if not os.environ.get("ATLAS_TUI_REEXEC"):
+            print("Atlas TUI dependencies missing — installing...")
+            try:
+                _deps.ensure_deps(REPO_ROOT)
+            except _deps.DepsError as e:
+                ERR_CONSOLE.print(red(f"ERR: {e}"))
+                return 1
+            if Path(sys.executable) != venv_py:
+                os.environ["ATLAS_TUI_REEXEC"] = "1"
+                os.execv(str(venv_py),
+                         [str(venv_py), str(Path(__file__).resolve()), "tui",
+                          *sys.argv[2:]])
     try:
         from tui.app import run
     except ImportError as e:
         if os.environ.get("ATLAS_DEBUG"):
             raise
         ERR_CONSOLE.print(red(f"ERR: TUI unavailable ({e})."))
-        ERR_CONSOLE.print(dim("Install it into the Atlas venv: "
-                              ".venv/bin/pip install -r requirements-tui.txt"))
+        ERR_CONSOLE.print(dim("Run `atlas update` to repair the install, "
+                              "then retry `atlas tui`."))
         return 1
     return run()
 

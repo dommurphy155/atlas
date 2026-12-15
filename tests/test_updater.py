@@ -35,6 +35,14 @@ class _FakeCompleted:
         self.stderr = stderr
 
 
+@pytest.fixture(autouse=True)
+def _fake_deps(monkeypatch):
+    # Dep self-healing has its own tests (test_deps.py); here it is a
+    # no-op success so build-step tests stay fast/offline.
+    monkeypatch.setattr("updater._ensure_deps",
+                        lambda r: ["python deps installed"])
+
+
 @pytest.fixture
 def git_repo(tmp_path):
     """A fake git checkout: has .git/ and a proxy package."""
@@ -67,6 +75,7 @@ class TestAlreadyUpToDate:
         monkeypatch.setattr("updater.current_version", lambda r: "1.0.0")
         # git pull returns 0 but HEAD is unchanged → no update.
         monkeypatch.setattr("updater._git", lambda *a, **k: _FakeCompleted(0))
+        monkeypatch.setattr("updater._apply_build_steps", lambda r, c: [])
         result = update_github(git_repo)
         assert result.updated is False
         assert "up to date" in result.message.lower()
@@ -258,14 +267,15 @@ class TestBuildSteps:
         _apply_build_steps(git_repo, ["dashboard/web/package-lock.json"])
         assert any("ci" in c for c in calls)
 
-    def test_build_steps_pip_on_requirements_change(self, git_repo, monkeypatch):
-        (git_repo / "requirements.txt").write_text("fastapi\n")
-        calls = []
-        monkeypatch.setattr("updater._run",
-                            lambda cmd, **kw: calls.append(cmd) or _FakeCompleted(0))
-        steps = _apply_build_steps(git_repo, ["requirements.txt"])
+    def test_build_steps_always_ensures_deps(self, git_repo, monkeypatch):
+        # Even with NO changed files (fresh/broken install, already up
+        # to date) update must heal deps — the YogSotho textual bug.
+        seen = []
+        monkeypatch.setattr("updater._ensure_deps",
+                            lambda r: seen.append(r) or ["python deps installed"])
+        steps = _apply_build_steps(git_repo, [])
+        assert seen == [git_repo]
         assert "python deps installed" in steps
-        assert any("pip" in " ".join(c) for c in calls)
 
     def test_build_steps_missing_npm_is_loud(self, git_repo, monkeypatch):
         self._web(git_repo)

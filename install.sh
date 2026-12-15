@@ -53,7 +53,7 @@ if [ $DRY_RUN -eq 1 ]; then
     python3 -m venv "$REPO_ROOT/.venv"
   fi
   "$REPO_ROOT/.venv/bin/python" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
-  "$REPO_ROOT/.venv/bin/python" -m pip install --quiet -r "$REPO_ROOT/requirements.txt" || { echo "[!] pip install failed"; exit 1; }
+  "$REPO_ROOT/.venv/bin/python" -m pip install --quiet -r "$REPO_ROOT/requirements.txt" -r "$REPO_ROOT/requirements-tui.txt" || { echo "[!] pip install failed"; exit 1; }
   exit 0
 fi
 
@@ -104,7 +104,7 @@ fi
 
 # ---- Install dependencies (quiet)
 "$REPO_ROOT/.venv/bin/python" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
-"$REPO_ROOT/.venv/bin/python" -m pip install --quiet -r "$REPO_ROOT/requirements.txt" || { echo "[!] pip install failed"; exit 1; }
+"$REPO_ROOT/.venv/bin/python" -m pip install --quiet -r "$REPO_ROOT/requirements.txt" -r "$REPO_ROOT/requirements-tui.txt" || { echo "[!] pip install failed"; exit 1; }
 
 # ---- Run the wizard
 cd "$REPO_ROOT"

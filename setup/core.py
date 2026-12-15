@@ -165,13 +165,17 @@ def install_requirements(repo: Path, venv_py: Path, quiet: bool = True) -> bool:
     if not req.exists():
         print(f"[!] requirements.txt not found at {req}", file=sys.stderr)
         return False
+    req_args = ["-r", str(req)]
+    tui_req = repo / "requirements-tui.txt"
+    if tui_req.exists():
+        req_args += ["-r", str(tui_req)]
     log = repo / ".installer.log"
     base = ["-q"] if quiet else ["-v"]
     try:
         with open(log, "ab") as lf:
             r = subprocess.run(
                 [str(venv_py), "-m", "pip", "install", *base, "--no-input",
-                 "-r", str(req)],
+                 *req_args],
                 stdout=lf, stderr=subprocess.STDOUT, timeout=600,
             )
     except (FileNotFoundError, subprocess.TimeoutExpired) as e:
@@ -187,7 +191,7 @@ def deps_importable(repo: Path, venv_py: Path) -> bool:
     """True if the venv can import the proxy runtime deps."""
     try:
         r = subprocess.run(
-            [str(venv_py), "-c", "import fastapi, uvicorn, httpx, orjson"],
+            [str(venv_py), "-c", "import fastapi, uvicorn, httpx, orjson, textual"],
             capture_output=True, text=True, timeout=30,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired):

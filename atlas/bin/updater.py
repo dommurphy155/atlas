@@ -164,6 +164,16 @@ def _frontend_stale(repo_root: Path) -> bool:
     return False
 
 
+def _ensure_deps(repo_root: Path) -> list[str]:
+    import deps as _deps
+    try:
+        return _deps.ensure_deps(
+            repo_root, always_install=True,
+            log=lambda m: CONSOLE.print(f"[cyan]  {m}[/cyan]"))
+    except _deps.DepsError as e:
+        raise UpdateError(str(e)) from e
+
+
 def _apply_build_steps(repo_root: Path, changed: list[str]) -> list[str]:
     """Deps + frontend build after a pull (or to heal a stale dist/).
 
@@ -183,17 +193,11 @@ def _apply_build_steps(repo_root: Path, changed: list[str]) -> list[str]:
             if p.is_file() and not os.access(p, os.X_OK):
                 p.chmod(p.stat().st_mode | 0o111)
 
-    if any(c in ("requirements.txt", "pyproject.toml") for c in changed):
-        req = repo_root / "requirements.txt"
-        if req.is_file():
-            CONSOLE.print("[cyan]  pip install -r requirements.txt[/cyan]")
-            r = _run([_venv_python(repo_root), "-m", "pip", "install",
-                      "--quiet", "-r", str(req)], cwd=repo_root, timeout=600)
-            if r.returncode != 0:
-                raise UpdateError(
-                    "pip install failed: "
-                    f"{(r.stderr or r.stdout).strip()[-300:]}")
-            steps.append("python deps installed")
+    # ALWAYS ensure deps (core + TUI), not only when requirements
+    # changed: a fresh/broken install must heal on `atlas update`
+    # (YogSotho: textual missing, manual pip dead-end). Creates the
+    # venv if missing, verifies by import, loud failure -> rollback.
+    steps += _ensure_deps(repo_root)
 
     web_changed = any(c.startswith("dashboard/web/") for c in changed)
     if web_changed or _frontend_stale(repo_root):
@@ -415,12 +419,12 @@ def verify(repo_root: Path) -> tuple[bool, str]:
     else:
         return False, "verification error: no python interpreter available"
     try:
-        r = _run([py, "-c", "import proxy.main"], cwd=repo_root, timeout=30)
+        r = _run([py, "-c", "import proxy.main, textual, fastapi"], cwd=repo_root, timeout=30)
         if r.returncode != 0:
             return False, f"import check failed: {r.stderr.strip()[:200]}"
         probe = (
             "import sys; sys.path.insert(0, 'atlas/bin'); "
-            "import ports_cli, tokens_cli, dashboard_cli, harness, updater, switch"
+            "import ports_cli, tokens_cli, dashboard_cli, harness, updater, switch, deps"
         )
         r = _run([py, "-c", probe], cwd=repo_root, timeout=30)
         if r.returncode != 0:

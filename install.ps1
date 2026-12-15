@@ -227,7 +227,7 @@ if ($DryRun) {
     }
 
     Invoke-Python $VenvPython @("-m", "pip", "install", "--quiet", "--upgrade", "pip") "pip upgrade failed"
-    Invoke-Python $VenvPython @("-m", "pip", "install", "--quiet", "-r", $Requirements) "Dependency installation failed"
+    Invoke-Python $VenvPython @("-m", "pip", "install", "--quiet", "-r", $Requirements, "-r", (Join-Path $RepoRoot "requirements-tui.txt")) "Dependency installation failed"
 
     Write-Host "DRY-RUN: bootstrap completed successfully."
     exit 0
@@ -300,7 +300,7 @@ Write-Host "-> upgrading pip"
 Invoke-Python $VenvPython @("-m", "pip", "install", "--quiet", "--upgrade", "pip") "pip upgrade failed"
 
 Write-Host "-> installing dependencies"
-Invoke-Python $VenvPython @("-m", "pip", "install", "--quiet", "-r", $Requirements) "Dependency installation failed"
+Invoke-Python $VenvPython @("-m", "pip", "install", "--quiet", "-r", $Requirements, "-r", (Join-Path $RepoRoot "requirements-tui.txt")) "Dependency installation failed"
 
 # ---- Verify the setup wizard exists
 $WizardFile = Join-Path $RepoRoot "setup\wizard.py"
