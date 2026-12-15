@@ -9,14 +9,12 @@
 /* Fill the viewport: app-shell is 100vh with a sticky topbar, so subtract it.
    `.main` is a flex column — it must pass height down to `.content`, which
    only grows the page when it hosts the workspace (via :has). */
-.main:has(.chat-page .chat-body),
-.main:has(.chat-page .room-shell) {
+.main-chat {
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
 }
-.content:has(.chat-page .chat-body),
-.content:has(.chat-page .room-shell) {
+.content-chat {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -1370,11 +1368,11 @@
      the conversation takes every remaining pixel and scrolls internally.
      (The old "let the document scroll" model plus the bounded pane fought
      each other and crushed the conversation to ~200px.) */
-  .main:has(.chat-page .chat-body) {
+  .main-chat {
     height: 100dvh;
     overflow: hidden;
   }
-  .content:has(.chat-page .chat-body) {
+  .content-chat {
     overflow: hidden;
     flex: 1;
     min-height: 0;
@@ -2139,4 +2137,4 @@
 .effort-wrap select { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 3px 5px; font: inherit; }
 /* Composer flush to viewport bottom on every chat surface/size:
    no content bottom padding, safe-area only. */
-.main .content:has(.chat-page.chat-body), .main .content:has(.room-shell) { padding-bottom: env(safe-area-inset-bottom, 0px); }
+.main .content-chat { padding-bottom: env(safe-area-inset-bottom, 0px); }

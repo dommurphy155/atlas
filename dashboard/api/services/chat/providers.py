@@ -1254,6 +1254,32 @@ def hermes_acp_available(exe: str | None = None) -> bool:
     return ok
 
 
+_HERMES_ACP_TOOLSETS_CACHE: dict[tuple[str, int], bool] = {}
+
+
+def _hermes_acp_supports_toolsets(exe: str) -> bool:
+    """True when `hermes acp --help` advertises -t/--toolsets (>=0.20)."""
+    try:
+        key = (exe, os.stat(exe).st_mtime_ns)
+    except OSError:
+        return False
+    if key in _HERMES_ACP_TOOLSETS_CACHE:
+        return _HERMES_ACP_TOOLSETS_CACHE[key]
+    ok = False
+    try:
+        import subprocess
+        env = dict(os.environ)
+        env["NO_PROXY"] = "127.0.0.1,localhost"
+        env["no_proxy"] = "127.0.0.1,localhost"
+        proc = subprocess.run([exe, "acp", "--help"], capture_output=True,
+                              text=True, timeout=20, env=env)
+        ok = "--toolsets" in (proc.stdout or "")
+    except Exception:  # noqa: BLE001
+        ok = False
+    _HERMES_ACP_TOOLSETS_CACHE[key] = ok
+    return ok
+
+
 def hermes_approval_record(payload: dict[str, Any],
                            decision: str) -> dict[str, Any]:
     """JSON-RPC result answering one Hermes ACP permission request."""
@@ -1273,7 +1299,8 @@ class HermesAdapter(Adapter):
     def resume_hint(self) -> str:
         return "hermes acp session/resume <session_id>"
 
-    def acp_argv(self, turn: Turn) -> list[str] | None:
+    def acp_argv(self, turn: Turn,
+                 toolsets: list[str] | None = None) -> list[str] | None:
         exe = self.available()
         if not exe or not hermes_acp_available(exe):
             return None
@@ -1281,7 +1308,14 @@ class HermesAdapter(Adapter):
             return None
         if turn.model and not _safe_arg(turn.model):
             return None
-        return [exe, "acp"]
+        argv = [exe, "acp"]
+        # Hermes >=0.20 ACP accepts -t/--toolsets (verified 1.0.4
+        # --help; CLI -t restriction live-verified). Older ACP builds
+        # reject unknown flags, so only pass when caller asks AND the
+        # installed binary advertises it.
+        if toolsets and _hermes_acp_supports_toolsets(exe):
+            argv += ["-t", ",".join(toolsets)]
+        return argv
 
     def argv(self, turn: Turn) -> list[str] | None:
         """Fallback transport: one-shot `hermes chat -q` (no approvals)."""

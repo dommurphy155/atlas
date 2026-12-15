@@ -62,6 +62,12 @@ def sniff(data: bytes) -> tuple[str, str, str] | None:
         return ("image", "image/gif", "gif")
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return ("image", "image/webp", "webp")
+    if data[:3] == b"ID3" or data[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"):
+        return ("audio", "audio/mpeg", "mp3")
+    if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+        return ("audio", "audio/wav", "wav")
+    if data[:4] == b"OggS":
+        return ("audio", "audio/ogg", "ogg")
     if data[:4] == b"\x1a\x45\xdf\xa3":
         return ("video", "video/webm", "webm")
     if len(data) > 12 and data[4:8] == b"ftyp":
@@ -113,7 +119,7 @@ def store_upload(owner: str, filename: str, data_b64: str) -> dict[str, Any]:
     if found is None:
         raise ValueError(
             "unsupported file type — attach a PNG, JPEG, GIF or WebP "
-            "image, or an MP4, MOV or WebM video")
+            "image, an MP4, MOV or WebM video, or an MP3, WAV or OGG voice note")
     kind, mime, ext = found
     cap = MAX_IMAGE_BYTES if kind == "image" else MAX_VIDEO_BYTES
     if len(data) > cap:

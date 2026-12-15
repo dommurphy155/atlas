@@ -1077,7 +1077,9 @@ class HermesRoomAdapter(RoomAdapter):
             and self._ctx is not None \
             and self._ctx.get("stage") == "ready"
         if not reused:
-            argv = adapter.acp_argv(turn)  # type: ignore[attr-defined]
+            argv = adapter.acp_argv(  # type: ignore[attr-defined]
+                turn, toolsets=["todo", "clarify", "memory",
+                                "session_search", "web"])
             env = self._env()
             if argv is None or env is None:
                 yield self._finish(

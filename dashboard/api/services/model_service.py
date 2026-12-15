@@ -45,6 +45,7 @@ def _serialise(model) -> dict[str, Any]:
         "completion_price": model.completion_price,
         "is_free": model.is_free,
         "score_hint": round(model.score_hint, 3),
+        "modalities": list(getattr(model, "modalities", []) or []),
     }
 
 
@@ -124,3 +125,61 @@ def switch(provider: str, model: str) -> dict[str, Any]:
         "restart": restart.get("message", ""),
         "note": "runtime_provider.json written; proxy restarted",
     }
+
+
+# Conservative known-capability patterns for models absent from the
+# catalogue cache. Vision names are explicit; everything else unknown
+# is allowed through (catalogue is the authority when it knows).
+_VISION_HINTS = ("-vl", "vision", "omni", "gpt-4o", "claude", "gemini",
+                 "llava", "pixtral", "qwen2-vl", "qwen2.5-vl", "internvl")
+_AUDIO_HINTS = ("omni", "audio", "whisper", "gpt-4o-audio")
+
+
+def model_modalities(provider: str, model_id: str) -> list[str] | None:
+    """Input modalities for a model from the catalogue cache, or None
+    when unknown. Never raises, never fetches live on the send path
+    beyond the shared 6h cache."""
+    try:
+        cat = catalogue(provider, free_only=False)
+        for item in cat.get("models", []):
+            if item.get("id") == model_id:
+                mods = item.get("modalities") or []
+                return [str(x).lower() for x in mods] or None
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def capability_block(provider: str, model_id: str,
+                     kinds: list[str]) -> str | None:
+    """Return a user-facing block message when an attachment kind is
+    not supported by the current model, else None. Image/video need
+    image input (video travels as frames); voice/audio needs audio
+    input. Unknown modality = allowed (no false blocks)."""
+    if not kinds:
+        return None
+    mods = model_modalities(provider, model_id)
+    low = model_id.lower()
+    for kind in kinds:
+        if kind in ("image", "video"):
+            if mods is not None:
+                ok = "image" in mods
+            else:
+                ok = any(h in low for h in _VISION_HINTS)
+                # Unknown + no vision hint: only block when the
+                # catalogue simply has no entry AND name gives no
+                # vision signal? No — false blocks are worse; allow.
+                ok = True
+            if not ok:
+                noun = "images" if kind == "image" else "videos"
+                return (f"Your model ({model_id}) does not allow {noun}. "
+                        f"Switch to a vision model or remove the attachment.")
+        elif kind in ("audio", "voice"):
+            if mods is not None:
+                ok = "audio" in mods
+            else:
+                ok = any(h in low for h in _AUDIO_HINTS)
+            if not ok:
+                return (f"Your model ({model_id}) does not allow voice notes. "
+                        f"Switch to an audio model or remove the attachment.")
+    return None

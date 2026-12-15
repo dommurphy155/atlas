@@ -15,7 +15,7 @@ from ...deps import (
     require_reauth,
     require_session,
 )
-from ...services import harness_service
+from ...services import config_service, harness_service, model_service
 from ...services.chat import attachments as attach_svc
 from ...services.chat import folders, providers, rewind, store
 from ...services.chat import runtime as agent_svc
@@ -456,6 +456,17 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
             attach_svc.resolve_for_send, body.attachment_ids, owner)
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
+    if resolved:
+        # Capability gate: never send image/video/voice to a model
+        # that cannot take it — say so plainly instead of upstream 404.
+        def _gate() -> str | None:
+            cfg = config_service.resolved()
+            return model_service.capability_block(
+                cfg["provider"], cfg["default_model"],
+                [str(r.get("kind", "")) for r in resolved])
+        block = await asyncio.to_thread(_gate)
+        if block:
+            raise HTTPException(400, block)
     if not await agent_svc.try_begin(target_id):
         raise HTTPException(409, "a turn is already running for this session")
 

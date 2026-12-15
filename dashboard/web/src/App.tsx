@@ -181,13 +181,13 @@ export default function App() {
           user={user}
           open={sidebarOpen}
         />
-        <div className="main">
+        <div className={ws.page === "chat" ? "main main-chat" : "main"}>
           <TopBar
             page={ws.page}
             onMenu={() => setSidebarOpen(true)}
             onPalette={() => setPalette(true)}
           />
-          <div className="content">
+          <div className={ws.page === "chat" ? "content content-chat" : "content"}>
             {/* Grouped destinations (Providers & Routing, System Settings,
                 Monitoring) carry their sections as dropdown undertabs in
                 the sidebar; the page area just titles the destination. */}
