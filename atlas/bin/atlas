@@ -904,6 +904,7 @@ HELP_TEXT = f"""
   [dim]Imports are append+dedupe — the existing key file is never overwritten.[/dim]
 
 [bold]Dashboard (Admin Web UI)[/bold]
+  [cyan]atlas[/cyan] dashboard update             Update Atlas (pull + deps + frontend rebuild + restart)
   [cyan]atlas[/cyan] dashboard start              Start the dashboard
   [cyan]atlas[/cyan] dashboard stop               Stop the dashboard
   [cyan]atlas[/cyan] dashboard restart            Restart the dashboard
@@ -1000,10 +1001,10 @@ examples:
     sp_ikf.add_argument("--dry-run", action="store_true", dest="dry_run",
                         help="Preview what would be added without writing")
 
-    # dashboard <start|stop|restart|status|logs|change-password|change-port>
+    # dashboard <update|start|stop|restart|status|logs|change-password|change-port>
     sp_dash = sub.add_parser("dashboard", help="Manage the Atlas web dashboard")
     dash_sub = sp_dash.add_subparsers(dest="dashboard_command")
-    for dname in ("start", "stop", "restart", "status", "logs", "change-password", "change-port"):
+    for dname in ("update", "start", "stop", "restart", "status", "logs", "change-password", "change-port"):
         dash_sub.add_parser(dname, help=f"dashboard {dname}")
     sp_dash.set_defaults(_atlas_cmd=cmd_dashboard)
 

@@ -6,7 +6,12 @@ Detects how Atlas was installed and updates accordingly:
              then apply it locally via the shim (`atlas update`, which extracts
              the new bundled version and flips the active-version pointer).
              User data in ~/.atlas/data is never touched.
-  * github — a git checkout. `git pull --ff-only` of the tracked source tree.
+  * github — a git checkout. `git pull --ff-only` of the tracked source tree,
+             then the steps a pull alone does NOT do: pip-install changed
+             requirements, rebuild the dashboard frontend when web sources
+             changed or dist/ is stale/missing, and restart the dashboard
+             service if systemd manages it. (Skipping those was the bug:
+             new backend + 11-Dec frontend served indefinitely.)
              User data (data/, .env, keys, prompt_override.txt, runtime state)
              is gitignored and untouched. The proxy is NOT restarted — the user
              is told to run `atlas restart` manually.
@@ -118,13 +123,136 @@ def _rollback_github(repo_root: Path, previous_sha: str) -> tuple[bool, str]:
         return False, f"rollback error: {e}"
 
 
+def _changed_files(repo_root: Path, old: str, new: str) -> list[str]:
+    r = _git("diff", "--name-only", f"{old}..{new}", cwd=repo_root, timeout=30)
+    if r.returncode != 0:
+        return []
+    return [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+
+
+def _venv_python(repo_root: Path) -> str:
+    import sys as _sys
+    venv_py = repo_root / ".venv" / ("Scripts" if os.name == "nt" else "bin") / \
+              ("python.exe" if os.name == "nt" else "python")
+    return str(venv_py) if venv_py.exists() else _sys.executable
+
+
+def _frontend_stale(repo_root: Path) -> bool:
+    """True when dist/ is missing or older than the newest web source.
+
+    This is the exact failure Dominic hit: code pulled, dist/ still the
+    build from days earlier, old UI served with no error anywhere.
+    """
+    web = repo_root / "dashboard" / "web"
+    if not (web / "package.json").is_file():
+        return False
+    dist_index = web / "dist" / "index.html"
+    if not dist_index.is_file():
+        return True
+    built = dist_index.stat().st_mtime
+    for base in (web / "src", web / "public"):
+        if not base.is_dir():
+            continue
+        for p in base.rglob("*"):
+            if p.is_file() and p.stat().st_mtime > built:
+                return True
+    for name in ("package.json", "package-lock.json", "index.html",
+                 "vite.config.ts", "tsconfig.json"):
+        p = web / name
+        if p.is_file() and p.stat().st_mtime > built:
+            return True
+    return False
+
+
+def _apply_build_steps(repo_root: Path, changed: list[str]) -> list[str]:
+    """Deps + frontend build after a pull (or to heal a stale dist/).
+
+    Returns human-readable steps taken. Raises UpdateError on failure —
+    caller rolls the tree back. A missing node/npm with a stale frontend
+    is an error, not a silent skip: silently serving the old UI is the
+    bug being fixed.
+    """
+    steps: list[str] = []
+
+    if any(c in ("requirements.txt", "pyproject.toml") for c in changed):
+        req = repo_root / "requirements.txt"
+        if req.is_file():
+            CONSOLE.print("[cyan]  pip install -r requirements.txt[/cyan]")
+            r = _run([_venv_python(repo_root), "-m", "pip", "install",
+                      "--quiet", "-r", str(req)], cwd=repo_root, timeout=600)
+            if r.returncode != 0:
+                raise UpdateError(
+                    "pip install failed: "
+                    f"{(r.stderr or r.stdout).strip()[-300:]}")
+            steps.append("python deps installed")
+
+    web_changed = any(c.startswith("dashboard/web/") for c in changed)
+    if web_changed or _frontend_stale(repo_root):
+        web = repo_root / "dashboard" / "web"
+        npm = shutil.which("npm")
+        if not npm:
+            raise UpdateError(
+                "dashboard frontend needs a rebuild but npm is not on "
+                "PATH — install Node.js, then run: "
+                "cd dashboard/web && npm ci && npm run build")
+        lock_changed = "dashboard/web/package-lock.json" in changed or \
+            "dashboard/web/package.json" in changed
+        if lock_changed or not (web / "node_modules").is_dir():
+            CONSOLE.print("[cyan]  npm ci (dashboard/web)[/cyan]")
+            r = _run([npm, "ci", "--no-audit", "--no-fund"],
+                     cwd=web, timeout=900)
+            if r.returncode != 0:
+                raise UpdateError(
+                    "npm ci failed: "
+                    f"{(r.stderr or r.stdout).strip()[-300:]}")
+            steps.append("frontend deps installed")
+        CONSOLE.print("[cyan]  npm run build (dashboard/web)[/cyan]")
+        r = _run([npm, "run", "build"], cwd=web, timeout=900)
+        if r.returncode != 0:
+            raise UpdateError(
+                "frontend build failed: "
+                f"{(r.stderr or r.stdout).strip()[-300:]}")
+        steps.append("dashboard frontend rebuilt")
+
+    return steps
+
+
+def _restart_dashboard_if_systemd() -> str | None:
+    """Restart atlas-dashboard.service iff systemd manages it and it's up.
+
+    Dashboard only — the proxy is never bounced by update (design rule).
+    Returns a note for the user, or None when not applicable.
+    """
+    if os.name == "nt" or not shutil.which("systemctl"):
+        return None
+    try:
+        if Path("/proc/1/comm").read_text().strip() != "systemd":
+            return None
+    except OSError:
+        return None
+    service = os.environ.get("ATLAS_SERVICE_NAME", "atlas-dashboard.service")
+    try:
+        active = _run(["systemctl", "is-active", service], timeout=15)
+        if active.stdout.strip() != "active":
+            return None
+        r = _run(["systemctl", "restart", service], timeout=60)
+        if r.returncode != 0:
+            return (f"dashboard restart failed ({(r.stderr or r.stdout).strip()[:200]}); "
+                    f"run: systemctl restart {service}")
+        return "dashboard service restarted"
+    except Exception as e:  # noqa: BLE001 — note, don't fail the update
+        return f"dashboard restart skipped: {e}"
+
+
 def update_github(repo_root: Path) -> UpdateResult:
-    """`git pull --ff-only` on the checkout. Preserves all gitignored user data.
+    """`git pull --ff-only` + deps/frontend/dashboard-restart.
 
     Records the pre-update SHA and VERIFIES the result here (imports +
-    CLI); on verification failure the tree is rolled back to that SHA
+    CLI); on any post-pull failure the tree is rolled back to that SHA
     before raising, so a bad update cannot strand a broken checkout.
     Does NOT restart the proxy — the user is told to restart manually.
+    Even when already up to date, a stale/missing frontend dist/ is
+    rebuilt (heals installs stranded by the old pull-only update).
     """
     if not (repo_root / ".git").exists():
         raise UpdateError("not a git checkout — cannot update via git")
@@ -143,26 +271,38 @@ def update_github(repo_root: Path) -> UpdateResult:
         )
 
     new_local = _local_sha(repo_root)
-    if new_local == local:
-        return UpdateResult("github", current, current, False,
-                            "already up to date")
+    changed = _changed_files(repo_root, local, new_local) \
+        if new_local != local else []
 
-    # Verify NOW, while rollback is still possible. The previous code
-    # verified only in run_update() AFTER reporting success, and never
-    # rolled back — a broken pull stayed broken.
-    ok, vmsg = verify(repo_root)
-    if not ok:
+    try:
+        steps = _apply_build_steps(repo_root, changed)
+        if changed or steps:
+            ok, vmsg = verify(repo_root)
+            if not ok:
+                raise UpdateError(f"post-update verification failed ({vmsg})")
+    except UpdateError as e:
+        if new_local == local:
+            raise
         rolled, rmsg = _rollback_github(repo_root, local)
         if rolled:
             raise UpdateError(
-                f"post-update verification failed ({vmsg}); {rmsg}. "
-                "The previous version has been restored.")
+                f"{e}; {rmsg}. The previous version has been restored. "
+                "Rebuild the frontend if the dashboard looks stale: "
+                "cd dashboard/web && npm run build") from e
         raise UpdateError(
-            f"post-update verification failed ({vmsg}); rollback ALSO "
-            f"failed ({rmsg}). Restore manually: git reset --hard {local}")
+            f"{e}; rollback ALSO failed ({rmsg}). "
+            f"Restore manually: git reset --hard {local}") from e
 
+    if new_local == local and not steps:
+        return UpdateResult("github", current, current, False,
+                            "already up to date")
+
+    note = _restart_dashboard_if_systemd()
+    if note:
+        steps.append(note)
+    detail = "; ".join(steps) if steps else "code only"
     return UpdateResult("github", current, current_version(repo_root), True,
-                        "updated via git pull")
+                        f"updated via git pull ({detail})")
 
 
 # ---------------------------------------------------------------------------

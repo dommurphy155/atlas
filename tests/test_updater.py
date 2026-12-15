@@ -19,6 +19,8 @@ sys.path.insert(0, str(REPO / "atlas" / "bin"))
 from updater import (  # noqa: E402
     UpdateError,
     UpdateResult,
+    _apply_build_steps,
+    _frontend_stale,
     detect_method,
     run_update,
     update_github,
@@ -203,3 +205,84 @@ class TestNpmUpdate:
                             lambda cmd, **kw: _FakeCompleted(1, stderr="E404 not found"))
         with pytest.raises(UpdateError):
             update_npm(git_repo)
+
+# ---------------------------------------------------------------------------
+# Build steps — the pull-only bug: new code, stale frontend served forever
+# ---------------------------------------------------------------------------
+class TestBuildSteps:
+    def _web(self, root, dist_mtime=None, src_mtime=None):
+        import os, time
+        web = root / "dashboard" / "web"
+        (web / "src").mkdir(parents=True)
+        (web / "package.json").write_text("{}")
+        (web / "src" / "App.tsx").write_text("x")
+        if dist_mtime is not None:
+            (web / "dist").mkdir()
+            (web / "dist" / "index.html").write_text("<html>")
+            os.utime(web / "dist" / "index.html", (dist_mtime, dist_mtime))
+        if src_mtime is not None:
+            os.utime(web / "src" / "App.tsx", (src_mtime, src_mtime))
+            os.utime(web / "package.json", (src_mtime, src_mtime))
+        return web
+
+    def test_frontend_stale_when_dist_missing(self, git_repo):
+        self._web(git_repo)
+        assert _frontend_stale(git_repo) is True
+
+    def test_frontend_stale_when_src_newer_than_dist(self, git_repo):
+        self._web(git_repo, dist_mtime=1000, src_mtime=2000)
+        assert _frontend_stale(git_repo) is True
+
+    def test_frontend_fresh(self, git_repo):
+        self._web(git_repo, dist_mtime=3000, src_mtime=2000)
+        assert _frontend_stale(git_repo) is False
+
+    def test_build_steps_rebuild_stale_frontend(self, git_repo, monkeypatch):
+        self._web(git_repo)  # no dist -> stale
+        (git_repo / "dashboard" / "web" / "node_modules").mkdir()
+        monkeypatch.setattr("updater.shutil.which", lambda n: "/usr/bin/npm")
+        calls = []
+        monkeypatch.setattr("updater._run",
+                            lambda cmd, **kw: calls.append(cmd) or _FakeCompleted(0))
+        steps = _apply_build_steps(git_repo, [])
+        assert "dashboard frontend rebuilt" in steps
+        assert any(c[-2:] == ["run", "build"] for c in calls)
+        assert not any("ci" in c for c in calls)  # lock unchanged, deps present
+
+    def test_build_steps_npm_ci_on_lock_change(self, git_repo, monkeypatch):
+        self._web(git_repo, dist_mtime=3000, src_mtime=2000)
+        monkeypatch.setattr("updater.shutil.which", lambda n: "/usr/bin/npm")
+        calls = []
+        monkeypatch.setattr("updater._run",
+                            lambda cmd, **kw: calls.append(cmd) or _FakeCompleted(0))
+        _apply_build_steps(git_repo, ["dashboard/web/package-lock.json"])
+        assert any("ci" in c for c in calls)
+
+    def test_build_steps_pip_on_requirements_change(self, git_repo, monkeypatch):
+        (git_repo / "requirements.txt").write_text("fastapi\n")
+        calls = []
+        monkeypatch.setattr("updater._run",
+                            lambda cmd, **kw: calls.append(cmd) or _FakeCompleted(0))
+        steps = _apply_build_steps(git_repo, ["requirements.txt"])
+        assert "python deps installed" in steps
+        assert any("pip" in " ".join(c) for c in calls)
+
+    def test_build_steps_missing_npm_is_loud(self, git_repo, monkeypatch):
+        self._web(git_repo)
+        monkeypatch.setattr("updater.shutil.which", lambda n: None)
+        with pytest.raises(UpdateError, match="npm"):
+            _apply_build_steps(git_repo, [])
+
+    def test_uptodate_heals_stale_frontend(self, git_repo, monkeypatch):
+        monkeypatch.delenv("ATLAS_NPM_INSTALL", raising=False)
+        monkeypatch.setattr("updater._local_sha", lambda r: "abc123")
+        monkeypatch.setattr("updater.current_version", lambda r: "1.0.0")
+        monkeypatch.setattr("updater._git", lambda *a, **k: _FakeCompleted(0))
+        monkeypatch.setattr("updater._apply_build_steps",
+                            lambda r, c: ["dashboard frontend rebuilt"])
+        monkeypatch.setattr("updater.verify", lambda r: (True, "ok"))
+        monkeypatch.setattr("updater._restart_dashboard_if_systemd",
+                            lambda: "dashboard service restarted")
+        result = update_github(git_repo)
+        assert result.updated is True
+        assert "rebuilt" in result.message

@@ -429,7 +429,18 @@ def _running_on_port(port: int) -> bool:
     """True when the known dashboard pidfile process exists (best effort)."""
     return _running()
 
+def cmd_update(args) -> int:
+    """`atlas dashboard update` — full Atlas update (pull + deps + frontend
+    rebuild + dashboard restart). This subcommand didn't exist, so the
+    natural command errored while `atlas update` pulled code only and
+    left a stale frontend being served."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import updater
+    return updater.run_update(_repo_root())
+
+
 DASHBOARD_SUBCOMMANDS = {
+    "update": cmd_update,
     "start": cmd_start,
     "stop": cmd_stop,
     "restart": cmd_restart,
@@ -444,7 +455,7 @@ DASHBOARD_SUBCOMMANDS = {
 def dispatch(args) -> int:
     sub = getattr(args, "dashboard_command", None)
     if not sub:
-        CONSOLE.print("[bold]atlas dashboard[/bold] <start|stop|restart|status|logs|change-password|change-port>")
+        CONSOLE.print("[bold]atlas dashboard[/bold] <update|start|stop|restart|status|logs|change-password|change-port>")
         return 0
     handler = DASHBOARD_SUBCOMMANDS.get(sub)
     if not handler:
