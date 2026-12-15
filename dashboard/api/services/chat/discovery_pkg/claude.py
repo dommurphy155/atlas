@@ -11,6 +11,7 @@ from .common import (
     _mtime,
     _newest_files,
     _parse_ts,
+    _head_tail_lines,
     _read_lines,
     _roots,
     _session,
@@ -69,9 +70,9 @@ def _claude_meta(path: Path, slug: str) -> dict[str, Any] | None:
     # The head carries title/cwd; the tail carries the newest activity. A long
     # transcript cannot be fully scanned on every listing, so the head stops
     # early and the tail is read separately for the real last-record time.
-    lines = _read_lines(path)
     try:
-        for index, line in enumerate(lines):
+        head_lines, tail_lines = _head_tail_lines(path)
+        for index, line in enumerate(head_lines):
             if index > _META_LINE_BUDGET:
                 break
             record = _loads(line)
@@ -97,7 +98,7 @@ def _claude_meta(path: Path, slug: str) -> dict[str, Any] | None:
             if title and cwd:
                 break
         # Newest activity lives at the end of the file.
-        for line in _tail_lines(lines, _TAIL_LINES):
+        for line in tail_lines:
             record = _loads(line)
             if not record:
                 continue
@@ -166,10 +167,12 @@ def _read_claude(session_id: str) -> list[dict[str, Any]]:
             text = _text_of(message.get("content")).strip()
             if not text:
                 continue
+            if len(out) >= 2000:
+                break
             out.append(
                 {
                     "role": role,
-                    "content": text,
+                    "content": text[:262144],
                     "ts": _parse_ts(record.get("timestamp")),
                 }
             )

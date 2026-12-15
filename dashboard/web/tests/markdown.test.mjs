@@ -58,3 +58,23 @@ test("unclosed inline markers stay literal text", () => {
   const s = html("a **bold");
   assert.match(s, /\*\*bold/);
 });
+
+test("empty-label link renders with href as label (does not vanish)", () => {
+  const s = html("see [](https://example.com/x) end");
+  assert.match(s, /href="https:\/\/example\.com\/x"/);
+  assert.match(s, />https:\/\/example\.com\/x</);
+});
+
+test("empty-label unsafe link renders label text, not an anchor", () => {
+  const s = html("[](javascript:alert)");
+  assert.doesNotMatch(s, /<a /);
+  assert.match(s, /javascript:alert/);
+});
+
+test("deeply nested blockquote is depth-capped, content kept", () => {
+  const src = "> ".repeat(200) + "deep text";
+  const s = html(src);
+  assert.match(s, /deep text/);
+  const quotes = (s.match(/<blockquote/g) || []).length;
+  assert.ok(quotes <= 10, `blockquote nesting ${quotes} exceeds cap`);
+});

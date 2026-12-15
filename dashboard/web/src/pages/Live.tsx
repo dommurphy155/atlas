@@ -12,6 +12,7 @@ export default function Live() {
   const [q, setQ] = useState("");
   const [onlyErr, setOnlyErr] = useState(false);
   const [insp, setInsp] = useState<LiveRequest | null>(null);
+  const [shownCount, setShownCount] = useState(50);
 
   async function load() {
     try {
@@ -105,7 +106,8 @@ export default function Live() {
         }
       >
         {reqs.length ? (
-          <div className="table-wrap" style={{ maxHeight: 460 }}>
+          <>
+          <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
@@ -120,7 +122,7 @@ export default function Live() {
                 </tr>
               </thead>
               <tbody>
-                {reqs.map((r) => (
+                {reqs.slice(0, shownCount).map((r) => (
                   <tr
                     key={r.id}
                     style={{ cursor: "pointer" }}
@@ -169,6 +171,22 @@ export default function Live() {
               </tbody>
             </table>
           </div>
+          <div className="pager">
+            <span className="pager-info">
+              Showing {Math.min(shownCount, reqs.length)} of {fmt(reqs.length)} requests
+            </span>
+            {shownCount < reqs.length && (
+              <button className="btn btn-sm" onClick={() => setShownCount((n) => n + 50)}>
+                Show 50 more
+              </button>
+            )}
+            {shownCount > 50 && (
+              <button className="btn btn-sm btn-ghost" onClick={() => setShownCount(50)}>
+                Show less
+              </button>
+            )}
+          </div>
+          </>
         ) : (
           <Empty>No requests match</Empty>
         )}

@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import { Frame } from "./useChatSocket";
 import { Session, Notification, Tab } from "./types";
 import { Slot } from "./slotState";
+import { turnStarted, turnFinished, approvalNeeded } from "./notify";
 
 type FrameDeps = {
   termSinks: { current: Map<string, (d: string) => void> };
@@ -74,7 +75,9 @@ export function useFrameApply(deps: FrameDeps) {
       setNotifications((prev) =>
         prev.some((n) => n.id === nid)
           ? prev
-          : [{
+          : // Bounded: newest 200 only — a long-lived tab accumulated
+            // every notification forever.
+            [{
               id: nid,
               kind: str(f.kind),
               agent: optStr(f.agent),
@@ -83,7 +86,7 @@ export function useFrameApply(deps: FrameDeps) {
               body: str(f.body),
               ts: typeof f.ts === "number" ? f.ts : 0,
               read: typeof f.read === "number" ? f.read : 0,
-            } as Notification, ...prev],
+            } as Notification, ...prev].slice(0, 200),
       );
       setUnread((n) => n + 1);
       return;
@@ -98,6 +101,24 @@ export function useFrameApply(deps: FrameDeps) {
       (["a", "b"] as const).forEach((k) => {
         const cur = slotRef.current[k];
         if (cur.sid === targetSid) void reload(cur.sid, k, sessRow?.agent);
+      });
+      return;
+    }
+    if (f.t === "truncated") {
+      // Edit/retry rewind in some client: the stored transcript was
+      // cut back. Drop the streaming buffer and refetch the
+      // authoritative truncated copy; the resend's status frame
+      // follows and re-arms busy.
+      const targetSid = f.sid;
+      if (!targetSid) return;
+      (["a", "b"] as const).forEach((k) => {
+        const cur = slotRef.current[k];
+        if (cur.sid !== targetSid) return;
+        const set = k === "a" ? setSlotA : setSlotB;
+        set((prev) => prev.sid === targetSid
+          ? { ...prev, streaming: "", activity: "Thinking…", busy: true }
+          : prev);
+        void reload(cur.sid, k);
       });
       return;
     }
@@ -179,6 +200,48 @@ export function useFrameApply(deps: FrameDeps) {
             },
           ];
           break;
+        case "approval_request":
+          next.activity = "Waiting for approval…";
+          next.events = [
+            ...cur.events,
+            {
+              id: `ap-${str(f.approval_id)}`,
+              session_id: sid,
+              kind: "approval_request",
+              name: optStr(f.tool),
+              text: optStr(f.approval_id),
+              status: "pending",
+              meta: JSON.stringify({
+                approval_id: str(f.approval_id),
+                tool: str(f.tool),
+                title: str(f.title),
+                detail: str(f.detail),
+                reason: str(f.reason),
+                can_always: Boolean(f.can_always),
+                expires_at: typeof f.expires_at === "number" ? f.expires_at : 0,
+              }),
+              ts: Date.now() / 1000,
+            },
+          ];
+          break;
+        case "approval_decision":
+          next.activity = "Thinking…";
+          next.events = [
+            ...cur.events,
+            {
+              id: `apd-${str(f.approval_id)}-${str(f.decision)}`,
+              session_id: sid,
+              kind: "approval_decision",
+              text: optStr(f.approval_id),
+              status: optStr(f.decision),
+              meta: JSON.stringify({
+                approval_id: str(f.approval_id),
+                decision: str(f.decision),
+              }),
+              ts: Date.now() / 1000,
+            },
+          ];
+          break;
         case "error":
           next.events = [
             ...cur.events,
@@ -209,7 +272,14 @@ export function useFrameApply(deps: FrameDeps) {
     });
     // Side effects belong outside the updater: React may invoke it twice.
     const statusStr = optStr(f.status);
+    if (f.t === "approval_request") {
+      const row = sessionsRef.current.find((s) => s.id === sid);
+      approvalNeeded(sid, row?.title || str(f.title), str(f.approval_id));
+    }
     if (f.t === "status" && statusStr) {
+      const row = sessionsRef.current.find((s) => s.id === sid);
+      if (statusStr === "active") turnStarted(sid, row?.title || "");
+      else turnFinished(sid, row?.title || "", statusStr);
       setSessions((prev) =>
         prev.map((s) => (s.id === sid ? { ...s, status: statusStr } : s)),
       );

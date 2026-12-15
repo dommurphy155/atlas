@@ -10,7 +10,7 @@ type PaletteItem = { id: string; label: string; action: string };
 const ACTIONS: PaletteItem[] = [
   { id: "chat", label: "Chat — new session", action: "new-session" },
   { id: "chat", label: "Chat — open terminal", action: "new-terminal" },
-  { id: "system", label: "System — run doctor", action: "doctor" },
+  { id: "system", label: "System Settings — run doctor", action: "doctor" },
 ];
 
 /* Ctrl+K. One box over the page — not a modal, the workspace stays as it is and
@@ -78,6 +78,11 @@ export default function Palette({
       } catch {
         /* best-effort */
       }
+      // Live signal for an already-mounted destination page (visited
+      // pages stay mounted; a mount-only consumer would never re-run).
+      // The stashed flag remains the path for a not-yet-mounted page,
+      // and consumers clear it before acting so it fires exactly once.
+      window.dispatchEvent(new Event("atlas-palette-action"));
     }
     onGo(it.id);
     onClose();
@@ -90,7 +95,7 @@ export default function Palette({
     >
       <div className="palette" role="dialog" aria-modal="true" aria-label="Command palette">
         <div className="palette-input">
-          <Search size={14} strokeWidth={1.5} />
+          <Search size={14} strokeWidth={1.75} />
           <input
             ref={box}
             role="combobox"
@@ -132,7 +137,7 @@ export default function Palette({
                 onMouseEnter={() => setI(n)}
                 onClick={() => goTo(it)}
               >
-                {Icon && <Icon size={13} strokeWidth={1.5} aria-hidden="true" />}
+                {Icon && <Icon size={13} strokeWidth={1.75} aria-hidden="true" />}
                 <span>{it.label}</span>
               </button>
             );

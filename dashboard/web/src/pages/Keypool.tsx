@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, type KeyPage } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
 import {
@@ -10,6 +10,7 @@ import {
   PasswordField,
   LoadError,
   StaleBanner,
+  Bar,
   fmt,
   secs,
 } from "../components/ui";
@@ -43,7 +44,7 @@ export default function Keypool() {
   const [d, setD] = useState<KeyPage | null>(null);
   const [err, setErr] = useState("");
   const [q, setQ] = useState("");
-  const [filter, setFilter] = useState<"all" | "healthy" | "cooling" | "disabled">("all");
+  const [filter, setFilter] = useState<"all" | "healthy" | "cooling" | "suspended" | "disabled">("all");
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [modal, setModal] = useState<null | "import" | "import-file" | "remove" | "toggle" | "bulk">(null);
   const [pw, setPw] = useState("");
@@ -54,20 +55,29 @@ export default function Keypool() {
   const toast = useToast();
 
   const [page, setPage] = useState(0);
-  const PAGE = 200;
+  const PAGE = 25;
 
+  // Generation guard (Models.tsx catSeq pattern): a slow page-N response
+  // must not overwrite page N+1 after a fast pager click.
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
-      setD(await api.keysPage(page * PAGE, PAGE));
+      const r = await api.keysPage(page * PAGE, PAGE);
+      if (seq !== loadSeq.current) return;
+      setD(r);
       setErr("");
     } catch (e: unknown) {
-      setErr(errorMessage(e));
+      if (seq === loadSeq.current) setErr(errorMessage(e));
     }
   }, [page]);
   usePolling(load, 6000);
   // Page changes fetch now (the pager otherwise appeared broken for up to
-  // one 6s poll interval). `load` identity tracks `page`.
+  // one 6s poll interval). `load` identity tracks `page`. Mount is
+  // skipped: usePolling's immediate first tick already fetches.
+  const firstLoad = useRef(true);
   useEffect(() => {
+    if (firstLoad.current) { firstLoad.current = false; return; }
     void load();
   }, [load]);
 
@@ -75,6 +85,7 @@ export default function Keypool() {
     let ks: KeyPoolKey[] = d?.keys || [];
     if (filter === "healthy") ks = ks.filter((k) => (k.state || "").startsWith("HEALTHY"));
     if (filter === "cooling") ks = ks.filter((k) => k.state === "COOLING");
+    if (filter === "suspended") ks = ks.filter((k) => k.state === "SUSPENDED");
     if (filter === "disabled") ks = ks.filter((k) => !k.enabled);
     if (q.trim()) {
       const s = q.trim().toLowerCase();
@@ -117,7 +128,7 @@ export default function Keypool() {
     <>
       {err && d && <StaleBanner message={err} />}
       <PageHead
-        title="Keypool"
+        title="API Keys"
         sub={`${fmt(p.total)} keys on disk · ${fmt(p.enabled)} enabled · ${fmt(p.disabled)} disabled`}
         actions={
           <>
@@ -154,83 +165,82 @@ export default function Keypool() {
         }
       />
 
-      <div className="strip" style={{ gridTemplateColumns: "repeat(4,1fr)" }}>
+      <div className="strip" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(155px,1fr))" }}>
         {[
-          ["Total", fmt(s.total ?? p.total)],
-          ["Healthy", fmt(s.healthy ?? 0)],
-          ["Cooling", fmt(s.cooling ?? 0)],
-          ["Suspended", fmt(s.suspended ?? 0)],
-        ].map(([l, v]) => (
+          ["Total keys", fmt(s.total ?? p.total), `${fmt(p.enabled)} enabled · ${fmt(p.disabled)} disabled`],
+          ["Healthy", fmt(s.healthy ?? 0), p.total ? `${Math.round(((s.healthy ?? 0) / p.total) * 100)}% of pool` : "—"],
+          ["Cooling", fmt(s.cooling ?? 0), "waiting out cooldown"],
+          ["Suspended", fmt(s.suspended ?? 0), "needs attention"],
+          ["In flight", fmt(s.in_flight ?? 0), "requests running now"],
+          ["Showing", `${shown.length}`, `of ${fmt(p.total)} · page ${page + 1}/${Math.max(1, Math.ceil(p.total / PAGE))}`],
+        ].map(([l, v, foot]) => (
           <div className="strip-item" key={l}>
             <div className="strip-label">{l}</div>
             <div className="strip-value">{v}</div>
+            <div className="strip-foot">{foot}</div>
           </div>
         ))}
       </div>
 
+      <Card title="Pool health" sub="share of the pool by state" style={{ marginBottom: 16 }}>
+        <Bar
+          segments={[
+            { label: "Healthy", value: s.healthy ?? 0, color: "var(--ok)" },
+            { label: "Cooling", value: s.cooling ?? 0, color: "var(--warn)" },
+            { label: "Suspended", value: s.suspended ?? 0, color: "var(--bad)" },
+          ]}
+        />
+      </Card>
+
       <Card
         title="Keys"
-        sub={`${fmt(p.total)} total · page ${page + 1} of ${Math.max(1, Math.ceil(p.total / PAGE))}`}
-        link={
-          <div className="row tight" style={{ marginLeft: "auto" }}>
-            <input
-              className="input"
-              style={{ width: 190, padding: "3px 8px", fontSize: 12 }}
-              placeholder="search masked / fp / index"
-              aria-label="Search keys on this page"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-            />
-            <div className="seg" role="group" aria-label="Key state filter">
-              {(["all", "healthy", "cooling", "disabled"] as const).map((f) => (
-                <button
-                  key={f}
-                  className={filter === f ? "on hot" : ""}
-                  aria-pressed={filter === f}
-                  onClick={() => setFilter(f)}
-                >
-                  {f}
-                </button>
-              ))}
-            </div>
-            <button
-              className="btn btn-sm"
-              disabled={page === 0}
-              aria-label="Previous page"
-              onClick={() => setPage((n) => n - 1)}
-            >
-              <ChevronLeft size={14} strokeWidth={1.5} aria-hidden="true" />
-            </button>
-            <button
-              className="btn btn-sm"
-              disabled={(page + 1) * PAGE >= p.total}
-              aria-label="Next page"
-              onClick={() => setPage((n) => n + 1)}
-            >
-              <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
-            </button>
-          </div>
-        }
+        sub={`${PAGE} per page · search and filters apply to this page`}
       >
+        <div className="toolbar">
+          <input
+            className="input"
+            style={{ width: 240 }}
+            placeholder="Search masked key / fingerprint / #"
+            aria-label="Search keys on this page"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+          <div className="seg" role="group" aria-label="Key state filter">
+            {(["all", "healthy", "cooling", "suspended", "disabled"] as const).map((f) => (
+              <button
+                key={f}
+                className={filter === f ? "on hot" : ""}
+                aria-pressed={filter === f}
+                onClick={() => setFilter(f)}
+              >
+                {f}
+              </button>
+            ))}
+          </div>
+          <span className="spacer" />
+          <span className="card-sub">
+            {sel.size ? `${sel.size} selected` : `${shown.length} shown`}
+          </span>
+        </div>
         {shown.length ? (
           <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
                   <th style={{ width: 24 }} />
-                  <th className="num col-hide-sm">#</th>
                   <th>Key</th>
                   <th>State</th>
-                  <th className="num col-hide-sm">In flight</th>
-                  <th className="num col-hide-sm">Requests</th>
+                  <th className="usage-cell">Usage</th>
                   <th className="num col-hide-sm">Errors</th>
                   <th className="num col-hide-sm">Last</th>
                   <th className="num col-hide-sm">Latency</th>
-                  <th>Actions</th>
+                  <th style={{ textAlign: "right" }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {shown.map((k) => (
+                {shown.map((k) => {
+                  const maxReq = Math.max(1, ...shown.map((x) => x.total_requests));
+                  return (
                   <tr key={k.fingerprint}>
                     <td>
                       <input
@@ -244,17 +254,25 @@ export default function Keypool() {
                         }}
                       />
                     </td>
-                    <td className="num col-hide-sm" style={{ color: "var(--text-3)" }}>
-                      {k.index}
-                    </td>
-                    <td className="mono" style={{ fontSize: 11 }}>
-                      <span className="key-mask" title={k.masked}>{k.masked}</span>
+                    <td>
+                      <div className="mono" style={{ fontSize: 12 }}>
+                        <span className="key-mask" title={k.masked}>{k.masked}</span>
+                      </div>
+                      <div className="mono" style={{ fontSize: 10.5, color: "var(--text-3)" }}>
+                        #{k.index} · {k.fingerprint.slice(0, 10)}
+                        {k.in_flight ? ` · ${k.in_flight} in flight` : ""}
+                        {k.cooldown_remaining_s ? ` · cools ${Math.ceil(k.cooldown_remaining_s)}s` : ""}
+                      </div>
                     </td>
                     <td>
                       <Badge tone={stateTone(k.state)}>{k.state}</Badge>
                     </td>
-                    <td className="num col-hide-sm">{k.in_flight}</td>
-                    <td className="num col-hide-sm">{fmt(k.total_requests)}</td>
+                    <td className="usage-cell">
+                      <span className="mono" style={{ fontSize: 11.5 }}>{fmt(k.total_requests)} req</span>
+                      <div className="usage-bar" aria-hidden="true">
+                        <div className="usage-fill" style={{ width: `${Math.max(2, (k.total_requests / maxReq) * 100)}%` }} />
+                      </div>
+                    </td>
                     <td className="num col-hide-sm">
                       {k.total_errors ? (
                         <span style={{ color: "var(--bad)" }}>{k.total_errors}</span>
@@ -267,9 +285,9 @@ export default function Keypool() {
                       {secs(k.last_latency_ms)}
                     </td>
                     <td>
-                      <div className="row tight">
+                      <div className="row tight" style={{ justifyContent: "flex-end" }}>
                         <button
-                          className="btn btn-sm"
+                          className="btn btn-sm btn-ghost"
                           onClick={() => {
                             setTarget(k);
                             setModal("toggle");
@@ -291,13 +309,27 @@ export default function Keypool() {
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
         ) : (
           <Empty>No keys match this filter</Empty>
         )}
+        <div className="pager">
+          <span className="pager-info">
+            Page {page + 1} of {Math.max(1, Math.ceil(p.total / PAGE))} · keys {p.total ? page * PAGE + 1 : 0}–{Math.min(p.total, (page + 1) * PAGE)} of {fmt(p.total)}
+          </span>
+          <button className="btn btn-sm" disabled={page === 0} onClick={() => setPage(0)}>First</button>
+          <button className="btn btn-sm" disabled={page === 0} aria-label="Previous page" onClick={() => setPage((n) => n - 1)}>
+            <ChevronLeft size={14} strokeWidth={1.75} aria-hidden="true" /> Prev
+          </button>
+          <button className="btn btn-sm" disabled={(page + 1) * PAGE >= p.total} aria-label="Next page" onClick={() => setPage((n) => n + 1)}>
+            Next <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+          <button className="btn btn-sm" disabled={(page + 1) * PAGE >= p.total} onClick={() => setPage(Math.max(0, Math.ceil(p.total / PAGE) - 1))}>Last</button>
+        </div>
       </Card>
 
       {modal === "import" && (

@@ -10,7 +10,10 @@ per-harness configuration records.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import tempfile
+import time
 from pathlib import Path
 
 from .config import REPO_ROOT
@@ -34,9 +37,25 @@ def sync_ports_state(proxy: int | None = None,
     if path.exists():
         try:
             loaded = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                state = loaded
+            if not isinstance(loaded, dict):
+                raise ValueError("ports_state is not a JSON object")
+            state = loaded
         except Exception:
+            # Never silently wipe: the file carries per-harness records.
+            # Preserve the corrupt bytes beside it for recovery, log
+            # loudly, and only then start from a fresh state.
+            quarantine = path.with_name(
+                f"{path.name}.corrupt-{int(time.time())}-{os.getpid()}")
+            try:
+                os.replace(path, quarantine)
+            except OSError:
+                logging.getLogger(__name__).warning(
+                    "ports_state %s is corrupt and could not be quarantined; "
+                    "leaving it untouched", path, exc_info=True)
+                raise
+            logging.getLogger(__name__).warning(
+                "ports_state %s was corrupt; preserved as %s and rebuilt",
+                path, quarantine)
             state = {}
     state.setdefault("proxy", {})
     state.setdefault("dashboard", {})
@@ -52,7 +71,27 @@ def sync_ports_state(proxy: int | None = None,
         state["dashboard"]["active_port"] = int(dashboard)
     state.setdefault("harnesses", {})
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    # Unique tmp per writer: a fixed "<name>.tmp" let concurrent syncs
+    # interleave writes and replace each other's half-written file.
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent),
+                               prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        # Preserve the existing file's mode (mkstemp is 0600; the state
+        # file was historically umask-default and other same-user tools
+        # read it).
+        try:
+            os.fchmod(fd, path.stat().st_mode & 0o777)
+        except OSError:
+            os.fchmod(fd, 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(state, indent=2) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     return path

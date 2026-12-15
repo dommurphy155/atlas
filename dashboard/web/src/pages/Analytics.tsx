@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorMessage, type AnalyticsResult } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
 import {
@@ -18,23 +18,32 @@ export default function Analytics() {
   const [hours, setHours] = useState(6);
   const [err, setErr] = useState("");
 
+  // Generation guard (Models.tsx catSeq pattern): a slow response for a
+  // previous range must not overwrite the current one.
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
       // The range control is real: the series endpoint is what `hours` drives.
       const [a, series] = await Promise.all([
         api.analytics(),
         api.series(hours).catch(() => null),
       ]);
+      if (seq !== loadSeq.current) return;
       setD(series && series.series ? { ...a, series: series.series } : a);
       setErr("");
     } catch (e: unknown) {
-      setErr(errorMessage(e));
+      if (seq === loadSeq.current) setErr(errorMessage(e));
     }
   }, [hours]);
   usePolling(load, 15000);
   // Range changes fetch now — waiting up to 15s for the next tick made the
   // control look dead. (Depends on `load`, which changes with `hours`.)
+  // Mount is skipped: usePolling's immediate first tick already fetches,
+  // so running here too was a double-fetch on every mount.
+  const firstLoad = useRef(true);
   useEffect(() => {
+    if (firstLoad.current) { firstLoad.current = false; return; }
     void load();
   }, [load]);
 

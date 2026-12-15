@@ -12,15 +12,16 @@ Two rules the UI depends on:
     measured through the adapter, so a status badge cannot drift from reality.
   * ``apply()`` is the CLI's dispatch with ``auto=True`` — the exact path the
     installer's "All" option takes. It runs in a worker thread because an
-    install can take minutes, and its console output is captured rather than
-    printed so the caller gets the transcript back as data.
+    install can take minutes, and it runs in a subprocess so its console
+    output is captured without hijacking this process's stdout, and the
+    caller gets the transcript back as data.
 """
 from __future__ import annotations
 
-import io
+import os
+import subprocess
 import sys
 import threading
-from contextlib import redirect_stderr, redirect_stdout
 from typing import Any
 
 from ..config import ATLAS_ROOT
@@ -127,6 +128,7 @@ def plan(harness: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Actions — these write, and go through the CLI orchestrator
 # ---------------------------------------------------------------------------
+_INSTALL_TIMEOUT_SECONDS = 1800  # installs can take minutes, not forever
 _INSTALL_LOCK = threading.Lock()
 _INSTALL_STATE: dict[str, Any] = {"running": False, "harness": "", "log": "",
                                   "ok": None, "started": 0.0, "finished": 0.0}
@@ -151,23 +153,44 @@ def apply(harness: str, install_missing: bool = True) -> dict[str, Any]:
     if harness not in list_harnesses():
         return {"ok": False, "error": f"unknown harness '{harness}'", "log": ""}
 
-    buf = io.StringIO()
-    rc = 1
+    # Run dispatch in a SUBPROCESS, never under redirect_stdout/stderr:
+    # those swap the process-global sys.stdout, so every other thread's
+    # output (request logs, chat, sampler) was hijacked into the install
+    # transcript for the whole install — and the transcript collected
+    # theirs. A child process also gets dispatch's signal handlers on a
+    # real main thread. The dashboard has already shown the plan and the
+    # user confirmed; dispatch(auto=True) is the non-interactive path.
     try:
-        core = _core()
         adapter = _adapter(harness)
-        # The dashboard has already shown the plan and the user confirmed;
-        # dispatch(auto=True) is the non-interactive path the wizard uses.
-        with redirect_stdout(buf), redirect_stderr(buf):
-            if not adapter.detect()[0] and not install_missing:
-                rc, _ = 0, "not installed; install skipped"
-                buf.write("not installed; install skipped\n")
-            else:
-                rc = core.dispatch([harness], auto=True)
+        if not adapter.detect()[0] and not install_missing:
+            return {"ok": True, "code": 0,
+                    "log": "not installed; install skipped",
+                    "harness": harness}
     except Exception as exc:  # noqa: BLE001
-        buf.write(f"\n✘ {exc}\n")
-        rc = 1
-    return {"ok": rc == 0, "code": rc, "log": buf.getvalue().strip(),
+        return {"ok": False, "code": 1, "log": f"✘ {exc}",
+                "harness": harness}
+    script = (
+        "import sys; sys.path.insert(0, sys.argv[1]);"
+        "from harness import core;"
+        "raise SystemExit(core.dispatch([sys.argv[2]], auto=True))"
+    )
+    env = {**os.environ, "NO_COLOR": "1", "PYTHONUNBUFFERED": "1"}
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", script, _harness_dir(), harness],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, errors="replace",
+            timeout=_INSTALL_TIMEOUT_SECONDS, env=env,
+            cwd=str(ATLAS_ROOT),
+        )
+        rc, log = proc.returncode, proc.stdout or ""
+    except subprocess.TimeoutExpired as exc:
+        rc = 124
+        log = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
+        log += f"\n✘ install timed out after {_INSTALL_TIMEOUT_SECONDS}s\n"
+    except Exception as exc:  # noqa: BLE001
+        rc, log = 1, f"✘ {exc}\n"
+    return {"ok": rc == 0, "code": rc, "log": log.strip(),
             "harness": harness}
 
 

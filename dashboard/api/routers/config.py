@@ -94,5 +94,6 @@ def restart(body: RestartBody, request: Request) -> dict:
     if not require_reauth_strict(request, body.password):
         raise HTTPException(403, "Reauthentication failed")
     res = runtime_service.action("restart")
-    security.audit("proxy_restarted", "", client_ip(request), res.get("message", ""))
+    security.audit("proxy_restarted" if res.get("ok") else "proxy_restart_failed",
+                   "", client_ip(request), res.get("message", ""))
     return res

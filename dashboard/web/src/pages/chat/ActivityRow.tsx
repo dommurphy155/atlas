@@ -10,6 +10,8 @@ import {
   Info,
 } from "lucide-react";
 import { ChatEvent } from "./types";
+import { parseDiff } from "./diff";
+import DiffView from "./DiffView";
 
 /* One activity row. A tool call and its result are one thing, not two: the
    caller merges them (see ./trail.ts) and hands over a single Call. A call that
@@ -27,6 +29,9 @@ export default function ActivityRow({ call }: { call: Call }) {
   const [open, setOpen] = useState(false);
   const running = call.status === "running";
   const failed = call.status === "failed";
+  const diff = parseDiff(call);
+  // A diff payload arg is JSON; the header shows the file path instead.
+  const headArg = diff ? diff.path : call.arg;
 
   return (
     <div className={`chat-act ${open ? "open" : ""} ${failed ? "bad" : ""} ${running ? "run" : ""}`}>
@@ -35,12 +40,12 @@ export default function ActivityRow({ call }: { call: Call }) {
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
       >
-        {open ? <ChevronDown size={13} strokeWidth={1.5} /> : <ChevronRight size={13} strokeWidth={1.5} />}
+        {open ? <ChevronDown size={13} strokeWidth={1.75} /> : <ChevronRight size={13} strokeWidth={1.75} />}
         <span className="chat-act-ic">
-          {running ? iconFor(call.name) : failed ? <X size={13} strokeWidth={1.5} /> : <Check size={13} strokeWidth={1.5} />}
+          {running ? iconFor(call.name) : failed ? <X size={13} strokeWidth={1.75} /> : <Check size={13} strokeWidth={1.75} />}
         </span>
         <span className="chat-act-label">{toolLabel(call.name)}</span>
-        {call.arg && <span className="chat-act-arg mono">{call.arg}</span>}
+        {headArg && <span className="chat-act-arg mono">{headArg}</span>}
         <span
           className="chat-dot"
           style={{
@@ -52,12 +57,13 @@ export default function ActivityRow({ call }: { call: Call }) {
           }}
         />
       </button>
-      {open && (call.arg || call.output) && (
+      {diff && <DiffView diff={diff} />}
+      {open && (headArg || call.output) && (
         <div className="chat-act-body">
-          {call.arg && (
+          {headArg && !diff && (
             <div className="chat-act-row">
               <span className="chat-act-k">argument</span>
-              <pre className="chat-act-v mono">{call.arg}</pre>
+              <pre className="chat-act-v mono">{headArg}</pre>
             </div>
           )}
           <div className="chat-act-row">
@@ -88,7 +94,7 @@ export function ErrorRow({ ev }: { ev: ChatEvent }) {
   return (
     <div className="chat-act bad">
       <div className="chat-act-head static">
-        <X size={13} strokeWidth={1.5} />
+        <X size={13} strokeWidth={1.75} />
         <span className="chat-act-label">Turn failed</span>
       </div>
       {text && (
@@ -102,12 +108,12 @@ export function ErrorRow({ ev }: { ev: ChatEvent }) {
 
 function iconFor(name: string) {
   const n = name.toLowerCase();
-  if (n.includes("read")) return <Search size={12} strokeWidth={1.5} />;
+  if (n.includes("read")) return <Search size={12} strokeWidth={1.75} />;
   if (n.includes("edit") || n.includes("write") || n.includes("patch"))
-    return <Pencil size={12} strokeWidth={1.5} />;
+    return <Pencil size={12} strokeWidth={1.75} />;
   if (n.includes("bash") || n.includes("command") || n.includes("terminal"))
-    return <Terminal size={12} strokeWidth={1.5} />;
-  return <Info size={12} strokeWidth={1.5} />;
+    return <Terminal size={12} strokeWidth={1.75} />;
+  return <Info size={12} strokeWidth={1.75} />;
 }
 
 function toolLabel(name: string): string {

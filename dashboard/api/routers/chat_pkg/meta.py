@@ -13,6 +13,7 @@ from ...deps import (
     require_session,
 )
 from ...services.chat import store
+from .sessions import _owner_of
 from .terminals import _resolve_shell
 
 REVALIDATE_SECONDS = 30
@@ -49,7 +50,7 @@ def notifications(request: Request) -> dict:
 def notifications_read(body: ReadNotes, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
-    store.mark_notifications_read(body.ids)
+    store.mark_notifications_read((body.ids or [])[:500] if body.ids else None)
     return {"ok": True}
 
 
@@ -77,6 +78,30 @@ def set_settings(body: SettingsUpdate, request: Request) -> dict:
     if unknown:
         raise HTTPException(400, f"unknown setting(s): {', '.join(sorted(unknown))}")
     values = {k: str(v) for k, v in body.values.items()}
+    # Validate/clamp numerics + booleans + agent server-side: an
+    # unvalidated "chat_max_active": "999999" (or "abc" silently falling
+    # back) must not reach the store.
+    _NUMERIC = {"chat_max_active": (1, 64), "terminal_max": (0, 64)}
+    for key, (lo, hi) in _NUMERIC.items():
+        if key in values:
+            try:
+                values[key] = str(max(lo, min(int(values[key].strip()), hi)))
+            except (TypeError, ValueError):
+                raise HTTPException(400, f"{key} must be an integer") from None
+    for key in ("terminal_require_reauth", "notifications_enabled"):
+        if key in values:
+            v = values[key].strip().lower()
+            if v not in ("true", "false"):
+                raise HTTPException(400, f"{key} must be true or false")
+            values[key] = v
+    if "chat_default_agent" in values:
+        v = values["chat_default_agent"].strip().lower()
+        if v and v not in RUNNABLE_AGENTS:
+            raise HTTPException(400, "unknown default agent")
+        values["chat_default_agent"] = v
+    for key, v in values.items():
+        if len(v) > 256:
+            raise HTTPException(400, f"{key} too long")
     # Sensitive keys (terminal toggle, shell choice, agent autonomy) get ONE
     # strict password proof for the whole request - never one re-verification
     # per key (which also tripled the audit/rate-limit cost).
@@ -89,12 +114,45 @@ def set_settings(body: SettingsUpdate, request: Request) -> dict:
     # Reject a nonsense permission mode rather than silently falling back: an
     # operator who types "readonly" must not get full root.
     if "chat_permission_mode" in values:
+        # New modes plus legacy spellings (mapped, never stored raw).
         mode = values["chat_permission_mode"].strip().lower()
-        if mode not in ("full", "workspace", "readonly"):
+        mode = store._LEGACY_PERMISSION_MODES.get(mode, mode)
+        if mode not in store.PERMISSION_MODES:
             raise HTTPException(400, "unsupported permission mode")
         values["chat_permission_mode"] = mode
     security.audit("chat_settings_changed", "", client_ip(request),
                    f"keys={'+'.join(sorted(values))}")
     return {"settings": store.set_settings(values)}
+
+
+# ---------------------------------------------------------------------------
+# Session search + per-session usage
+# ---------------------------------------------------------------------------
+@router.get("/search")
+def search(request: Request, q: str = "", agent: str = "",
+           limit: int = 30) -> dict:
+    """Title + content search over owned sessions (auth-gated, bounded).
+
+    Content lives in chat_message; discovered history transcripts are not
+    in the DB and are title-matched client-side only.
+    """
+    require_session(request)
+    rate_limit(request, 60, window=60)
+    if agent and agent not in RUNNABLE_AGENTS:
+        raise HTTPException(400, f"unknown agent {agent!r}")
+    results = store.search_sessions(_owner_of(request), q, agent=agent,
+                                    limit=limit)
+    return {"results": results, "query": q.strip()[:200]}
+
+
+@router.get("/sessions/{sid}/usage")
+def session_usage(sid: str, request: Request) -> dict:
+    """Provider-reported token/cost totals for one owned session."""
+    require_session(request)
+    rate_limit(request, 120, window=60)
+    if len(sid) > 256 or store.get_session(
+            sid, owner=_owner_of(request)) is None:
+        raise HTTPException(404, "unknown session")
+    return {"usage": store.session_usage(sid)}
 
 

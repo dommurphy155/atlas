@@ -1,4 +1,4 @@
-/* App shell, dashboard pages (non-chat). Graphite + amber. No gradients.
+/* App shell, dashboard pages (non-chat). Near-black + ember orange. No gradients.
    Split from the former monolithic app.css (Stage 6.8 phase 1):
    cascade order preserved exactly — shell.css loads before chat.css. */
 
@@ -12,7 +12,7 @@
 
 /* ---------- Sidebar ---------- */
 .sidebar {
-  background: var(--surface);
+  background: var(--sidebar);
   border-right: 1px solid var(--border-soft);
   display: flex;
   flex-direction: column;
@@ -24,46 +24,51 @@
 .brand {
   display: flex;
   align-items: center;
-  gap: var(--s-2);
-  padding: var(--s-4) var(--s-4) var(--s-3);
-  border-bottom: 1px solid var(--border-soft);
+  gap: 10px;
+  padding: 18px var(--s-4) 14px;
 }
 .brand-mark {
-  width: 26px;
-  height: 26px;
-  border-radius: var(--r-1);
+  width: 30px;
+  height: 30px;
+  border-radius: var(--r-2);
   background: var(--accent);
   display: grid;
   place-items: center;
   font-weight: 800;
   color: var(--on-accent);
-  font-size: var(--t-md);
+  font-size: 15px;
   letter-spacing: -0.02em;
+  flex-shrink: 0;
 }
 .brand-name {
   font-weight: 650;
-  font-size: var(--t-lg);
+  font-size: 17px;
   letter-spacing: -0.01em;
+  line-height: 1.15;
 }
 .brand-sub {
   font-size: var(--t-2xs);
   color: var(--text-3);
   letter-spacing: 0.09em;
   text-transform: uppercase;
+  line-height: 1.3;
 }
 
 .nav {
-  padding: var(--s-2);
+  padding: 2px 10px var(--s-3);
   overflow-y: auto;
   flex: 1;
 }
 .nav-section {
   font-size: var(--t-2xs);
-  font-weight: 600;
-  letter-spacing: 0.1em;
+  font-weight: 650;
+  letter-spacing: 0.11em;
   text-transform: uppercase;
   color: var(--text-3);
-  padding: var(--s-3) var(--s-2) var(--s-1);
+  padding: 16px 10px 5px;
+}
+.nav-section:first-child {
+  padding-top: 6px;
 }
 .nav-item {
   width: 100%;
@@ -72,9 +77,10 @@
   text-align: left;
   display: flex;
   align-items: center;
-  gap: var(--s-2);
-  padding: 6px var(--s-2);
-  border-radius: var(--r-1);
+  gap: 10px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: var(--r-2);
   color: var(--text-2);
   cursor: pointer;
   font-weight: 500;
@@ -82,51 +88,172 @@
   border: 1px solid transparent;
   transition:
     background 0.12s,
-    color 0.12s;
+    color 0.12s,
+    border-color 0.12s;
   user-select: none;
   position: relative;
 }
 .nav-item svg {
+  flex-shrink: 0;
+  color: var(--text-3);
+  transition: color 0.12s;
+}
+.nav-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nav-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--accent);
+  background: var(--accent-wash);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-pill);
+  padding: 1px 7px;
+  line-height: 1.5;
   flex-shrink: 0;
 }
 .nav-item:hover {
   background: var(--surface-2);
   color: var(--text);
 }
+.nav-item:hover svg {
+  color: var(--text-2);
+}
 .nav-item.active {
-  background: var(--surface-3);
+  background: var(--accent-wash);
   color: var(--text);
-  border-color: var(--border);
+  border-color: var(--accent-line);
+  font-weight: 600;
 }
 .nav-item.active svg {
   color: var(--accent);
-  opacity: 1;
 }
 .nav-item.active::before {
   content: "";
   position: absolute;
   left: -1px;
   width: 2px;
-  top: 6px;
-  bottom: 6px;
+  top: 7px;
+  bottom: 7px;
   background: var(--accent);
   border-radius: 2px;
 }
+/* Chat is the primary workspace: it carries a permanent accent tint so it
+   reads as the main destination, not another settings page. */
+.nav-item-primary {
+  color: var(--text);
+  font-weight: 600;
+}
+.nav-item-primary svg {
+  color: var(--accent);
+}
+.nav-item-primary:not(.active) {
+  background: var(--surface-2);
+  border-color: var(--border-soft);
+}
+.nav-item-primary:not(.active):hover {
+  background: var(--surface-3);
+}
+
+/* Grouped destinations are dropdowns: chevron on the header, undertabs
+   indented beneath it. The 0fr→1fr grid row animates the expand/collapse
+   without measuring heights in JS. */
+.nav-chevron {
+  flex-shrink: 0;
+  color: var(--text-3);
+  transition: transform 0.18s ease;
+}
+.nav-chevron.open {
+  transform: rotate(180deg);
+}
+.nav-sub {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.2s ease;
+}
+.nav-sub.open {
+  grid-template-rows: 1fr;
+}
+.nav-sub-inner {
+  overflow: hidden;
+  min-height: 0;
+  /* Guide line tying the undertabs to their group header. */
+  margin: 2px 0 4px 19px;
+  padding-left: 9px;
+  border-left: 1px solid var(--border-soft);
+}
+.nav-sub-item {
+  width: 100%;
+  background: none;
+  font-family: inherit;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: var(--r-2);
+  color: var(--text-2);
+  cursor: pointer;
+  font-weight: 500;
+  font-size: var(--t-sm);
+  border: 1px solid transparent;
+  transition:
+    background 0.12s,
+    color 0.12s,
+    border-color 0.12s;
+  user-select: none;
+  position: relative;
+}
+.nav-sub-item svg {
+  flex-shrink: 0;
+  color: var(--text-3);
+  transition: color 0.12s;
+}
+.nav-sub-item:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.nav-sub-item:hover svg {
+  color: var(--text-2);
+}
+.nav-sub-item.active {
+  background: var(--accent-wash);
+  color: var(--text);
+  border-color: var(--accent-line);
+  font-weight: 600;
+}
+.nav-sub-item.active svg {
+  color: var(--accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .nav-sub,
+  .nav-chevron {
+    transition: none;
+  }
+}
 
 .sidebar-foot {
-  padding: var(--s-2);
+  padding: 10px;
   border-top: 1px solid var(--border-soft);
 }
 .user-chip {
   display: flex;
   align-items: center;
-  gap: var(--s-2);
-  padding: var(--s-1);
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: var(--r-2);
 }
 .user-avatar {
-  width: 24px;
-  height: 24px;
-  border-radius: var(--r-1);
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-2);
   background: var(--surface-3);
   border: 1px solid var(--border);
   display: grid;
@@ -134,6 +261,23 @@
   font-weight: 700;
   font-size: var(--t-xs);
   color: var(--text-2);
+  flex-shrink: 0;
+}
+.user-meta {
+  min-width: 0;
+}
+.user-name {
+  font-weight: 600;
+  font-size: 12.5px;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.user-role {
+  font-size: 10.5px;
+  color: var(--text-3);
+  line-height: 1.25;
 }
 
 /* ---------- Main ---------- */
@@ -148,7 +292,7 @@
   display: flex;
   align-items: center;
   gap: var(--s-3);
-  padding: 0 var(--s-5);
+  padding: 0 var(--s-6);
   position: sticky;
   top: 0;
   z-index: 30;
@@ -192,9 +336,31 @@
 }
 
 .content {
-  padding: var(--s-5);
-  max-width: 1560px;
+  padding: var(--s-6) var(--s-6) var(--s-8);
+  max-width: 1480px;
   width: 100%;
+}
+.crumb-sep {
+  opacity: 0.4;
+}
+
+/* ---------- Destination title ----------
+   Grouped destinations (Providers & Routing, System Settings, Monitoring)
+   keep their sections as dropdown undertabs in the sidebar; the page area
+   only titles the destination. */
+.subnav {
+  display: flex;
+  align-items: center;
+  gap: var(--s-4);
+  flex-wrap: wrap;
+  margin-bottom: var(--s-5);
+  padding-bottom: var(--s-3);
+  border-bottom: 1px solid var(--border-soft);
+}
+.subnav-title {
+  font-size: var(--t-xl);
+  font-weight: 650;
+  letter-spacing: -0.015em;
 }
 
 /* ---------- Page header ---------- */
@@ -202,10 +368,10 @@
   display: flex;
   align-items: flex-end;
   gap: var(--s-4);
-  margin-bottom: var(--s-5);
+  margin-bottom: var(--s-6);
 }
 .page-title {
-  font-size: var(--t-lg);
+  font-size: var(--t-xl);
   font-weight: 650;
   letter-spacing: -0.015em;
 }
@@ -225,7 +391,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px var(--s-3);
+  padding: 7px var(--s-4);
   border-radius: var(--r-1);
   font-weight: 550;
   font-size: var(--t-sm);
@@ -287,7 +453,7 @@
 /* ---------- Grid ---------- */
 .grid {
   display: grid;
-  gap: var(--s-3);
+  gap: var(--s-4);
 }
 /* Grid children default to min-content width, which blows out the track on
    narrow viewports. Let them shrink; inner wrappers scroll instead. */
@@ -311,8 +477,8 @@
 .card {
   background: var(--surface);
   border: 1px solid var(--border-soft);
-  border-radius: var(--r-2);
-  padding: var(--s-4);
+  border-radius: var(--r-3);
+  padding: var(--s-5);
   /* A bare table inside a card must scroll, not widen the page. */
   min-width: 0;
   overflow-x: auto;
@@ -321,13 +487,14 @@
   display: flex;
   align-items: baseline;
   gap: var(--s-2);
-  margin-bottom: var(--s-3);
-  padding-bottom: var(--s-2);
+  margin-bottom: var(--s-4);
+  padding-bottom: var(--s-3);
   border-bottom: 1px solid var(--border-soft);
 }
 .card-title {
-  font-weight: 600;
-  font-size: var(--t-base);
+  font-weight: 650;
+  font-size: var(--t-md);
+  letter-spacing: -0.01em;
 }
 .card-sub {
   font-size: var(--t-xs);
@@ -348,15 +515,12 @@
   text-decoration: underline;
 }
 
-/* ---------- Metric strip (a ruled row, not floating cards) ---------- */
+/* ---------- Metric strip: individual stat cards on black ---------- */
 .strip {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  border: 1px solid var(--border-soft);
-  border-radius: var(--r-2);
-  background: var(--surface);
-  margin-bottom: var(--s-3);
-  overflow: hidden;
+  gap: var(--s-3);
+  margin-bottom: var(--s-4);
 }
 @media (max-width: 1180px) {
   .strip {
@@ -364,18 +528,28 @@
   }
 }
 .strip-item {
-  padding: var(--s-3) var(--s-4);
-  border-right: 1px solid var(--border-soft);
+  padding: var(--s-4);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-3);
+  background: var(--surface);
   min-width: 0;
   overflow: hidden;
+  position: relative;
 }
-.strip-item:last-child {
-  border-right: none;
+.strip-item::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent-line);
 }
 .strip-label {
-  font-size: var(--t-xs);
+  font-size: var(--t-2xs);
+  font-weight: 650;
   text-transform: uppercase;
-  letter-spacing: 0.07em;
+  letter-spacing: 0.1em;
   color: var(--text-3);
   display: flex;
   align-items: center;
@@ -386,11 +560,12 @@
 }
 .strip-value {
   overflow-wrap: anywhere;
-  font-size: var(--t-xl);
-  font-weight: 650;
+  font-size: 26px;
+  font-weight: 700;
   letter-spacing: -0.02em;
-  margin-top: 2px;
-  line-height: 1.15;
+  margin-top: 4px;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
 }
 .strip-value .unit {
   font-size: var(--t-xs);
@@ -401,6 +576,7 @@
 .strip-foot {
   font-size: var(--t-xs);
   color: var(--text-3);
+  margin-top: 3px;
 }
 
 /* ---------- Status line (replaces the old gradient banner) ---------- */
@@ -410,9 +586,9 @@
   gap: var(--s-3);
   padding: var(--s-3) var(--s-4);
   border: 1px solid var(--border);
-  border-radius: var(--r-2);
+  border-radius: var(--r-3);
   background: var(--surface);
-  margin-bottom: var(--s-3);
+  margin-bottom: var(--s-4);
   flex-wrap: wrap;
 }
 .statusbar .dot {
@@ -462,15 +638,15 @@ input[type="checkbox"] {
   font-size: var(--t-2xs);
   text-transform: uppercase;
   letter-spacing: 0.07em;
-  padding: 6px var(--s-2);
-  border-bottom: 1px solid var(--border);
+  padding: 9px var(--s-3);
+  border-bottom: 1px solid var(--border-soft);
   position: sticky;
   top: 0;
-  background: var(--surface);
+  background: var(--surface-2);
   z-index: 1;
 }
 .table td {
-  padding: 6px var(--s-2);
+  padding: 9px var(--s-3);
   border-bottom: 1px solid var(--border-soft);
   vertical-align: middle;
 }
@@ -492,6 +668,7 @@ input[type="checkbox"] {
   -webkit-overflow-scrolling: touch;
   border: 1px solid var(--border-soft);
   border-radius: var(--r-2);
+  background: var(--bg);
 }
 
 /* ---------- Badges ----------
@@ -504,13 +681,13 @@ input[type="checkbox"] {
   gap: 4px;
   font-size: var(--t-xs);
   font-weight: 600;
-  padding: 1px 6px;
-  border-radius: var(--r-1);
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
   border: 1px solid;
   font-family: var(--font-mono);
   letter-spacing: 0.02em;
   text-transform: uppercase;
-  background: var(--surface);
+  background: var(--bg);
 }
 .badge.ok {
   color: var(--ok);
@@ -553,7 +730,7 @@ input[type="checkbox"] {
 .input,
 .select {
   width: 100%;
-  padding: 6px var(--s-3);
+  padding: 8px var(--s-3);
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--r-1);
@@ -745,7 +922,7 @@ input[type="checkbox"] {
   max-width: 360px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--r-2);
+  border-radius: var(--r-3);
   padding: var(--s-6);
 }
 .auth-logo {
@@ -874,7 +1051,7 @@ input[type="checkbox"] {
   border-right: none;
 }
 .seg button.on {
-  background: var(--surface-3);
+  background: var(--accent-wash);
   color: var(--text);
 }
 .seg button.on.hot {
@@ -965,3 +1142,182 @@ input[type="checkbox"] {
   z-index: var(--z-scrim);
 }
 
+
+/* ---------- v2 presentation helpers ---------- */
+.stat-note { font-size: var(--t-xs); color: var(--text-3); margin-top: 2px; }
+.usage-cell { min-width: 110px; }
+.usage-bar { height: 5px; border-radius: var(--r-pill); background: var(--surface-3); overflow: hidden; margin-top: 4px; }
+.usage-fill { height: 100%; background: var(--accent); border-radius: var(--r-pill); }
+.pager { display: flex; align-items: center; gap: var(--s-2); margin-top: var(--s-4); flex-wrap: wrap; }
+.pager .pager-info { font-size: var(--t-sm); color: var(--text-3); margin-right: auto; }
+.toolbar { display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; margin-bottom: var(--s-4); }
+.toolbar .spacer { flex: 1; }
+.health-hero { display: flex; align-items: center; gap: var(--s-4); flex-wrap: wrap; }
+.health-hero .big { font-size: 34px; font-weight: 750; letter-spacing: -0.03em; line-height: 1; font-variant-numeric: tabular-nums; }
+
+/* ---------- Git panel (Monitoring > Git) ---------- */
+.git-picker-wrap { position: relative; }
+.git-picker-btn { max-width: 280px; }
+.git-picker-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
+}
+.git-strip { margin-bottom: var(--s-4); }
+.git-branch-value {
+  font-size: 19px;
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.git-grid { align-items: start; }
+.git-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  min-width: 0;
+}
+.git-banner {
+  border: 1px solid var(--warn);
+  background: var(--warn-wash);
+  color: var(--text);
+  border-radius: var(--r-2);
+  padding: var(--s-3) var(--s-4);
+  font-size: var(--t-sm);
+  margin-bottom: var(--s-4);
+}
+.git-result {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-3);
+  border: 1px solid var(--border-soft);
+  border-left: 2px solid var(--accent);
+  background: var(--surface);
+  border-radius: var(--r-2);
+  padding: var(--s-3) var(--s-4);
+  margin-bottom: var(--s-4);
+  font-size: var(--t-sm);
+}
+.git-result.bad { border-left-color: var(--bad); }
+.git-result pre {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 160px;
+  overflow-y: auto;
+}
+.git-files { display: flex; flex-direction: column; }
+.git-file { border-bottom: 1px solid var(--border-soft); }
+.git-file:last-child { border-bottom: none; }
+.git-file-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 7px 0;
+  min-width: 0;
+}
+.git-xy {
+  flex: none;
+  width: 26px;
+  text-align: center;
+  font-size: var(--t-xs);
+  color: var(--accent-hover);
+  background: var(--surface-2);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-1);
+  padding: 1px 0;
+}
+.git-file-path {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--t-xs);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.git-file-actions {
+  flex: none;
+  display: inline-flex;
+  gap: var(--s-1);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.git-diff-wrap { padding: 2px 0 var(--s-3); }
+/* DiffView is indented for chat activity rows; in the panel it is full width. */
+.git-diff-wrap .chat-diff { margin: 0; max-width: none; }
+.git-raw-diff {
+  font-size: var(--t-xs);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-2);
+  padding: var(--s-3);
+  max-height: 420px;
+  overflow: auto;
+}
+.git-message { resize: vertical; min-height: 64px; }
+.git-log-row { gap: var(--s-3); }
+.git-log-hash { flex: none; font-size: var(--t-xs); color: var(--accent-hover); }
+.git-log-subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.git-log-meta { flex: none; color: var(--text-3); font-size: var(--t-xs); }
+.git-push-summary { display: flex; flex-direction: column; gap: var(--s-3); font-size: var(--t-sm); }
+.git-check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  cursor: pointer;
+}
+.git-check input { margin-top: 2px; }
+
+/* ---------- Overview: repository + harness usage ---------- */
+.ov-repo-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  flex-wrap: wrap;
+}
+.ov-repo-name {
+  font-family: var(--font-mono);
+  font-size: var(--t-lg);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.ov-usage-wrap { max-height: none; }
+.ov-cell-sub {
+  font-family: var(--font-sans);
+  font-size: var(--t-2xs);
+  color: var(--text-3);
+  margin-top: 1px;
+}
+
+@media (max-width: 900px) {
+  .git-file-row { flex-wrap: wrap; }
+  .git-file-actions { margin-left: auto; }
+  .git-log-meta { display: none; }
+  .git-picker-btn { max-width: 180px; }
+}
+.btn-primary:disabled {
+  background: var(--surface-3);
+  border-color: var(--border-soft);
+  color: var(--text-disabled);
+}
+@media (max-width: 900px) {
+  /* Page actions (repo picker + Refresh/Pull/Push) wrap instead of
+     clipping the last button off the right edge. */
+  .page-actions { flex-wrap: wrap; }
+}

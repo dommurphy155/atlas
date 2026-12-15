@@ -12,6 +12,27 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
+def _normalise_no_proxy() -> None:
+    """Strip bracketed IPv6 entries from NO_PROXY/no_proxy.
+
+    Some environments export NO_PROXY with [::1]-style entries; httpx
+    parses those as host:port and dies with "Invalid port: ':1]'",
+    breaking catalogue fetches and loopback calls. Same normalisation
+    the proxy applies at startup.
+    """
+    for name in ("NO_PROXY", "no_proxy"):
+        raw = os.environ.get(name)
+        if not raw:
+            continue
+        parts = [p.strip() for p in raw.split(",")]
+        cleaned = [p[1:-1] if p.startswith("[") and p.endswith("]") else p
+                   for p in parts if p]
+        os.environ[name] = ",".join(cleaned)
+
+
+_normalise_no_proxy()
+
+
 def _env_int(name: str, default: str) -> int:
     """Parse an int env var with a named, actionable error (never a bare
     ValueError traceback at import)."""

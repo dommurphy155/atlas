@@ -36,6 +36,9 @@ def overview(request: Request) -> dict:
     rp = config_service.read_runtime_provider()
 
     detail = (proxy_client.key_health() or {}).get("keys", []) or []
+    if not isinstance(detail, list):
+        detail = []
+    detail = [d for d in detail if isinstance(d, dict)]
     latencies = [d.get("last_latency_ms") for d in detail if d.get("last_latency_ms")]
     avg_latency = round(sum(latencies) / len(latencies), 1) if latencies else None
 
@@ -134,9 +137,11 @@ def apply_update(body: UpdateBody, request: Request) -> dict:
         raise HTTPException(403, "Reauthentication failed")
     res = system_service.apply_update()
     _lines = (res.get("output") or "").strip().splitlines()
-    security.audit("atlas_updated", "", client_ip(request), _lines[-1] if _lines else "")
     if not res.get("ok"):
+        security.audit("atlas_update_failed", "", client_ip(request),
+                       _lines[-1] if _lines else "")
         raise HTTPException(502, "Update failed. See the dashboard log for details.")
+    security.audit("atlas_updated", "", client_ip(request), _lines[-1] if _lines else "")
     return res
 
 
@@ -178,9 +183,11 @@ def unit_action(unit: str, action: str, body: ActionBody, request: Request) -> d
         raise HTTPException(400, "Action not allowed")
     res = (system_service.proxy_action(action) if unit == "proxy"
            else system_service.dashboard_action(action))
-    security.audit(f"{unit}_{action}", "", client_ip(request), res.get("message", ""))
     if not res.get("ok"):
+        security.audit(f"{unit}_{action}_failed", "", client_ip(request),
+                       res.get("message", ""))
         raise HTTPException(502, res.get("message", "action failed"))
+    security.audit(f"{unit}_{action}", "", client_ip(request), res.get("message", ""))
     return res
 
 
@@ -200,5 +207,6 @@ def make_backup(body: BackupBody, request: Request) -> dict:
     if not require_reauth(request, body.password, allow_window=True):
         raise HTTPException(403, "Reauthentication failed")
     res = system_service.backup_config(body.label.strip()[:32])
-    security.audit("config_backed_up", "", client_ip(request), res.get("backup", ""))
+    security.audit("config_backed_up" if res.get("ok") else "config_backup_failed",
+                   "", client_ip(request), res.get("backup", ""))
     return res

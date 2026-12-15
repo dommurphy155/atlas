@@ -432,7 +432,7 @@ class TestArgvAllAgents:
     def test_hermes_structured_output(self):
         cmd = agent_svc.get("hermes").argv(agent_svc.Turn(prompt="hi"))
         assert cmd[:3] == ["/usr/bin/hermes", "chat", "-q"]
-        assert "--format" in cmd and "stream-json" in cmd
+        assert "-Q" in cmd and "--format" not in cmd and "--in" not in cmd
 
     def test_hermes_honours_resume(self):
         cmd = agent_svc.get("hermes").argv(
@@ -519,8 +519,11 @@ class TestParsersCodex:
 
 class TestParsersHermes:
     def test_text_event(self):
+        # Hermes 0.19 -Q is plain text; structured lines, if a build
+        # emits them, stream as deltas (a second `text` event would be
+        # dropped by the runtime as a duplicate whole message).
         events = _events("hermes", {"type": "text", "text": "answer"})
-        assert [(e.kind, e.text) for e in events] == [("text", "answer")]
+        assert [(e.kind, e.text) for e in events] == [("text_delta", "answer")]
 
     def test_session_line_and_result(self):
         events = agent_svc.get("hermes").parse("Session: local-1")
@@ -678,7 +681,7 @@ class TestRouteAuthGuards:
         r = authed.patch("/api/chat/sessions/nope", json={"title": "x"})
         assert r.status_code == 404
 
-    def test_session_create_and_rename_and_list(self, authed, monkeypatch):
+    def test_session_create_and_rename_and_list(self, authed, store_env, monkeypatch):
         # Discovery merges the real ~/.claude, ~/.codex and ~/.hermes stores, so
         # assert on the owned rows rather than the merged list — otherwise this
         # test fails on any machine with agent history.
@@ -688,6 +691,11 @@ class TestRouteAuthGuards:
                               json={"agent": "claude", "title": "t"}).json()["session"]
         assert authed.patch(f"/api/chat/sessions/{created['id']}",
                             json={"title": "renamed"}).status_code == 200
+        # An empty session is not a real chat yet: it must not appear in
+        # the list until its first message exists.
+        listed = authed.get("/api/chat/sessions").json()["sessions"]
+        assert [s for s in listed if s["id"] == created["id"]] == []
+        store_env.add_message(created["id"], "user", "hello")
         listed = authed.get("/api/chat/sessions").json()["sessions"]
         owned = [s for s in listed if s["id"] == created["id"]]
         assert [s["title"] for s in owned] == ["renamed"]

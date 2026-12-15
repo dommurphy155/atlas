@@ -36,14 +36,16 @@ export function useSessionOps(deps: SessionOpsDeps) {
     lastMutationAt, terminalInFlight, toast,
   } = deps;
 
-  const newTerminalTab = async () => {
+  const newTerminalTab = async (cwd = "", forSession = "") => {
     // Double-click guard: one click = at most one POST (the evaluator's
     // double-click created two terminals from a single intent).
     if (terminalInFlight.current) return;
     terminalInFlight.current = true;
     try {
+      // Terminal tied to the chat: opens in the chat session's working
+      // folder (empty cwd = server home default).
       const r = await withReauth(
-        (password) => api.chatNewTerminal("", "", password),
+        (password) => api.chatNewTerminal(cwd, "", password),
         "Open terminal",
       );
       const id = r.id || r.tid;
@@ -55,7 +57,10 @@ export function useSessionOps(deps: SessionOpsDeps) {
       const label = `Terminal-${seqNo}`;
       setTabs((prev) => [
         ...prev,
-        { kind: "terminal", id, agent: "", label, status: "active" },
+        {
+          kind: "terminal", id, agent: "", label, status: "active",
+          cwd: r.cwd || cwd, forSession,
+        },
       ]);
       setActiveTab(id);
     } catch (e: unknown) {

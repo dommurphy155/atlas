@@ -5,14 +5,21 @@
 // subpath (/atlas/) when served under one. Relative base in vite.config keeps
 // asset URLs working in both placements.
 
-const BASE = (() => {
-  // Mount point: subpath /atlas/ under the same-host nginx, else "".
-  // (A former meta[name=atlas-base] branch was unreachable — nothing ever
-  // injected that meta tag — and was removed in the cleanup.)
-  const p = window.location.pathname;
-  const i = p.indexOf("/atlas");
-  return i >= 0 ? "/atlas" : "";
-})();
+/* Mount point: subpath /atlas/ under the same-host nginx, else "".
+   Anchored match: the old indexOf("/atlas") also matched paths merely
+   CONTAINING it (e.g. /foo/atlas, /atlasfoo), sending API calls to a
+   base the server never mounted. (A former meta[name=atlas-base]
+   branch was unreachable — nothing ever injected that meta tag — and
+   was removed in the cleanup.) */
+export function baseFromPathname(pathname: string): string {
+  return /^\/atlas(\/|$)/.test(pathname) ? "/atlas" : "";
+}
+const BASE = baseFromPathname(window.location.pathname);
+
+/* One 401 reload per page load: concurrent pollers all hitting 401 used
+   to race location.reload() calls (and under /atlas/ the old "/login"
+   comparison never matched the real login path, so it could loop). */
+let authReloading = false;
 
 const REQUEST_TIMEOUT = 30_000; // 30s
 // Queuing a turn returns immediately; only a slow/queued backend hits this.
@@ -98,7 +105,10 @@ async function req<T>(path: string, opts: RequestInit = {},
       // An expired or revoked session must return the user to the login screen
       // rather than leaving every page showing a stale error.
       if (res.status === 401 && !path.startsWith("/auth/")) {
-        if (window.location.pathname !== "/login") location.reload();
+        if (window.location.pathname !== `${BASE}/login` && !authReloading) {
+          authReloading = true;
+          location.reload();
+        }
       }
       throw new ApiError(detail, res.status);
     }
@@ -277,8 +287,64 @@ export interface ChatSessionDetail {
   events: import("../pages/chat/types").ChatEvent[];
 }
 export interface TerminalInfo { id: string; shell?: string; cwd?: string; pid?: number; [k: string]: unknown }
-export interface TerminalCreateResult { ok: boolean; id?: string; tid?: string; shell?: string; error?: string; code?: string; [k: string]: unknown }
+export interface TerminalCreateResult { ok: boolean; id?: string; tid?: string; shell?: string; cwd?: string; error?: string; code?: string; [k: string]: unknown }
+export interface SessionUsage {
+  input_tokens: number; output_tokens: number;
+  cache_read_tokens: number; cache_creation_tokens: number;
+  cost_usd: number | null; turns: number; has_usage: boolean;
+}
 export interface ChatSettingsResult { settings: Record<string, string> }
+
+
+// ---------------------------------------------------------------------------
+// Git panel + per-harness usage (Overview)
+// ---------------------------------------------------------------------------
+export interface GitBranch {
+  head: string | null; oid: string | null; upstream: string | null;
+  ahead: number | null; behind: number | null;
+  detached: boolean; unborn: boolean;
+}
+export interface GitCounts {
+  staged: number; unstaged: number; untracked: number;
+  conflicts: number; total: number; dirty: boolean;
+}
+export interface GitFile {
+  path: string; index: string; worktree: string;
+  orig_path: string | null; conflict: boolean; untracked: boolean;
+}
+export interface GitRepoInfo {
+  path: string; name: string; display: string; is_repo: boolean;
+  root?: string; root_name?: string; root_display?: string;
+  branch: GitBranch | null; counts: GitCounts | null;
+  operation?: string | null;
+}
+export interface GitReposResult {
+  username: string; home: string;
+  default: GitRepoInfo; default_source: "chat-folder" | "recent-repo";
+  recents: GitRepoInfo[];
+}
+export interface GitStatus extends GitRepoInfo {
+  files: GitFile[]; files_truncated?: boolean;
+  remotes: string[]; operation: string | null; truncated: boolean;
+}
+export interface GitCommit {
+  hash: string; short: string; subject: string; author: string; date: string;
+}
+export interface GitLogResult { commits: GitCommit[]; unborn: boolean; truncated: boolean }
+export interface GitDiffResult {
+  path: string; staged: boolean; tracked: boolean; diff: string;
+  binary: boolean; truncated: boolean; note?: string;
+}
+export interface GitActionResult { ok: boolean; output?: string; hash?: string | null; [k: string]: unknown }
+export interface HarnessUsage {
+  agent: string; display: string; sessions: number;
+  owned_sessions: number; discovered_sessions: number; requests: number;
+  input_tokens: number; output_tokens: number;
+  cache_read_tokens: number; cache_creation_tokens: number;
+  total_tokens: number | null; cost_usd: number | null;
+  has_usage: boolean; last_activity: number | null;
+}
+export interface HarnessUsageResult { harnesses: HarnessUsage[]; source: string }
 
 export const api = {
   status: () => req<AuthStatus>("/auth/status"),
@@ -423,16 +489,68 @@ export const api = {
     req<ChatSessionDetail>(
       `/chat/sessions/${sid}${agent ? `?agent=${encodeURIComponent(agent)}` : ""}`,
     ),
-  chatNewSession: (agent: string, model = "", cwd = "", title = "") =>
+  chatNewSession: (agent: string, model = "", cwd = "", title = "",
+                   permissionMode = "") =>
     req<{ session: import("../pages/chat/types").Session }>("/chat/sessions", {
       method: "POST",
-      body: JSON.stringify({ agent, model, cwd, title }),
+      body: JSON.stringify({ agent, model, cwd, title,
+                             permission_mode: permissionMode }),
     }),
-  chatSend: (sid: string, content: string) =>
+  chatSend: (sid: string, content: string, permissionMode = "", cwd = "",
+             attachmentIds: string[] = []) =>
     req<{ ok: boolean; queued?: boolean; session_id?: string; adopted?: boolean }>(`/chat/sessions/${sid}/message`, {
       method: "POST",
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, permission_mode: permissionMode, cwd,
+                             attachment_ids: attachmentIds }),
     }, SEND_TIMEOUT),
+  // Composer attachment upload: JSON base64 (CSRF middleware requires
+  // application/json mutations; no multipart dependency). Generous
+  // timeout — a 25MB video plus server-side frame extraction.
+  chatUploadAttachment: (filename: string, dataBase64: string) =>
+    req<{ attachment: import("../pages/chat/attachments").Attachment }>(
+      "/chat/attachments", {
+        method: "POST",
+        body: JSON.stringify({ filename, data_base64: dataBase64 }),
+      }, 180_000),
+  chatCapabilities: () =>
+    req<{
+      voice: { browser_speech: boolean; server_transcription: boolean;
+               reason: string };
+      image: Record<string, string>;
+      video: Record<string, string | boolean>;
+      limits: { max_image_bytes: number; max_video_bytes: number;
+                max_per_message: number };
+    }>("/chat/capabilities"),
+  chatFolders: () =>
+    req<{ username: string; home: string; default: string;
+          recents: { path: string; name: string; display: string }[] }>(
+      "/chat/folders"),
+  chatFolderSearch: (q: string) =>
+    req<{ results: { path: string; name: string; display: string }[] }>(
+      `/chat/folders/search?q=${encodeURIComponent(q)}`),
+  chatPickFolder: (path: string) =>
+    req<{ username: string; home: string; default: string;
+          recents: { path: string; name: string; display: string }[] }>(
+      "/chat/folders/recent", {
+        method: "POST",
+        body: JSON.stringify({ path }),
+      }),
+  chatSetCwd: (sid: string, cwd: string) =>
+    req<OkResult>(`/chat/sessions/${sid}`, {
+      method: "PATCH",
+      body: JSON.stringify({ cwd }),
+    }),
+  chatSetPermissionMode: (sid: string, permissionMode: string) =>
+    req<OkResult>(`/chat/sessions/${sid}`, {
+      method: "PATCH",
+      body: JSON.stringify({ permission_mode: permissionMode }),
+    }),
+  chatApprovalDecision: (sid: string, approvalId: string,
+                         decision: "allow" | "always" | "deny") =>
+    req<OkResult>(`/chat/sessions/${sid}/approvals/${approvalId}`, {
+      method: "POST",
+      body: JSON.stringify({ decision }),
+    }),
   chatRename: (sid: string, title: string) =>
     req<OkResult>(`/chat/sessions/${sid}`, {
       method: "PATCH",
@@ -445,6 +563,23 @@ export const api = {
     }),
   chatCancel: (sid: string) =>
     req<{ ok: boolean }>(`/chat/sessions/${sid}/cancel`, { method: "POST" }),
+  // Edit-and-resend / retry: backend stops the current run, truncates
+  // the stored conversation to the target user message, rewinds the
+  // harness (Codex thread/fork when exact, else fresh seeded session)
+  // and queues the resend. Mechanism/detail say honestly which.
+  chatEditMessage: (sid: string, mid: string, content: string) =>
+    req<{ ok: boolean; queued?: boolean; mechanism: string; detail: string;
+          removed_messages: number; target_message_id: string }>(
+      `/chat/sessions/${sid}/messages/${mid}/edit`, {
+        method: "POST",
+        body: JSON.stringify({ content }),
+      }, 60_000),
+  chatRetryMessage: (sid: string, mid: string) =>
+    req<{ ok: boolean; queued?: boolean; mechanism: string; detail: string;
+          removed_messages: number; target_message_id: string }>(
+      `/chat/sessions/${sid}/messages/${mid}/retry`, {
+        method: "POST",
+      }, 60_000),
   chatNewTerminal: (cwd = "", shell = "", password = "") =>
     req<TerminalCreateResult>("/chat/terminals", {
       method: "POST",
@@ -456,6 +591,12 @@ export const api = {
       method: "DELETE",
       body: JSON.stringify({ password }),
     }),
+  chatSearch: (q: string, agent = "", limit = 30) =>
+    req<{ results: import("../pages/chat/types").Session[]; query: string }>(
+      `/chat/search?q=${encodeURIComponent(q)}&agent=${encodeURIComponent(agent)}&limit=${limit}`,
+    ),
+  chatUsage: (sid: string) =>
+    req<{ usage: SessionUsage }>(`/chat/sessions/${sid}/usage`),
   chatNotifications: () => req<{ notifications: ChatNotification[]; unread: number }>("/chat/notifications"),
   // What "/" can offer: installed agents, skills and plugins. Read live from
   // disk, so a skill dropped in a second ago is already listed.
@@ -476,6 +617,52 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ values }),
     }),
+  // Git panel (Monitoring > Git)
+  gitRepos: () => req<GitReposResult>("/git/repos"),
+  gitRepoSearch: (q: string) =>
+    req<{ results: GitRepoInfo[] }>(`/git/repos/search?q=${encodeURIComponent(q)}`),
+  gitPickRepo: (path: string) =>
+    req<GitReposResult>("/git/repos/recent", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  gitStatus: (path: string) =>
+    req<GitStatus>(`/git/status?path=${encodeURIComponent(path)}`),
+  gitLog: (path: string, limit = 30) =>
+    req<GitLogResult>(`/git/log?path=${encodeURIComponent(path)}&limit=${limit}`),
+  gitDiff: (path: string, file: string, staged: boolean) =>
+    req<GitDiffResult>(
+      `/git/diff?path=${encodeURIComponent(path)}&file=${encodeURIComponent(file)}&staged=${staged}`),
+  gitStage: (path: string, files: string[], all = false) =>
+    req<GitActionResult>("/git/stage", {
+      method: "POST",
+      body: JSON.stringify({ path, files, all }),
+    }),
+  gitUnstage: (path: string, files: string[], all = false) =>
+    req<GitActionResult>("/git/unstage", {
+      method: "POST",
+      body: JSON.stringify({ path, files, all }),
+    }),
+  gitCommit: (path: string, message: string) =>
+    req<GitActionResult>("/git/commit", {
+      method: "POST",
+      body: JSON.stringify({ path, message }),
+    }),
+  gitPush: (path: string, setUpstream = false) =>
+    req<GitActionResult>("/git/push", {
+      method: "POST",
+      // confirm is set only here, and this is only called from the
+      // push-confirmation dialog — never from a bare button click.
+      body: JSON.stringify({ path, confirm: true, set_upstream: setUpstream }),
+    }),
+  gitPull: (path: string) =>
+    req<GitActionResult>("/git/pull", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+
+  // Overview: per-harness usage from stored chat data
+  harnessUsage: () => req<HarnessUsageResult>("/analytics/harness-usage"),
 };
 
 export { csrfToken, BASE };

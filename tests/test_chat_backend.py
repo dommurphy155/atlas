@@ -221,7 +221,10 @@ class TestArgv:
     def test_hermes_structured_output(self, monkeypatch):
         monkeypatch.setattr(agent_svc, "which", lambda n: "/usr/bin/hermes")
         cmd = agent_svc.get("hermes").argv(agent_svc.Turn(prompt="hi"))
-        assert "chat" in cmd and "--format" in cmd and "stream-json" in cmd
+        # Hermes 0.19 has no --format stream-json (verified live: the
+        # old argv died on argparse). -Q plain text is the contract.
+        assert "chat" in cmd and "-Q" in cmd
+        assert "--format" not in cmd and "--in" not in cmd
 
     def test_missing_binary_returns_none(self, monkeypatch):
         monkeypatch.setattr(agent_svc, "which", lambda n: None)

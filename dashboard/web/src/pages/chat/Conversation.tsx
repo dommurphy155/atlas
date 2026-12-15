@@ -1,20 +1,45 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
+  Mic,
   MoreHorizontal,
+  Paperclip,
+  Pencil,
+  RefreshCw,
   Send,
+  Square,
   SquareTerminal,
   ArrowLeftRight,
+  X,
 } from "lucide-react";
-import { Agent, Message, Session, ChatEvent, statusColor, statusLabel, absTime, isoTime } from "./types";
+import { Agent, Message, Session, ChatEvent, PermissionMode, statusColor, statusLabel, absTime, isoTime } from "./types";
 import { toEpochSeconds } from "../../lib/dates";
 import AgentIcon from "./AgentIcon";
 import Composer from "./Composer";
+import Greeting from "./Greeting";
 import ActivityRow, { ErrorRow, Call } from "./ActivityRow";
 import Markdown from "./Markdown";
 import Menu from "./Menu";
+import PermissionsButton, { normalizeMode } from "./permissions";
+import FolderPicker from "./FolderPicker";
+import ApprovalCard, { approvalsFromEvents } from "./ApprovalCard";
 import { buildTrail } from "./trail";
+import { api, errorMessage, BASE, type SessionUsage } from "../../lib/api";
+import {
+  ACCEPT, capabilityNote, splitMarkers, speechCtor, validateFile,
+  voiceUnavailableReason, type Attachment,
+  type SpeechRecognitionLike,
+} from "./attachments";
+
+function fmtTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}k`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(2)}k`;
+  return String(n);
+}
 
 function ToolStack({ calls }: { calls: Call[] }) {
   const [open, setOpen] = useState(false);
@@ -25,7 +50,7 @@ function ToolStack({ calls }: { calls: Call[] }) {
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
       >
-        {open ? <ChevronDown size={13} strokeWidth={1.5} /> : <ChevronRight size={13} strokeWidth={1.5} />}
+        {open ? <ChevronDown size={13} strokeWidth={1.75} /> : <ChevronRight size={13} strokeWidth={1.75} />}
         <span className="chat-stack-label">
           {calls.length} tool {calls.length === 1 ? "call" : "calls"}
         </span>
@@ -37,6 +62,323 @@ function ToolStack({ calls }: { calls: Call[] }) {
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+/* Later messages removed by an edit/retry at or below this count go
+   straight through; above it the inline confirm spells out the loss. */
+const CONFIRM_LATER_THRESHOLD = 4;
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch { ok = false; }
+    ta.remove();
+    return ok;
+  }
+}
+
+/* One message bubble + its action row (copy / edit / retry).
+   Desktop: actions fade in on hover or keyboard focus. Touch: always
+   visible, >=40px targets, and long-press on a user bubble opens the
+   editor (cancelled by movement/scroll or an active text selection,
+   so it never fights selecting or scrolling). Right-click on a user
+   bubble also opens the editor unless text is selected. */
+function MessageRow({
+  msg,
+  agent,
+  canModify,
+  laterCount,
+  hasPrecedingUser,
+  onEdit,
+  onRetry,
+}: {
+  msg: Message;
+  agent: string;
+  canModify: boolean;
+  laterCount: number;
+  hasPrecedingUser: boolean;
+  onEdit: (mid: string, text: string) => Promise<void>;
+  onRetry: (mid: string) => Promise<void>;
+}) {
+  const { text, attachments } = splitMarkers(msg.content);
+  const isUser = msg.role === "user";
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(text);
+  const [confirming, setConfirming] = useState<"edit" | "retry" | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [acting, setActing] = useState(false);
+  const pressTimer = useRef(0);
+  const pressAt = useRef<{ x: number; y: number } | null>(null);
+  const longPressed = useRef(false);
+  const editTa = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (editing) {
+      const el = editTa.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+        el.style.height = "auto";
+        el.style.height = `${el.scrollHeight}px`;
+      }
+    }
+  }, [editing]);
+
+  const openEdit = () => {
+    if (!canModify || !isUser) return;
+    setDraft(text);
+    setConfirming(null);
+    setEditing(true);
+  };
+
+  async function doEdit() {
+    const next = draft.trim();
+    if (!next && !attachments.length) return;
+    if (laterCount > CONFIRM_LATER_THRESHOLD && confirming !== "edit") {
+      setConfirming("edit");
+      return;
+    }
+    setActing(true);
+    try {
+      await onEdit(msg.id, next);
+      setEditing(false);
+      setConfirming(null);
+    } finally {
+      setActing(false);
+    }
+  }
+
+  async function doRetry() {
+    if (laterCount > CONFIRM_LATER_THRESHOLD && confirming !== "retry") {
+      setConfirming("retry");
+      return;
+    }
+    setActing(true);
+    try {
+      await onRetry(msg.id);
+      setConfirming(null);
+    } finally {
+      setActing(false);
+    }
+  }
+
+  function clearPress() {
+    window.clearTimeout(pressTimer.current);
+    pressAt.current = null;
+  }
+
+  return (
+    <div
+      className={`chat-msg ${msg.role}`}
+      onContextMenu={(e) => {
+        if (!isUser || !canModify || editing) return;
+        if (window.getSelection()?.toString()) return; // keep native menu
+        e.preventDefault();
+        openEdit();
+      }}
+      onPointerDown={(e) => {
+        if (e.pointerType !== "touch" || !isUser || !canModify || editing)
+          return;
+        longPressed.current = false;
+        pressAt.current = { x: e.clientX, y: e.clientY };
+        pressTimer.current = window.setTimeout(() => {
+          if (window.getSelection()?.toString()) return;
+          longPressed.current = true;
+          openEdit();
+        }, 550);
+      }}
+      onPointerMove={(e) => {
+        const at = pressAt.current;
+        if (at && Math.hypot(e.clientX - at.x, e.clientY - at.y) > 10)
+          clearPress();
+      }}
+      onPointerUp={clearPress}
+      onPointerCancel={clearPress}
+      onPointerLeave={clearPress}
+    >
+      {!isUser && (
+        <div className="chat-avatar">
+          <AgentIcon agent={agent} size={16} />
+        </div>
+      )}
+      <div className="chat-msg-main">
+        {editing ? (
+          <div className="chat-edit-box">
+            <textarea
+              ref={editTa}
+              value={draft}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                e.target.style.height = "auto";
+                e.target.style.height = `${e.target.scrollHeight}px`;
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setEditing(false);
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey))
+                  void doEdit();
+              }}
+              aria-label="Edit message"
+              rows={2}
+            />
+            {confirming === "edit" ? (
+              <div className="chat-edit-confirm" role="alert">
+                <span>
+                  This removes {laterCount} later messages and resends
+                  from here.
+                </span>
+                <button
+                  type="button"
+                  className="chat-edit-save"
+                  disabled={acting}
+                  onClick={() => void doEdit()}
+                >
+                  Remove and resend
+                </button>
+                <button
+                  type="button"
+                  className="chat-edit-cancel"
+                  onClick={() => setConfirming(null)}
+                >
+                  Keep
+                </button>
+              </div>
+            ) : (
+              <div className="chat-edit-row">
+                <button
+                  type="button"
+                  className="chat-edit-save"
+                  disabled={acting || (!draft.trim() && !attachments.length)}
+                  onClick={() => void doEdit()}
+                >
+                  Save &amp; resend
+                </button>
+                <button
+                  type="button"
+                  className="chat-edit-cancel"
+                  disabled={acting}
+                  onClick={() => setEditing(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="chat-bubble">
+            {text && <Markdown text={text} />}
+            {attachments.length > 0 && (
+              <div className="chat-msg-atts">
+                {attachments.map((a) => (
+                  <a
+                    key={a.id}
+                    href={`${BASE}/api/chat/attachments/${a.id}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    title={a.name}
+                  >
+                    <img
+                      src={`${BASE}/api/chat/attachments/${a.id}${a.kind === "video" ? "?thumb=1" : ""}`}
+                      alt={a.name}
+                      loading="lazy"
+                    />
+                    {a.kind === "video" && (
+                      <span className="chat-msg-att-tag">video</span>
+                    )}
+                  </a>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        {!editing && (
+          <div className="chat-msg-actions">
+            <button
+              type="button"
+              className="chat-msg-act"
+              title="Copy message"
+              aria-label="Copy message"
+              onClick={() => {
+                void copyText(text).then((ok) => {
+                  if (ok) {
+                    setCopied(true);
+                    window.setTimeout(() => setCopied(false), 1500);
+                  }
+                });
+              }}
+            >
+              {copied
+                ? <Check size={14} strokeWidth={1.75} />
+                : <Copy size={14} strokeWidth={1.75} />}
+            </button>
+            {isUser && canModify && (
+              <button
+                type="button"
+                className="chat-msg-act"
+                title="Edit and resend"
+                aria-label="Edit and resend"
+                onClick={openEdit}
+              >
+                <Pencil size={14} strokeWidth={1.75} />
+              </button>
+            )}
+            {!isUser && canModify && hasPrecedingUser && (
+              <button
+                type="button"
+                className="chat-msg-act"
+                title="Retry — regenerate this reply"
+                aria-label="Retry — regenerate this reply"
+                disabled={acting}
+                onClick={() => void doRetry()}
+              >
+                <RefreshCw size={14} strokeWidth={1.75} />
+              </button>
+            )}
+            {msg.ts ? (
+              <time
+                className="chat-msg-time"
+                dateTime={isoTime(msg.ts)}
+                title={absTime(msg.ts)}
+              >
+                {absTime(msg.ts)}
+              </time>
+            ) : null}
+          </div>
+        )}
+        {confirming === "retry" && !editing && (
+          <div className="chat-edit-confirm" role="alert">
+            <span>
+              Retrying removes this reply and {laterCount} later
+              messages.
+            </span>
+            <button
+              type="button"
+              className="chat-edit-save"
+              disabled={acting}
+              onClick={() => void doRetry()}
+            >
+              Retry anyway
+            </button>
+            <button
+              type="button"
+              className="chat-edit-cancel"
+              onClick={() => setConfirming(null)}
+            >
+              Keep
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -56,6 +398,11 @@ export default function Conversation({
   onDelete,
   onQuickTerminal,
   onSwitchAgent,
+  onPermissionChange,
+  onFolderChange,
+  onEditMessage,
+  onRetryMessage,
+  user,
 }: {
   session: Session;
   agents: Agent[];
@@ -65,16 +412,38 @@ export default function Conversation({
   activity: string;
   shown: number;
   onShowMore: () => void;
-  onSend: (text: string) => void;
+  onSend: (text: string, attachments: Attachment[]) => void;
   onCancel: () => void;
   onRename: () => void;
   onDelete: () => void;
   onQuickTerminal: () => void;
   onSwitchAgent: (agent: string) => void;
+  onPermissionChange: (mode: PermissionMode) => void;
+  onFolderChange: (path: string) => void;
+  onEditMessage: (mid: string, text: string) => Promise<void>;
+  onRetryMessage: (mid: string) => Promise<void>;
+  user?: string;
 }) {
   // Keyed by session id from the parent, so a draft typed for one conversation
   // cannot be delivered to another when the pane is reused.
   const [draft, setDraft] = useState("");
+  // Composer attachments: uploaded eagerly so send is just ids, with
+  // a local object-URL preview until the bubble renders the stored
+  // copy from the auth-gated endpoint.
+  const [pending, setPending] = useState<
+    { att: Attachment; preview: string }[]>([]);
+  const [uploading, setUploading] = useState(0);
+  const [attachError, setAttachError] = useState("");
+  const [dragOver, setDragOver] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  // Voice dictation state. Interim transcripts show in the composer
+  // but only final results commit, and everything stays editable
+  // before send — dictation never auto-sends.
+  const [listening, setListening] = useState(false);
+  const [voiceError, setVoiceError] = useState("");
+  const recog = useRef<SpeechRecognitionLike | null>(null);
+  const voiceBase = useRef("");
+  const [usage, setUsage] = useState<SessionUsage | null>(null);
   const [sessionMenu, setSessionMenu] = useState(false);
   const [agentMenu, setAgentMenu] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
@@ -111,6 +480,14 @@ export default function Conversation({
   useEffect(() => {
     if (stick.current) scheduleBottom();
   }, [messages, streaming, events, scheduleBottom]);
+
+  // Approval cards: pending ones pin above the composer; resolved
+  // ones stay visible briefly in place (they are part of the turn's
+  // story) — the full audit trail is in chat_event either way.
+  const approvals = useMemo(() => approvalsFromEvents(events), [events]);
+  const visibleApprovals = approvals.filter(
+    (a) => !a.decision || session.status === "active",
+  );
 
   // Resize (mobile rotate, sidebar toggle, split drag): re-anchor if stuck.
   useEffect(() => {
@@ -154,12 +531,133 @@ export default function Conversation({
 
   function submit() {
     const t = draft.trim();
-    if (!t || readOnly) return;
+    if ((!t && !pending.length) || readOnly || uploading > 0) return;
+    stopVoice();
     setDraft("");
-    onSend(t);
+    const atts = pending.map((p) => p.att);
+    pending.forEach((p) => URL.revokeObjectURL(p.preview));
+    setPending([]);
+    setAttachError("");
+    onSend(t, atts);
   }
 
+  async function addFiles(files: File[]) {
+    if (readOnly) return;
+    setAttachError("");
+    let count = pending.length;
+    for (const file of files) {
+      const problem = validateFile(file.name, file.type, file.size, count);
+      if (problem) {
+        setAttachError(problem);
+        continue;
+      }
+      count += 1;
+      setUploading((n) => n + 1);
+      try {
+        const buf = await file.arrayBuffer();
+        let bin = "";
+        const bytes = new Uint8Array(buf);
+        for (let i = 0; i < bytes.length; i += 0x8000)
+          bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        const { attachment } = await api.chatUploadAttachment(
+          file.name, btoa(bin));
+        setPending((prev) => [...prev, {
+          att: attachment,
+          preview: URL.createObjectURL(file),
+        }]);
+        if (attachment.note) setAttachError(attachment.note);
+      } catch (e) {
+        setAttachError(`${file.name}: ${errorMessage(e)}`);
+      } finally {
+        setUploading((n) => n - 1);
+      }
+    }
+  }
+
+  function removePending(id: string) {
+    setPending((prev) => {
+      prev.filter((p) => p.att.id === id)
+        .forEach((p) => URL.revokeObjectURL(p.preview));
+      return prev.filter((p) => p.att.id !== id);
+    });
+  }
+
+  const voiceReason = voiceUnavailableReason();
+
+  function stopVoice() {
+    try { recog.current?.stop(); } catch { /* already stopped */ }
+    recog.current = null;
+    setListening(false);
+  }
+
+  function toggleVoice() {
+    if (listening) {
+      stopVoice();
+      return;
+    }
+    const Ctor = speechCtor();
+    if (!Ctor) return; // button is disabled with the reason instead
+    setVoiceError("");
+    const rec = new Ctor();
+    rec.lang = navigator.language || "en-GB";
+    rec.interimResults = true;
+    rec.continuous = true;
+    voiceBase.current = draft ? `${draft.replace(/\s+$/, "")} ` : "";
+    rec.onresult = (e) => {
+      let finalText = "";
+      let interim = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i];
+        if (r.isFinal) finalText += r[0].transcript;
+        else interim += r[0].transcript;
+      }
+      if (finalText)
+        voiceBase.current += `${finalText.trim()} `;
+      setDraft(voiceBase.current + interim);
+    };
+    rec.onerror = (e) => {
+      setVoiceError(
+        e.error === "not-allowed"
+          ? "Microphone permission was denied."
+          : `Dictation stopped (${e.error}).`);
+      stopVoice();
+    };
+    rec.onend = () => {
+      recog.current = null;
+      setListening(false);
+      setDraft(voiceBase.current.trimEnd());
+    };
+    recog.current = rec;
+    try {
+      rec.start();
+      setListening(true);
+    } catch {
+      setVoiceError("Dictation could not start.");
+      recog.current = null;
+    }
+  }
+
+  // Never leave the mic running past unmount/session switch.
+  useEffect(() => () => {
+    try { recog.current?.stop(); } catch { /* noop */ }
+  }, []);
+
   const busy = session.status === "active";
+
+  // Per-session token/cost totals from provider-reported usage stored on
+  // done events. Drafts and history rows have no owned usage: the header
+  // shows an honest dash. Refetch when a turn finishes (busy flips off).
+  useEffect(() => {
+    if (session.draft || session.source === "history") {
+      setUsage(null);
+      return;
+    }
+    let live = true;
+    api.chatUsage(session.id)
+      .then((r) => { if (live) setUsage(r.usage); })
+      .catch(() => { if (live) setUsage(null); });
+    return () => { live = false; };
+  }, [session.id, session.draft, session.source, busy]);
   // A discovered transcript that cannot be resumed is display-only. Those
   // that can be resumed are adopted by the backend on first send.
   const readOnly = session.resumable === false;
@@ -167,7 +665,13 @@ export default function Conversation({
   // Only the trailing window is rendered; older turns load on demand.
   const hidden = Math.max(0, messages.length - shown);
   const visible = hidden > 0 ? messages.slice(hidden) : messages;
-  const firstTs = visible.length ? toEpochSeconds(visible[0].ts) || 0 : 0;
+  // Earliest VISIBLE message time, not visible[0]: stored order can put
+  // the assistant row first (queued send), and keying off it filtered
+  // out every tool event of the turn.
+  const firstTsRaw = visible.length
+    ? Math.min(...visible.map((m) => toEpochSeconds(m.ts) || Infinity))
+    : 0;
+  const firstTs = Number.isFinite(firstTsRaw) ? firstTsRaw : 0;
   // Messages and activity in one stream, tool calls already folded with their
   // results, so a call reads once and a finished call never says "running".
   const items = useMemo(
@@ -182,31 +686,38 @@ export default function Conversation({
     [visible, events, firstTs],
   );
 
+  // Stable handlers for MessageRow: parent callbacks arrive inline,
+  // and busting the rendered memo per render would rebuild the trail.
+  const editRef = useRef(onEditMessage);
+  editRef.current = onEditMessage;
+  const retryRef = useRef(onRetryMessage);
+  retryRef.current = onRetryMessage;
+  const stableEdit = useCallback(
+    (mid: string, text: string) => editRef.current(mid, text), []);
+  const stableRetry = useCallback(
+    (mid: string) => retryRef.current(mid), []);
+  const canModifyBase = !readOnly && !session.draft &&
+    session.source !== "history";
   const rendered = useMemo(
-    () =>
-      items.map((it) => {
-        if (it.kind === "msg")
+    () => {
+      const indexOf = new Map(messages.map((m, i) => [m.id, i]));
+      return items.map((it) => {
+        if (it.kind === "msg") {
+          const idx = indexOf.get(it.msg.id) ?? messages.length - 1;
           return (
-            <div key={it.key} className={`chat-msg ${it.msg.role}`}>
-              {it.msg.role === "assistant" && (
-                <div className="chat-avatar">
-                  <AgentIcon agent={session.agent} size={16} />
-                </div>
-              )}
-              <div className="chat-bubble">
-                <Markdown text={it.msg.content} />
-              </div>
-              {it.msg.ts ? (
-                <time
-                  className="chat-msg-time"
-                  dateTime={isoTime(it.msg.ts)}
-                  title={absTime(it.msg.ts)}
-                >
-                  {absTime(it.msg.ts)}
-                </time>
-              ) : null}
-            </div>
+            <MessageRow
+              key={it.key}
+              msg={it.msg}
+              agent={session.agent}
+              canModify={canModifyBase && !it.msg.id.startsWith("u-")}
+              laterCount={Math.max(0, messages.length - idx - 1)}
+              hasPrecedingUser={messages
+                .slice(0, idx).some((m) => m.role === "user")}
+              onEdit={stableEdit}
+              onRetry={stableRetry}
+            />
           );
+        }
         if (it.kind === "stack") return <ToolStack key={it.key} calls={it.calls} />;
         if (it.kind === "error")
           return (
@@ -219,8 +730,9 @@ export default function Conversation({
             <ActivityRow call={it.call} />
           </div>
         );
-      }),
-    [items, session.agent],
+      });
+    },
+    [items, messages, session.agent, canModifyBase, stableEdit, stableRetry],
   );
   return (
     <div className="chat-conv">
@@ -238,8 +750,40 @@ export default function Conversation({
           </div>
           <div className="chat-conv-sub">
             {session.model || "default model"}
+            {" · "}
+            {usage?.has_usage ? (
+              <span
+                className="chat-usage mono"
+                title={
+                  `${usage.input_tokens.toLocaleString()} input tokens` +
+                  (usage.cache_read_tokens
+                    ? ` (${usage.cache_read_tokens.toLocaleString()} cache read)`
+                    : "") +
+                  `, ${usage.output_tokens.toLocaleString()} output tokens` +
+                  ` over ${usage.turns} reported turn${usage.turns === 1 ? "" : "s"}` +
+                  (usage.cost_usd != null
+                    ? `, provider-reported cost $${usage.cost_usd.toFixed(4)}`
+                    : ", cost not reported by this provider")
+                }
+              >
+                {fmtTokens(usage.input_tokens)} in ·{" "}
+                {fmtTokens(usage.output_tokens)} out
+                {usage.cost_usd != null &&
+                  ` · $${usage.cost_usd < 0.01
+                    ? usage.cost_usd.toFixed(4)
+                    : usage.cost_usd.toFixed(2)}`}
+              </span>
+            ) : (
+              <span
+                className="chat-usage mono"
+                title="No token usage reported by this agent for this session yet"
+              >
+                — tokens
+              </span>
+            )}
             {session.history && " · continuing from history"}
-            {(session.created_at || session.updated_at) ? (
+            {session.draft && " · new chat"}
+            {!session.draft && (session.created_at || session.updated_at) ? (
               <>
                 {" · "}
                 {session.created_at ? (
@@ -268,20 +812,31 @@ export default function Conversation({
               aria-haspopup="menu"
               aria-expanded={sessionMenu}
             >
-              <MoreHorizontal size={16} strokeWidth={1.5} />
+              <MoreHorizontal size={16} strokeWidth={1.75} />
             </button>
             <Menu
               open={sessionMenu}
               onClose={() => setSessionMenu(false)}
-              items={[
-                { label: "Rename session", onClick: onRename },
-                {
-                  label: "Stop current turn",
-                  onClick: onCancel,
-                  disabled: !busy,
-                },
-                { label: "Delete session", onClick: onDelete, danger: true },
-              ]}
+              items={
+                session.draft
+                  ? // Unsent draft: no backend session to rename/delete/stop.
+                    [
+                      {
+                        label: "Stop current turn",
+                        onClick: onCancel,
+                        disabled: true,
+                      },
+                    ]
+                  : [
+                      { label: "Rename session", onClick: onRename },
+                      {
+                        label: "Stop current turn",
+                        onClick: onCancel,
+                        disabled: !busy,
+                      },
+                      { label: "Delete session", onClick: onDelete, danger: true },
+                    ]
+              }
             />
           </div>
         </div>
@@ -299,9 +854,12 @@ export default function Conversation({
             frozen swipes; wheel worked, touch did not). */}
         <div className="chat-messages-inner">
         {messages.length === 0 && !streaming && events.length === 0 && (
-          <div className="chat-empty">
-            Message {session.display || session.agent} to begin.
-          </div>
+          <Greeting
+            agent={session.agent}
+            display={session.display}
+            user={user}
+            sessionId={session.id}
+          />
         )}
         {hidden > 0 && (
           <button
@@ -341,14 +899,80 @@ export default function Conversation({
         </div>
       </div>
 
+      {visibleApprovals.length > 0 && (
+        <div className="approval-stack">
+          {visibleApprovals.map((a) => (
+            <ApprovalCard key={a.id} sessionId={session.id} approval={a} />
+          ))}
+        </div>
+      )}
+
       <div className="chat-composer">
-        <div className="chat-composer-box">
+        <div
+          className={`chat-composer-box ${dragOver ? "drag-over" : ""}`}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes("Files")) {
+              e.preventDefault();
+              setDragOver(true);
+            }
+          }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOver(false);
+            const files = Array.from(e.dataTransfer.files || []);
+            if (files.length) void addFiles(files);
+          }}
+        >
+          {(pending.length > 0 || uploading > 0) && (
+            <div className="chat-attach-row">
+              {pending.map(({ att, preview }) => (
+                <div key={att.id} className="chat-attach-chip" title={att.name}>
+                  {att.kind === "video" ? (
+                    <video src={preview} muted preload="metadata" />
+                  ) : (
+                    <img src={preview} alt={att.name} />
+                  )}
+                  <span className="chat-attach-name">
+                    {att.kind === "video"
+                      ? `${att.name} · ${att.frames} frame${att.frames === 1 ? "" : "s"}`
+                      : att.name}
+                  </span>
+                  <button
+                    type="button"
+                    className="chat-attach-remove"
+                    onClick={() => removePending(att.id)}
+                    aria-label={`Remove ${att.name}`}
+                    title="Remove attachment"
+                  >
+                    <X size={12} strokeWidth={2} />
+                  </button>
+                </div>
+              ))}
+              {uploading > 0 && (
+                <span className="chat-attach-uploading">
+                  <span className="chat-spin" /> Uploading…
+                </span>
+              )}
+            </div>
+          )}
+          {(attachError || voiceError || listening) && (
+            <div
+              className={`chat-composer-note ${listening ? "listening" : ""}`}
+              role="status"
+            >
+              {listening
+                ? "Listening… speak now, tap the mic again to stop. Text stays editable before sending."
+                : voiceError || attachError}
+            </div>
+          )}
           <Composer
             value={draft}
             onChange={setDraft}
             onSend={submit}
             busy={busy || readOnly}
             inputRef={ta}
+            onPasteFiles={(files) => void addFiles(files)}
             placeholder={
               readOnly
                 ? "This transcript can't be continued"
@@ -359,12 +983,63 @@ export default function Conversation({
           />
           <div className="chat-composer-bar">
             <div className="chat-quick">
+              <FolderPicker
+                cwd={session.cwd || ""}
+                onChange={onFolderChange}
+                disabled={readOnly}
+              />
+              <PermissionsButton
+                agent={session.agent}
+                mode={normalizeMode(session.permission_mode)}
+                onChange={onPermissionChange}
+                disabled={readOnly}
+              />
+              <button
+                type="button"
+                onClick={() => fileInput.current?.click()}
+                disabled={readOnly}
+                title={`Attach image or video. ${capabilityNote(session.agent)}`}
+                aria-label="Attach image or video"
+              >
+                <Paperclip size={14} strokeWidth={1.75} /> <span>Attach</span>
+              </button>
+              <input
+                ref={fileInput}
+                type="file"
+                accept={ACCEPT}
+                multiple
+                hidden
+                onChange={(e) => {
+                  const files = Array.from(e.target.files || []);
+                  e.target.value = "";
+                  if (files.length) void addFiles(files);
+                }}
+              />
+              <button
+                type="button"
+                onClick={toggleVoice}
+                disabled={readOnly || !!voiceReason}
+                className={listening ? "chat-mic-live" : ""}
+                title={
+                  voiceReason ||
+                  (listening
+                    ? "Stop dictation"
+                    : "Dictate with your voice (browser speech recognition; text stays editable)")
+                }
+                aria-label={listening ? "Stop dictation" : "Dictate with your voice"}
+                aria-pressed={listening}
+              >
+                {listening
+                  ? <Square size={14} strokeWidth={1.75} />
+                  : <Mic size={14} strokeWidth={1.75} />}
+                <span>{listening ? "Stop" : "Voice"}</span>
+              </button>
               <button
                 onClick={onQuickTerminal}
                 title="Open a new terminal"
                 aria-label="Open a new terminal"
               >
-                <SquareTerminal size={14} strokeWidth={1.5} /> <span>Terminal</span>
+                <SquareTerminal size={14} strokeWidth={1.75} /> <span>Terminal</span>
               </button>
               <div className="chat-menu-wrap">
                 <button
@@ -374,7 +1049,7 @@ export default function Conversation({
                   aria-haspopup="menu"
                   aria-expanded={agentMenu}
                 >
-                  <ArrowLeftRight size={14} strokeWidth={1.5} /> <span>New agent</span>
+                  <ArrowLeftRight size={14} strokeWidth={1.75} /> <span>New agent</span>
                 </button>
                 <Menu
                   open={agentMenu}
@@ -420,10 +1095,10 @@ export default function Conversation({
                 <button
                   className="chat-send"
                   onClick={submit}
-                  disabled={!draft.trim() || readOnly}
+                  disabled={(!draft.trim() && !pending.length) || readOnly || uploading > 0}
                   title={readOnly ? "This transcript is read-only" : "Send"}
                 >
-                  <Send size={16} strokeWidth={1.5} />
+                  <Send size={16} strokeWidth={1.75} />
                 </button>
               )}
             </div>

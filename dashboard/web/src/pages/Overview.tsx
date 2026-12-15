@@ -1,11 +1,47 @@
 import { useState } from "react";
-import { api, errorMessage, type Overview as OverviewData, type HarnessesResult } from "../lib/api";
+import {
+  api,
+  errorMessage,
+  type GitReposResult,
+  type HarnessUsageResult,
+  type Overview as OverviewData,
+} from "../lib/api";
 import { usePolling } from "../lib/usePolling";
-import { Card, Strip, StatusBar, Badge, Empty, KV, Bar, Spark, PageHead, LoadError, StaleBanner, fmt, secs, ago, clock } from "../components/ui";
+import {
+  Badge,
+  Bar,
+  Card,
+  Empty,
+  KV,
+  LoadError,
+  PageHead,
+  StaleBanner,
+  StatusBar,
+  Strip,
+  absTime,
+  ago,
+  clock,
+  fmt,
+  secs,
+} from "../components/ui";
+
+/* Overview, decluttered: proxy status and key health first, then the
+   two things you actually check — how much each harness has been used
+   (stored chat data) and the state of the current repository. Session
+   traffic sparklines, integrations, top models and the audit list live
+   on their own pages (Analytics / Integrations / Security). */
+
+function compactTokens(n: number | null): string {
+  if (n === null) return "—";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`;
+  return fmt(n);
+}
 
 export default function Overview({ go }: { go: (p: string) => void }) {
   const [d, setD] = useState<OverviewData | null>(null);
-  const [hs, setHs] = useState<HarnessesResult | null>(null);
+  const [usage, setUsage] = useState<HarnessUsageResult | null>(null);
+  const [git, setGit] = useState<GitReposResult | null>(null);
   const [err, setErr] = useState("");
 
   async function load() {
@@ -15,10 +51,18 @@ export default function Overview({ go }: { go: (p: string) => void }) {
     } catch (e: unknown) {
       setErr(errorMessage(e));
     }
-    // Non-fatal: a harness read failure must not blank the overview.
-    api.harnesses().then(setHs).catch(() => setHs(null));
   }
   usePolling(load, 5000);
+
+  /* Slower cadence: usage aggregation and git status probes are
+     heavier than the proxy snapshot, and neither changes by the
+     second. Failures leave the last good card (or its empty state). */
+  async function loadSecondary() {
+    const [u, g] = await Promise.allSettled([api.harnessUsage(), api.gitRepos()]);
+    if (u.status === "fulfilled") setUsage(u.value);
+    if (g.status === "fulfilled") setGit(g.value);
+  }
+  usePolling(loadSecondary, 30000);
 
   if (err && !d) return <LoadError message={err} onRetry={load} />;
   if (!d)
@@ -37,8 +81,7 @@ export default function Overview({ go }: { go: (p: string) => void }) {
   const k = live.keys || { total: 0, healthy: 0, suspended: 0, cooling: 0, in_flight: 0 };
   const healthyPct = k.total ? (k.healthy / k.total) * 100 : 0;
   const healthOk = live.reachable && healthyPct > 90;
-  const series: number[] = (d.series || []).map((s) => s.active_reqs ?? 0);
-  const errSeries: number[] = (d.series || []).map((s) => s.error_rate ?? 0);
+  const repo = git?.default;
 
   return (
     <>
@@ -48,11 +91,11 @@ export default function Overview({ go }: { go: (p: string) => void }) {
         sub={`${live.service || "Atlas"} · ${config.provider} · ${config.default_model}`}
         actions={
           <>
-            <button className="btn" onClick={load}>
+            <button className="btn" onClick={() => { void load(); void loadSecondary(); }}>
               Refresh
             </button>
-            <button className="btn btn-primary" onClick={() => go("harnesses")}>
-              Integrations
+            <button className="btn btn-primary" onClick={() => go("chat")}>
+              Open chat
             </button>
           </>
         }
@@ -126,146 +169,145 @@ export default function Overview({ go }: { go: (p: string) => void }) {
                 ["Default model", config.default_model],
                 ["Context window", config.context_window ? `${Math.round(config.context_window / 1000)}K` : "—"],
                 ["Concurrency / key", String(config.max_concurrent_per_key)],
-                ["Cooldown", `${config.cooldown_base_seconds}s`],
               ]}
             />
           </div>
         </Card>
 
-        <Card title="Session traffic" sub={`${metrics.session_requests ?? 0} requests parsed this session`}>
-          <Spark data={series} />
-          <div style={{ height: 10 }} />
-          <div className="card-sub" style={{ marginBottom: 4 }}>
-            Error rate %
-          </div>
-          <Spark data={errSeries} color="var(--bad)" />
-          <div style={{ marginTop: 14 }}>
-            <KV
-              rows={[
-                ["Failed (session)", fmt(metrics.session_failed ?? 0)],
-                ["Samples", fmt((d.series || []).length)],
-              ]}
-            />
-          </div>
+        <Card
+          title="Repository"
+          sub={
+            repo?.is_repo
+              ? git?.default_source === "chat-folder"
+                ? "current chat folder"
+                : "most recent repository"
+              : "current chat folder"
+          }
+          link={
+            <button className="card-link" onClick={() => go("git")}>
+              git panel →
+            </button>
+          }
+        >
+          {!git ? (
+            <div className="skeleton" style={{ height: 88 }} />
+          ) : !repo?.is_repo ? (
+            <Empty>
+              {repo?.display || "The current folder"} is not a git
+              repository. Open the Git panel to pick one.
+            </Empty>
+          ) : (
+            <>
+              <div className="ov-repo-head">
+                <span className="ov-repo-name">{repo.root_name}</span>
+                <Badge tone={repo.counts?.conflicts ? "bad" : repo.counts?.dirty ? "warn" : "ok"}>
+                  {repo.counts?.conflicts
+                    ? `${repo.counts.conflicts} conflicts`
+                    : repo.counts?.dirty
+                      ? `${repo.counts.total} changes`
+                      : "clean"}
+                </Badge>
+              </div>
+              <div style={{ marginTop: 10 }}>
+                <KV
+                  rows={[
+                    ["Path", repo.root_display],
+                    [
+                      "Branch",
+                      repo.branch?.detached
+                        ? `detached @ ${(repo.branch.oid || "").slice(0, 10)}`
+                        : repo.branch?.head || "—",
+                    ],
+                    [
+                      "Upstream",
+                      repo.branch?.upstream
+                        ? `${repo.branch.upstream} · ${repo.branch.ahead ?? 0} ahead · ${repo.branch.behind ?? 0} behind`
+                        : "none",
+                    ],
+                    [
+                      "Changes",
+                      repo.counts?.dirty
+                        ? `${repo.counts.staged} staged · ${repo.counts.unstaged} modified · ${repo.counts.untracked} untracked`
+                        : "none",
+                    ],
+                  ]}
+                />
+              </div>
+            </>
+          )}
         </Card>
       </div>
 
-      {hs?.harnesses?.length ? (
-        <Card
-          title="Integrations"
-          sub={`${hs.summary.configured}/${hs.summary.total} integrations routed through Atlas`}
-          link={
-            <button className="card-link" onClick={() => go("harnesses")}>
-              manage →
-            </button>
-          }
-          style={{ marginBottom: 12 }}
-        >
-          <div className="activity">
-            {hs.harnesses.map((h) => (
-              <div className="activity-row" key={h.name}>
-                <span
-                  className="activity-dot"
-                  style={{
-                    background: !h.installed
-                      ? "var(--bad)"
-                      : h.configured
-                        ? "var(--ok)"
-                        : "var(--warn)",
-                  }}
-                />
-                <span style={{ fontWeight: 550 }}>{h.display}</span>
-                <span
-                  className="mono"
-                  style={{ fontSize: 10.5, color: "var(--text-3)", flex: 1 }}
-                >
-                  {h.configured ? "routed" : h.installed ? "not configured" : "not installed"}
-                </span>
-                <span className="activity-time mono">{h.active ? "verified" : ""}</span>
-              </div>
-            ))}
-          </div>
-        </Card>
-      ) : null}
-
-      <div className="grid grid-2">
-        <Card
-          title="Top models"
-          sub="from parsed request log"
-          link={
-            <button className="card-link" onClick={() => go("analytics")}>
-              analytics →
-            </button>
-          }
-        >
-          {d.models?.length ? (
+      <Card
+        title="Usage by harness"
+        sub="sessions, requests and provider-reported tokens from stored chat data"
+        link={
+          <button className="card-link" onClick={() => go("analytics")}>
+            analytics →
+          </button>
+        }
+        style={{ marginBottom: 12 }}
+      >
+        {!usage ? (
+          <div className="skeleton" style={{ height: 110 }} />
+        ) : (
+          <div className="table-wrap ov-usage-wrap">
             <table className="table">
               <thead>
                 <tr>
-                  <th>Model</th>
+                  <th>Harness</th>
+                  <th className="num">Sessions</th>
                   <th className="num">Requests</th>
-                  <th className="num">Errors</th>
+                  <th className="num">Tokens</th>
+                  <th className="num">Cost</th>
+                  <th className="num">Last active</th>
                 </tr>
               </thead>
               <tbody>
-                {d.models.map((m) => (
-                  <tr key={m.model}>
-                    <td className="mono" style={{ fontSize: 11 }}>
-                      {m.model}
-                    </td>
-                    <td className="num">{fmt(m.requests)}</td>
+                {usage.harnesses.map((h) => (
+                  <tr key={h.agent}>
+                    <td style={{ fontWeight: 550 }}>{h.display}</td>
                     <td className="num">
-                      {m.errors ? (
-                        <span style={{ color: "var(--bad)" }}>{m.errors}</span>
-                      ) : (
-                        "0"
+                      {fmt(h.sessions)}
+                      {h.discovered_sessions > 0 && (
+                        <div className="ov-cell-sub">
+                          {h.owned_sessions} chat · {h.discovered_sessions} discovered
+                        </div>
                       )}
+                    </td>
+                    <td className="num">
+                      {h.owned_sessions ? fmt(h.requests) : "—"}
+                    </td>
+                    <td
+                      className="num"
+                      title={
+                        h.has_usage
+                          ? `${fmt(h.input_tokens)} in · ${fmt(h.output_tokens)} out · ${fmt(h.cache_read_tokens)} cache read`
+                          : "Provider has not reported usage for stored turns"
+                      }
+                    >
+                      {compactTokens(h.total_tokens)}
+                    </td>
+                    <td className="num">
+                      {h.cost_usd === null ? "—" : `$${h.cost_usd.toFixed(2)}`}
+                    </td>
+                    <td className="num" title={h.last_activity ? absTime(h.last_activity) : undefined}>
+                      {h.last_activity ? ago(h.last_activity) : "—"}
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          ) : (
-            <Empty>No requests parsed yet</Empty>
-          )}
-        </Card>
-
-        <Card
-          title="Recent activity"
-          sub="administrative audit"
-          link={
-            <button className="card-link" onClick={() => go("security")}>
-              all →
-            </button>
-          }
-        >
-          {d.audit?.length ? (
-            <div className="activity">
-              {d.audit.map((a, i: number) => (
-                <div className="activity-row" key={i}>
-                  <span
-                    className="activity-dot"
-                    style={{
-                      background: a.event.includes("fail")
-                        ? "var(--bad)"
-                        : "var(--accent)",
-                    }}
-                  />
-                  <span style={{ textTransform: "capitalize" }}>
-                    {a.event.replace(/_/g, " ")}
-                  </span>
-                  <span className="activity-time mono">{ago(a.ts)}</span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <Empty>No administrative activity yet</Empty>
-          )}
-        </Card>
-      </div>
+          </div>
+        )}
+        <div className="hint" style={{ marginTop: 8 }}>
+          Dashes mean the provider never reported usage for stored turns —
+          not zero usage.
+        </div>
+      </Card>
 
       {d.errors?.length ? (
-        <Card title="Latest errors" sub="from the proxy log" style={{ marginTop: 12 }}>
+        <Card title="Latest errors" sub="from the proxy log">
           <div className="activity">
             {d.errors.map((e, i: number) => (
               <div className="activity-row" key={i}>

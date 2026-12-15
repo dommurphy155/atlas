@@ -1,13 +1,23 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+// Self-hosted type (bundled woff2, no runtime font CDN):
+// Geist + Geist Mono for UI/code, Newsreader for the display greeting.
+import "@fontsource-variable/geist";
+import "@fontsource-variable/geist-mono";
+import "@fontsource-variable/newsreader";
 import "./styles/tokens.css";
 import "./styles/shell.css";
 import "./styles/chat.css";
 import "./styles/chat-responsive.css";
+import PwaPrompt from "./pwa/PwaPrompt";
+import { registerServiceWorker } from "./pwa/register";
+
+registerServiceWorker();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <App />
+    <PwaPrompt />
   </React.StrictMode>,
 );

@@ -10,6 +10,7 @@ import {
   PasswordField,
 } from "../components/ui";
 import { useToast } from "../components/Toast";
+import AgentIcon from "./chat/AgentIcon";
 
 type Routing = {
   points_at_proxy: boolean;
@@ -214,7 +215,7 @@ export default function Harnesses() {
                 {items.map((h) => (
                   <tr key={h.name} className="harness-row">
                     <td>
-                      <div style={{ fontWeight: 600 }}>{h.display}</div>
+                      <div style={{ fontWeight: 600, display: "flex", alignItems: "center", gap: 8 }}><AgentIcon agent={h.name} size={18} />{h.display}</div>
                       <div className="mono" style={{ fontSize: 10.5, color: "var(--text-3)" }}>
                         {h.name}
                       </div>

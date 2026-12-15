@@ -54,10 +54,19 @@ def _hermes_strip_workspace(text: str) -> tuple[str, str]:
     return text[end + 1 :].strip(), inner
 
 
+_HERMES_MAX_BYTES = 16 * 1024 * 1024
+
+
 def _hermes_load(path: Path) -> dict[str, Any] | None:
+    # Size-capped: a giant dump must not be slurped whole per list scan.
     try:
+        if path.stat().st_size > _HERMES_MAX_BYTES:
+            return None
         with _open_readonly(path) as fh:
-            data = json.load(fh)
+            text = fh.read(_HERMES_MAX_BYTES + 1)
+        if len(text) > _HERMES_MAX_BYTES:
+            return None
+        data = json.loads(text)
     except (OSError, ValueError, TypeError):
         return None
     return data if isinstance(data, dict) else None
@@ -140,7 +149,10 @@ def _discover_hermes(budget: int = 0) -> list[dict[str, Any]]:
 def _read_hermes(session_id: str) -> list[dict[str, Any]]:
     target: Path | None = None
     target_mtime = -1
-    for path in _hermes_files():
+    files = _hermes_files()
+    # Fast path by filename stem before loading every dump's meta.
+    named = [p for p in files if p.stem == session_id] or files
+    for path in named:
         try:
             meta = _hermes_meta(path)
         except Exception:  # noqa: BLE001
@@ -166,7 +178,9 @@ def _read_hermes(session_id: str) -> list[dict[str, Any]]:
         )
         if not text:
             continue
-        out.append({"role": role, "content": text, "ts": ts})
+        out.append({"role": role, "content": text[:262144], "ts": ts})
+        if len(out) >= 2000:
+            break
     return out
 
 

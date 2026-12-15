@@ -12,12 +12,19 @@ from ..services import analytics_service, key_service, proxy_client
 
 router = APIRouter(prefix="/api", tags=["keys"])
 
+# Import-file size cap: a key file is ~60 bytes/key, so 5 MiB is ~80k keys
+# — far beyond any real pool, small enough that reading it cannot spike
+# memory. Checked by stat AND by a bounded read (file could grow between).
+MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024
+
 
 @router.get("/keys")
 def list_keys(request: Request, limit: int = 400, offset: int = 0) -> dict:
     require_session(request)
     rate_limit(request, 120, window=60)
-    live = proxy_client.key_health() or {}
+    live = proxy_client.key_health()
+    if not isinstance(live, dict):
+        live = {}
     keys = key_service.list_keys()
     total = len(keys)
     # Bounded page. limit=0 historically meant "everything" (an unbounded
@@ -31,7 +38,7 @@ def list_keys(request: Request, limit: int = 400, offset: int = 0) -> dict:
     window = keys[offset:offset + limit]
     return {
         "keys": window,
-        "summary": live.get("summary", {}),
+        "summary": live.get("summary") if isinstance(live.get("summary"), dict) else {},
         "pool": {
             "total": total,
             "enabled": sum(1 for k in keys if k["enabled"]),
@@ -61,6 +68,10 @@ def import_keys(body: ImportBody, request: Request) -> dict:
     if not require_reauth_strict(request, body.password):
         raise HTTPException(403, "Reauthentication failed")
     result = key_service.import_keys(body.keys)
+    if result.get("error"):
+        security.audit("keys_import_rejected", "", client_ip(request),
+                       str(result["error"])[:120])
+        raise HTTPException(409, result["error"])
     security.audit("keys_imported", "", client_ip(request),
                    f"added={result['added']} dup={result['duplicates']}")
     return {"ok": True, **result}
@@ -103,8 +114,21 @@ def import_key_file(body: ImportFileBody, request: Request) -> dict:
     if not p.is_file():
         raise HTTPException(404, "File not found")
 
-    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    try:
+        if p.stat().st_size > MAX_IMPORT_FILE_BYTES:
+            raise HTTPException(413, "Key file is too large to import")
+        with p.open("rb") as fh:
+            raw_bytes = fh.read(MAX_IMPORT_FILE_BYTES + 1)
+    except OSError:
+        raise HTTPException(400, "Could not read key file") from None
+    if len(raw_bytes) > MAX_IMPORT_FILE_BYTES:
+        raise HTTPException(413, "Key file is too large to import")
+    lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
     result = key_service.import_keys(lines)
+    if result.get("error"):
+        security.audit("keys_import_rejected", "", client_ip(request),
+                       str(result["error"])[:120])
+        raise HTTPException(409, result["error"])
     security.audit("keys_imported_file", "", client_ip(request),
                    f"file={p.name} added={result['added']} dup={result['duplicates']}")
     return {"ok": True, "file": p.name, **result}

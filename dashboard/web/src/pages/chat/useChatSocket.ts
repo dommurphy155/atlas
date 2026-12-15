@@ -26,6 +26,7 @@ export interface Frame {
   [key: string]: unknown;
 }
 type Handler = (f: Frame) => void;
+const OUT_QUEUE_CAP = 256;
 
 export function useChatSocket(onFrame: Handler) {
   const active = useActive();
@@ -51,6 +52,12 @@ export function useChatSocket(onFrame: Handler) {
   const closedByUs = useRef(false);
   // Streams we want to be subscribed to across reconnects: id -> last seq seen.
   const wanted = useRef<Map<string, number>>(new Map());
+  // Bounded outbound queue for terminal frames typed/resized while the
+  // socket is down: send() used to drop them silently, so keystrokes
+  // during a reconnect vanished. Subscribe/unsubscribe are NOT queued —
+  // the wanted-map replay on open covers them. Resize frames coalesce
+  // per terminal (only the latest geometry matters).
+  const outQueue = useRef<Frame[]>([]);
 
   const connect = useCallback(() => {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -78,6 +85,10 @@ export function useChatSocket(onFrame: Handler) {
       handler.current(frame);
     };
     ws.onopen = () => {
+      // Stale-socket guard, same as onmessage/onclose: a superseded
+      // socket opening late must not reset backoff/pong state or
+      // re-subscribe on the dead connection.
+      if (!isCurrent()) return;
       retry.current = 0;
       // Fresh connection: no ping is outstanding on THIS socket. Without
       // this reset, a pong lost on the dead socket keeps awaitingPong=true
@@ -87,6 +98,9 @@ export function useChatSocket(onFrame: Handler) {
       wanted.current.forEach((after, sid) => {
         ws.send(JSON.stringify({ t: "subscribe", sid, after }));
       });
+      // Flush queued terminal input/resize AFTER subscribing, in order.
+      const queued = outQueue.current.splice(0);
+      for (const f of queued) ws.send(JSON.stringify(f));
     };
     ws.onclose = (ev) => {
       if (closedByUs.current || !isCurrent()) return;
@@ -143,6 +157,11 @@ export function useChatSocket(onFrame: Handler) {
       }
       clearInterval(ping);
       if (retryTimer.current) clearTimeout(retryTimer.current);
+      // Drop queued terminal frames on unmount/hide: they were typed for
+      // a socket that is gone, and flushing stale keystrokes into a
+      // terminal minutes later is worse than losing them. (A plain
+      // reconnect does not run this cleanup, so its queue survives.)
+      outQueue.current = [];
       wsRef.current?.close();
     };
   }, [connect, active]);
@@ -150,6 +169,19 @@ export function useChatSocket(onFrame: Handler) {
   const send = useCallback((frame: Frame) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(frame));
+      return;
+    }
+    if (frame.t === "terminal_input" || frame.t === "terminal_resize") {
+      const q = outQueue.current;
+      if (frame.t === "terminal_resize") {
+        const i = q.findIndex(
+          (f) => f.t === "terminal_resize" && f.tid === frame.tid,
+        );
+        if (i >= 0) q.splice(i, 1);
+      }
+      q.push(frame);
+      // Bounded: drop oldest input first when over cap.
+      while (q.length > OUT_QUEUE_CAP) q.shift();
     }
   }, []);
 

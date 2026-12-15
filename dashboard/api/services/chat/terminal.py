@@ -7,6 +7,7 @@ the event hub; input flows back to the PTY master fd.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import os
 import threading
 import uuid
@@ -38,6 +39,9 @@ class Terminal:
             return
 
         def _pump() -> None:
+            # Incremental decoder: per-chunk decode split multibyte UTF-8
+            # sequences at chunk boundaries into replacement chars.
+            decoder = codecs.getincrementaldecoder("utf-8")("replace")
             while self.alive:
                 chunk = self.platform.read(self.handle)
                 if not chunk:
@@ -49,7 +53,9 @@ class Terminal:
                     continue
                 if not self.alive:
                     break
-                text = chunk.decode("utf-8", "replace")
+                text = decoder.decode(chunk)
+                if not text:
+                    continue
                 try:
                     loop.call_soon_threadsafe(
                         hub.publish_terminal_bytes, self.id, text)
@@ -76,13 +82,23 @@ class Terminal:
         self.platform.resize(self.handle, cols, rows)
 
     def kill(self) -> None:
+        """Kill off the caller's thread: platform.kill escalates
+        TERM->KILL with grace waits and the reader join can block ~1s;
+        doing either inline froze the event loop for every tab."""
         self.alive = False
-        self.platform.kill(self.handle)
-        # Join the reader so a closed tab does not leave a thread blocked in
-        # read() holding the PTY fd.
         reader = self._reader
-        if reader is not None and reader.is_alive():
-            reader.join(timeout=1.0)
+
+        def _teardown() -> None:
+            try:
+                self.platform.kill(self.handle)
+            except Exception:  # noqa: BLE001
+                pass
+            if reader is not None and reader.is_alive() \
+                    and reader is not threading.current_thread():
+                reader.join(timeout=2.0)
+
+        threading.Thread(target=_teardown, name=f"pty-kill-{self.id}",
+                         daemon=True).start()
 
 
 # Registry
@@ -92,7 +108,7 @@ _lock = threading.Lock()
 
 def _settings_cap() -> int:
     try:
-        return int(store.get_settings().get("terminal_max", "6"))
+        return max(0, min(int(store.get_settings().get("terminal_max", "6")), 64))
     except Exception:
         return 6
 
@@ -161,12 +177,12 @@ def create(cwd: str = "", shell: str = "", owner: str = "") -> dict[str, Any]:
         if not chosen:
             return {"ok": False, "error": "no shell found on this system"}
         tid = uuid.uuid4().hex
+        actual_cwd = cwd or os.path.expanduser("~")
         try:
-            handle = plat.spawn_pty(chosen, cwd or os.path.expanduser("~"),
-                                    cols=80, rows=24)
+            handle = plat.spawn_pty(chosen, actual_cwd, cols=80, rows=24)
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
-        term = Terminal(tid, chosen, cwd, handle, plat)
+        term = Terminal(tid, chosen, actual_cwd, handle, plat)
         term.owner = owner
         _terminals[tid] = term
     try:
@@ -191,7 +207,7 @@ def create(cwd: str = "", shell: str = "", owner: str = "") -> dict[str, Any]:
                 _terminals.pop(tid, None)
             term.kill()
             return {"ok": False, "error": "terminal could not start streaming"}
-    return {"ok": True, "id": tid, "shell": chosen}
+    return {"ok": True, "id": tid, "shell": chosen, "cwd": actual_cwd}
 
 
 _BG_LOOP: asyncio.AbstractEventLoop | None = None
@@ -210,14 +226,14 @@ def _background_loop() -> asyncio.AbstractEventLoop:
 
 def write(tid: str, data: str) -> None:
     t = _terminals.get(tid)
-    if t:
-        t.write(data.encode("utf-8", "replace"))
+    if t and isinstance(data, str):
+        t.write(data[:65536].encode("utf-8", "replace"))
 
 
 def resize(tid: str, cols: int, rows: int) -> None:
     t = _terminals.get(tid)
     if t:
-        t.resize(cols, rows)
+        t.resize(max(10, min(int(cols), 500)), max(5, min(int(rows), 300)))
 
 
 def kill(tid: str) -> bool:

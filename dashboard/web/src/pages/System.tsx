@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, errorMessage, type BackupItem, type SystemStatus, type Diagnostics, type UpdateInfoResult, type DoctorResult } from "../lib/api";
-import { usePolling } from "../lib/usePolling";
+import { useActive, usePolling } from "../lib/usePolling";
 import {
   Card,
   PageHead,
@@ -39,6 +39,9 @@ export default function System() {
     }
   }
   async function loadMore() {
+    // CLI-derived surface, independently non-fatal — started in parallel
+    // but AWAITED so poll ticks cannot overlap it.
+    const updP = api.updateInfo().then(setUpd).catch(() => setUpd(null));
     try {
       const [dg, u, b] = await Promise.all([
         api.diagnostics(),
@@ -51,8 +54,7 @@ export default function System() {
     } catch {
       /* non-fatal */
     }
-    // CLI-derived surfaces, each independently non-fatal.
-    api.updateInfo().then(setUpd).catch(() => setUpd(null));
+    await updP;
   }
 
   async function runDoctor() {
@@ -67,17 +69,37 @@ export default function System() {
       setBusy(false);
     }
   }
+  // Palette "System — run doctor": Palette stashes the action in
+  // sessionStorage and navigates here. Consume it on mount AND on
+  // re-activation (visited pages stay mounted while hidden, so mount
+  // alone missed every later invocation), plus a live event for the
+  // already-on-System case. The flag is cleared before running so it
+  // can never fire twice.
+  const active = useActive();
+  const doctorRef = useRef(runDoctor);
+  useEffect(() => { doctorRef.current = runDoctor; });
   useEffect(() => {
-    loadMore();
-  }, []);
+    const consume = () => {
+      try {
+        if (sessionStorage.getItem("atlas.palette-action") !== "doctor") return;
+        sessionStorage.removeItem("atlas.palette-action");
+      } catch {
+        return; /* storage blocked: nothing stashed to consume */
+      }
+      void doctorRef.current();
+    };
+    if (active) consume();
+    window.addEventListener("atlas-palette-action", consume);
+    return () => window.removeEventListener("atlas-palette-action", consume);
+  }, [active]);
 
   usePolling(load, 5000);
   // Diagnostics/updates/backups were loaded once and went stale forever
   // while only /system/status polled. Routed through usePolling so a hidden
   // pane (or backgrounded browser tab) stops the 30s git-fetch cadence.
-  usePolling(() => {
-    void loadMore();
-  }, 30000);
+  // Returns the promise so usePolling's in-flight guard actually waits.
+  // (Its immediate first tick also covers mount — no separate effect.)
+  usePolling(loadMore, 30000);
 
   async function run() {
     if (!modal) return;

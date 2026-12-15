@@ -152,7 +152,11 @@ def list_keys(masked: bool = True) -> list[dict]:
 def _live_by_index() -> dict:
     try:
         from . import proxy_client
-        return {d["index"]: d for d in (proxy_client.key_health() or {}).get("keys", [])}
+        keys = (proxy_client.key_health() or {}).get("keys", [])
+        if not isinstance(keys, list):
+            return {}
+        return {d["index"]: d for d in keys
+                if isinstance(d, dict) and "index" in d}
     except Exception:  # noqa: BLE001
         return {}
 
@@ -247,7 +251,12 @@ def _import_keys_locked(raw_keys: list[str]) -> dict:
     existing = set()
     for ln in _read_lines():
         s = ln.strip()
-        if s and not s.startswith("#"):
+        if s.startswith("#"):
+            # A disabled (#-commented) key is still present: importing it
+            # must count as a duplicate, not append an enabled copy that
+            # silently re-enables a key the operator turned off.
+            s = s[1:].strip()
+        if s:
             existing.add(s)
 
     candidates: list[str] = []
@@ -267,13 +276,20 @@ def _import_keys_locked(raw_keys: list[str]) -> dict:
     p.parent.mkdir(parents=True, exist_ok=True)
     # Owner-only permissions on credential file (security: restrict key material)
     os.chmod(str(p.parent), 0o700)
-    fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    # If the file does not end with a newline, the first appended key
+    # would fuse onto the last existing line, corrupting both keys.
+    prefix = ""
     try:
-        with os.fdopen(fd, "a", encoding="utf-8") as fh:
-            fh.write("\n".join(new) + "\n")
-    except Exception:
-        os.close(fd)
-        raise
+        if p.stat().st_size > 0:
+            with p.open("rb") as fh:
+                fh.seek(-1, os.SEEK_END)
+                if fh.read(1) != b"\n":
+                    prefix = "\n"
+    except OSError:
+        prefix = ""
+    fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
+        fh.write(prefix + "\n".join(new) + "\n")
     # Tighten permissions on every write — an existing file keeps its old
     # mode unless we reset it (the file predating this code is a real case).
     os.chmod(str(p), 0o600)

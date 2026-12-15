@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import {
   LayoutDashboard,
   KeyRound,
@@ -5,36 +6,127 @@ import {
   Activity,
   BarChart3,
   Settings,
+  SlidersHorizontal,
   ScrollText,
   Server,
   ShieldCheck,
   Plug,
   MessageSquare,
+  Network,
+  GitBranch,
+  ChevronDown,
+  type LucideIcon,
 } from "lucide-react";
 
-export const NAV = [
-  { id: "overview", label: "Overview", icon: LayoutDashboard },
-  { id: "keypool", label: "Keypool", icon: KeyRound, section: "Manage" },
-  { id: "models", label: "Models & Routing", icon: Boxes },
-  { id: "harnesses", label: "Integrations", icon: Plug },
-  { id: "config", label: "Configuration", icon: Settings },
-  { id: "system", label: "System", icon: Server },
-  { id: "live", label: "Live Requests", icon: Activity, section: "Monitor" },
-  { id: "analytics", label: "Analytics", icon: BarChart3 },
-  { id: "logs", label: "Logs & Diagnostics", icon: ScrollText },
+/* Navigation model: SIX top-level destinations, grouped in the sidebar.
+   Each destination owns one or more leaf pages (the existing page ids —
+   hash routes like #/keypool keep working and land on the right
+   destination + section). Grouped destinations are dropdowns: expanding
+   one reveals its undertabs indented in the sidebar itself. No page was
+   removed. */
+
+export type NavSection = { id: string; label: string; icon: LucideIcon };
+export type Destination = {
+  id: string;
+  label: string;
+  icon: LucideIcon;
+  group: string;
+  primary?: boolean;
+  sections: NavSection[];
+};
+
+export const DESTINATIONS: Destination[] = [
   {
-    id: "security",
-    label: "Security & Account",
-    icon: ShieldCheck,
-    section: "Account",
+    id: "overview",
+    label: "Overview",
+    icon: LayoutDashboard,
+    group: "Infrastructure",
+    sections: [{ id: "overview", label: "Overview", icon: LayoutDashboard }],
   },
   {
     id: "chat",
     label: "Chat",
     icon: MessageSquare,
-    section: "Workspace",
+    group: "Workspace",
+    primary: true,
+    sections: [{ id: "chat", label: "Chat", icon: MessageSquare }],
+  },
+  {
+    id: "providers",
+    label: "Providers & Routing",
+    icon: Network,
+    group: "Configuration",
+    sections: [
+      { id: "keypool", label: "API Keys", icon: KeyRound },
+      { id: "models", label: "Models & Routing", icon: Boxes },
+      { id: "harnesses", label: "Integrations", icon: Plug },
+    ],
+  },
+  {
+    id: "settings",
+    label: "System Settings",
+    icon: SlidersHorizontal,
+    group: "Configuration",
+    sections: [
+      { id: "config", label: "Configuration", icon: Settings },
+      { id: "system", label: "Infrastructure", icon: Server },
+    ],
+  },
+  {
+    id: "monitoring",
+    label: "Monitoring",
+    icon: Activity,
+    group: "Observability",
+    sections: [
+      { id: "live", label: "Live Requests", icon: Activity },
+      { id: "analytics", label: "Analytics", icon: BarChart3 },
+      { id: "git", label: "Git", icon: GitBranch },
+      { id: "logs", label: "Logs & Diagnostics", icon: ScrollText },
+    ],
+  },
+  {
+    id: "security",
+    label: "Security & Account",
+    icon: ShieldCheck,
+    group: "Account",
+    sections: [
+      { id: "security", label: "Security & Account", icon: ShieldCheck },
+    ],
   },
 ];
+
+/* Flat leaf list (palette, page-id validation). Grouped leaves carry their
+   destination as context so search results stay unambiguous. */
+export const NAV = DESTINATIONS.flatMap((d) =>
+  d.sections.map((s) => ({
+    id: s.id,
+    label: d.sections.length > 1 ? `${d.label} · ${s.label}` : s.label,
+    sectionLabel: s.label,
+    destination: d,
+    icon: s.icon,
+  })),
+);
+
+/* Destination ids are valid hash routes too: #/providers lands on its
+   first section, #/monitoring on Live Requests, and so on. */
+export const DESTINATION_ALIASES: Record<string, string> = Object.fromEntries(
+  DESTINATIONS.filter((d) => d.sections[0].id !== d.id).map((d) => [
+    d.id,
+    d.sections[0].id,
+  ]),
+);
+
+export function destinationForPage(page: string): Destination {
+  return (
+    DESTINATIONS.find((d) => d.sections.some((s) => s.id === page)) ??
+    DESTINATIONS[0]
+  );
+}
+
+export function sectionForPage(page: string): NavSection {
+  const d = destinationForPage(page);
+  return d.sections.find((s) => s.id === page) ?? d.sections[0];
+}
 
 export default function Sidebar({
   page,
@@ -47,7 +139,40 @@ export default function Sidebar({
   user: string;
   open: boolean;
 }) {
-  let lastSection = "";
+  const current = destinationForPage(page);
+  /* Clicking a grouped destination returns to the section you last used
+     there, not always the first undertab. */
+  const lastSection = useRef<Record<string, string>>({});
+  useEffect(() => {
+    lastSection.current[current.id] = page;
+  }, [current.id, page]);
+
+  /* Dropdown state per grouped destination, accordion-style: one group
+     open at a time so the sidebar stays short. The group holding the
+     active page auto-expands whenever navigation lands inside it
+     (sidebar click, hash route, palette). */
+  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => ({
+    [current.id]: true,
+  }));
+  useEffect(() => {
+    if (current.sections.length > 1) {
+      setExpanded((prev) =>
+        prev[current.id] && Object.keys(prev).length === 1
+          ? prev
+          : { [current.id]: true },
+      );
+    }
+  }, [current]);
+
+  const onGroupHeader = (d: Destination) => {
+    const isOpen = !!expanded[d.id];
+    setExpanded(isOpen ? {} : { [d.id]: true });
+    /* Expanding navigates to the last-used (or first) section; collapsing
+       just folds the undertabs away and stays on the current page. */
+    if (!isOpen) setPage(lastSection.current[d.id] ?? d.sections[0].id);
+  };
+
+  let lastGroup = "";
   return (
     <aside className={`sidebar ${open ? "open" : ""}`}>
       <div className="brand">
@@ -57,23 +182,76 @@ export default function Sidebar({
           <div className="brand-sub">Infrastructure</div>
         </div>
       </div>
-      <nav className="nav">
-        {NAV.map((n) => {
-          const showSection = n.section && n.section !== lastSection;
-          if (n.section) lastSection = n.section;
-          const Icon = n.icon;
+      <nav className="nav" aria-label="Primary">
+        {DESTINATIONS.map((d) => {
+          const showGroup = d.group !== lastGroup;
+          lastGroup = d.group;
+          const Icon = d.icon;
+          const active = current.id === d.id;
+          const grouped = d.sections.length > 1;
+          const isOpen = grouped && !!expanded[d.id];
           return (
-            <div key={n.id}>
-              {showSection && <div className="nav-section">{n.section}</div>}
+            <div key={d.id}>
+              {showGroup && <div className="nav-section">{d.group}</div>}
               <button
                 type="button"
-                className={`nav-item ${page === n.id ? "active" : ""}`}
-                aria-current={page === n.id ? "page" : undefined}
-                onClick={() => setPage(n.id)}
+                className={`nav-item ${active ? "active" : ""} ${
+                  d.primary ? "nav-item-primary" : ""
+                }`}
+                aria-current={!grouped && active ? "page" : undefined}
+                aria-expanded={grouped ? isOpen : undefined}
+                aria-controls={grouped ? `nav-sub-${d.id}` : undefined}
+                onClick={() =>
+                  grouped
+                    ? onGroupHeader(d)
+                    : setPage(lastSection.current[d.id] ?? d.sections[0].id)
+                }
               >
-                <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
-                <span>{n.label}</span>
+                <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
+                <span className="nav-label">{d.label}</span>
+                {d.primary && <span className="nav-badge">Primary</span>}
+                {grouped && (
+                  <ChevronDown
+                    size={14}
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                    className={`nav-chevron ${isOpen ? "open" : ""}`}
+                  />
+                )}
               </button>
+              {grouped && (
+                <div
+                  id={`nav-sub-${d.id}`}
+                  className={`nav-sub ${isOpen ? "open" : ""}`}
+                  aria-hidden={!isOpen}
+                >
+                  <div className="nav-sub-inner">
+                    {d.sections.map((s) => {
+                      const SubIcon = s.icon;
+                      const subActive = page === s.id;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          tabIndex={isOpen ? 0 : -1}
+                          className={`nav-sub-item ${
+                            subActive ? "active" : ""
+                          }`}
+                          aria-current={subActive ? "page" : undefined}
+                          onClick={() => setPage(s.id)}
+                        >
+                          <SubIcon
+                            size={14}
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                          />
+                          <span className="nav-label">{s.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           );
         })}
@@ -81,11 +259,9 @@ export default function Sidebar({
       <div className="sidebar-foot">
         <div className="user-chip">
           <div className="user-avatar">{user.charAt(0).toUpperCase()}</div>
-          <div>
-            <div style={{ fontWeight: 600, fontSize: 12 }}>{user}</div>
-            <div style={{ fontSize: 10.5, color: "var(--text-3)" }}>
-              Administrator
-            </div>
+          <div className="user-meta">
+            <div className="user-name">{user}</div>
+            <div className="user-role">Administrator</div>
           </div>
         </div>
       </div>

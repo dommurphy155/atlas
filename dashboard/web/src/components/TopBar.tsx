@@ -1,5 +1,5 @@
 import { Menu, LogOut, Search } from "lucide-react";
-import { NAV } from "./Sidebar";
+import { destinationForPage, sectionForPage } from "./Sidebar";
 import { api } from "../lib/api";
 
 export default function TopBar({
@@ -11,7 +11,9 @@ export default function TopBar({
   onMenu: () => void;
   onPalette: () => void;
 }) {
-  const label = NAV.find((n) => n.id === page)?.label || page;
+  const destination = destinationForPage(page);
+  const section = sectionForPage(page);
+  const grouped = destination.sections.length > 1;
   return (
     <header className="topbar">
       <button
@@ -19,10 +21,19 @@ export default function TopBar({
         onClick={onMenu}
         aria-label="Menu"
       >
-        <Menu size={15} strokeWidth={1.5} aria-hidden="true" />
+        <Menu size={15} strokeWidth={1.75} aria-hidden="true" />
       </button>
       <div className="crumb">
-        Atlas <span style={{ opacity: 0.4 }}>/</span> <strong>{label}</strong>
+        Atlas <span className="crumb-sep">/</span>{" "}
+        {grouped ? (
+          <>
+            <span>{destination.label}</span>{" "}
+            <span className="crumb-sep">/</span>{" "}
+            <strong>{section.label}</strong>
+          </>
+        ) : (
+          <strong>{destination.label}</strong>
+        )}
       </div>
       <div className="topbar-right">
         <button
@@ -32,7 +43,7 @@ export default function TopBar({
           aria-label="Search pages (Control K)"
           title="Search pages (Ctrl+K)"
         >
-          <Search size={14} strokeWidth={1.5} aria-hidden="true" />
+          <Search size={14} strokeWidth={1.75} aria-hidden="true" />
           <span className="palette-trigger-text">Search pages</span>
           <kbd aria-hidden="true">Ctrl K</kbd>
         </button>
@@ -48,7 +59,7 @@ export default function TopBar({
             }
           }}
         >
-          <LogOut size={14} strokeWidth={1.5} aria-hidden="true" />
+          <LogOut size={14} strokeWidth={1.75} aria-hidden="true" />
         </button>
       </div>
     </header>

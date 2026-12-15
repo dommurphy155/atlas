@@ -1,0 +1,140 @@
+/* Atlas dashboard service worker — app-shell caching only.
+ *
+ * Rules:
+ *  - /api/* (auth included) is NETWORK-ONLY. API/auth responses are
+ *    never read from or written to any cache.
+ *  - Navigations are network-first: the HTML shell references Vite's
+ *    hashed bundles, so a cached shell must never shadow a fresh one
+ *    while online. Offline, the last cached shell (then offline.html)
+ *    is served.
+ *  - Hashed /assets/* (JS/CSS/fonts) are immutable: cache-first.
+ *  - Other same-origin static files (icons, manifest): stale-while-
+ *    revalidate.
+ *  - Bump VERSION to invalidate every cache; activate deletes the old
+ *    ones. skipWaiting + clients.claim so a new worker takes over
+ *    immediately instead of trapping tabs on a stale shell — the page
+ *    is told via registration update events and offers a reload, it is
+ *    never force-reloaded mid-chat.
+ *
+ * All URLs are relative to the worker's own location, so the same
+ * build works at the domain root and under a reverse-proxy subpath
+ * (/atlas/): scope is wherever sw.js is served from.
+ */
+"use strict";
+
+const VERSION = "atlas-shell-v1";
+const CACHE = VERSION;
+
+const PRECACHE = [
+  "./",
+  "./index.html",
+  "./offline.html",
+  "./manifest.webmanifest",
+  "./icons/icon.svg",
+  "./icons/icon-512.png",
+  "./icons/maskable-512.png",
+  "./icons/maskable.svg",
+];
+
+const SHELL_URL = new URL("./index.html", self.location.href).href;
+const OFFLINE_URL = new URL("./offline.html", self.location.href).href;
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches
+      .open(CACHE)
+      .then((cache) => cache.addAll(PRECACHE))
+      .then(() => self.skipWaiting()),
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => key.startsWith("atlas-") && key !== CACHE)
+            .map((key) => caches.delete(key)),
+        ),
+      )
+      .then(() => self.clients.claim()),
+  );
+});
+
+function isApiPath(pathname) {
+  // Matches /api/... at the root and /atlas/api/... under a subpath.
+  return pathname.includes("/api/") || pathname.endsWith("/api");
+}
+
+function cacheable(response) {
+  return response && response.ok && response.type === "basic";
+}
+
+async function networkFirstShell(request) {
+  const cache = await caches.open(CACHE);
+  try {
+    const response = await fetch(request);
+    if (cacheable(response)) {
+      // Keep the canonical shell copy fresh for offline navigations.
+      cache.put(SHELL_URL, response.clone());
+    }
+    return response;
+  } catch {
+    const shell = await cache.match(SHELL_URL);
+    if (shell) return shell;
+    const offline = await cache.match(OFFLINE_URL);
+    if (offline) return offline;
+    throw new Error("offline and no cached shell");
+  }
+}
+
+async function cacheFirst(request) {
+  const cache = await caches.open(CACHE);
+  const hit = await cache.match(request);
+  if (hit) return hit;
+  const response = await fetch(request);
+  if (cacheable(response)) cache.put(request, response.clone());
+  return response;
+}
+
+async function staleWhileRevalidate(request) {
+  const cache = await caches.open(CACHE);
+  const hit = await cache.match(request);
+  const network = fetch(request)
+    .then((response) => {
+      if (cacheable(response)) cache.put(request, response.clone());
+      return response;
+    })
+    .catch(() => hit);
+  return hit || network;
+}
+
+self.addEventListener("fetch", (event) => {
+  const { request } = event;
+  if (request.method !== "GET") return;
+
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+
+  // API + auth: network-only, never cached. Returning without
+  // respondWith lets the browser do its normal network fetch.
+  if (isApiPath(url.pathname)) return;
+
+  if (request.mode === "navigate") {
+    event.respondWith(networkFirstShell(request));
+    return;
+  }
+
+  // Vite hashed bundles + self-hosted fonts: immutable, cache-first.
+  if (url.pathname.includes("/assets/")) {
+    event.respondWith(cacheFirst(request));
+    return;
+  }
+
+  if (/\.(?:png|jpe?g|svg|webp|ico|webmanifest|woff2?)$/.test(url.pathname)) {
+    event.respondWith(staleWhileRevalidate(request));
+  }
+  // Anything else: plain network.
+});

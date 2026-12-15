@@ -1,0 +1,31 @@
+{
+  "background_color": "#050303",
+  "categories": [
+    "productivity",
+    "utilities"
+  ],
+  "description": "Atlas dashboard \u2014 proxy, keys, harnesses and chat in one place.",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "any",
+      "src": "icons/icon.svg",
+      "type": "image/svg+xml"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "any",
+      "src": "icons/maskable.svg",
+      "type": "image/svg+xml"
+    }
+  ],
+  "id": ".",
+  "lang": "en",
+  "name": "Atlas",
+  "orientation": "any",
+  "scope": ".",
+  "short_name": "Atlas",
+  "start_url": ".",
+  "theme_color": "#050303"
+}

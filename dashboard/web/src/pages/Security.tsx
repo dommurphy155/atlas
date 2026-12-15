@@ -173,7 +173,7 @@ export default function Security() {
       >
         {(!chainOk || chainUnconfigured) && (
           <div className="form-error" style={{ marginBottom: 12 }} role="alert">
-            <AlertTriangle size={14} strokeWidth={1.5} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }} />
+            <AlertTriangle size={14} strokeWidth={1.75} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }} />
             {chainAnchorInvalid
               ? "Audit anchor is unreadable — tail truncation cannot be ruled out. Restore data/audit_anchor.json from backup."
               : !chainOk
@@ -183,7 +183,7 @@ export default function Security() {
         )}
         {chainOk && !chainUnconfigured && (
           <div className="hint" style={{ marginBottom: 8 }}>
-            <Check size={13} strokeWidth={1.5} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 4 }} />
+            <Check size={13} strokeWidth={1.75} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 4 }} />
             Audit chain verified
           </div>
         )}

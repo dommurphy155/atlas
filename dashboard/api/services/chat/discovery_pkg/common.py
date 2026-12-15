@@ -44,6 +44,13 @@ TITLE_MAX = 60
 _META_LINE_BUDGET = 400
 # How many trailing lines to read for the newest activity timestamp.
 _TAIL_LINES = 40
+# Byte budgets for metadata scans: head (title/cwd) + tail (last activity)
+# are seek-read, never the whole transcript.
+_HEAD_BYTES = 2 * 1024 * 1024
+_TAIL_BYTES = 512 * 1024
+_MAX_LINE_CHARS = 262144
+_MAX_HISTORY_LINES = 100000
+_MAX_HISTORY_CHARS = 64 * 1024 * 1024
 # Hermes embeds the workspace in the first user turn as "[Workspace::v1: /cwd]".
 _WORKSPACE_PREFIX = "[Workspace::v1:"
 _CONVERSATION_ROLES = ("user", "assistant")
@@ -105,30 +112,77 @@ def _text_of(content: Any) -> str:
     return ""
 
 
-def _read_lines(path: Path) -> Iterable[str]:
-    """Yield decoded lines read-only, tolerant of undecodable bytes.
+def _open_readonly(path: Path):
+    """Open ``path`` for reading only — never create, truncate or lock it."""
+    return open(path, encoding="utf-8", errors="replace")
 
-    Resolves the opener through the public facade module when present
-    so tests/callers patching ``discovery._open_readonly`` (the historic
-    single-module patch point) keep working after the provider split.
-    """
+
+def _resolve_opener():
     import sys as _sys
     facade = _sys.modules.get("dashboard.api.services.chat.discovery")
     opener = getattr(facade, "_open_readonly", _open_readonly) if facade else _open_readonly
     if facade is not None and getattr(facade, "__dict__", {}).get("_open_readonly") is not None:
         candidate = facade.__dict__["_open_readonly"]
-        # The facade's own default forwards to common; only honour an
-        # explicitly replaced attribute (identity differs from ours and
-        # from the facade default function object).
         if candidate is not _open_readonly:
             opener = candidate
+    return opener
+
+
+def _read_lines(path: Path) -> Iterable[str]:
+    """Yield decoded lines read-only, tolerant of undecodable bytes.
+
+    Bounded: at most _MAX_HISTORY_LINES lines / _MAX_HISTORY_CHARS chars,
+    each line clipped, so read_history on a multi-GB transcript cannot
+    pin memory. Resolves the opener through the facade patch point.
+    """
+    opener = _resolve_opener()
+    total = 0
     with opener(path) as fh:
-        yield from fh
+        for index, line in enumerate(fh):
+            if index >= _MAX_HISTORY_LINES or total > _MAX_HISTORY_CHARS:
+                break
+            total += len(line)
+            yield line[:_MAX_LINE_CHARS]
 
 
-def _open_readonly(path: Path):
-    """Open ``path`` for reading only — never create, truncate or lock it."""
-    return open(path, encoding="utf-8", errors="replace")
+def _head_tail_lines(path: Path, head_lines: int = _META_LINE_BUDGET,
+                     tail_lines: int = _TAIL_LINES) -> tuple[list[str], list[str]]:
+    """(head, tail) lines via seek: O(head+tail bytes), not O(file).
+
+    Previously the meta scanners iterated the head, then kept iterating
+    the SAME generator to collect the tail — reading every byte of every
+    transcript on every list. Raises OSError like _read_lines did.
+    """
+    opener = _resolve_opener()
+    with opener(path) as fh:
+        raw = getattr(fh, "buffer", None)
+        if raw is not None:
+            try:
+                raw.seek(0, 2)
+                size = raw.tell()
+                raw.seek(0)
+                head_data = raw.read(min(size, _HEAD_BYTES))
+                head = head_data.decode("utf-8", "replace").splitlines()
+                if size <= _HEAD_BYTES:
+                    return head[:head_lines + 1], head[-tail_lines:]
+                raw.seek(max(0, size - _TAIL_BYTES))
+                tail_data = raw.read(_TAIL_BYTES)
+                tail = tail_data.decode("utf-8", "replace").splitlines()
+                if tail:
+                    tail = tail[1:]  # first line is a partial seek landing
+                return head[:head_lines + 1], tail[-tail_lines:]
+            except (OSError, ValueError):
+                raise OSError(f"unreadable transcript: {path}") from None
+        # Non-seekable patched opener: bounded sequential fallback.
+        head = []
+        tail_buf: deque[str] = deque(maxlen=tail_lines)
+        for index, line in enumerate(fh):
+            if index <= head_lines:
+                head.append(line[:_MAX_LINE_CHARS])
+            tail_buf.append(line[:_MAX_LINE_CHARS])
+            if index >= _MAX_HISTORY_LINES:
+                break
+        return head, list(tail_buf)
 
 
 def _loads(line: str) -> dict[str, Any] | None:

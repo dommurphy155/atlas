@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { NAV } from "../components/Sidebar";
+import { DESTINATION_ALIASES, NAV } from "../components/Sidebar";
 
 /* Page navigation — ONE model (post-audit consolidation).
    The sidebar (and the Ctrl+K palette) switch pages; pages you have visited
@@ -41,7 +41,11 @@ function read(): { page: string; visited: string[] } {
 
 function pageFromHash(): string | null {
   const h = window.location.hash.replace(/^#\/?/, "");
-  return PAGE_IDS.has(h) ? h : null;
+  if (PAGE_IDS.has(h)) return h;
+  /* Destination hashes (#/providers, #/settings, #/monitoring) land on
+     that destination's first section; leaf hashes (#/keypool) are the
+     canonical form and keep working exactly as before. */
+  return DESTINATION_ALIASES[h] ?? null;
 }
 
 export function useWorkspace() {
@@ -65,11 +69,17 @@ export function useWorkspace() {
   // used replaceState, so Back always left the app (the comment claimed
   // otherwise — doc drift fixed with the behaviour).
   const pushNext = useRef(false);
+  const pageRef = useRef(state.page);
+  useEffect(() => { pageRef.current = state.page; }, [state.page]);
   useEffect(() => {
     const want = `#${state.page}`;
+    // Always consume the flag, even when the hash already matches:
+    // leaving it set leaked into the NEXT sync, turning a replace
+    // (initial load / hashchange adoption) into a spurious push.
+    const push = pushNext.current;
+    pushNext.current = false;
     if (window.location.hash !== want) {
-      if (pushNext.current) {
-        pushNext.current = false;
+      if (push) {
         history.pushState(null, "", want);
       } else {
         history.replaceState(null, "", want);
@@ -99,9 +109,15 @@ export function useWorkspace() {
     }
   }, [state]);
 
-  const open = useCallback((page: string) => {
-    if (!PAGE_IDS.has(page)) return;
-    pushNext.current = true;
+  const open = useCallback((target: string) => {
+    const page = PAGE_IDS.has(target)
+      ? target
+      : DESTINATION_ALIASES[target];
+    if (!page) return;
+    // Only flag a push when the page actually changes: opening the
+    // current page produces no state change and no sync effect, so a
+    // flag set here would leak into the next navigation.
+    if (pageRef.current !== page) pushNext.current = true;
     setState((s) =>
       s.page === page && s.visited.includes(page)
         ? s

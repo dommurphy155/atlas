@@ -23,15 +23,19 @@ function inline(text: string, key: string): ReactNode[] {
     else if (m[3] || m[4]) out.push(<strong key={k}>{m[3] || m[4]}</strong>);
     else if (m[5]) out.push(<s key={k}>{m[5]}</s>);
     else if (m[6] || m[7]) out.push(<em key={k}>{m[6] || m[7]}</em>);
-    else if (m[8]) {
-      const href = m[9] || "";
+    else if (m[9]) {
+      // Keyed on the HREF group, not the label: [](url) has an empty
+      // label (m[8] === "") and the old m[8] check made the whole link
+      // vanish. Empty label falls back to showing the href itself.
+      const href = m[9];
+      const label = m[8] || href;
       out.push(
         SAFE.test(href) ? (
           <a key={k} className="chat-link" href={href} target="_blank" rel="noreferrer noopener">
-            {m[8] || href}
+            {label}
           </a>
         ) : (
-          <span key={k}>{m[8]}</span>
+          <span key={k}>{label}</span>
         ),
       );
     }
@@ -67,7 +71,9 @@ function Table({ rows }: { rows: string[][] }) {
   );
 }
 
-function blocks(src: string): ReactNode[] {
+const MAX_QUOTE_DEPTH = 8;
+
+function blocks(src: string, depth = 0): ReactNode[] {
   const lines = src.replace(/\r\n?/g, "\n").split("\n");
   const out: ReactNode[] = [];
   let i = 0;
@@ -147,9 +153,14 @@ function blocks(src: string): ReactNode[] {
         body.push(lines[i].replace(/^\s*>\s?/, ""));
         i++;
       }
+      // Depth-capped recursion: agent output with thousands of nested
+      // "> > > …" markers recursed once per level and could blow the
+      // stack. Past the cap the remainder renders as plain text.
       out.push(
         <blockquote key={`b${key++}`} className="chat-quote">
-          {blocks(body.join("\n"))}
+          {depth >= MAX_QUOTE_DEPTH
+            ? body.join("\n")
+            : blocks(body.join("\n"), depth + 1)}
         </blockquote>,
       );
       continue;

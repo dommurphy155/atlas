@@ -1,0 +1,91 @@
+import { useEffect, useRef } from "react";
+import { X } from "lucide-react";
+
+// Keyboard shortcuts overlay. Every row is a real, implemented binding
+// (Chat.tsx key handler + Composer). Plain keys are ignored while typing
+// in the composer, search box or terminal; modifier combos still work.
+
+const ROWS: [string, string][] = [
+  ["?", "Open / close this shortcuts overlay"],
+  ["Ctrl/Cmd + /", "Open / close this shortcuts overlay"],
+  ["Ctrl/Cmd + Shift + O", "New chat"],
+  ["/  or  Ctrl/Cmd + Shift + F", "Focus session search"],
+  ["Ctrl/Cmd + `", "Toggle terminal (opens in the chat folder)"],
+  ["Enter", "Send message (in the composer)"],
+  ["Shift + Enter", "New line (in the composer)"],
+  ["Esc", "Close overlay / menus"],
+];
+
+export default function Shortcuts({
+  open,
+  onClose,
+  notifyOn,
+  onToggleNotify,
+}: {
+  open: boolean;
+  onClose: () => void;
+  notifyOn: boolean;
+  onToggleNotify: (on: boolean) => void;
+}) {
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (open) closeRef.current?.focus();
+  }, [open ]);
+  if (!open) return null;
+  const permission =
+    !("Notification" in window) ? "unsupported" : window.Notification.permission;
+  return (
+    <div className="chat-shortcuts-scrim" onMouseDown={onClose}>
+      <div
+        className="chat-shortcuts"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Keyboard shortcuts"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <div className="chat-shortcuts-head">
+          <span>Keyboard shortcuts</span>
+          <button
+            ref={closeRef}
+            type="button"
+            className="chat-shortcuts-x"
+            aria-label="Close shortcuts"
+            onClick={onClose}
+          >
+            <X size={15} strokeWidth={1.75} />
+          </button>
+        </div>
+        <div className="chat-shortcuts-rows">
+          {ROWS.map(([keys, what]) => (
+            <div key={keys} className="chat-shortcuts-row">
+              <span>{what}</span>
+              <kbd>{keys}</kbd>
+            </div>
+          ))}
+        </div>
+        <div className="chat-shortcuts-foot">
+          <label className="chat-notify-toggle">
+            <input
+              type="checkbox"
+              checked={notifyOn}
+              onChange={(e) => onToggleNotify(e.target.checked)}
+            />
+            <span>
+              Notify when a long turn finishes or approval is needed
+              (tab hidden only)
+            </span>
+          </label>
+          <div className="chat-shortcuts-note">
+            {permission === "unsupported"
+              ? "Browser notifications are not supported here."
+              : permission === "denied"
+                ? "Notifications are blocked in the browser site settings."
+                : permission === "granted"
+                  ? "Browser notifications are allowed."
+                  : "Turning this on asks the browser for permission."}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

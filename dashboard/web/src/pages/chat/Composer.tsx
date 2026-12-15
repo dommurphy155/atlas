@@ -20,6 +20,7 @@ export default function Composer({
   busy,
   placeholder,
   inputRef,
+  onPasteFiles,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -27,6 +28,7 @@ export default function Composer({
   busy: boolean;
   placeholder: string;
   inputRef: React.MutableRefObject<HTMLTextAreaElement | null>;
+  onPasteFiles?: (files: File[]) => void;
 }) {
   const [cmds, setCmds] = useState<Commands | null>(null);
   const [open, setOpen] = useState(false);
@@ -172,6 +174,15 @@ export default function Composer({
           setOpen(v.startsWith("/") && !v.slice(1).includes(" "));
         }}
         onKeyDown={onKeyDown}
+        onPaste={(e) => {
+          // Pasted image/video files become attachments; plain text
+          // paste is untouched.
+          const files = Array.from(e.clipboardData?.files || []);
+          if (files.length && onPasteFiles) {
+            e.preventDefault();
+            onPasteFiles(files);
+          }
+        }}
       />
     </div>
   );

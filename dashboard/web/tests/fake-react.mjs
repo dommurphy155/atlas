@@ -108,3 +108,11 @@ export function useContext(ctx) { return ctx?._default ?? true; }
 export function useMemo(fn) { return fn(); }
 export function useLayoutEffect(fn, deps) { return useEffect(fn, deps); }
 export default {};
+// Stubs for component-library imports (lucide-react via Sidebar) pulled
+// into hook bundles under test; never actually rendered.
+export function forwardRef(fn) { return fn; }
+export function createElement(type, props, ...children) {
+  return { type, props, children };
+}
+export function memo(fn) { return fn; }
+export const Fragment = Symbol("Fragment");

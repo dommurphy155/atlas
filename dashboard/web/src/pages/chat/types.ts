@@ -9,6 +9,8 @@ export type Agent = {
   binary?: string;
 };
 
+export type PermissionMode = "ask" | "approve_for_me" | "full";
+
 export type Session = {
   id: string;
   agent: string;
@@ -25,8 +27,21 @@ export type Session = {
   // (read-only history) rather than created in Atlas.
   source?: string; // e.g. "history"
   history?: boolean;
+  // Unsent new chat: exists only in this browser tab (slotState draft
+  // registry). It has no backend row and must never appear in the
+  // Sessions list; the first send materialises the real session.
+  draft?: boolean;
+  // Per-session permission mode; drafts carry it locally until the
+  // first send materialises the row with it.
+  permission_mode?: PermissionMode;
+  // Folder explicitly picked on a history row: rides the next send
+  // and lands on the adopted row (discovered cwd alone must not).
+  cwd_picked?: boolean;
   resumable?: boolean;
   project?: string;
+  // Session-search annotations (backend /chat/search).
+  snippet?: string;
+  match?: string;
 };
 
 export type Message = {
@@ -67,7 +82,18 @@ export type Notification = {
 
 export type Tab =
   | { kind: "agent"; id: string; agent: string; label: string; status?: string }
-  | { kind: "terminal"; id: string; agent: ""; label: string; status?: string };
+  | {
+      kind: "terminal";
+      id: string;
+      agent: "";
+      label: string;
+      status?: string;
+      // Folder the shell opened in, and the chat it was opened from.
+      // Existing terminals never move on a folder change; the pane
+      // compares cwd against the linked chat's current folder.
+      cwd?: string;
+      forSession?: string;
+    };
 
 export function statusColor(status: string): string {
   switch (status) {

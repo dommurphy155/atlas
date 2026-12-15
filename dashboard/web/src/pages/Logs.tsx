@@ -20,24 +20,40 @@ export default function Logs() {
   const box = useRef<HTMLDivElement>(null);
   const toast = useToast();
 
+  // Generation guard (Models.tsx catSeq pattern): an older, slower search
+  // response must not overwrite a newer one.
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
       const r = await api.logs(level, q, 250);
+      if (seq !== loadSeq.current) return;
       setLines(r.lines || []);
       setErr("");
     } catch (e: unknown) {
-      setErr(errorMessage(e));
+      if (seq === loadSeq.current) setErr(errorMessage(e));
     }
   }, [level, q]);
-  // Fetch on level change immediately; q is debounced so typing doesn't
-    // fire an effect fetch AND a poll fetch per keystroke.
-    useEffect(() => {
-      void load();
-    }, [live, level, load]);
-    useEffect(() => {
-      const t = window.setTimeout(() => void load(), 350);
-      return () => window.clearTimeout(t);
-    }, [q, load]);
+  // Latest load via ref: the effects below must NOT depend on `load`
+  // itself, because its identity changes with every keystroke (q) and
+  // that refired the level effect immediately, on top of the debounce —
+  // two fetches per keystroke. Declared first so it commits before the
+  // level effect reads it in the same pass.
+  const loadRef = useRef(load);
+  useEffect(() => { loadRef.current = load; }, [load]);
+  // Fetch on level/live change immediately; q is deliberately excluded.
+  useEffect(() => {
+    void loadRef.current();
+  }, [live, level]);
+  // The debounce is the ONLY search fetch. prevQ skips the mount run
+  // (the level effect / poll already cover first paint).
+  const prevQ = useRef(q);
+  useEffect(() => {
+    if (prevQ.current === q) return;
+    prevQ.current = q;
+    const t = window.setTimeout(() => void loadRef.current(), 350);
+    return () => window.clearTimeout(t);
+  }, [q]);
 
   // WS-primary tail (Stage 4.7) while "live" is on; REST poll is the
   // safety net + the level/search-filtered authority.

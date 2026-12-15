@@ -5,7 +5,7 @@ import asyncio
 import threading
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ... import security
 from ...config import SESSION_COOKIE
@@ -16,7 +16,8 @@ from ...deps import (
     require_session,
 )
 from ...services import harness_service
-from ...services.chat import providers, store
+from ...services.chat import attachments as attach_svc
+from ...services.chat import folders, providers, rewind, store
 from ...services.chat import runtime as agent_svc
 from ...services.chat.events import hub
 
@@ -54,18 +55,54 @@ def _owner_of(request: Request) -> str:
 # Models
 # ---------------------------------------------------------------------------
 class NewSession(BaseModel):
-    agent: str
-    model: str = ""
-    cwd: str = ""
-    title: str = ""
+    agent: str = Field(max_length=32)
+    model: str = Field(default="", max_length=200)
+    cwd: str = Field(default="", max_length=4096)
+    title: str = Field(default="", max_length=300)
+    # Draft chats carry their chosen mode locally until first send;
+    # materialising sends it here so it lands on the real row.
+    permission_mode: str = Field(default="", max_length=32)
 
 
 class Message(BaseModel):
-    content: str
+    content: str = Field(max_length=100000)
+    # Optional: mode chosen before the session had a row (draft /
+    # discovered history). Applied to the row before the turn runs.
+    permission_mode: str = Field(default="", max_length=32)
+    # Folder picked before the session had a row (draft/history).
+    cwd: str = Field(default="", max_length=4096)
+    # Composer attachments uploaded via POST /chat/attachments.
+    # Ids only — the server resolves + owner-checks them.
+    attachment_ids: list[str] = Field(default_factory=list, max_length=8)
 
 
 class Rename(BaseModel):
-    title: str
+    # PATCH is title and/or permission_mode; both optional, at least
+    # one applied. Title stays for the rename callers.
+    title: str | None = Field(default=None, max_length=300)
+    permission_mode: str | None = Field(default=None, max_length=32)
+    cwd: str | None = Field(default=None, max_length=4096)
+
+
+class ApprovalDecision(BaseModel):
+    decision: str = Field(max_length=16)  # allow | always | deny
+
+
+def _valid_mode(raw: str) -> str:
+    """Normalise a client-supplied mode or 400. Legacy values map."""
+    mode = (raw or "").strip().lower()
+    mode = store._LEGACY_PERMISSION_MODES.get(mode, mode)
+    if mode not in store.PERMISSION_MODES:
+        raise HTTPException(400, "unsupported permission mode")
+    return mode
+
+
+def _valid_cwd(raw: str) -> str:
+    """Canonical picked folder or 400 (exists, is a dir, symlinks resolved)."""
+    try:
+        return folders.validate_folder(raw)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
 
 
 
@@ -98,9 +135,21 @@ def sessions(request: Request, agent: str = "", limit: int = 20,
         the client's pagination cursor.
     CLI-created sessions still appear within one refresh cycle
     (index refresh is triggered on stale reads + sessions_changed push).
+
+    Empty sessions never appear: an owned row with no messages and no
+    agent_ref is not a real chat yet (the dashboard keeps unsent chats
+    as local drafts and only creates the row on first send; rows left
+    by older clients are filtered here and pruned once stale).
+    Adopted history rows carry an agent_ref and stay listed.
     """
     require_session(request)
     rate_limit(request, 120, window=60)
+    try:
+        store.prune_empty_sessions()
+    except Exception:  # noqa: BLE001 - cleanup must not break listing
+        pass
+    if agent and agent not in RUNNABLE_AGENTS:
+        raise HTTPException(400, f"unknown agent {agent!r}")
     limit = max(1, min(int(limit), 100))
     offset = max(0, int(offset))
     disc_limit = min(1000, offset + limit + 60)
@@ -119,14 +168,17 @@ def sessions(request: Request, agent: str = "", limit: int = 20,
             store.replace_discovered(a, rows)
         return rows, err
 
-    agents = [agent] if agent else harness_service.list_harnesses()
+    agents = ([agent] if agent else
+              [a for a in harness_service.list_harnesses()
+               if a in RUNNABLE_AGENTS])
     discovery_error = ""
     stale = False
     for a in agents:
-        hit = None if offset == 0 else disc_cache.get(a, disc_limit)
+        hit = disc_cache.get(a, disc_limit)
         if hit is None:
-            rows, err = _scan_and_index(a, disc_limit)
-            disc_cache.put(a, disc_limit, rows, err)
+            # Single-flight: concurrent first-paints coalesce onto one
+            # transcript scan instead of each walking the store.
+            rows, err = disc_cache.scan_once(a, disc_limit, _scan_and_index)
             if err:
                 discovery_error = err
         else:
@@ -141,17 +193,24 @@ def sessions(request: Request, agent: str = "", limit: int = 20,
 
     owner = _owner_of(request)
     from ... import db as _db
+    _owner_pred = ("(s.owner = ? OR s.owner = '')"
+                   if store._is_owner("", owner) else "s.owner = ?")
     with _db.connect() as conn:
         owned_sql = (
             "SELECT s.*, COALESCE("
             "  (SELECT MAX(ts) FROM chat_message m WHERE m.session_id = s.id),"
             "  s.updated_at) AS activity_at "
-            "FROM chat_session s WHERE s.owner = ?"
+            f"FROM chat_session s WHERE {_owner_pred} "
+            # Not a real chat until the first message: hide message-less
+            # owned rows (adopted history rows have an agent_ref).
+            "AND (s.agent_ref != '' OR EXISTS ("
+            "  SELECT 1 FROM chat_message m WHERE m.session_id = s.id))"
         )
         params: list = [owner]
         if agent:
             owned_sql += " AND s.agent = ?"
             params.append(agent)
+        owned_sql += " ORDER BY activity_at DESC LIMIT 1000"
         owned_rows = [dict(r) for r in conn.execute(owned_sql, params)]
         disc_sql = (
             "SELECT agent, agent_ref AS id, title, cwd, project, resumable, "
@@ -163,6 +222,7 @@ def sessions(request: Request, agent: str = "", limit: int = 20,
         if agent:
             disc_sql += " AND agent = ?"
             disc_params.append(agent)
+        disc_sql += " ORDER BY updated_at DESC LIMIT 1000"
         disc_rows = [dict(r) for r in conn.execute(disc_sql, disc_params)]
     owned_ids = {(r["agent"], r["id"]) for r in owned_rows}
     merged = list(owned_rows)
@@ -181,6 +241,7 @@ def sessions(request: Request, agent: str = "", limit: int = 20,
     for r in owned_rows:
         r.pop("owner", None)
         r.setdefault("source", "owned")
+        r["permission_mode"] = store.session_permission_mode(r)
     merged.sort(key=lambda s: (s.get("activity_at") or 0, s.get("id") or ""),
                 reverse=True)
     total = len(merged)
@@ -209,21 +270,34 @@ def new_session(body: NewSession, request: Request) -> dict:
         default_agent = store.get_settings().get("chat_default_agent", "")
     except Exception:  # noqa: BLE001
         default_agent = ""
+    # chat_max_active = concurrent ACTIVE turns (busy), not history size.
+    if len(agent_svc.busy_ids()) >= max(1, cap):
+        raise HTTPException(429, "session limit reached")
+    if body.model and not providers._safe_arg(body.model):
+        raise HTTPException(400, "invalid model")
     agent = body.agent or default_agent
     if not agent:
         raise HTTPException(400, "no agent selected")
     if agent not in RUNNABLE_AGENTS:
         raise HTTPException(400, f"unknown agent {agent!r} (expected one of: {', '.join(RUNNABLE_AGENTS)})")
-    # An empty cwd used to spawn the agent wherever the API process happens to
-    # sit. Default to the agent workspace: a tree the systemd unit declares
-    # writable, so agents can actually write files instead of hitting EROFS.
-    cwd = body.cwd or providers.agent_workspace()
+    # Working folder: the picked one (validated), else the last folder
+    # worked in, else home. Empty/root used to spawn agents at /.
+    owner = _owner_of(request)
+    cwd = _valid_cwd(body.cwd) if body.cwd.strip() else folders.default_folder(owner)
+    mode = _valid_mode(body.permission_mode) if body.permission_mode else ""
     try:
         created = store.create_session(agent, body.title, body.model,
-                                       cwd, owner=_owner_of(request),
-                                       max_active=cap)
+                                       cwd, owner=owner,
+                                       max_active=cap, permission_mode=mode)
     except ValueError:
         raise HTTPException(429, "session limit reached") from None
+    try:
+        # Creating a session is also a cleanup point for abandoned
+        # empties (age-gated in the store, so this new row is safe).
+        store.prune_empty_sessions()
+    except Exception:  # noqa: BLE001 - cleanup must not break creation
+        pass
+    folders.record_recent(owner, cwd)
     agent_svc.notify_sessions_changed(created["id"])
     return {"session": created}
 
@@ -232,9 +306,14 @@ def new_session(body: NewSession, request: Request) -> dict:
 def get_session(sid: str, request: Request, agent: str = "") -> dict:
     require_session(request)
     rate_limit(request, 120, window=60)
+    if agent and agent not in RUNNABLE_AGENTS:
+        raise HTTPException(400, f"unknown agent {agent!r}")
+    if len(sid) > 256:
+        raise HTTPException(404, "unknown session")
     sess = store.get_session(sid,
                              owner=_owner_of(request))
     if sess:
+        sess["permission_mode"] = store.session_permission_mode(sess)
         return {"session": sess,
                 "messages": store.list_messages(sid, limit=400),
                 "events": store.list_events(sid, limit=1000)}
@@ -260,8 +339,12 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 60, window=60)
-    if not body.content.strip():
+    if not body.content.strip() and not body.attachment_ids:
         raise HTTPException(400, "empty message")
+    if len(body.content.encode("utf-8", "replace")) > providers.MAX_PROMPT_BYTES:
+        raise HTTPException(413, "message too long")
+    if len(sid) > 256:
+        raise HTTPException(404, "unknown session")
     owner = _owner_of(request)
     # Sync SQLite off the event loop: get/may_mutate can take the write
     # lock (up to the 10s sqlite timeout under contention), which would
@@ -269,6 +352,14 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
     sess = await asyncio.to_thread(store.get_session, sid)
     if sess and not await asyncio.to_thread(store.may_mutate, sid, owner):
         raise HTTPException(404, "unknown session")
+    if not sess:
+        # Already-adopted discovered session: its row id differs from the
+        # discovered id, which lives in agent_ref. Resolve it directly
+        # instead of rescanning transcripts (and racing a second adopt).
+        adopted = await asyncio.to_thread(store.get_by_agent_ref, sid)
+        if adopted and await asyncio.to_thread(
+                store.may_mutate, adopted["id"], owner):
+            sess = adopted
     if not sess:
         # A discovered history row has no Atlas row yet. Adopt it: the ref is
         # already known, so the provider resumes the real conversation.
@@ -295,21 +386,26 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
         except Exception:
             _cap = 8
 
+        if len(agent_svc.busy_ids()) >= max(1, _cap):
+            raise HTTPException(429, "session limit reached")
+
         def _adopt() -> dict:
-            # Same atomic owned-row cap as new_session — adoption must
-            # not bypass chat_max_active.
-            created = store.create_session(discovered["agent"],
-                                           discovered.get("title", ""), "",
-                                           discovered.get("cwd", ""),
-                                           owner=owner, max_active=_cap)
-            # Carry the discovered id over so the provider resumes it, not a new one.
-            store.update_session(created["id"], agent_ref=sid)
-            return store.get_session(created["id"]) or created
+            # Atomic claim by agent_ref (unique index + write lock):
+            # concurrent sends to one discovered id share ONE row.
+            return store.adopt_session(
+                discovered["agent"], discovered.get("title", ""),
+                folders.resolve_cwd(owner, body.cwd or discovered.get("cwd", "")),
+                owner=owner, agent_ref=sid,
+                max_active=_cap,
+                permission_mode=(_valid_mode(body.permission_mode)
+                                 if body.permission_mode else ""))
 
         try:
             sess = await asyncio.to_thread(_adopt)
         except ValueError:
             raise HTTPException(429, "session limit reached") from None
+        except PermissionError:
+            raise HTTPException(404, "unknown session") from None
         # The adopted row now shadows the discovered entry; drop the cached
         # discovery rows for that agent so lists don't double-show it.
         try:
@@ -326,12 +422,37 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
     if sess_row is None:
         raise HTTPException(404, "unknown session")
     target_id = sess_row["id"]
+    if body.cwd.strip():
+        # Folder picked while draft/history (or changed in another
+        # tab): persist before the turn; runtime respawns Claude if
+        # the live process sits elsewhere. Applies this turn.
+        picked = _valid_cwd(body.cwd)
+        if sess_row.get("cwd") != picked:
+            await asyncio.to_thread(store.update_session, target_id, cwd=picked)
+            sess_row = {**sess_row, "cwd": picked}
+        await asyncio.to_thread(folders.record_recent, owner, picked)
+    if body.permission_mode:
+        # Mode picked while this was a draft/history row (or changed
+        # in another tab): persist before the turn so argv is built
+        # from it. Owner already verified above.
+        mode = _valid_mode(body.permission_mode)
+        if store.session_permission_mode(sess_row) != mode:
+            await asyncio.to_thread(store.update_session, target_id,
+                                    permission_mode=mode)
+            sess_row = {**sess_row, "permission_mode": mode}
+    # Resolve attachments before claiming the turn: unknown/foreign
+    # ids are a 400, not a half-started turn.
+    try:
+        resolved = await asyncio.to_thread(
+            attach_svc.resolve_for_send, body.attachment_ids, owner)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
     if not await agent_svc.try_begin(target_id):
         raise HTTPException(409, "a turn is already running for this session")
 
     async def _run() -> None:
         try:
-            await agent_svc.send(target_id, body.content)
+            await agent_svc.send(target_id, body.content, resolved)
         except Exception:  # noqa: BLE001 - a dead task must not strand "active"
             try:
                 await asyncio.to_thread(store.update_session, target_id, status="failed")
@@ -359,12 +480,53 @@ _TASKS: set = set()
 
 
 @router.patch("/sessions/{sid}")
-def rename_session(sid: str, body: Rename, request: Request) -> dict:
+async def rename_session(sid: str, body: Rename, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     if not store.may_mutate(sid, _owner_of(request)):
         raise HTTPException(404, "unknown session")
-    store.update_session(sid, title=body.title)
+    fields: dict = {}
+    if body.title is not None:
+        fields["title"] = body.title
+    if body.permission_mode is not None:
+        fields["permission_mode"] = _valid_mode(body.permission_mode)
+    if body.cwd is not None:
+        fields["cwd"] = _valid_cwd(body.cwd)
+    if not fields:
+        raise HTTPException(400, "nothing to update")
+    store.update_session(sid, **fields)
+    if fields.get("cwd"):
+        # Applies next turn: runtime respawns a persistent Claude
+        # process whose cwd no longer matches (with --resume).
+        folders.record_recent(_owner_of(request), fields["cwd"])
+    if fields.get("permission_mode") == "full":
+        # Switching to Full access mid-turn releases any approval card
+        # already up: the user just said stop asking.
+        for approval_id in agent_svc.pending_approvals(sid):
+            await agent_svc.resolve_approval(sid, approval_id, "allow")
+    return {"ok": True, **fields}
+
+
+@router.post("/sessions/{sid}/approvals/{approval_id}")
+async def approval_decision(sid: str, approval_id: str,
+                            body: ApprovalDecision,
+                            request: Request) -> dict:
+    """Answer a pending approval card (Allow once / Don't ask again /
+    Deny). Owner-checked exactly like every other session mutation;
+    the client sends only the decision enum — suggestions/input stay
+    server-side in the runtime registry."""
+    require_session(request)
+    require_csrf(request)
+    rate_limit(request, 60, window=60)
+    if body.decision not in ("allow", "always", "deny"):
+        raise HTTPException(400, "unsupported decision")
+    if len(sid) > 256 or len(approval_id) > 128:
+        raise HTTPException(404, "unknown approval")
+    if not await asyncio.to_thread(store.may_mutate, sid, _owner_of(request)):
+        raise HTTPException(404, "unknown session")
+    ok = await agent_svc.resolve_approval(sid, approval_id, body.decision)
+    if not ok:
+        raise HTTPException(404, "approval no longer pending")
     return {"ok": True}
 
 
@@ -383,13 +545,195 @@ async def delete_session(sid: str, request: Request,
     owner = _owner_of(request)
     if not await asyncio.to_thread(store.may_mutate, sid, owner):
         raise HTTPException(404, "unknown session")
-    await agent_svc.cancel(sid)
-    deleted = await asyncio.to_thread(store.delete_session, sid, owner)
-    if deleted:
-        await agent_svc.forget(sid)
+    # Bar new turns, cancel the in-flight tree, and WAIT for the turn to
+    # unwind before deleting: deleting under a running turn let its
+    # finally-block resurrect orphan messages/events/status.
+    agent_svc.mark_deleting(sid)
+    try:
+        await agent_svc.cancel_and_wait(sid)
+        deleted = await asyncio.to_thread(store.delete_session, sid, owner)
+        if deleted:
+            await agent_svc.forget(sid)
+    finally:
+        agent_svc.clear_deleting(sid)
     hub.forget(sid)
     agent_svc.notify_sessions_changed(sid)
     return {"ok": True}
+
+
+class EditMessage(BaseModel):
+    content: str = Field(max_length=100000)
+
+
+async def _rewind_and_resend(sid: str, owner: str, target_id: str,
+                             new_text: str) -> dict:
+    """Edit/retry core: stop the current run, truncate the stored
+    conversation back to the target user message, rewind the harness
+    as honestly as it allows, and resend fresh.
+
+    Harness rewind (see services/chat/rewind.py): Codex gets a true
+    thread/fork at the last surviving turn when turn mapping is
+    exact; Claude/Hermes fork only whole history, so they (and Codex
+    on mapping failure) start a fresh harness session seeded with
+    the surviving turns. Editing the first message needs no seed.
+    """
+    sess = await asyncio.to_thread(store.get_session, sid)
+    if sess is None:
+        raise HTTPException(404, "unknown session")
+    # Barrier first: no ordinary send may interleave between the
+    # cancel, the truncation and the resend claim.
+    agent_svc.mark_deleting(sid)
+    claimed = False
+    try:
+        if not await agent_svc.cancel_and_wait(sid):
+            raise HTTPException(409, "current turn would not stop")
+        messages = await asyncio.to_thread(store.list_messages, sid)
+        idx = next((i for i, m in enumerate(messages)
+                    if m["id"] == target_id), None)
+        if idx is None or messages[idx].get("role") != "user":
+            raise HTTPException(404, "unknown message")
+        prior, target = messages[:idx], messages[idx]
+        agent = sess.get("agent", "")
+        prior_user_texts = [rewind.strip_markers(m["content"])
+                            for m in prior if m.get("role") == "user"]
+        # Attachments on the edited message ride the resend again;
+        # their markers stay on the bubble either way.
+        resolved: list[dict] = []
+        att_note = ""
+        att_ids = rewind.marker_ids(target["content"])
+        if att_ids:
+            try:
+                resolved = await asyncio.to_thread(
+                    attach_svc.resolve_for_send, att_ids, owner)
+            except ValueError:
+                att_note = " Original attachments could not be re-sent."
+        markers = rewind.marker_lines(target["content"])
+        display = new_text
+        if markers:
+            display = (f"{new_text}\n\n" + "\n".join(markers)
+                       if new_text else "\n".join(markers))
+
+        mechanism = "fresh"
+        detail = "Fresh harness session (no surviving history to carry)."
+        new_ref = ""
+        harness_prompt: str | None = None
+        if prior and agent == "codex" and sess.get("agent_ref"):
+            await agent_svc.reset_process(sid)
+            forked = await agent_svc.codex_fork_before(
+                sid, prior_user_texts,
+                rewind.strip_markers(target["content"]))
+            if forked:
+                mechanism = "codex-thread-fork"
+                detail = ("Codex thread forked at the last surviving "
+                          "turn; removed turns are not in its context.")
+                new_ref = forked
+        if mechanism == "fresh" and prior:
+            mechanism = "fresh-seeded"
+            detail = (f"{agent} cannot truncate a resumed session, so "
+                      "a fresh session was seeded with the surviving "
+                      "history as context.")
+            harness_prompt = rewind.seed_prompt(prior, new_text)
+        if len((harness_prompt or new_text).encode(
+                "utf-8", "replace")) > providers.MAX_PROMPT_BYTES:
+            raise HTTPException(413, "message too long")
+
+        await agent_svc.reset_process(sid)
+        truncated = await asyncio.to_thread(
+            store.truncate_from, sid, target_id)
+        if truncated is None:
+            raise HTTPException(404, "unknown message")
+        await asyncio.to_thread(store.update_message, sid, target_id,
+                                display)
+        await asyncio.to_thread(store.update_session, sid,
+                                agent_ref=new_ref, status="idle",
+                                turn_id="")
+        await asyncio.to_thread(
+            store.add_event, sid, "status", name="rewind",
+            text=f"{mechanism}: {detail}{att_note}")
+        hub.publish_stream_event(sid, {"t": "truncated", "sid": sid,
+                                       "mechanism": mechanism})
+        agent_svc.notify_sessions_changed(sid)
+        if not await agent_svc.claim_for_rewind(sid):
+            raise HTTPException(409, "a turn is already running")
+        claimed = True
+    finally:
+        agent_svc.clear_deleting(sid)
+    assert claimed
+
+    async def _run() -> None:
+        try:
+            await agent_svc.send(
+                sid, new_text, resolved, display_content=display,
+                harness_prompt=harness_prompt,
+                reuse_message_id=target_id)
+        except Exception:  # noqa: BLE001 - never strand "active"
+            try:
+                await asyncio.to_thread(store.update_session, sid,
+                                        status="failed")
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+        finally:
+            agent_svc.release(sid)
+
+    task = asyncio.create_task(_run())
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+    return {"ok": True, "queued": True, "session_id": sid,
+            "target_message_id": target_id, "mechanism": mechanism,
+            "detail": detail + att_note,
+            "removed_messages": truncated["removed_messages"],
+            "removed_events": truncated["removed_events"]}
+
+
+@router.post("/sessions/{sid}/messages/{mid}/edit")
+async def edit_message(sid: str, mid: str, body: EditMessage,
+                       request: Request) -> dict:
+    """Replace a user message, remove everything after it, resend."""
+    require_session(request)
+    require_csrf(request)
+    rate_limit(request, 60, window=60)
+    if len(sid) > 256 or len(mid) > 256:
+        raise HTTPException(404, "unknown message")
+    owner = _owner_of(request)
+    if not await asyncio.to_thread(store.may_mutate, sid, owner):
+        raise HTTPException(404, "unknown session")
+    msg = await asyncio.to_thread(store.get_message, sid, mid)
+    if msg is None or msg.get("role") != "user":
+        raise HTTPException(404, "unknown message")
+    if not body.content.strip() and not rewind.marker_ids(msg["content"]):
+        raise HTTPException(400, "empty message")
+    return await _rewind_and_resend(sid, owner, mid, body.content.strip())
+
+
+@router.post("/sessions/{sid}/messages/{mid}/retry")
+async def retry_message(sid: str, mid: str, request: Request) -> dict:
+    """Regenerate an assistant reply: rewind to its user message and
+    resend that text unchanged, replacing the reply (and anything
+    after it). A user message id retries that message directly."""
+    require_session(request)
+    require_csrf(request)
+    rate_limit(request, 60, window=60)
+    if len(sid) > 256 or len(mid) > 256:
+        raise HTTPException(404, "unknown message")
+    owner = _owner_of(request)
+    if not await asyncio.to_thread(store.may_mutate, sid, owner):
+        raise HTTPException(404, "unknown session")
+    messages = await asyncio.to_thread(store.list_messages, sid)
+    idx = next((i for i, m in enumerate(messages) if m["id"] == mid), None)
+    if idx is None:
+        raise HTTPException(404, "unknown message")
+    if messages[idx].get("role") == "user":
+        target = messages[idx]
+    else:
+        target = next((m for m in reversed(messages[:idx])
+                       if m.get("role") == "user"), None)
+        if target is None:
+            raise HTTPException(400, "no user message to retry from")
+    text = rewind.strip_markers(target["content"])
+    if not text and not rewind.marker_ids(target["content"]):
+        raise HTTPException(400, "empty message")
+    return await _rewind_and_resend(sid, owner, target["id"], text)
 
 
 @router.post("/sessions/{sid}/cancel")

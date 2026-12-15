@@ -47,8 +47,10 @@ def switch(body: SwitchBody, request: Request) -> dict:
     if not body.model.strip():
         raise HTTPException(400, "Pick a model first")
     res = model_service.switch(body.provider, body.model.strip())
+    if not res.get("ok"):
+        security.audit("model_switch_failed", "", client_ip(request),
+                       f"{body.provider} -> {body.model.strip()}")
+        raise HTTPException(502, res.get("restart") or res.get("error") or "restart failed")
     security.audit("model_switched", "", client_ip(request),
                    f"{body.provider} -> {body.model.strip()}")
-    if not res.get("ok"):
-        raise HTTPException(502, res.get("restart") or "restart failed")
     return res

@@ -58,9 +58,10 @@ def test_child_env_strips_secrets_and_sets_dummy(tmp_path, monkeypatch):
     for leaked in ("OPENROUTER_API_KEY", "SOME_CUSTOM_API_KEY", "DASHBOARD_TOTP_KEY", "OPENAI_API_KEY"):
         assert leaked not in env
     assert env["CODEX_NON_INTERACTIVE"] == "1"
-    # Non-codex agent: no dummy injection, OPENAI_API_KEY stripped.
+    # Non-codex agent: no dummy injection, and *_KEY vars are stripped
+    # entirely (a provider key must not leak into another agent's env).
     env2 = prov.child_env("claude")
-    assert env2.get("MY_PROVIDER_KEY") == "operator-real-key"  # untouched, no dummy
+    assert "MY_PROVIDER_KEY" not in env2
     assert "OPENAI_API_KEY" not in env2
 
 

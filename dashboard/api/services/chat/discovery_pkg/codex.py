@@ -12,6 +12,7 @@ from .common import (
     _mtime,
     _newest_files,
     _parse_ts,
+    _head_tail_lines,
     _read_lines,
     _roots,
     _session,
@@ -46,7 +47,9 @@ def _codex_index() -> dict[str, str]:
     if not path.is_file():
         return index
     try:
-        for line in _read_lines(path):
+        for _i, line in enumerate(_read_lines(path)):
+            if _i >= 100000:
+                break
             record = _loads(line)
             if not record:
                 continue
@@ -81,9 +84,9 @@ def _codex_meta(path: Path) -> dict[str, Any] | None:
     cwd = ""
     title = ""
     last_ts = 0
-    lines = _read_lines(path)
     try:
-        for index, line in enumerate(lines):
+        head_lines, tail_lines = _head_tail_lines(path)
+        for index, line in enumerate(head_lines):
             if index > _META_LINE_BUDGET:
                 break
             record = _loads(line)
@@ -114,7 +117,7 @@ def _codex_meta(path: Path) -> dict[str, Any] | None:
                 if isinstance(raw_text, str) and _is_real_prompt(raw_text.strip()):
                     text = raw_text
                     title = _truncate(text)
-        for line in _tail_lines(lines, _TAIL_LINES):
+        for line in tail_lines:
             record = _loads(line)
             if not record:
                 continue
@@ -154,7 +157,14 @@ def _discover_codex(budget: int = 0) -> list[dict[str, Any]]:
 
 def _read_codex(session_id: str) -> list[dict[str, Any]]:
     target = None
-    for path in _codex_files():
+    files = _codex_files()
+    # Fast path: rollout filenames embed the session id; only fall back
+    # to meta-scanning every file when the name does not carry it.
+    for path in files:
+        if session_id in path.stem:
+            target = path
+            break
+    for path in ([] if target is not None else files):
         try:
             meta = _codex_meta(path)
         except Exception:  # noqa: BLE001
@@ -179,8 +189,10 @@ def _read_codex(session_id: str) -> list[dict[str, Any]]:
             text = _text_of(payload.get("content")).strip()
             if not text:
                 continue
+            if len(out) >= 2000:
+                break
             out.append(
-                {"role": role, "content": text, "ts": _parse_ts(record.get("timestamp"))}
+                {"role": role, "content": text[:262144], "ts": _parse_ts(record.get("timestamp"))}
             )
     except OSError:
         return []

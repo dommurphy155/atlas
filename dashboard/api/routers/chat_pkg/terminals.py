@@ -11,7 +11,7 @@ from ...deps import (
     require_reauth_strict,
     require_session,
 )
-from ...services.chat import store
+from ...services.chat import folders, store
 from ...services.chat import terminal as term_svc
 from ...services.chat.platform import get_platform
 from .sessions import _owner_of
@@ -93,7 +93,15 @@ async def new_terminal(body: NewTerminal, request: Request) -> dict:
         if not resolved_shell:
             raise HTTPException(400, "unsupported shell")
         requested_shell = resolved_shell
-    res = term_svc.create(cwd=body.cwd, shell=requested_shell,
+    # A terminal tied to a chat opens in that chat's folder; an explicit
+    # cwd must be a real directory (canonicalised), never silently home.
+    cwd = ""
+    if body.cwd.strip():
+        try:
+            cwd = folders.validate_folder(body.cwd)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+    res = term_svc.create(cwd=cwd, shell=requested_shell,
                           owner=_owner_of(request))
     if not res.get("ok"):
         status = 403 if res.get("code") == "shell_unsupported" else 400

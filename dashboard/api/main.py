@@ -25,8 +25,10 @@ from .config import (
     SECURITY_CONTACT,
     WEB_DIST,
 )
-from .routers import analytics, auth, config, harness, keys, models, monitor, security, system
+from .routers import analytics, auth, config, git, harness, keys, models, monitor, security, system
+from .routers.chat_pkg import attachments as _chat_attachments
 from .routers.chat_pkg import discovery as _chat_discovery
+from .routers.chat_pkg import folders as _chat_folders
 from .routers.chat_pkg import meta as _chat_meta
 from .routers.chat_pkg import sessions as _chat_sessions
 from .routers.chat_pkg import terminals as _chat_terminals
@@ -50,8 +52,11 @@ async def _topics_ticker() -> None:
     while True:
         await asyncio.sleep(2.0)
         try:
-            _monitor._push_live()
-            _monitor._push_logs()
+            # Sync pushes (log tail reads, snapshot building) run in a
+            # worker thread: on the event loop they stalled every request
+            # and WebSocket for their duration, every 2 seconds.
+            await asyncio.to_thread(_monitor._push_live)
+            await asyncio.to_thread(_monitor._push_logs)
             logged = False
         except Exception:  # noqa: BLE001
             if not logged:
@@ -67,6 +72,10 @@ async def _lifespan(_app: FastAPI):
         yield
     finally:
         ticker.cancel()
+        try:
+            await ticker
+        except asyncio.CancelledError:
+            pass
         await _shutdown_async()
 
 
@@ -98,7 +107,8 @@ CSP = (
     "script-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
     "font-src 'self' data:; "
-    "img-src 'self' data:; "
+    "img-src 'self' data: blob:; "
+    "media-src 'self' blob:; "
     "connect-src 'self'; "
     "worker-src 'self'; "
     "frame-ancestors 'none'; "
@@ -171,10 +181,16 @@ async def body_size_limit(request: Request, call_next):
     413 as soon as the real byte count passes the configured limit.
     """
     if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        # Composer attachment upload is the one large-body route
+        # (25MB video as base64 JSON); everything else keeps the
+        # tight global cap. Auth+CSRF+rate-limit still apply there.
+        limit = (40 * 1024 * 1024
+                 if request.url.path.endswith("/api/chat/attachments")
+                 else _config.MAX_BODY_BYTES)
         cl = request.headers.get("content-length")
         if cl:
             try:
-                if int(cl) > _config.MAX_BODY_BYTES:
+                if int(cl) > limit:
                     return _error_response(413, "Request body too large")
             except ValueError:
                 return _error_response(400, "Invalid Content-Length")
@@ -189,7 +205,7 @@ async def body_size_limit(request: Request, call_next):
             if message["type"] == "http.request":
                 body = message.get("body") or b""
                 state["seen"] += len(body)
-                if state["seen"] > _config.MAX_BODY_BYTES:
+                if state["seen"] > limit:
                     # Abort WHILE the handler is reading: raising here means
                     # the handler never finishes (and never executes its
                     # mutation). Starlette's JSON parser may translate the
@@ -216,6 +232,20 @@ async def body_size_limit(request: Request, call_next):
             return _error_response(413, "Request body too large")
         return resp
     return await call_next(request)
+
+
+def _host_only(value: str) -> str:
+    """Bare lowercase hostname from a Host header value.
+
+    Handles bracketed IPv6 ("[::1]:8080" -> "::1", where split(":")[0]
+    gave "["), ports, case ("LOCALHOST" -> "localhost") and a trailing
+    root dot. Returns "" for empty/unparseable input.
+    """
+    host = (value or "").strip().lower()
+    if host.startswith("["):
+        end = host.find("]")
+        return host[1:end] if end > 0 else ""
+    return host.split(":")[0].rstrip(".")
 
 
 @app.middleware("http")
@@ -246,9 +276,10 @@ async def csrf_protection(request: Request, call_next):
             return _error_response(403, "Cross-origin request blocked")
         origin = request.headers.get("origin")
         if origin:
-            origin_host = urlparse(origin).netloc.split(":")[0].lower()
-            req_host = (request.headers.get("host") or "").split(":")[0].lower()
-            allowed = {h.lower() for h in ALLOWED_HOSTS}
+            # urlparse().hostname lowercases and strips brackets/port.
+            origin_host = (urlparse(origin).hostname or "").rstrip(".")
+            req_host = _host_only(request.headers.get("host") or "")
+            allowed = {_host_only(h) for h in ALLOWED_HOSTS}
             if origin_host not in allowed and origin_host not in ("localhost", "127.0.0.1", "::1", "testserver"):
                 return _error_response(403, "Cross-origin request blocked")
             if req_host and origin_host != req_host and req_host != "testserver":
@@ -265,8 +296,9 @@ async def csrf_protection(request: Request, call_next):
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     """Host allowlist + security headers on every response."""
-    host = (request.headers.get("host") or "").split(":")[0]
-    if ALLOWED_HOSTS and host not in ALLOWED_HOSTS and host not in ("", "testserver"):
+    host = _host_only(request.headers.get("host") or "")
+    allowed = {_host_only(h) for h in ALLOWED_HOSTS}
+    if allowed and host not in allowed and host not in ("", "testserver"):
         return _error_response(400, "Host not allowed")
 
     resp = await call_next(request)
@@ -275,7 +307,7 @@ async def security_headers(request: Request, call_next):
     resp.headers["X-Frame-Options"] = "DENY"
     resp.headers["Referrer-Policy"] = "no-referrer"
     resp.headers["Permissions-Policy"] = (
-        "geolocation=(), microphone=(), camera=(), "
+        "geolocation=(), microphone=(self), camera=(), "
         "payment=(), usb=(), magnetometer=(), gyroscope=(), "
         "accelerometer=(), autoplay=(), "
         "encrypted-media=(), fullscreen=(), gamepad=(), "
@@ -440,11 +472,14 @@ app.include_router(analytics.router)   # /analytics/* — session required
 app.include_router(security.router)    # /security/* — session + CSRF + reauth
 app.include_router(models.router)      # /models/* — session + CSRF + reauth
 app.include_router(harness.router)     # /harness/* — session + CSRF + reauth
+app.include_router(git.router)         # /git/* — session + CSRF (mutations audited)
 app.include_router(_chat_sessions.router)  # /chat/sessions*
 app.include_router(_chat_discovery.router)  # /chat/agents, /chat/commands
 app.include_router(_chat_terminals.router)  # /chat/terminals*
+app.include_router(_chat_folders.router)  # /chat/folders*
 app.include_router(_chat_meta.router)       # /chat/notifications*, /chat/settings
 app.include_router(_chat_ws.router)         # /chat/ws
+app.include_router(_chat_attachments.router)  # /chat/attachments*, /chat/capabilities
 
 
 @app.get("/api/health")
@@ -485,6 +520,19 @@ if WEB_DIST.exists() and (WEB_DIST / "index.html").exists():
             and target.is_file()
             and target.is_relative_to(WEB_DIST.resolve())
         ):
+            # PWA control files must revalidate like the shell: a cached
+            # sw.js would delay worker updates (browsers cap SW script
+            # cache at 24h, but explicit no-cache makes updates land on
+            # the next navigation), and a stale manifest would pin old
+            # icons/name. MIME is guessed correctly by FileResponse
+            # (application/manifest+json, text/javascript, image/png).
+            # Service-Worker-Allowed pins the max scope to this mount
+            # point so registration scope "./" is always permitted.
+            if full_path in ("sw.js", "manifest.webmanifest", "index.html", "offline.html"):
+                headers = {"Cache-Control": "no-cache, must-revalidate"}
+                if full_path == "sw.js":
+                    headers["Service-Worker-Allowed"] = "/"
+                return FileResponse(str(target), headers=headers)
             return FileResponse(str(target))
         # The HTML shell must revalidate every load: it references the
         # current hashed bundles. Without this, a long-lived phone tab can

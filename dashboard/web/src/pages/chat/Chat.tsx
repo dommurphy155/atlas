@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from "react";
-import { Bell, MessageSquare, Maximize2 } from "lucide-react";
-import { api } from "../../lib/api";
+import { Bell, MessageSquare, Maximize2, Keyboard } from "lucide-react";
+import { api, errorMessage } from "../../lib/api";
 import { usePolling } from "../../lib/usePolling";
 import { useToast } from "../../components/Toast";
 import AgentPicker from "./AgentPicker";
@@ -17,11 +17,19 @@ import { useSessionOps } from "./useSessionOps";
 import { useFrameApply } from "./useFrameApply";
 import { useChatActions } from "./useChatActions";
 import PaneView from "./PaneView";
-import { Agent, Session, Notification, Tab } from "./types";
+import Shortcuts from "./Shortcuts";
+import { notifyEnabled, setNotifyEnabled } from "./notify";
+import { Agent, Session, Notification, Tab, PermissionMode } from "./types";
 import {
   Slot,
   emptySlot,
   nextTabSeq,
+  createDraft,
+  getDraft,
+  clearDraft,
+  isDraftId,
+  setDraftMode,
+  setDraftCwd,
 } from "./slotState";
 
 /* The workspace is the tabs, the open session and the split. A reload keeps
@@ -56,7 +64,14 @@ function readChatState(): ChatState {
     const s = JSON.parse(raw) as ChatState;
     if (!Array.isArray(s.tabs)) return fallback;
     const tabs = s.tabs.filter(
-      (t) => t && (t.kind === "agent" || t.kind === "terminal"),
+      (t) =>
+        t &&
+        (t.kind === "agent" || t.kind === "terminal") &&
+        // Unsent drafts (and legacy pending placeholders) are never
+        // restored: they were not real chats, and their ids resolve to
+        // nothing after a reload. Auto-open starts a fresh draft.
+        !isDraftId(t.id) &&
+        !t.id.startsWith("pending-"),
     );
     const ratio =
       typeof s.ratio === "number" && s.ratio >= 0.15 && s.ratio <= 0.85
@@ -77,7 +92,7 @@ function readChatState(): ChatState {
   }
 }
 
-export default function Chat({ go }: { go: (p: string) => void }) {
+export default function Chat({ go, user }: { go: (p: string) => void; user?: string }) {
   const toast = useToast();
   const boot = useRef(readChatState()).current;
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -92,7 +107,11 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   const [splitPicker, setSplitPicker] = useState(false);
   // Phones: sessions strip collapses after selecting so the conversation
   // gets the height (user-confirmed crushed reading window).
-  const [sessionsCollapsed, setSessionsCollapsed] = useState(false);
+  // Default collapsed on phone widths so the sessions rail never crushes
+  // the conversation/greeting; the toggle still expands it on demand.
+  const [sessionsCollapsed, setSessionsCollapsed] = useState(
+    () => typeof window !== "undefined" && window.innerWidth <= 640,
+  );
   const [expanded, setExpanded] = useState(false);
   const [slotA, setSlotA] = useState<Slot>(emptySlot);
   const [slotB, setSlotB] = useState<Slot>(emptySlot);
@@ -100,7 +119,14 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   const [unread, setUnread] = useState(0);
   const [notifOpen, setNotifOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [searchResults, setSearchResults] = useState<Session[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [notifyOn, setNotifyOn] = useState(() => notifyEnabled());
+  const lastAgentTab = useRef("");
+  // Drafts live in a module registry, not React state: bump to repaint
+  // the pane after a draft's permission mode changes.
+  const [, setDraftTick] = useState(0);
   const [prompt, setPrompt] = useState<{
     title: string;
     label?: string;
@@ -185,7 +211,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       // invisible PTYs never silently consume the owner's cap again.
       try {
         const t = await api.chatTerminals();
-        const mine = (t.terminals || []) as Array<{ id: string; shell?: string; alive?: boolean }>;
+        const mine = (t.terminals || []) as Array<{ id: string; shell?: string; cwd?: string; alive?: boolean }>;
         if (mine.length) {
           setTabs((prev) => {
             const have = new Set(prev.map((x) => x.id));
@@ -198,6 +224,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
                 agent: "" as const,
                 label: `Terminal-${nextTabSeq()}`,
                 status: "active",
+                cwd: x.cwd || "",
               }));
             return restored.length ? [...prev, ...restored] : prev;
           });
@@ -212,7 +239,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
         (n.notifications || []).forEach((x: Notification) =>
           seenNotifications.current.add(x.id),
         );
-        setNotifications(n.notifications || []);
+        setNotifications((n.notifications || []).slice(0, 200));
         setUnread(n.unread || 0);
       } catch {
         /* ignore */
@@ -244,8 +271,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   });
   useEffect(() => { reloadRef.current = reload; }, [reload]);
   const { newSession, withReauth } = useChatActions({
-    activeAgent, displayOf, setTabs, setActiveTab, setSlotA, setBusy,
-    setSessions, loadInto, settlePrompt, ask, lastMutationAt,
+    activeAgent, displayOf, setTabs, setActiveTab, setSlotA, ask,
   });
 
 
@@ -257,7 +283,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
   });
   const { sendInto } = useSend({
     slotRef, setSlotA, setSlotB, sessions, setSessions, setTabs,
-    setActiveTab, displayOf, unsubscribe, loadInto, loadSessions,
+    setActiveTab, displayOf, subscribe, unsubscribe, loadInto, loadSessions,
     activeAgent, lastMutationAt, toast,
   });
 
@@ -267,8 +293,6 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     setSlotA, setSlotB, splitId, setSplit, setSplitId, activeTab,
     lastMutationAt, terminalInFlight, toast,
   });
-  const newTerminalTabRef = useRef(newTerminalTab);
-  useEffect(() => { newTerminalTabRef.current = newTerminalTab; }, [newTerminalTab]);
   const loadIntoRef = useRef(loadInto);
   useEffect(() => { loadIntoRef.current = loadInto; }, [loadInto]);
   const prefetchRef = useRef(prefetch);
@@ -287,9 +311,25 @@ export default function Chat({ go }: { go: (p: string) => void }) {
      re-fetched, so a stale body can never be shown as if it were current. */
   useEffect(() => {
     try {
+      // Unsent drafts are not persisted: they are not real chats yet,
+      // and a restored draft id would resolve to nothing. If the draft
+      // was the active tab, persist the first real tab (or none, which
+      // auto-opens a fresh draft on reload).
+      const realTabs = tabs.filter((t) => !isDraftId(t.id));
+      const realActive = isDraftId(activeTab)
+        ? realTabs[0]?.id || ""
+        : activeTab;
+      const realSplit = split && !isDraftId(splitId);
       localStorage.setItem(
         CHAT_KEY,
-        JSON.stringify({ tabs, activeTab, split, splitId, ratio: splitRatio, focused: focusedPane } satisfies ChatState),
+        JSON.stringify({
+          tabs: realTabs,
+          activeTab: realActive,
+          split: realSplit,
+          splitId: realSplit ? splitId : "",
+          ratio: splitRatio,
+          focused: focusedPane,
+        } satisfies ChatState),
       );
     } catch {
       /* a blocked store costs persistence, not the session */
@@ -356,14 +396,142 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     };
   }, []);
 
-  const activeSession = sessions.find((s) => s.id === activeTab) || null;
+  // A draft tab resolves through the draft registry, never the session
+  // list: drafts must not appear in Sessions, but their pane still
+  // renders the greeting + composer.
+  const activeSession =
+    sessions.find((s) => s.id === activeTab) || getDraft(activeTab);
   const tabObj = tabs.find((t) => t.id === activeTab);
-  const splitSession = split ? sessions.find((s) => s.id === splitId) : null;
+  const splitSession = split
+    ? sessions.find((s) => s.id === splitId) || getDraft(splitId)
+    : null;
   const splitTab = split ? tabs.find((t) => t.id === splitId) : null;
+
+  // Terminal tied to the chat: a new terminal opens in the folder of
+  // the chat it was launched from (pane session, else active session).
+  const openTerminalFor = useCallback(
+    (s?: Session | null) => {
+      const target = s || activeSession;
+      return newTerminalTab(target?.cwd || "", target?.id || "");
+    },
+    // activeSession/newTerminalTab are recreated per render; the
+    // callback is only invoked from event handlers with fresh values
+    // via openTerminalRef below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeSession?.id, activeSession?.cwd],
+  );
+  const openTerminalRef = useRef(openTerminalFor);
+  useEffect(() => { openTerminalRef.current = openTerminalFor; }, [openTerminalFor]);
+
+  // Ctrl/Cmd+` : terminal -> back to last chat; chat -> existing
+  // terminal tab if one is open, else a new one in the chat folder.
+  const toggleTerminal = useCallback(() => {
+    const cur = tabs.find((t) => t.id === activeTab);
+    if (cur?.kind === "terminal") {
+      const back =
+        tabs.find((t) => t.id === lastAgentTab.current && t.kind === "agent") ||
+        tabs.find((t) => t.kind === "agent");
+      if (back) setActiveTab(back.id);
+      return;
+    }
+    if (cur?.kind === "agent") lastAgentTab.current = cur.id;
+    const term = tabs.find((t) => t.kind === "terminal");
+    if (term) setActiveTab(term.id);
+    else void openTerminalRef.current();
+  }, [tabs, activeTab]);
+  const toggleTerminalRef = useRef(toggleTerminal);
+  useEffect(() => { toggleTerminalRef.current = toggleTerminal; }, [toggleTerminal]);
+
+  /* Harness switch: the session list re-filters to the new agent. If the
+     open pane is an unsent draft, it simply becomes a draft for the new
+     harness (same tab position, fresh greeting) — switching back and
+     forth never creates sessions or list entries. A real conversation
+     is left untouched. */
+  const switchAgent = (name: string) => {
+    if (!name) return;
+    setActiveAgent(name);
+    const cur = getDraft(activeTab);
+    if (cur && cur.agent !== name && slotA.sid === cur.id && slotA.messages.length === 0) {
+      clearDraft(cur.id);
+      const draft = createDraft(name, displayOf(name), cur.cwd || "");
+      if (cur.permission_mode) draft.permission_mode = cur.permission_mode;
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === cur.id
+            ? { kind: "agent", id: draft.id, agent: name, label: draft.title, status: "idle" }
+            : t,
+        ),
+      );
+      setActiveTab(draft.id);
+      setSlotA({ ...emptySlot(), sid: draft.id });
+    }
+  };
+
+  /* Edit-and-resend / retry: paint the truncated transcript at once
+     (the backend truncates for real and the truncated/status frames
+     then reload the authoritative copy), queue the resend, and roll
+     back to the server transcript if the request fails. */
+  const rewindMessage = async (
+    slot: "a" | "b", mid: string, text: string | null,
+  ) => {
+    const cur = slotRef.current[slot];
+    const sid = cur.sid;
+    if (!sid) return;
+    const idx = cur.messages.findIndex((m) => m.id === mid);
+    if (idx < 0) return;
+    let targetIdx = idx;
+    if (text === null && cur.messages[idx].role !== "user") {
+      targetIdx = cur.messages
+        .slice(0, idx).map((m) => m.role).lastIndexOf("user");
+      if (targetIdx < 0) return;
+    }
+    const target = cur.messages[targetIdx];
+    const set = slot === "a" ? setSlotA : setSlotB;
+    set((prev) =>
+      prev.sid === sid
+        ? {
+            ...prev,
+            messages: prev.messages.slice(0, targetIdx + 1).map((m) => {
+              if (text === null || m.id !== target.id) return m;
+              const markers = m.content.match(
+                /\[\[attachment:[^\]]+\]\]/g) || [];
+              return {
+                ...m,
+                content: markers.length
+                  ? `${text}\n\n${markers.join("\n")}` : text,
+              };
+            }),
+            events: prev.events.filter(
+              (e) => (typeof e.ts === "number" ? e.ts : 0) <
+                (typeof target.ts === "number" ? target.ts : 0)),
+            streaming: "",
+            activity: "Thinking…",
+            busy: true,
+          }
+        : prev,
+    );
+    try {
+      const r = text !== null
+        ? await api.chatEditMessage(sid, mid, text)
+        : await api.chatRetryMessage(sid, mid);
+      if (r.removed_messages > 0 || r.mechanism !== "fresh")
+        toast(r.detail);
+      void reload(sid, slot);
+    } catch (e) {
+      toast(`Could not resend: ${errorMessage(e)}`, "bad");
+      set((prev) =>
+        prev.sid === sid ? { ...prev, busy: false, activity: "" } : prev);
+      void reload(sid, slot);
+      throw e;
+    }
+  };
 
   const renderPane = (slot: "a" | "b") => {
     const t = slot === "a" ? tabObj : splitTab;
-    const data = slotRef.current[slot];
+    // Render from state, not slotRef: the ref is refreshed in an effect
+    // AFTER commit, so reading it here painted every pane one update
+    // behind. The ref remains for event handlers only.
+    const data = slot === "a" ? slotA : slotB;
     const s = slot === "a" ? activeSession : splitSession;
     return (
       <PaneView
@@ -373,7 +541,6 @@ export default function Chat({ go }: { go: (p: string) => void }) {
         data={data}
         paneError={paneErrors[slot]}
         agents={agents}
-        busy={busy}
         activeAgent={activeAgent}
         send={send}
         subscribe={subscribe}
@@ -387,14 +554,82 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           const bump = slot === "a" ? setSlotA : setSlotB;
           bump((prev) => ({ ...prev, shown: prev.shown + 40 }));
         }}
-        onSend={(txt) => sendInto(txt, slot)}
-        onCancel={() => { if (s) api.chatCancel(s.id).catch(() => {}); }}
-        onRename={() => { if (s) void renameSession(s); }}
-        onDelete={() => { if (s) void deleteSession(s); }}
-        onSwitchAgent={(name) => { if (name && s && name !== s.agent) newSession(name); }}
-        onQuickTerminal={newTerminalTab}
+        onSend={(txt, atts) => sendInto(txt, slot, atts)}
+        onCancel={() => { if (s && !s.draft) api.chatCancel(s.id).catch(() => {}); }}
+        onRename={() => { if (s && !s.draft) void renameSession(s); }}
+        onDelete={() => { if (s && !s.draft) void deleteSession(s); }}
+        onSwitchAgent={(name) => {
+          if (!name || !s || name === s.agent) return;
+          // From an unsent draft, switching harness just retargets the
+          // draft; from a real conversation it opens a fresh draft for
+          // the new harness (still no session until first send).
+          if (s.draft) switchAgent(name);
+          else {
+            setActiveAgent(name);
+            void newSession(name);
+          }
+        }}
+        onQuickTerminal={() => void openTerminalFor(s)}
+        onEditMessage={(mid, text) => rewindMessage(slot, mid, text)}
+        onRetryMessage={(mid) => rewindMessage(slot, mid, null)}
+        chatCwd={
+          // Only a terminal linked to a chat can be "behind" its folder;
+          // a server-restored terminal has no link and must not claim
+          // the folder moved just because another chat is active.
+          t?.kind === "terminal" && t.forSession
+            ? (sessions.find((x) => x.id === t.forSession) ||
+                getDraft(t.forSession))?.cwd || ""
+            : ""
+        }
+        onPermissionChange={(mode: PermissionMode) => {
+          if (!s) return;
+          if (s.draft) {
+            // Unsent draft: mode rides the draft and materialises
+            // with the session on first send.
+            setDraftMode(s.id, mode);
+            setDraftTick((n) => n + 1);
+            return;
+          }
+          // Owned or history row: update locally at once (history
+          // rows have no backend row yet — the mode rides the next
+          // send and lands on the adopted row), PATCH owned rows.
+          setSessions((prev) =>
+            prev.map((x) =>
+              x.id === s.id ? { ...x, permission_mode: mode } : x,
+            ),
+          );
+          if (s.source !== "history") {
+            api.chatSetPermissionMode(s.id, mode).catch((e) => {
+              toast(`Permission change failed: ${String(e)}`, "bad");
+              void loadSessions(activeAgent, true);
+            });
+          }
+        }}
+        onFolderChange={(path: string) => {
+          if (!s) return;
+          if (s.draft) {
+            // Unsent draft: folder rides the draft, materialises as
+            // the session cwd on first send (recent already recorded
+            // by the picker).
+            setDraftCwd(s.id, path);
+            setDraftTick((n) => n + 1);
+            return;
+          }
+          setSessions((prev) =>
+            prev.map((x) =>
+              x.id === s.id ? { ...x, cwd: path, cwd_picked: true } : x,
+            ),
+          );
+          if (s.source !== "history") {
+            api.chatSetCwd(s.id, path).catch((e) => {
+              toast(`Folder change failed: ${String(e)}`, "bad");
+              void loadSessions(activeAgent, true);
+            });
+          }
+        }}
         onNewSession={() => newSession()}
         onGoHarnesses={() => go("harnesses")}
+        user={user}
       />
     );
   };
@@ -406,7 +641,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       if (!act) return;
       sessionStorage.removeItem("atlas.palette-action");
       if (act === "new-session") void newSession();
-      else if (act === "new-terminal") void newTerminalTabRef.current();
+      else if (act === "new-terminal") void openTerminalRef.current();
     } catch {
       /* best-effort */
     }
@@ -414,6 +649,20 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     // current agent); newTerminalTab is reached via its effect-committed
     // ref (it is not memoised), newSession is a stable useCallback.
   }, [activeAgent, newSession]);
+
+  // Opening Chat with nothing open starts a fresh chat for the current
+  // harness automatically — no dead "New session" placeholder pane.
+  // Once per mount, and only when there are genuinely no tabs (a restored
+  // workspace or an intentionally open terminal is left alone).
+  const autoOpened = useRef(false);
+  useEffect(() => {
+    if (autoOpened.current || sessionsLoading) return;
+    if (!activeAgent || tabs.length > 0) return;
+    const agent = agents.find((x) => x.name === activeAgent);
+    if (!agent?.installed) return;
+    autoOpened.current = true;
+    void newSession();
+  }, [activeAgent, agents, tabs.length, sessionsLoading, newSession]);
 
   useEffect(() => {
     if (!splitPicker) return;
@@ -436,11 +685,97 @@ export default function Chat({ go }: { go: (p: string) => void }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [expanded]);
 
+  // Session search: title matches are instant/local; content search is
+  // debounced against the backend (owned sessions' stored messages).
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) {
+      setSearchResults(null);
+      setSearching(false);
+      return;
+    }
+    setSearching(true);
+    let live = true;
+    const t = setTimeout(() => {
+      api.chatSearch(q, activeAgent)
+        .then((r) => {
+          if (!live) return;
+          setSearchResults(
+            (r.results || []).map((s) => ({ ...s, display: displayOf(s.agent) })),
+          );
+        })
+        .catch(() => { if (live) setSearchResults([]); })
+        .finally(() => { if (live) setSearching(false); });
+    }, 250);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [query, activeAgent, displayOf]);
+
+  // Keyboard shortcuts. Plain keys never fire while typing in the
+  // composer, search box, terminal or any form field; modifier combos
+  // (not typing) still work, and Escape always closes the overlay.
+  useEffect(() => {
+    const inField = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (!el) return false;
+      const tag = el.tagName;
+      return (
+        tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" ||
+        el.isContentEditable || !!el.closest(".xterm")
+      );
+    };
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (e.key === "Escape" && shortcutsOpen) {
+        e.preventDefault();
+        setShortcutsOpen(false);
+        return;
+      }
+      if (mod && (e.key === "/" || e.key === "?")) {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+      if (mod && e.shiftKey && (e.key === "O" || e.key === "o")) {
+        e.preventDefault();
+        void newSession();
+        return;
+      }
+      // Ctrl/Cmd+K is the app command palette; session search gets
+      // Ctrl/Cmd+Shift+F and plain "/" (outside fields).
+      if ((mod && e.shiftKey && (e.key === "F" || e.key === "f")) ||
+          (!mod && !e.altKey && e.key === "/" && !inField(e))) {
+        e.preventDefault();
+        setSessionsCollapsed(false);
+        requestAnimationFrame(() => {
+          const el = document.getElementById("chat-session-search") as
+            HTMLInputElement | null;
+          el?.focus();
+          el?.select();
+        });
+        return;
+      }
+      if (mod && e.key === "`") {
+        e.preventDefault();
+        toggleTerminalRef.current();
+        return;
+      }
+      if (!mod && !e.altKey && e.key === "?" && !inField(e)) {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [shortcutsOpen, newSession]);
+
   return (
     <div className={`chat-page ${expanded ? "expanded" : ""}`}>
       <div className="chat-pagehead">
         <div className="chat-pageicon">
-          <MessageSquare size={22} strokeWidth={1.5} />
+          <MessageSquare size={22} strokeWidth={1.75} />
         </div>
         <div>
           <h1 className="chat-h1">Chat</h1>
@@ -451,11 +786,19 @@ export default function Chat({ go }: { go: (p: string) => void }) {
         <div className="chat-pagehead-right">
           <button
             className="chat-bell"
+            onClick={() => setShortcutsOpen(true)}
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+          >
+            <Keyboard size={18} strokeWidth={1.75} />
+          </button>
+          <button
+            className="chat-bell"
             onClick={() => setNotifOpen((v) => !v)}
             aria-label="Notifications"
             aria-expanded={notifOpen}
           >
-            <Bell size={18} strokeWidth={1.5} />
+            <Bell size={18} strokeWidth={1.75} />
             {unread > 0 && <span className="chat-bell-badge">{unread}</span>}
           </button>
           <NotificationCentre
@@ -466,7 +809,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
               await api.chatReadNotifications(ids).catch(() => {});
               if (ids) setUnread((n) => Math.max(0, n - ids.length));
               const n = await api.chatNotifications().catch(() => null);
-              if (n) setNotifications(n.notifications || []);
+              if (n) setNotifications((n.notifications || []).slice(0, 200));
             }}
             onReadAll={async () => {
               await api.chatReadNotifications(null).catch(() => {});
@@ -482,7 +825,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
             aria-label={expanded ? "Exit expanded workspace" : "Expand workspace"}
             title={expanded ? "Exit expanded workspace (Esc)" : "Expand workspace"}
           >
-            <Maximize2 size={15} aria-hidden="true" strokeWidth={1.5} />
+            <Maximize2 size={15} aria-hidden="true" strokeWidth={1.75} />
             {expanded && <span>Exit</span>}
           </button>
         </div>
@@ -491,8 +834,7 @@ export default function Chat({ go }: { go: (p: string) => void }) {
       <AgentPicker
         agents={agents}
         active={activeAgent}
-        onSelect={setActiveAgent}
-        onAdd={() => go("harnesses")}
+        onSelect={switchAgent}
       />
 
       <TabBar
@@ -504,13 +846,25 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           setActiveTab(id);
           const t = tabs.find((x) => x.id === id);
           if (t?.kind === "agent") {
+            const draft = getDraft(id);
+            if (draft) {
+              // Reopen the unsent draft: empty pane, greeting, composer.
+              if (slotRef.current.a.sid && slotRef.current.a.sid !== id) {
+                unsubscribe(slotRef.current.a.sid);
+              }
+              setSlotA({ ...emptySlot(), sid: id });
+              return;
+            }
             const s = sessions.find((x) => x.id === id);
             if (s) loadInto(s, "a");
           }
         }}
         onSplit={toggleSplit}
-        onClose={closeTab}
-        onNewTab={newTerminalTab}
+        onClose={(id) => {
+          clearDraft(id);
+          closeTab(id);
+        }}
+        onNewTab={() => void openTerminalFor()}
       />
 
       <div className={`chat-body ${split ? "is-split" : ""}`}>
@@ -519,6 +873,8 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           activeId={activeTab}
           query={query}
           onQuery={setQuery}
+          searchResults={searchResults}
+          searching={searching}
           onSelect={selectSession}
           onPrefetch={prefetch}
           onNew={() => newSession()}
@@ -604,6 +960,16 @@ export default function Chat({ go }: { go: (p: string) => void }) {
           )}
         </div>
       </div>
+
+      <Shortcuts
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+        notifyOn={notifyOn}
+        onToggleNotify={(on) => {
+          setNotifyOn(on);
+          setNotifyEnabled(on);
+        }}
+      />
 
       {prompt && (
         <PromptModal

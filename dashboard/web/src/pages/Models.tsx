@@ -39,6 +39,7 @@ export default function Models() {
   const [pick, setPick] = useState<CatalogueModel | null>(null);
   const [pw, setPw] = useState("");
   const [busy, setBusy] = useState(false);
+  const [shownCount, setShownCount] = useState(25);
   const toast = useToast();
 
   const loadBase = useCallback(async () => {
@@ -69,6 +70,7 @@ export default function Models() {
     }
   }, [provider, freeOnly]);
 
+  useEffect(() => { setShownCount(25); }, [q, provider, freeOnly]);
   useEffect(() => {
     void loadBase();
   }, [loadBase]);
@@ -205,7 +207,8 @@ export default function Models() {
         ) : loading && !cat ? (
           <div className="skeleton" style={{ height: 200 }} />
         ) : models.length ? (
-          <div className="table-wrap" style={{ maxHeight: 420 }}>
+          <>
+          <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
@@ -218,7 +221,7 @@ export default function Models() {
                 </tr>
               </thead>
               <tbody>
-                {models.map((m) => {
+                {models.slice(0, shownCount).map((m) => {
                   const active =
                     m.id === activeId && provider === activeProvider;
                   return (
@@ -272,6 +275,22 @@ export default function Models() {
               </tbody>
             </table>
           </div>
+          <div className="pager">
+            <span className="pager-info">
+              Showing {Math.min(shownCount, models.length)} of {fmt(models.length)} models
+            </span>
+            {shownCount < models.length && (
+              <button className="btn btn-sm" onClick={() => setShownCount((n) => n + 25)}>
+                Show 25 more
+              </button>
+            )}
+            {shownCount > 25 && (
+              <button className="btn btn-sm btn-ghost" onClick={() => setShownCount(25)}>
+                Show less
+              </button>
+            )}
+          </div>
+          </>
         ) : (
           <Empty>No models match “{q}”</Empty>
         )}

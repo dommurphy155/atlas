@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -91,10 +93,17 @@ def unit_status(unit: str) -> dict[str, Any]:
         "unit": unit,
         "active": fields.get("ActiveState", "unknown") if rc == 0 else "unknown",
         "sub": fields.get("SubState", ""),
-        "pid": int(fields.get("MainPID") or 0),
+        "pid": _int_or_zero(fields.get("MainPID")),
         "since": fields.get("ExecMainStartTimestamp", ""),
         "loaded": rc == 0,
     }
+
+
+def _int_or_zero(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def process_info(pid: int) -> dict[str, Any]:
@@ -126,14 +135,19 @@ def health_checks() -> dict[str, Any]:
     from . import proxy_client
     checks = []
     h = proxy_client.health()
-    checks.append({"name": "proxy reachable", "ok": h is not None,
-                   "detail": (h or {}).get("status", "unreachable")})
+    checks.append({"name": "proxy reachable", "ok": isinstance(h, dict),
+                   "detail": h.get("status", "unreachable") if isinstance(h, dict)
+                   else "unreachable"})
     kh = proxy_client.key_health() or {}
-    summary = kh.get("summary", {})
+    summary = kh.get("summary", {}) if isinstance(kh, dict) else {}
+    if not isinstance(summary, dict):
+        summary = {}
+    healthy = _int_or_zero(summary.get("healthy"))
+    total = _int_or_zero(summary.get("total"))
     checks.append({
         "name": "keypool has healthy keys",
-        "ok": (summary.get("healthy", 0) > 0),
-        "detail": f"{summary.get('healthy', 0)}/{summary.get('total', 0)} healthy",
+        "ok": healthy > 0,
+        "detail": f"{healthy}/{total} healthy",
     })
     checks.append({"name": "dashboard database", "ok": _db_ok(),
                    "detail": "write/read ok" if _db_ok() else "unavailable"})
@@ -213,7 +227,11 @@ def check_updates() -> dict[str, Any]:
 
 
 def _check_updates_uncached() -> dict[str, Any]:
-    rc, out = _run(["git", "-C", str(ATLAS_ROOT), "fetch", "--dry-run"], timeout=30)
+    # A REAL fetch: --dry-run never updates remote-tracking refs, so the
+    # rev-list below compared against a stale @{u} and always said
+    # "up to date". Fetch only moves remote-tracking refs, never the
+    # working tree or current branch.
+    rc, out = _run(["git", "-C", str(ATLAS_ROOT), "fetch", "--quiet"], timeout=30)
     if rc != 0:
         # A failed fetch must never masquerade as "up to date".
         return {"available": False, "behind": 0, "ok": False,
@@ -241,25 +259,45 @@ def backup_config(label: str = "") -> dict[str, Any]:
     os.chmod(BACKUP_DIR, 0o700)
     stamp = time.strftime("%Y%m%d_%H%M%S")
     slug = re.sub(r"[^A-Za-z0-9_-]", "", label or "")[:32]
-    name = f"{stamp}{'_' + slug if slug else ''}"
-    dest = BACKUP_DIR / name
-    dest.mkdir(parents=True, exist_ok=True)
+    # Unique suffix + exist_ok=False: two backups in the same second (or
+    # a pre-planted dir/symlink at the predictable name) must never merge
+    # into, or be followed into, an existing directory.
+    for _ in range(10):
+        name = f"{stamp}{'_' + slug if slug else ''}_{secrets.token_hex(3)}"
+        dest = BACKUP_DIR / name
+        try:
+            dest.mkdir(parents=False, exist_ok=False)
+            break
+        except FileExistsError:
+            continue
+    else:
+        return {"ok": False, "backup": "", "copied": [],
+                "error": "could not allocate a unique backup directory"}
+    os.chmod(dest, 0o700)
     copied = []
     for src in (ENV_FILE, ATLAS_ROOT / "data" / "proxy_data"):
+        if src.is_symlink() and not src.exists():
+            continue
         if src.exists():
             tgt = dest / src.name
-            if src.is_dir():
-                shutil.copytree(src, tgt, dirs_exist_ok=True)
+            if src.is_dir() and not src.is_symlink():
+                # symlinks=True: preserve links as links instead of
+                # following them and copying whatever they point at
+                # (outside files) into the backup.
+                shutil.copytree(src, tgt, symlinks=True)
             else:
-                shutil.copy2(src, tgt)
-                os.chmod(tgt, 0o600)
+                shutil.copy2(src, tgt, follow_symlinks=False)
+                if not tgt.is_symlink():
+                    os.chmod(tgt, 0o600)
             copied.append(str(src))
     keyfile = _key_file()
-    if keyfile.exists():
+    if keyfile.exists() or keyfile.is_symlink():
         tgt = dest / keyfile.name
-        shutil.copy2(keyfile, tgt)
-        os.chmod(tgt, 0o600)
-        copied.append(str(keyfile))
+        if not tgt.exists() and not tgt.is_symlink():
+            shutil.copy2(keyfile, tgt, follow_symlinks=False)
+            if not tgt.is_symlink():
+                os.chmod(tgt, 0o600)
+            copied.append(str(keyfile))
     return {"ok": True, "backup": str(dest), "copied": copied}
 
 
@@ -272,10 +310,25 @@ def list_backups() -> list[dict[str, Any]]:
     if not BACKUP_DIR.exists():
         return []
     out = []
-    for d in sorted(BACKUP_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-        if d.is_dir():
-            out.append({"name": d.name, "ts": int(d.stat().st_mtime),
-                        "path": str(d)})
+    try:
+        entries = list(BACKUP_DIR.iterdir())
+    except OSError:
+        return []
+    for d in entries:
+        # One stat per entry, race-tolerant: an entry deleted between
+        # iterdir and stat (concurrent cleanup) must not 500 the list,
+        # and a symlinked "backup" pointing elsewhere is not listed.
+        try:
+            if d.is_symlink():
+                continue
+            st = d.stat()
+        except OSError:
+            continue
+        import stat as _stat
+        if _stat.S_ISDIR(st.st_mode):
+            out.append({"name": d.name, "ts": int(st.st_mtime),
+                        "path": str(d), "_mtime": st.st_mtime})
+    out.sort(key=lambda e: e.pop("_mtime"), reverse=True)
     return out[:20]
 
 
@@ -383,8 +436,23 @@ def change_port(new_port: int) -> dict[str, Any]:
             out.append(line)
     if not seen:
         out.append(f"DASHBOARD_PORT={int(new_port)}")
-    ENV_FILE.write_text("\n".join(out) + "\n", encoding="utf-8")
-    os.chmod(ENV_FILE, 0o600)
+    # Atomic tmp+replace with 0600 from the start (same rule as
+    # config_service.write_env): no truncated .env, no chmod-after window.
+    fd, tmp = tempfile.mkstemp(dir=str(ENV_FILE.parent),
+                               prefix=f".{ENV_FILE.name}.", suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(out) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, ENV_FILE)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     # Keep ports_state.json in lockstep with .env (the CLI change-port
     # path already did; this one silently desynced).
     try:

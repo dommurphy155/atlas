@@ -8,11 +8,14 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from ... import security
 from ...services.chat import store
+from ...services.chat import runtime as agent_svc
 from ...services.chat import terminal as term_svc
 from ...services.chat.events import Client, hub
 from .sessions import _owner_of
 
 REVALIDATE_SECONDS = 30
+MAX_FRAME_CHARS = 262144        # inbound WS frame cap
+MAX_TERMINAL_INPUT = 65536
 
 RUNNABLE_AGENTS = ("claude", "codex", "hermes")
 
@@ -102,43 +105,82 @@ async def chat_ws(ws: WebSocket) -> None:
     client = Client()
     hub.register(client)
 
+    _send_lock = asyncio.Lock()
+
+    async def _send(text: str) -> None:
+        async with _send_lock:
+            await ws.send_text(text)
+
     async def _receiver() -> None:
         while True:
             msg = await ws.receive_text()
+            # Malformed frames must never crash the receiver: validate
+            # shape/types and clamp every numeric before use. (A list
+            # frame, int("x") cols, or a huge paste previously raised
+            # out of the loop and killed the socket / blocked it.)
+            if not isinstance(msg, str) or len(msg) > MAX_FRAME_CHARS:
+                continue
             try:
                 data = json.loads(msg)
             except Exception:  # noqa: BLE001
                 continue
+            if not isinstance(data, dict):
+                continue
             t = data.get("t")
+            if not isinstance(t, str):
+                continue
             if t == "subscribe":
                 stream = data.get("sid") or data.get("tid")
+                if not isinstance(stream, str) or not stream or len(stream) > 256:
+                    continue
+                after = data.get("after") or 0
+                if isinstance(after, bool) or not isinstance(after, int):
+                    continue
+                after = max(0, min(after, 2**53))
                 if stream == "__topics__":
-                    # Virtual topics stream (Stage 4.7): dashboard-wide
-                    # topic frames for an authenticated socket. No owned
-                    # row gates it — the socket itself is already
-                    # session+IP+origin validated, and topics carry the
-                    # same session-gated payloads as REST /live + /logs.
                     await hub.subscribe(client, stream, after=0,
                                         is_terminal=False)
-                elif stream and _may_subscribe(stream, sid_cookie):
-                    await hub.subscribe(client, stream,
-                                        after=int(data.get("after") or 0),
+                elif _may_subscribe(stream, sid_cookie):
+                    await hub.subscribe(client, stream, after=after,
                                         is_terminal=term_svc.exists(stream))
             elif t == "unsubscribe":
                 stream = data.get("sid") or data.get("tid")
-                if stream:
+                if isinstance(stream, str) and stream:
                     hub.unsubscribe(client, stream)
             elif t == "terminal_input":
                 tid = data.get("tid", "")
-                if term_svc.owned_by(tid, sid_cookie):
-                    term_svc.write(tid, data.get("data", ""))
+                payload = data.get("data", "")
+                if (isinstance(tid, str) and isinstance(payload, str)
+                        and len(payload) <= MAX_TERMINAL_INPUT
+                        and term_svc.owned_by(tid, sid_cookie)):
+                    # Off-loop: PTY write can block on a full buffer;
+                    # sequential receiver keeps input ordering.
+                    await asyncio.to_thread(term_svc.write, tid, payload)
             elif t == "terminal_resize":
                 tid = data.get("tid", "")
-                if term_svc.owned_by(tid, sid_cookie):
-                    term_svc.resize(tid, int(data.get("cols", 80)),
-                                    int(data.get("rows", 24)))
+                cols, rows = data.get("cols", 80), data.get("rows", 24)
+                if (isinstance(tid, str)
+                        and isinstance(cols, int) and not isinstance(cols, bool)
+                        and isinstance(rows, int) and not isinstance(rows, bool)
+                        and term_svc.owned_by(tid, sid_cookie)):
+                    term_svc.resize(tid, max(10, min(cols, 500)),
+                                    max(5, min(rows, 300)))
+            elif t == "approval_response":
+                # Same owner check as subscribe: only the session's
+                # owner may answer its approval cards.
+                stream = data.get("sid")
+                approval_id = data.get("approval_id")
+                decision = data.get("decision")
+                if (isinstance(stream, str) and stream
+                        and len(stream) <= 256
+                        and isinstance(approval_id, str)
+                        and 0 < len(approval_id) <= 128
+                        and decision in ("allow", "always", "deny")
+                        and _may_subscribe(stream, sid_cookie)):
+                    await agent_svc.resolve_approval(
+                        stream, approval_id, decision)
             elif t == "ping":
-                await ws.send_text('{"t":"pong"}')
+                await _send('{"t":"pong"}')
 
     async def _sender() -> None:
         while True:
@@ -146,7 +188,7 @@ async def chat_ws(ws: WebSocket) -> None:
             if frame is None:
                 break
             try:
-                await ws.send_text(json.dumps(frame))
+                await _send(json.dumps(frame))
             except Exception:  # noqa: BLE001
                 break
 
@@ -177,19 +219,31 @@ async def chat_ws(ws: WebSocket) -> None:
                     pass
                 return
 
+    tasks = [asyncio.create_task(coro) for coro in
+             (_receiver(), _sender(), _watchdog())]
     try:
-        # return_exceptions: whichever task ends first (disconnect, auth
-        # close, sender failure) tears the whole socket down instead of
-        # leaving siblings running against a dead peer.
-        await asyncio.gather(_receiver(), _sender(), _watchdog(),
-                             return_exceptions=True)
+        # FIRST_COMPLETED + cancel the rest: gather() waited for ALL
+        # tasks, so a disconnect (receiver ends) still hung teardown on
+        # the sender queue and the 30s watchdog, leaking the hub client.
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     except WebSocketDisconnect:
         pass
     except Exception:  # noqa: BLE001
         pass
     finally:
+        # Unregister FIRST and synchronously: if the outer task itself was
+        # cancelled (client vanished), awaits in this finally may raise
+        # CancelledError immediately, and hub cleanup must not depend on
+        # them completing.
         hub.unregister(client)
+        for task in tasks:
+            task.cancel()
         try:
-            await ws.close()
-        except Exception:  # noqa: BLE001
+            await asyncio.wait_for(
+                asyncio.gather(*tasks, return_exceptions=True), timeout=2)
+        except BaseException:  # noqa: BLE001 - teardown must not escape
+            pass
+        try:
+            await asyncio.wait_for(ws.close(), timeout=1)
+        except BaseException:  # noqa: BLE001
             pass

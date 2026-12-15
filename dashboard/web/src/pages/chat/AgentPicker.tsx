@@ -1,4 +1,3 @@
-import { Plus } from "lucide-react";
 import { Agent } from "./types";
 import AgentIcon from "./AgentIcon";
 
@@ -7,12 +6,10 @@ export default function AgentPicker({
   agents,
   active,
   onSelect,
-  onAdd,
 }: {
   agents: Agent[];
   active: string;
   onSelect: (name: string) => void;
-  onAdd: () => void;
 }) {
   return (
     <div className="chat-agents">
@@ -58,14 +55,6 @@ export default function AgentPicker({
           </button>
         );
       })}
-      <button
-        className="chat-agent-add"
-        title="Configure more harnesses"
-        onClick={onAdd}
-      >
-        <Plus size={15} strokeWidth={1.5} />
-        <span>Add agent</span>
-      </button>
     </div>
   );
 }

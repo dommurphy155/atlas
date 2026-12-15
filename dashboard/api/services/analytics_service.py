@@ -18,8 +18,13 @@ _MAX_AGE = 60 * 24 * 3600      # keep 60 days
 def sample_now() -> dict[str, Any]:
     """Take one sample from live sources and persist it."""
     live = proxy_client.live_summary()
-    keys = live.get("keys", {})
+    if not isinstance(live, dict):
+        live = {}
+    keys = live.get("keys") if isinstance(live.get("keys"), dict) else {}
     detail = (proxy_client.key_health() or {}).get("keys", []) or []
+    if not isinstance(detail, list):
+        detail = []
+    detail = [d for d in detail if isinstance(d, dict)]
     lat = [d.get("last_latency_ms") for d in detail if d.get("last_latency_ms")]
     total_req = sum(d.get("total_requests", 0) for d in detail)
     total_err = sum(d.get("total_errors", 0) for d in detail)
@@ -69,7 +74,10 @@ def series(hours: int = 6, bucket: int = 300) -> list[dict[str, Any]]:
             # avg_* and error_rate are rates: summing them across a bucket
             # reports a total that grows with sample count. active_reqs is an
             # instantaneous gauge, so it is the one that averages.
-            acc = {"ts": b * bucket, "active_reqs": 0.0, "healthy_keys": 0,
+            # healthy_keys is a gauge like active_reqs: float accumulator
+            # so the flush below averages it (an int accumulator was
+            # emitted as a SUM that grew with the sample count).
+            acc = {"ts": b * bucket, "active_reqs": 0.0, "healthy_keys": 0.0,
                    "avg_latency_ms": 0.0, "error_rate": 0.0, "samples": 0}
             n = 0
         acc["active_reqs"] += r["active_reqs"] or 0.0
@@ -104,13 +112,21 @@ def model_usage(limit: int = 20) -> list[dict[str, Any]]:
 
 def key_utilisation(limit: int = 15) -> list[dict[str, Any]]:
     """Per-key request counts joined to live health, masked."""
-    live = {d["index"]: d for d in (proxy_client.key_health() or {}).get("keys", [])}
+    live_keys = (proxy_client.key_health() or {}).get("keys", [])
+    if not isinstance(live_keys, list):
+        live_keys = []
+    live = {d["index"]: d for d in live_keys
+            if isinstance(d, dict) and "index" in d}
     counts: dict[int, int] = {}
     for r in log_service.TAIL.requests(limit=2000):
         ki = r.get("key_index")
         if ki is not None:
             counts[ki] = counts.get(ki, 0) + 1
-    masked = {k["index"]: k["masked"] for k in key_service.list_keys()}
+    # Log key_index and live health are POOL indices (enabled/deduped
+    # order), so masked names must join on pool_index, not the raw file
+    # line number — they diverge after any comment/disabled/duplicate line.
+    masked = {k["pool_index"]: k["masked"] for k in key_service.list_keys()
+              if k.get("pool_index") is not None}
     out = []
     for idx, n in sorted(counts.items(), key=lambda x: -x[1])[:limit]:
         d = live.get(idx, {})
@@ -189,3 +205,117 @@ def overview() -> dict[str, Any]:
         "samples": len(series(hours=24)),
         "interval_seconds": _SAMPLE_INTERVAL,
     }
+
+
+_HARNESS_DISPLAY = {"claude": "Claude Code", "codex": "Codex",
+                    "hermes": "Hermes"}
+
+
+def harness_usage(owner: str) -> dict[str, Any]:
+    """Per-harness usage from stored chat data only (Overview card).
+
+    Sessions = owned chat sessions plus discovered CLI sessions not yet
+    adopted (agent_ref de-duplicated, so an adopted conversation counts
+    once). Requests = stored user messages in owned sessions. Tokens /
+    cost = provider-reported usage summed from stored ``done`` events —
+    the same source as the per-session usage endpoint. A harness whose
+    provider never reported usage gets ``has_usage: False`` and null
+    token/cost figures, so the UI shows an honest dash, not a zero
+    dressed as data. Everything is owner-scoped like the chat list.
+    """
+    import json as _json
+
+    out: dict[str, dict[str, Any]] = {
+        agent: {
+            "agent": agent, "display": display, "sessions": 0,
+            "owned_sessions": 0, "discovered_sessions": 0,
+            "requests": 0, "input_tokens": 0, "output_tokens": 0,
+            "cache_read_tokens": 0, "cache_creation_tokens": 0,
+            "total_tokens": None, "cost_usd": None, "has_usage": False,
+            "last_activity": None,
+        }
+        for agent, display in _HARNESS_DISPLAY.items()
+    }
+    try:
+        with db.connect() as conn:
+            owned_refs: dict[str, set[str]] = {a: set() for a in out}
+            rows = conn.execute(
+                "SELECT agent, agent_ref, updated_at FROM chat_session "
+                "WHERE (owner = ? OR owner = '')", (owner or "",)).fetchall()
+            for r in rows:
+                entry = out.get(r["agent"])
+                if entry is None:
+                    continue
+                entry["owned_sessions"] += 1
+                if r["agent_ref"]:
+                    owned_refs[r["agent"]].add(r["agent_ref"])
+                ts = r["updated_at"] or 0
+                if ts and (entry["last_activity"] is None
+                           or ts > entry["last_activity"]):
+                    entry["last_activity"] = ts
+            try:
+                disc = conn.execute(
+                    "SELECT agent, agent_ref, updated_at "
+                    "FROM chat_discovered").fetchall()
+            except Exception:  # noqa: BLE001 - table may predate discovery
+                disc = []
+            for r in disc:
+                entry = out.get(r["agent"])
+                if entry is None or r["agent_ref"] in owned_refs[r["agent"]]:
+                    continue
+                entry["discovered_sessions"] += 1
+                ts = r["updated_at"] or 0
+                if ts and (entry["last_activity"] is None
+                           or ts > entry["last_activity"]):
+                    entry["last_activity"] = ts
+            req_rows = conn.execute(
+                "SELECT s.agent AS agent, COUNT(*) AS n FROM chat_message m "
+                "JOIN chat_session s ON s.id = m.session_id "
+                "WHERE m.role = 'user' AND (s.owner = ? OR s.owner = '') "
+                "GROUP BY s.agent", (owner or "",)).fetchall()
+            for r in req_rows:
+                if r["agent"] in out:
+                    out[r["agent"]]["requests"] = int(r["n"])
+            # Provider-reported usage, same payload shape the per-session
+            # usage endpoint aggregates (store.session_usage).
+            usage_rows = conn.execute(
+                "SELECT s.agent AS agent, e.meta AS meta FROM chat_event e "
+                "JOIN chat_session s ON s.id = e.session_id "
+                "WHERE e.kind = 'done' AND e.meta != '' "
+                "AND (s.owner = ? OR s.owner = '') "
+                "ORDER BY e.ts DESC LIMIT 50000", (owner or "",)).fetchall()
+    except Exception:  # noqa: BLE001 - chat tables may not exist yet
+        usage_rows = []
+    for r in usage_rows:
+        entry = out.get(r["agent"])
+        if entry is None:
+            continue
+        try:
+            payload = _json.loads(r["meta"] or "{}")
+        except ValueError:
+            continue
+        usage = payload.get("usage") if isinstance(payload, dict) else None
+        if not isinstance(usage, dict):
+            continue
+        counted = False
+        for key in ("input_tokens", "output_tokens", "cache_read_tokens",
+                    "cache_creation_tokens"):
+            v = usage.get(key)
+            if isinstance(v, (int, float)) and v > 0:
+                entry[key] += int(v)
+                counted = True
+        cost = payload.get("cost_usd")
+        if isinstance(cost, (int, float)) and cost > 0:
+            entry["cost_usd"] = (entry["cost_usd"] or 0.0) + float(cost)
+            counted = True
+        if counted:
+            entry["has_usage"] = True
+    for entry in out.values():
+        entry["sessions"] = (entry["owned_sessions"]
+                             + entry["discovered_sessions"])
+        if entry["has_usage"]:
+            entry["total_tokens"] = (entry["input_tokens"]
+                                     + entry["output_tokens"])
+    return {"harnesses": list(out.values()),
+            "source": "stored chat sessions, messages and "
+                      "provider-reported usage"}

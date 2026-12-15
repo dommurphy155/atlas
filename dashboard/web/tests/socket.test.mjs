@@ -219,3 +219,92 @@ test("useLiveSocket reconnects after transient close", async () => {
 
   fakeReact.__unmount();
 });
+
+test("terminal frames queue while disconnected and flush on open; resize coalesces", async () => {
+  globalThis.WebSocket = FakeWebSocket;
+  globalThis.window = {
+    location: { protocol: "http:", host: "localhost:8080", hash: "", pathname: "/" },
+  };
+  fakeReact.__reset();
+  FakeWebSocket.instances.length = 0;
+  const { useChatSocket } = await compileHook("pages/chat/useChatSocket.ts");
+  fakeReact.__beginRender();
+  const api = useChatSocket(() => {});
+  fakeReact.__commit();
+  const ws = FakeWebSocket.instances.at(-1);
+  ws.readyState = 0; // CONNECTING: not open yet
+  api.send({ t: "terminal_input", tid: "t1", data: "ls\n" });
+  api.send({ t: "terminal_resize", tid: "t1", cols: 80, rows: 24 });
+  api.send({ t: "terminal_resize", tid: "t1", cols: 120, rows: 40 });
+  api.send({ t: "ping" }); // non-terminal frames are not queued
+  assert.deepEqual(ws.sent, [], "nothing sent while disconnected");
+  ws.readyState = 1;
+  ws.onopen?.();
+  assert.deepEqual(ws.sent, [
+    { t: "terminal_input", tid: "t1", data: "ls\n" },
+    { t: "terminal_resize", tid: "t1", cols: 120, rows: 40 },
+  ]);
+  fakeReact.__unmount();
+});
+
+test("outbound queue is bounded (oldest dropped past cap)", async () => {
+  globalThis.WebSocket = FakeWebSocket;
+  globalThis.window = {
+    location: { protocol: "http:", host: "localhost:8080", hash: "", pathname: "/" },
+  };
+  fakeReact.__reset();
+  FakeWebSocket.instances.length = 0;
+  const { useChatSocket } = await compileHook("pages/chat/useChatSocket.ts");
+  fakeReact.__beginRender();
+  const api = useChatSocket(() => {});
+  fakeReact.__commit();
+  const ws = FakeWebSocket.instances.at(-1);
+  ws.readyState = 0;
+  for (let i = 0; i < 300; i++) {
+    api.send({ t: "terminal_input", tid: "t1", data: String(i) });
+  }
+  ws.readyState = 1;
+  ws.onopen?.();
+  assert.equal(ws.sent.length, 256);
+  assert.equal(ws.sent[0].data, "44", "oldest frames dropped first");
+  assert.equal(ws.sent.at(-1).data, "299");
+  fakeReact.__unmount();
+});
+
+test("stale socket onopen does not flush queue or resubscribe", async () => {
+  globalThis.WebSocket = FakeWebSocket;
+  globalThis.window = {
+    location: { protocol: "http:", host: "localhost:8080", hash: "", pathname: "/" },
+  };
+  fakeReact.__reset();
+  FakeWebSocket.instances.length = 0;
+  const { useChatSocket } = await compileHook("pages/chat/useChatSocket.ts");
+  fakeReact.__beginRender();
+  const api = useChatSocket(() => {});
+  fakeReact.__commit();
+  const ws1 = FakeWebSocket.instances.at(-1);
+  ws1.readyState = 1;
+  ws1.onopen?.();
+  api.subscribe("s1", 0);
+  // Socket dies; reconnect is scheduled with backoff.
+  ws1.readyState = 3;
+  ws1.onclose?.({ code: 1006 });
+  api.send({ t: "terminal_input", tid: "t1", data: "queued" });
+  const deadline = Date.now() + 4000;
+  while (FakeWebSocket.instances.length < 2 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(FakeWebSocket.instances.length, 2, "reconnect created a new socket");
+  const ws2 = FakeWebSocket.instances.at(-1);
+  const ws1Sent = ws1.sent.length;
+  ws1.onopen?.(); // stale socket opening late: must be ignored
+  assert.equal(ws1.sent.length, ws1Sent, "stale onopen sent nothing");
+  assert.deepEqual(ws2.sent, [], "queue not flushed by stale socket");
+  ws2.readyState = 1;
+  ws2.onopen?.();
+  assert.deepEqual(ws2.sent, [
+    { t: "subscribe", sid: "s1", after: 0 },
+    { t: "terminal_input", tid: "t1", data: "queued" },
+  ]);
+  fakeReact.__unmount();
+});

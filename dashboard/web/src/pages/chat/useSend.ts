@@ -1,7 +1,10 @@
-import { useCallback } from "react";
+import { useCallback, type Dispatch, type SetStateAction } from "react";
 import { api, errorMessage } from "../../lib/api";
 import { Session, Tab } from "./types";
-import { Slot, nextTabSeq } from "./slotState";
+import { markerFor, type Attachment } from "./attachments";
+import {
+  Slot, nextTabSeq, getDraft, clearDraft, restoreDraft,
+} from "./slotState";
 
 /* Title helper: first prompt becomes the session name (single-spaced,
    capped) so the sidebar reads like a conversation list. */
@@ -16,8 +19,9 @@ type SendDeps = {
   sessions: Session[];
   setSessions: (f: (prev: Session[]) => Session[]) => void;
   setTabs: (f: (prev: Tab[]) => Tab[]) => void;
-  setActiveTab: (id: string) => void;
+  setActiveTab: Dispatch<SetStateAction<string>>;
   displayOf: (agent: string) => string;
+  subscribe: (sid: string, after?: number) => void;
   unsubscribe: (sid: string) => void;
   loadInto: (s: Session, slot: "a" | "b") => Promise<void>;
   loadSessions: (agent: string) => Promise<void>;
@@ -26,16 +30,29 @@ type SendDeps = {
   toast: (msg: string, kind?: "bad" | "ok") => void;
 };
 
-/* sendInto: optimistic bubble -> API send -> title adoption / history-row
-   adoption follow-up. Extracted from Chat.tsx; behaviour unchanged. */
+let localSeq = 0;
+/* Unique optimistic-message id: Date.now() alone collided for two sends
+   in the same millisecond, so a failed send removed both bubbles. */
+export function nextLocalId(): string {
+  return `u-${Date.now()}-${++localSeq}`;
+}
+
+/* sendInto: optimistic bubble -> (draft? materialise the real session)
+   -> API send -> title adoption / history-row adoption follow-up.
+   A draft (unsent new chat) has no backend row until this first send:
+   create it titled from the prompt, swap tab/slot/list ids in place so
+   the conversation continues seamlessly, then send. If anything fails
+   the pane reverts to the unsent draft — no empty session is left in
+   the list (the backend also filters message-less rows out of it). */
 export function useSend(deps: SendDeps) {
   const {
     slotRef, setSlotA, setSlotB, sessions, setSessions, setTabs,
-    setActiveTab, displayOf, unsubscribe, loadInto, loadSessions,
+    setActiveTab, displayOf, subscribe, unsubscribe, loadInto, loadSessions,
     activeAgent, lastMutationAt, toast,
   } = deps;
 
-  const sendInto = useCallback(async (text: string, slot: "a" | "b") => {
+  const sendInto = useCallback(async (text: string, slot: "a" | "b",
+                                      attachments: Attachment[] = []) => {
       const cur = slotRef.current[slot];
       const sid = cur.sid;
       if (!sid) return;
@@ -43,28 +60,103 @@ export function useSend(deps: SendDeps) {
       // The optimistic bubble carries its own id so a failed send can remove
       // exactly this message from exactly this slot, even if the user switched
       // panes while the request was in flight.
-      const localId = `u-${Date.now()}`;
-      set((prev) => ({
-        ...prev,
-        messages: [
-          ...prev.messages,
-          {
-            id: localId,
-            session_id: sid,
-            role: "user",
-            content: text,
-            ts: Date.now() / 1000,
-          },
-        ],
-        streaming: "",
-        activity: "Thinking…",
-        busy: true,
-      }));
-      const titleFromPrompt = (prompt: string) =>
-        prompt.replace(/\s+/g, " ").trim().slice(0, 48) || "New session";
+      const localId = nextLocalId();
+      // Guard on sid: the pane may have switched conversations between
+      // reading slotRef and this updater running — never paint this
+      // bubble (or busy state) into the wrong conversation.
+      set((prev) =>
+        prev.sid === sid
+          ? {
+              ...prev,
+              messages: [
+                ...prev.messages,
+                {
+                  id: localId,
+                  session_id: sid,
+                  role: "user",
+                  // Same marker lines the backend persists, so the
+                  // optimistic bubble shows previews immediately.
+                  content: attachments.length
+                    ? `${text}${text ? "\n\n" : ""}${attachments.map(markerFor).join("\n")}`
+                    : text,
+                  ts: Date.now() / 1000,
+                },
+              ],
+              streaming: "",
+              activity: "Thinking…",
+              busy: true,
+            }
+          : prev,
+      );
+      const draft = getDraft(sid);
+      // Id the message is actually sent to: the draft's real session
+      // once materialised, otherwise the session already open.
+      let targetSid = sid;
+      let materialised: Session | null = null;
 
       try {
-        const r = await api.chatSend(sid, text);
+        if (draft) {
+          const title = titleFromPrompt(text || attachments[0]?.name || "");
+          const created = await api.chatNewSession(
+            draft.agent, "", draft.cwd || "", title, draft.permission_mode || "");
+          materialised = {
+            ...created.session,
+            title,
+            display: displayOf(draft.agent),
+            permission_mode:
+              created.session.permission_mode || draft.permission_mode,
+          };
+          targetSid = materialised.id;
+          lastMutationAt.current = Date.now();
+          clearDraft(sid);
+          // The session becomes real exactly now: it enters the list
+          // (titled from the prompt), and tab + slot swap ids in place
+          // keeping the optimistic bubble, so the greeting is already
+          // gone and the turn streams into the same pane.
+          setSessions((prev) => [
+            materialised as Session,
+            ...prev.filter((x) => x.id !== targetSid),
+          ]);
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === sid
+                ? { kind: "agent", id: targetSid, agent: draft.agent, label: title, status: "active" }
+                : t,
+            ),
+          );
+          // Follow the swap only if this draft is still the active tab;
+          // never steal focus back from a tab opened meanwhile.
+          setActiveTab((prev) => (prev === sid ? targetSid : prev));
+          set((prev) =>
+            prev.sid === sid
+              ? {
+                  ...prev,
+                  sid: targetSid,
+                  messages: prev.messages.map((m) => ({
+                    ...m,
+                    session_id: targetSid,
+                  })),
+                }
+              : prev,
+          );
+          subscribe(targetSid, 0);
+        }
+        // Carry the locally chosen mode on every send: for a
+        // discovered-history row this is what lands it on the adopted
+        // row; for owned rows it matches the PATCHed value.
+        const localMode =
+          draft?.permission_mode ||
+          sessions.find((x) => x.id === sid)?.permission_mode ||
+          "";
+        // History row with a picked folder: it lands on the adopted
+        // row via this send. Owned rows already PATCHed it.
+        const localCwd =
+          sessions.find((x) => x.id === sid)?.cwd_picked
+            ? sessions.find((x) => x.id === sid)?.cwd || ""
+            : "";
+        const r = await api.chatSend(
+          targetSid, text, localMode, localCwd,
+          attachments.map((a) => a.id));
 
         // A session created from the default title should adopt its first
         // prompt as a name, so the sidebar reads like a conversation list
@@ -75,7 +167,7 @@ export function useSend(deps: SendDeps) {
           const isDefault =
             !owned.title || owned.title === `${owned.agent} session`;
           if (isDefault) {
-            const title = titleFromPrompt(text);
+            const title = titleFromPrompt(text || attachments[0]?.name || "");
             setSessions((prev) =>
               prev.map((x) => (x.id === sid ? { ...x, title } : x)),
             );
@@ -92,7 +184,7 @@ export function useSend(deps: SendDeps) {
           const detail = await api.chatSession(r.session_id).catch(() => null);
           const adopted = detail?.session;
           if (adopted) {
-            const title = titleFromPrompt(text);
+            const title = titleFromPrompt(text || attachments[0]?.name || "");
             const isDefault =
               !adopted.title || adopted.title === `${adopted.agent} session`;
             if (isDefault) api.chatRename(adopted.id, title).catch(() => {});
@@ -126,19 +218,58 @@ export function useSend(deps: SendDeps) {
           }
         }
       } catch (e: unknown) {
-        set((prev) => ({
-          ...prev,
-          messages: prev.messages.filter((m) => m.id !== localId),
-          busy: false,
-          activity: "",
-          streaming: "",
-        }));
-        setSessions((prev) =>
-          prev.map((s) => (s.id === sid ? { ...s, status: "failed" } : s)),
-        );
+        if (draft && materialised) {
+          // Created but the send failed: revert to the unsent draft so
+          // no empty session lingers in the list and the user can retry
+          // from exactly where they were. The backend row stays
+          // message-less, so the list filter hides it and the empty-row
+          // prune eventually removes it.
+          restoreDraft(draft);
+          unsubscribe(targetSid);
+          setSessions((prev) => prev.filter((x) => x.id !== targetSid));
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === targetSid
+                ? { kind: "agent", id: sid, agent: draft.agent, label: draft.title, status: "idle" }
+                : t,
+            ),
+          );
+          setActiveTab((prev) => (prev === targetSid ? sid : prev));
+          set((prev) =>
+            prev.sid === targetSid
+              ? {
+                  ...prev,
+                  sid,
+                  messages: prev.messages.filter((m) => m.id !== localId),
+                  busy: false,
+                  activity: "",
+                  streaming: "",
+                }
+              : prev,
+          );
+        } else {
+          // Draft create failed (pane is still the draft) or a real
+          // session send failed: drop the optimistic bubble either way.
+          set((prev) =>
+            prev.sid === sid
+              ? {
+                  ...prev,
+                  messages: prev.messages.filter((m) => m.id !== localId),
+                  busy: false,
+                  activity: "",
+                  streaming: "",
+                }
+              : prev,
+          );
+          if (!draft) {
+            setSessions((prev) =>
+              prev.map((s) => (s.id === sid ? { ...s, status: "failed" } : s)),
+            );
+          }
+        }
         toast(`Send failed: ${errorMessage(e)}`, "bad");
       }
-  }, [slotRef, setSlotA, setSlotB, sessions, setSessions, setTabs, setActiveTab, displayOf, unsubscribe, loadInto, loadSessions, activeAgent, lastMutationAt, toast]);
+  }, [slotRef, setSlotA, setSlotB, sessions, setSessions, setTabs, setActiveTab, displayOf, subscribe, unsubscribe, loadInto, loadSessions, activeAgent, lastMutationAt, toast]);
 
   return { sendInto };
 }

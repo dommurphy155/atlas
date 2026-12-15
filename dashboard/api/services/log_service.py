@@ -31,7 +31,12 @@ from ..config import PROXY_LOG
 _SECRET_PATTERNS = (
     re.compile(r"sk-[A-Za-z0-9_\-]{8,}"),
     re.compile(r"nvapi-[A-Za-z0-9_\-]{8,}"),
-    re.compile(r"(?i)(authorization|api[_-]?key|bearer)\s*[:=]\s*\S+"),
+    # Header/JSON forms: Authorization: Bearer <tok>, "api_key": "<tok>".
+    # The optional quote + optional Bearer word matter: without them the
+    # match stopped at the word Bearer and left the token itself behind.
+    re.compile(r"(?i)(authorization|api[_-]?key)\s*[\x22\x27]?\s*[:=]\s*[\x22\x27]?(?:bearer\s+)?[^\s\x22\x27,}]+"),
+    # Bare bearer token with no header name / colon at all.
+    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-~+/=]{8,}"),
 )
 
 
@@ -60,7 +65,7 @@ def summarize_error_body(body: str, limit: int = 300) -> str:
 _TS = r"(\d{2}):(\d{2}):(\d{2})"
 RE_START = re.compile(rf"^{_TS}\s+\w+\s+▶\s+([0-9a-f]{{4,12}})\s+(\S+)\s+(\S+)(?:\s+(\S+))?")
 RE_KEYREQ = re.compile(rf"^{_TS}\s+\w+\s+req=([0-9a-f]{{4,12}})\s+key_idx=(\d+)\s+status=(\d+)")
-RE_DONE = re.compile(rf"^{_TS}\s+(\w+)\s+[✓✗]\s+(?:REQ\s+)?([0-9a-f]{{4,12}})\s+(\d+)?\s*(\S*)")
+RE_DONE = re.compile(rf"^{_TS}\s+(\w+)\s+[✓✗⚠]\s+(?:REQ\s+)?([0-9a-f]{{4,12}})(?:\s+(\d+))?\s*(\S*)")
 RE_WARNREQ = re.compile(
     rf"^{_TS}\s+\w+\s+req=([0-9a-f]{{4,12}})\s+key_idx=(\d+)\s+(.+)"
 )
@@ -126,19 +131,21 @@ def parse_line(line: str) -> dict[str, Any] | None:
 
     m = RE_WARNREQ.match(line)
     if m:
-        status = RE_STATUS.search(m.group(3))
+        # Groups: 1-3 = HH:MM:SS, 4 = req id, 5 = key_idx, 6 = rest.
+        status = RE_STATUS.search(m.group(6))
         return {
             "kind": "warn",
             "ts": _wallclock(_secs(m.group(1), m.group(2), m.group(3))),
             "id": m.group(4),
             "key_index": int(m.group(5)),
             "status": int(status.group(1)) if status else None,
-            "detail": redact(m.group(3))[:200],
+            "detail": redact(m.group(6))[:200],
         }
 
     m = RE_DONE.match(line)
     if m:
-        level, rid, status_s, tail = m.group(1), m.group(2), m.group(3), m.group(4)
+        # Groups: 1-3 = HH:MM:SS, 4 = level, 5 = req id, 6 = status, 7 = tail.
+        level, rid, status_s, tail = m.group(4), m.group(5), m.group(6), m.group(7)
         return {
             "kind": "done",
             "ts": _wallclock(_secs(m.group(1), m.group(2), m.group(3))),
@@ -159,6 +166,12 @@ class LogTail:
 
     MAX_RECORDS = 400
     MAX_RAW = 600
+    # Bounds so a huge/backlogged log can never make one poll (or the
+    # initial backfill) read unboundedly into memory: leftover lines are
+    # picked up by the next poll.
+    MAX_POLL_LINES = 5000
+    MAX_LINE_CHARS = 1024 * 1024
+    MAX_BACKFILL_BYTES = 16 * 1024 * 1024
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -170,13 +183,21 @@ class LogTail:
         self._raw: deque[dict[str, Any]] = deque(maxlen=self.MAX_RAW)
         self._errors: deque[dict[str, Any]] = deque(maxlen=200)
         self._offset = 0
+        self._backfill_done = False
 
     # -- file handling ------------------------------------------------------
-    def _open(self) -> None:
+    def _open(self, offset: int | None = None) -> None:
+        """Open the log; seek to ``offset`` (default: EOF, history already
+        backfilled). An explicit offset is how backfill hands over without
+        dropping lines appended between its read and this open."""
         try:
             self._fh = self.path.open("r", encoding="utf-8", errors="replace")
-            self._inode = self.path.stat().st_ino
-            self._fh.seek(0, 2)
+            st = self.path.stat()
+            self._inode = st.st_ino
+            if offset is None:
+                self._fh.seek(0, 2)
+            else:
+                self._fh.seek(max(0, min(offset, st.st_size)))
             self._offset = self._fh.tell()
         except OSError:
             self._fh = None
@@ -188,9 +209,17 @@ class LogTail:
         except OSError:
             return
         if self._fh is None or self._inode != st.st_ino:
+            was_open = self._fh is not None
             if self._fh:
                 self._fh.close()
-            self._open()
+            # Rotated to a new file: read it from the start. First-ever
+            # open after a backfill that found no file: also from the
+            # start, or everything written since creation is skipped.
+            # Only a plain first open with no backfill seeks to EOF.
+            if was_open or self._backfill_done:
+                self._open(offset=0)
+            else:
+                self._open()
             return
         if self._offset > st.st_size:  # truncated
             self._fh.seek(0)
@@ -253,35 +282,99 @@ class LogTail:
             rec["duration_ms"] = max(0, int((parsed["ts"] - rec["ts"]) * 1000))
 
     def poll(self) -> int:
-        """Read any new bytes. Returns lines ingested."""
+        """Read new complete lines (bounded per call). Returns lines ingested.
+
+        A trailing partial line (writer mid-write, no newline yet) is NOT
+        ingested and the offset is rewound to its start, so the completed
+        line is read whole next poll instead of being split/lost. An
+        overlong line is ingested truncated and its remainder discarded in
+        bounded chunks, so one giant line cannot exhaust memory.
+        """
         with self._lock:
             self._reopen_if_rotated()
             if self._fh is None:
                 return 0
             n = 0
-            while True:
-                line = self._fh.readline()
+            while n < self.MAX_POLL_LINES:
+                pos = self._fh.tell()
+                line = self._fh.readline(self.MAX_LINE_CHARS + 1)
                 if not line:
                     break
+                if not line.endswith("\n"):
+                    if len(line) <= self.MAX_LINE_CHARS:
+                        # Partial line at EOF: wait for the rest of it.
+                        self._fh.seek(pos)
+                        self._offset = pos
+                        break
+                    # Overlong line: ingest the capped head, then discard
+                    # through its newline (or EOF) in bounded chunks. If
+                    # EOF comes first the line is still being written, but
+                    # its head is already ingested — discarding to EOF is
+                    # the only choice that cannot re-ingest it forever.
+                    self._ingest(line)
+                    n += 1
+                    while True:
+                        chunk = self._fh.readline(self.MAX_LINE_CHARS + 1)
+                        if not chunk or chunk.endswith("\n"):
+                            break
+                    self._offset = self._fh.tell()
+                    continue
                 self._offset = self._fh.tell()
                 self._ingest(line)
                 n += 1
             return n
 
     def backfill(self, max_lines: int = 4000) -> int:
-        """Initial read of the tail of the file so the UI has history."""
+        """Initial read of the tail of the file so the UI has history.
+
+        Seeks backwards from EOF in chunks until ``max_lines`` lines (or
+        the byte cap) are covered — never readlines() of the whole file,
+        which on a multi-GB proxy log would spike memory at boot. Only
+        complete (newline-terminated) lines are ingested; a trailing
+        partial line is left for poll() via the handover offset.
+        """
         with self._lock:
+            self._backfill_done = True
             try:
-                self.path.stat()
+                size = self.path.stat().st_size
             except OSError:
                 return 0
-            with self.path.open("r", encoding="utf-8", errors="replace") as fh:
-                fh.seek(0)
-                lines = fh.readlines()[-max_lines:]
-            for line in lines:
+            if size == 0:
+                self._open(offset=0)
+                return 0
+            chunks: list[bytes] = []
+            newlines = 0
+            pos = size
+            with self.path.open("rb") as fh:
+                while pos > 0 and newlines <= max_lines:
+                    step = min(65536, pos, self.MAX_BACKFILL_BYTES
+                               - sum(len(c) for c in chunks))
+                    if step <= 0:
+                        break
+                    pos -= step
+                    fh.seek(pos)
+                    chunk = fh.read(step)
+                    chunks.append(chunk)
+                    newlines += chunk.count(b"\n")
+            data = b"".join(reversed(chunks))
+            text = data.decode("utf-8", errors="replace")
+            lines = text.split("\n")
+            # Last element is "" (file ends with newline) or a partial
+            # line still being written: either way it is not a complete
+            # line. poll() re-reads from the handover offset below.
+            complete = lines[:-1]
+            if pos > 0 and complete:
+                complete = complete[1:]  # first line may start mid-line
+            complete = complete[-max_lines:] if max_lines > 0 else []
+            for line in complete:
                 self._ingest(line)
-            self._open()
-            return len(lines)
+            # Hand over at the last newline within the snapshot we read:
+            # bytes appended after `size` (or the partial tail) are then
+            # picked up by poll() instead of being skipped by an EOF seek.
+            last_nl = data.rfind(b"\n")
+            handover = pos + last_nl + 1 if last_nl >= 0 else pos
+            self._open(offset=handover)
+            return len(complete)
 
     # -- readers ------------------------------------------------------------
     def requests(self, limit: int = 100, only_errors: bool = False,

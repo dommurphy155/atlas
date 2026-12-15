@@ -28,7 +28,7 @@ def security_overview(request: Request) -> dict:
     return {
         "sessions": security.list_sessions(),
         "audit": security.recent_audit(60),
-        "current": request.cookies.get(SESSION_COOKIE, "")[:8],
+        "current": security.session_digest_prefix(request.cookies.get(SESSION_COOKIE, "")),
         "audit_chain_ok": chain_ok,
         "audit_chain_state": chain_state,
         "audit_chain_broken_at": broken_at if not chain_ok else None,
@@ -59,7 +59,12 @@ def change_password(body: PasswordBody, request: Request) -> dict:
     if not ok:
         raise HTTPException(400, msg)
 
-    # Reuse check
+    # Reuse check — including the CURRENT password, which is not in the
+    # history table until it is archived by a change, so history alone
+    # let a "change" re-set the same password.
+    same, _ = security.verify_password(body.new, admin["password_hash"])
+    if same:
+        raise HTTPException(400, "New password must differ from the current one.")
     if security.password_reused(body.new):
         raise HTTPException(400, "Password was used recently. Choose a different one.")
 
@@ -94,9 +99,21 @@ def revoke(body: RevokeBody, request: Request) -> dict:
     rate_limit(request, 10, window=60)  # max 10 revokes/min
     current = request.cookies.get(SESSION_COOKIE, "")
     if body.session_id:
-        if body.session_id == current:
+        # The UI only ever sees the 8-char digest prefix from
+        # list_sessions(); that prefix (not a raw token) is the identifier.
+        if body.session_id == current or (
+                current and body.session_id.strip().lower()
+                == security.session_digest_prefix(current)):
             raise HTTPException(400, "Cannot revoke the current session; log out instead")
-        security.revoke_session(body.session_id)
+        result = security.revoke_session_by_prefix(body.session_id)
+        if result == 0 and len(body.session_id.strip()) > 16:
+            # Back-compat: a caller holding the raw token can still revoke
+            # by it (it hashes to the full digest).
+            result = 1 if security.revoke_session(body.session_id) else 0
+        if result < 0:
+            raise HTTPException(409, "Session id prefix is ambiguous")
+        if result == 0:
+            raise HTTPException(404, "Session not found")
         security.audit("session_revoked", "", client_ip(request), body.session_id[:8])
         return {"ok": True}
     n = security.revoke_all_sessions(except_sid=current)

@@ -58,7 +58,7 @@ export default function NotificationCentre({
         <div className="chat-notif-list">
           {notifications.length === 0 && (
             <div className="chat-notif-empty">
-              <BellOff size={20} strokeWidth={1.5} />
+              <BellOff size={20} strokeWidth={1.75} />
               <span>You're all caught up.</span>
             </div>
           )}

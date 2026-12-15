@@ -367,6 +367,43 @@ def revoke_session(sid: str) -> bool:
         return (cur.rowcount or 0) > 0
 
 
+def revoke_session_by_prefix(prefix: str) -> int:
+    """Revoke the live session whose stored digest starts with ``prefix``.
+
+    ``list_sessions`` only ever exposes an 8-char digest prefix, so that
+    prefix is the identifier the UI can send back — re-hashing it (the old
+    revoke path) could never match a row. Returns 1 when exactly one live
+    session matched and was revoked, 0 when none matched, and -1 when the
+    prefix is ambiguous (more than one live match — nothing is revoked).
+    Prefixes shorter than the exposed 8 chars, or non-hex, match nothing:
+    a 1-char prefix must not be a guessing oracle for killing sessions.
+    """
+    prefix = (prefix or "").strip().lower()
+    if len(prefix) < 8 or len(prefix) > 64 or any(
+            c not in "0123456789abcdef" for c in prefix):
+        return 0
+    with db.write_lock() as conn:
+        rows = conn.execute(
+            "SELECT id FROM sessions WHERE revoked = 0 "
+            "AND substr(id, 1, ?) = ? LIMIT 2",
+            (len(prefix), prefix),
+        ).fetchall()
+        if not rows:
+            return 0
+        if len(rows) > 1:
+            return -1
+        cur = conn.execute(
+            "UPDATE sessions SET revoked = 1 WHERE id = ? AND revoked = 0",
+            (rows[0]["id"],),
+        )
+        return 1 if (cur.rowcount or 0) > 0 else 0
+
+
+def session_digest_prefix(sid: str) -> str:
+    """The 8-char digest prefix identifying ``sid`` in list_sessions()."""
+    return _hash_token(sid)[:8] if sid else ""
+
+
 def revoke_all_sessions(except_sid: str = "") -> int:
     with db.connect() as conn:
         if except_sid:
@@ -462,6 +499,12 @@ def _save_anchor(last_id: int, last_hmac: str) -> None:
     with _ANCHOR_LOCK:
         try:
             existing = _load_anchor()
+            # Never move the anchor backwards: concurrent audit() calls can
+            # reach here out of id order, and an older head overwriting a
+            # newer one makes verify_audit_chain() report a false break.
+            existing_id = existing.get("last_id")
+            if isinstance(existing_id, int) and existing_id > last_id:
+                return
             merged = {"last_id": last_id, "last_hmac": last_hmac}
             if not existing.get("_invalid"):
                 for key in ("prune_checkpoint_id", "prune_checkpoint_hmac"):
@@ -613,7 +656,12 @@ def audit(event: str, actor: str = "", ip: str = "", detail: str = "") -> None:
             (ts, event, actor, ip, detail, chain),
         )
         new_id = cur.lastrowid or 0
-    _save_anchor(new_id, chain)
+        # Save the anchor while still holding write_lock so anchors land in
+        # id order (releasing first let a later audit anchor first, then an
+        # earlier one overwrite it — a false chain-broken). _save_anchor
+        # also ignores stale ids as a second line of defence. This mirrors
+        # prune_audit_log saving its checkpoint inside its transaction.
+        _save_anchor(new_id, chain)
     # Opportunistic prune so the table cannot grow without bound. Cheap
     # when under the bound (one COUNT); the checkpoint makes pruning
     # verification-safe (see prune_audit_log).
@@ -722,11 +770,20 @@ def lockout_remaining(ip: str) -> int:
     """
     ts = db.now()
     with db.connect() as conn:
-        # Count failures in the last hour
+        # A successful login resets the failure streak: only failures after
+        # the most recent success (by row id, so same-second ordering is
+        # exact) count toward lockout. Without this, old failures kept
+        # locking out a user who had since signed in fine.
+        last_ok = conn.execute(
+            "SELECT MAX(id) AS id FROM login_attempt WHERE ip = ? AND ok = 1",
+            (ip,),
+        ).fetchone()
+        after_id = last_ok["id"] or 0 if last_ok else 0
+        # Count failures in the last hour, since the last success
         row = conn.execute(
             "SELECT COUNT(*) AS n FROM login_attempt "
-            "WHERE ip = ? AND ts > ? AND ok = 0",
-            (ip, ts - 3600),
+            "WHERE ip = ? AND ts > ? AND ok = 0 AND id > ?",
+            (ip, ts - 3600, after_id),
         ).fetchone()
         fail_count = row["n"] or 0
         if fail_count == 0:
@@ -736,9 +793,9 @@ def lockout_remaining(ip: str) -> int:
             return 0
         # Check if currently locked
         last_fail = conn.execute(
-            "SELECT ts FROM login_attempt WHERE ip = ? AND ok = 0 "
+            "SELECT ts FROM login_attempt WHERE ip = ? AND ok = 0 AND id > ? "
             "ORDER BY ts DESC LIMIT 1",
-            (ip,),
+            (ip, after_id),
         ).fetchone()
         if last_fail:
             elapsed = ts - last_fail["ts"]

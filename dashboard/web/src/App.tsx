@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { api } from "./lib/api";
-import Sidebar from "./components/Sidebar";
+import Sidebar, { destinationForPage } from "./components/Sidebar";
 import TopBar from "./components/TopBar";
 import Palette from "./components/Palette";
 import PaneBoundary from "./components/PaneBoundary";
@@ -16,6 +16,7 @@ import Security from "./pages/Security";
 import Setup from "./pages/Setup";
 import Login from "./pages/Login";
 import Harnesses from "./pages/Harnesses";
+import Git from "./pages/Git";
 /* Chat (xterm + markdown) is the heavy chunk: load it on first visit. */
 const Chat = lazy(() => import("./pages/chat/Chat"));
 import { ToastProvider } from "./components/Toast";
@@ -24,7 +25,7 @@ import { useWorkspace } from "./lib/workspace";
 
 type Phase = "loading" | "setup" | "login" | "app";
 
-function Page({ page, go }: { page: string; go: (p: string) => void }) {
+function Page({ page, go, user }: { page: string; go: (p: string) => void; user: string }) {
   switch (page) {
     case "overview":
       return <Overview go={go} />;
@@ -46,6 +47,8 @@ function Page({ page, go }: { page: string; go: (p: string) => void }) {
       return <Logs />;
     case "security":
       return <Security />;
+    case "git":
+      return <Git />;
     case "chat":
       return (
         <Suspense
@@ -53,7 +56,7 @@ function Page({ page, go }: { page: string; go: (p: string) => void }) {
             <div className="skeleton" style={{ height: 420 }} aria-busy="true" />
           }
         >
-          <Chat go={go} />
+          <Chat go={go} user={user} />
         </Suspense>
       );
     default:
@@ -70,7 +73,10 @@ export default function App() {
 
   usePageAwake();
 
-  async function boot() {
+  // Stable identity: Setup/Login poll on [onDone], and a fresh boot
+  // closure every App render tore down and recreated Setup's 3s poll
+  // interval each time (interval churn / delayed checks).
+  const boot = useCallback(async () => {
     try {
       const s = await api.status();
       if (!s.configured) setPhase("setup");
@@ -81,10 +87,10 @@ export default function App() {
     } catch {
       setPhase("login");
     }
-  }
-  useEffect(() => {
-    boot();
   }, []);
+  useEffect(() => {
+    void boot();
+  }, [boot]);
 
   const go = useCallback((p: string) => ws.open(p), [ws]);
   /* Hidden panes stay mounted (state survives) but must not be focusable:
@@ -153,7 +159,7 @@ export default function App() {
       >
         <PaneBoundary>
           <ActiveCtx.Provider value={visible}>
-            <Page page={pageId} go={go} />
+            <Page page={pageId} go={go} user={user} />
           </ActiveCtx.Provider>
         </PaneBoundary>
       </section>
@@ -181,7 +187,19 @@ export default function App() {
             onMenu={() => setSidebarOpen(true)}
             onPalette={() => setPalette(true)}
           />
-          <div className="content">{ws.visited.map(pane)}</div>
+          <div className="content">
+            {/* Grouped destinations (Providers & Routing, System Settings,
+                Monitoring) carry their sections as dropdown undertabs in
+                the sidebar; the page area just titles the destination. */}
+            {destinationForPage(ws.page).sections.length > 1 && (
+              <div className="subnav">
+                <div className="subnav-title">
+                  {destinationForPage(ws.page).label}
+                </div>
+              </div>
+            )}
+            {ws.visited.map(pane)}
+          </div>
         </div>
       </div>
       <Palette open={palette} onClose={() => setPalette(false)} onGo={go} />

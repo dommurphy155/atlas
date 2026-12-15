@@ -35,10 +35,10 @@ export default function TerminalPane({
       fontFamily: cssVar("--font-mono", "ui-monospace, monospace"),
       fontSize: 13,
       theme: {
-        background: cssVar("--bg", "#1b1916"),
-        foreground: cssVar("--text", "#ede8df"),
-        cursor: cssVar("--accent", "#d99a3d"),
-        selectionBackground: "rgba(217,154,61,0.3)",
+        background: cssVar("--bg", "#050303"),
+        foreground: cssVar("--text", "#f4ede3"),
+        cursor: cssVar("--accent", "#c9712e"),
+        selectionBackground: "rgba(224,127,46,0.3)",
       },
     });
     const fit = new FitAddon();
@@ -52,10 +52,30 @@ export default function TerminalPane({
     let opened = false;
     let off: (() => void) | null = null;
     const pending: string[] = [];
+    // Bounded pending buffer: a hidden pane (display:none, never opened)
+    // receiving a busy PTY's output grew this without limit for the life
+    // of the page. Cap ~256KB, dropping the OLDEST bytes — the tail is
+    // what the user sees on open, and xterm scrollback is finite anyway.
+    const PENDING_CAP = 256 * 1024;
+    let pendingBytes = 0;
+    const trimPending = () => {
+      while (pendingBytes > PENDING_CAP && pending.length > 1) {
+        pendingBytes -= pending.shift()!.length;
+      }
+      if (pendingBytes > PENDING_CAP && pending.length === 1) {
+        pending[0] = pending[0].slice(-PENDING_CAP);
+        pendingBytes = pending[0].length;
+      }
+    };
+    const buffer = (data: string) => {
+      pending.push(data);
+      pendingBytes += data.length;
+      trimPending();
+    };
 
     const write = (data: string) => {
       if (!opened) {
-        pending.push(data);
+        buffer(data);
         return;
       }
       try {
@@ -63,7 +83,7 @@ export default function TerminalPane({
       } catch {
         // Renderer not initialized yet ("reading 'dimensions'"): re-buffer
         // instead of dropping bytes — flushed after fit/open settles.
-        pending.push(data);
+        buffer(data);
         scheduleFlush();
       }
     };
@@ -75,10 +95,13 @@ export default function TerminalPane({
         flushRaf = 0;
         if (!pending.length) return;
         const queued = pending.splice(0).join("");
+        pendingBytes = 0;
         try {
           term.write(queued);
         } catch {
           pending.unshift(queued);
+          pendingBytes = queued.length;
+          trimPending();
           scheduleFlush();
         }
       });

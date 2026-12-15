@@ -1,88 +1,41 @@
 import { useCallback } from "react";
-import { api, errorMessage, asApiError } from "../../lib/api";
-import { useToast } from "../../components/Toast";
-import { emptySlot, nextTabSeq, type Slot } from "./slotState";
-import type { Session } from "./types";
+import { asApiError } from "../../lib/api";
+import { createDraft, emptySlot, type Slot } from "./slotState";
+import type { Tab } from "./types";
 
-/* Session-creation and re-auth actions extracted from Chat.tsx so the
-   workspace component stays composition/render only. Behaviour is
-   unchanged: paint-first optimistic tab, swap-in on create, and
-   403-password-confirmation retry-once via the prompt queue. */
+/* New-chat and re-auth actions extracted from Chat.tsx so the workspace
+   component stays composition/render only.
+
+   A new chat is a local DRAFT, not a session: it opens a tab with the
+   greeting + composer but creates no backend row and no Sessions-list
+   entry. The real session is created by useSend on the first message
+   (see slotState drafts). Abandoned drafts leave nothing behind. */
 type ChatActionsDeps = {
   activeAgent: string;
   displayOf: (agent: string) => string;
-  setTabs: (f: (prev: import("./types").Tab[]) => import("./types").Tab[]) => void;
+  setTabs: (f: (prev: Tab[]) => Tab[]) => void;
   setActiveTab: (id: string) => void;
   setSlotA: (s: Slot) => void;
-  setBusy: (b: boolean) => void;
-  setSessions: (f: (prev: Session[]) => Session[]) => void;
-  loadInto: (s: Session, slot: "a" | "b") => Promise<void>;
-  settlePrompt: (v: string) => void;
   ask: (opts: {
     title: string; label?: string; placeholder?: string;
     secret?: boolean; confirmOnly?: boolean; confirm?: string;
   }) => Promise<string>;
-  lastMutationAt: { current: number };
 };
 
 export function useChatActions(deps: ChatActionsDeps) {
-  const toast = useToast();
-  const {
-    activeAgent, displayOf, setTabs, setActiveTab, setSlotA, setBusy,
-    setSessions, loadInto, settlePrompt, ask, lastMutationAt,
-  } = deps;
+  const { activeAgent, displayOf, setTabs, setActiveTab, setSlotA, ask } = deps;
 
   const newSession = useCallback(async (agentOverride?: string) => {
     const agent = agentOverride || activeAgent;
     if (!agent) return;
-    // Paint first, load behind. The tab and its spinner are on screen in the
-    // same frame as the click; a slow agent CLI must never feel like a freeze.
-    const localId = `pending-${Date.now()}`;
-    const label = `New ${displayOf(agent)} session`;
+    const draft = createDraft(agent, displayOf(agent));
     setTabs((prev) => [
-      { kind: "agent", id: localId, agent, label, status: "active" },
+      { kind: "agent", id: draft.id, agent, label: draft.title, status: "idle" },
       ...prev,
     ]);
-    setActiveTab(localId);
-    setSlotA({
-      ...emptySlot(),
-      sid: localId,
-      busy: true,
-      activity: "Starting…",
-    });
-    setBusy(true);
-    try {
-      const r = await api.chatNewSession(agent);
-      const s: Session = { ...r.session, display: displayOf(agent) };
-      lastMutationAt.current = Date.now();
-      setSessions((prev) => [s, ...prev]);
-      // Swap the placeholder tab for the real session, keeping its position.
-      setTabs((prev) =>
-        prev.map((t) =>
-          t.id === localId
-            ? {
-                kind: "agent",
-                id: s.id,
-                agent: s.agent,
-                label: s.title || `${s.agent}-${nextTabSeq()}`,
-                status: s.status,
-              }
-            : t,
-        ),
-      );
-      setActiveTab(s.id);
-      await loadInto(s, "a");
-    } catch (e: unknown) {
-      setTabs((prev) => prev.filter((t) => t.id !== localId));
-      setSlotA(emptySlot());
-      setActiveTab("");
-      settlePrompt("");
-      toast(`Could not create session: ${errorMessage(e)}`, "bad");
-    } finally {
-      setBusy(false);
-    }
-  }, [activeAgent, displayOf, setTabs, setActiveTab, setSlotA, setBusy,
-      setSessions, loadInto, settlePrompt, lastMutationAt, toast]);
+    setActiveTab(draft.id);
+    setSlotA({ ...emptySlot(), sid: draft.id });
+  }, [activeAgent, displayOf, setTabs, setActiveTab, setSlotA]);
 
   /* Terminal open/close and session delete are step-up gated server-side
      (a recent password verification satisfies it). When the 15-minute window

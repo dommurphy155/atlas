@@ -19,7 +19,11 @@ def _shared_client() -> httpx.Client:
     so every 5s poll paid full connection setup three times over)."""
     global _client
     if _client is None:
-        _client = httpx.Client(timeout=3.0)
+        # trust_env=False: the proxy is a local service; honouring
+        # HTTP(S)_PROXY/NO_PROXY from the environment can route loopback
+        # calls through an egress proxy (or break on bracketed IPv6
+        # NO_PROXY entries) and report a healthy proxy as unreachable.
+        _client = httpx.Client(timeout=3.0, trust_env=False)
     return _client
 
 
@@ -30,7 +34,13 @@ def _get(path: str, timeout: float = 3.0):
     try:
         r = _shared_client().get(f"{PROXY_BASE}{path}", timeout=timeout)
         r.raise_for_status()
-        return r.json(), None
+        data = r.json()
+        if not isinstance(data, dict):
+            # Every proxy endpoint here returns an object; a JSON
+            # list/scalar (wrong service on the port, proxy bug) must be
+            # bad_json, not a 500 in every caller's .get().
+            return None, "bad_json"
+        return data, None
     except httpx.TimeoutException:
         return None, "timeout"
     except httpx.HTTPStatusError:
@@ -72,14 +82,19 @@ def live_summary() -> dict:
     kh = _get_data("/health/keys")
     root = root_info()
     reachable = h is not None
-    keys_summary = (kh or {}).get("summary") or (h or {}).get("keys") or {}
+    h = h if isinstance(h, dict) else {}
+    kh = kh if isinstance(kh, dict) else {}
+    root = root if isinstance(root, dict) else {}
+    keys_summary = kh.get("summary") or h.get("keys") or {}
+    if not isinstance(keys_summary, dict):
+        keys_summary = {}
     return {
         "reachable": reachable,
         "proxy_error": err,
         "checked_at": int(time.time()),
         "proxy": {
-            "status": (h or {}).get("status", "unreachable"),
-            "listen": (h or {}).get("listen", ""),
+            "status": h.get("status", "unreachable"),
+            "listen": h.get("listen", ""),
         },
         "keys": {
             "total": keys_summary.get("total", 0),
@@ -88,8 +103,8 @@ def live_summary() -> dict:
             "suspended": keys_summary.get("suspended", 0),
             "in_flight": keys_summary.get("in_flight", 0),
         },
-        "service": (root or {}).get("service", "Atlas Proxy"),
-        "version": (root or {}).get("version", ""),
-        "provider": (root or {}).get("provider", ""),
-        "default_model": (root or {}).get("default_model", ""),
+        "service": root.get("service", "Atlas Proxy"),
+        "version": root.get("version", ""),
+        "provider": root.get("provider", ""),
+        "default_model": root.get("default_model", ""),
     }

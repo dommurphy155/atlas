@@ -1,6 +1,7 @@
 import { ChatEvent, Message } from "./types";
 import { toEpochSeconds } from "../../lib/dates";
 import { Call } from "./ActivityRow";
+import { parseDiff } from "./diff";
 
 /* The conversation is a sequence of things that happened, in the order they
    happened. Two rules make that read correctly:
@@ -54,7 +55,10 @@ export function buildTrail(messages: Message[], events: ChatEvent[]): Item[] {
       const call: Call = {
         id: id || `tu-${calls.length}`,
         name: ev.name || "tool",
-        arg: ev.arg,
+        // Live frames carry arg; stored events carry the same payload in
+        // meta. Without the fallback a reloaded transcript loses every
+        // tool argument (and every diff).
+        arg: ev.arg ?? ev.meta,
         status: "running",
       };
       if (id && byId.has(id)) {
@@ -120,7 +124,10 @@ export function buildTrail(messages: Message[], events: ChatEvent[]): Item[] {
     run = [];
   };
   for (const it of items) {
-    if (it.kind === "call" && it.call.status !== "running") {
+    // File edits stand alone: stacking them would bury the diff view
+    // behind a "N tool calls" fold.
+    if (it.kind === "call" && it.call.status !== "running" &&
+        !parseDiff(it.call)) {
       run.push(it.call);
       continue;
     }

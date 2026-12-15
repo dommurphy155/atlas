@@ -36,3 +36,12 @@ def keys(request: Request) -> dict:
     require_session(request)
     rate_limit(request, 30, window=60)
     return {"keys": analytics_service.key_utilisation()}
+
+
+@router.get("/analytics/harness-usage")
+def harness_usage(request: Request) -> dict:
+    """Per-harness sessions/requests/tokens from stored chat data."""
+    require_session(request)
+    rate_limit(request, 30, window=60)
+    from .chat_pkg.sessions import _owner_of
+    return analytics_service.harness_usage(_owner_of(request))

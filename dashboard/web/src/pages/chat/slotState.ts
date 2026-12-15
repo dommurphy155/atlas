@@ -1,4 +1,4 @@
-import { Message, ChatEvent } from "./types";
+import { Message, ChatEvent, Session, PermissionMode } from "./types";
 
 let tabSeq = 1;
 
@@ -43,6 +43,70 @@ export const transcriptCache = new BoundedCache();
 
 // Ids with a load in flight, so hover-prefetch and click don't double-fetch.
 export const loading = new Set<string>();
+
+/* Unsent new chats ("drafts"). A fresh chat is NOT a session until its
+   first message is sent: opening one (New Session, auto-open on entering
+   Chat, harness switch) registers a draft here and opens a tab for it,
+   but creates no backend row and no Sessions-list entry. Abandoning or
+   closing the tab leaves nothing behind. useSend materialises the real
+   session on first send and swaps the draft id for the real one.
+   Drafts are deliberately not persisted (Chat filters them out of the
+   saved workspace), so a reload starts from a fresh draft instead of
+   resurrecting a phantom tab. */
+let draftSeq = 0;
+const drafts = new Map<string, Session>();
+
+export function isDraftId(id: string): boolean {
+  return id.startsWith("draft-");
+}
+
+export function createDraft(agent: string, display: string, cwd = ""): Session {
+  const now = Math.floor(Date.now() / 1000);
+  const draft: Session = {
+    id: `draft-${Date.now()}-${++draftSeq}`,
+    agent,
+    title: `New ${display || agent} session`,
+    model: "",
+    cwd,
+    status: "idle",
+    agent_ref: "",
+    created_at: now,
+    updated_at: now,
+    display: display || agent,
+    draft: true,
+    permission_mode: "approve_for_me",
+  };
+  drafts.set(draft.id, draft);
+  return draft;
+}
+
+export function getDraft(id: string): Session | null {
+  return drafts.get(id) ?? null;
+}
+
+/* Put a draft back (first send failed after materialising: the pane
+   reverts to the unsent draft so the user can simply retry). */
+export function restoreDraft(draft: Session): void {
+  drafts.set(draft.id, draft);
+}
+
+export function clearDraft(id: string): void {
+  drafts.delete(id);
+}
+
+/* Mode picked on an unsent draft: stored on the draft itself so the
+   first send materialises the session with it (useSend reads it). */
+export function setDraftMode(id: string, mode: PermissionMode): void {
+  const d = drafts.get(id);
+  if (d) d.permission_mode = mode;
+}
+
+/* Folder picked on an unsent draft: rides the draft and materialises
+   as the session cwd on first send (useSend reads it). */
+export function setDraftCwd(id: string, cwd: string): void {
+  const d = drafts.get(id);
+  if (d) d.cwd = cwd;
+}
 
 export const emptySlot = (): Slot => ({
   sid: "",

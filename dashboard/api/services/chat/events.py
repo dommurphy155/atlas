@@ -22,20 +22,56 @@ import threading
 from collections import deque
 
 RING_FRAMES = 512               # frames retained per stream for replay
+RING_MAX_BYTES = 4 * 1024 * 1024   # ...and a byte cap (512 huge frames)
+MAX_STREAMS = 256               # retained rings; LRU-evicted beyond this
+MAX_BYTE_STREAMS = 128
 CLIENT_QUEUE_MAX = 4000         # frames queued per client before resync
+CLIENT_QUEUE_MAX_BYTES = 8 * 1024 * 1024  # byte bound, not just frame count
+
+
+def _frame_size(frame) -> int:
+    """Cheap approximate wire size (string payload + overhead)."""
+    if not isinstance(frame, dict):
+        return 64
+    total = 64
+    stack = [frame]
+    seen = 0
+    while stack and seen < 200:
+        cur = stack.pop()
+        seen += 1
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                total += len(str(k)) + 8
+                stack.append(v)
+        elif isinstance(cur, (list, tuple)):
+            stack.extend(cur)
+        elif isinstance(cur, str):
+            total += len(cur)
+        else:
+            total += 16
+    return total
 
 
 class _Ring:
     """Bounded rolling buffer of recent frames for one stream."""
 
-    def __init__(self, cap: int = RING_FRAMES) -> None:
+    def __init__(self, cap: int = RING_FRAMES,
+                 max_bytes: int = RING_MAX_BYTES) -> None:
         self.cap = cap
+        self.max_bytes = max_bytes
         self._frames: deque[dict] = deque()
+        self._sizes: deque[int] = deque()
+        self._bytes = 0
 
     def append(self, frame: dict) -> None:
+        size = _frame_size(frame)
         self._frames.append(frame)
-        while len(self._frames) > self.cap:
+        self._sizes.append(size)
+        self._bytes += size
+        while len(self._frames) > self.cap or (
+                self._bytes > self.max_bytes and len(self._frames) > 1):
             self._frames.popleft()
+            self._bytes -= self._sizes.popleft()
 
     def since(self, after: int) -> list[dict]:
         return [f for f in self._frames if int(f.get("seq") or 0) > after]
@@ -48,6 +84,8 @@ class _Ring:
 
     def clear(self) -> None:
         self._frames.clear()
+        self._sizes.clear()
+        self._bytes = 0
 
 
 class ByteRing:
@@ -84,16 +122,58 @@ class ByteRing:
         self._chars = 0
 
 
+class _BoundedQueue(asyncio.Queue):
+    """asyncio.Queue that also tracks queued bytes (frame count alone let
+    4000 multi-MB terminal frames pin gigabytes for one slow client)."""
+
+    def __init__(self, maxsize: int) -> None:
+        super().__init__(maxsize)
+        self.queued_bytes = 0
+        self._sizes: deque[int] = deque()
+
+    def put_nowait(self, item) -> None:  # type: ignore[override]
+        super().put_nowait(item)
+        size = _frame_size(item) if item is not None else 0
+        self._sizes.append(size)
+        self.queued_bytes += size
+
+    def get_nowait(self):  # type: ignore[override]
+        item = super().get_nowait()
+        if self._sizes:
+            self.queued_bytes -= self._sizes.popleft()
+        return item
+
+    async def get(self):  # type: ignore[override]
+        item = await super().get()
+        if self._sizes:
+            self.queued_bytes -= self._sizes.popleft()
+        return item
+
+
 class Client:
     """One connected WebSocket subscriber."""
 
     def __init__(self) -> None:
-        self.queue: asyncio.Queue[dict | None] = asyncio.Queue(CLIENT_QUEUE_MAX)
+        self.queue: _BoundedQueue = _BoundedQueue(CLIENT_QUEUE_MAX)
         self.subs: set[str] = set()      # session/terminal ids subscribed
         self.dropped = False
         self.loop: asyncio.AbstractEventLoop | None = None
 
     def offer(self, frame: dict) -> None:
+        if (getattr(self.queue, "queued_bytes", 0) + _frame_size(frame)
+                > CLIENT_QUEUE_MAX_BYTES):
+            # Byte-bound exceeded: same resync contract as frame overflow.
+            self.dropped = True
+            try:
+                while not self.queue.empty():
+                    self.queue.get_nowait()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                self.queue.put_nowait({"t": "resync", "sid": ""})
+            except Exception:  # noqa: BLE001
+                pass
+            return
         try:
             self.queue.put_nowait(frame)
         except asyncio.QueueFull:
@@ -142,6 +222,8 @@ class EventHub:
         # set/dict mutation (which can rehash mid-iteration in another thread)
         # needs a real lock, not an asyncio one.
         self._sync = threading.Lock()
+        self._ring_order: deque[str] = deque()   # LRU of ring stream ids
+        self._byte_order: deque[str] = deque()
 
     def register(self, client: Client) -> None:
         try:
@@ -157,19 +239,47 @@ class EventHub:
             client.subs.clear()
         client.close()
 
+    def _ring_locked(self, stream_id: str) -> _Ring:
+        """Ring for stream, creating + LRU-evicting. Caller holds _sync."""
+        r = self._rings.get(stream_id)
+        if r is None:
+            r = _Ring()
+            self._rings[stream_id] = r
+            self._ring_order.append(stream_id)
+            # Bound retained streams: rings for dead sessions otherwise
+            # accumulated forever. Evict least-recently-created streams
+            # with no live subscriber (their replay is gone; a later
+            # subscribe resyncs from REST).
+            subscribed = set()
+            for cl in self.clients:
+                subscribed |= cl.subs
+            while len(self._rings) > MAX_STREAMS and self._ring_order:
+                victim = self._ring_order.popleft()
+                if victim == stream_id or victim in subscribed:
+                    continue
+                self._rings.pop(victim, None)
+                self._seq.pop(victim, None)
+        return r
+
+    def _byte_ring_locked(self, stream_id: str) -> ByteRing:
+        ring = self._byte_rings.get(stream_id)
+        if ring is None:
+            ring = ByteRing()
+            self._byte_rings[stream_id] = ring
+            self._byte_order.append(stream_id)
+            subscribed = set()
+            for cl in self.clients:
+                subscribed |= cl.subs
+            while len(self._byte_rings) > MAX_BYTE_STREAMS and self._byte_order:
+                victim = self._byte_order.popleft()
+                if victim == stream_id or victim in subscribed:
+                    continue
+                self._byte_rings.pop(victim, None)
+        return ring
+
     def _ring(self, stream_id: str) -> _Ring:
         with self._sync:
-            r = self._rings.get(stream_id)
-            if r is None:
-                r = _Ring()
-                self._rings[stream_id] = r
-            return r
-
-    def _next_seq(self, stream_id: str) -> int:
-        with self._sync:
-            n = self._seq.get(stream_id, 0) + 1
-            self._seq[stream_id] = n
-            return n
+            return self._ring_locked(stream_id)
 
     def seed_seq(self, stream_id: str, seq: int) -> None:
         """Advance the hub counter to at least ``seq`` (persisted MAX).
@@ -189,50 +299,35 @@ class EventHub:
                         after: int = 0, is_terminal: bool = False) -> None:
         """Subscribe and replay every retained frame newer than ``after``.
 
-        ``after`` is the client's last-seen seq, so a reconnect resumes instead
-        of re-rendering the whole stream. ``is_terminal`` is supplied by the
-        router (the only place that knows): terminals replay raw bytes and
-        never get a REST snapshot marker; sessions replay sequenced frames
-        and get the marker when behind. (Guessing kind from ring existence
-        blanked remounted terminals AND broke empty-session snapshots.)
+        Registration, snapshot and replay offers happen under ONE lock
+        hold — the same lock publish() takes — so a live frame can neither
+        overtake the replay (out-of-order seqs) nor slip between snapshot
+        and registration (lost/duplicated). offer() is non-blocking
+        (put_nowait), so holding the lock across it cannot stall.
         """
+        after = max(0, int(after or 0))
         with self._sync:
-            if is_terminal and stream_id not in self._byte_rings:
-                self._byte_rings[stream_id] = ByteRing()
-            # Subscribe and snapshot under the SAME lock hold as
-            # publish_terminal_bytes: live bytes can neither slip in before
-            # the snapshot (duplicated on replay) nor after it was taken
-            # but before registration (lost). Previously the snapshot was
-            # read outside the lock - the tab-switch blank/dupe race.
             client.subs.add(stream_id)
             if stream_id == "__topics__":
-                # Virtual topic stream: interest-only registration. No
-                # ring, no replay, no snapshot marker.
                 return
             if is_terminal:
-                snap = self._byte_rings[stream_id].snapshot()
+                snap = self._byte_ring_locked(stream_id).snapshot()
                 if snap:
                     client.offer({"t": "terminal_output", "tid": stream_id,
                                   "sid": stream_id, "data": snap})
                 return
-        ring = self._ring(stream_id)
-        pending = ring.since(after)
-        # Replay gap (Stage 4.1): if the client's cursor fell behind the
-        # retained ring window, `since` would silently return a partial
-        # tail and the client would render a transcript with a hole in
-        # the middle. Offer a resync instead so it refetches the
-        # persisted transcript and resumes from a known-good seq.
-        behind_window = after > 0 and ring.oldest_seq() > after + 1
-        if behind_window:
-            client.offer({"t": "resync", "sid": stream_id, "after": after})
-            client.offer({"t": "snapshot", "sid": stream_id, "after": after})
-            return
-        for frame in pending:
-            client.offer(frame)
-        if client.dropped or not pending:
-            # Nothing to replay (fresh subscribe, or the client is behind the
-            # retained window) — a snapshot marker lets the client refetch.
-            client.offer({"t": "snapshot", "sid": stream_id, "after": after})
+            ring = self._ring_locked(stream_id)
+            pending = ring.since(after)
+            behind_window = after > 0 and ring.oldest_seq() > after + 1
+            if behind_window:
+                client.offer({"t": "resync", "sid": stream_id, "after": after})
+                client.offer({"t": "snapshot", "sid": stream_id, "after": after})
+                return
+            for frame in pending:
+                client.offer(frame)
+            if client.dropped or not pending:
+                client.offer({"t": "snapshot", "sid": stream_id, "after": after})
+                client.dropped = False
 
     def unsubscribe(self, client: Client, stream_id: str) -> None:
         with self._sync:
@@ -245,20 +340,22 @@ class EventHub:
     def publish(self, stream_id: str, frame: dict) -> dict:
         """Record a sequenced frame and fan it out to subscribers.
 
-        Thread-safe entry point: can be called from a worker thread via
-        ``publish_threadsafe``. This sync version assumes it runs in the loop.
-        Returns the stored frame (with ``seq``/``id``) so the caller can
-        persist it.
+        Seq allocation, ring append, target selection AND offers happen
+        under one lock hold: previously each took the lock separately, so
+        concurrent publishers could append/offer out of seq order and a
+        subscribe replay could interleave with live frames.
         """
         stored = dict(frame)
         stored.setdefault("sid", stream_id)
-        stored["seq"] = self._next_seq(stream_id)
-        stored.setdefault("id", f"{stream_id}:{stored['seq']}")
-        self._ring(stream_id).append(stored)
         with self._sync:
-            targets = [cl for cl in self.clients if stream_id in cl.subs]
-        for cl in targets:
-            cl.offer(stored)
+            n = self._seq.get(stream_id, 0) + 1
+            self._seq[stream_id] = n
+            stored["seq"] = n
+            stored.setdefault("id", f"{stream_id}:{n}")
+            self._ring_locked(stream_id).append(stored)
+            for cl in self.clients:
+                if stream_id in cl.subs:
+                    cl.offer(stored)
         return stored
 
     # -- Topic channel (dashboard-wide push: /live diffs, log lines) -----
@@ -274,9 +371,9 @@ class EventHub:
         """
         frame = {"t": "topic", "topic": topic, "data": payload}
         with self._sync:
-            targets = [cl for cl in self.clients if "__topics__" in cl.subs]
-        for cl in targets:
-            cl.offer(frame)
+            for cl in self.clients:
+                if "__topics__" in cl.subs:
+                    cl.offer(frame)
 
     def publish_event(self, frame: dict) -> None:
         """Broadcast a non-stream event (notification) to all clients.
@@ -286,9 +383,8 @@ class EventHub:
         stream's ring and replayed to late/reconnecting subscribers.
         """
         with self._sync:
-            targets = list(self.clients)
-        for cl in targets:
-            cl.offer(frame)
+            for cl in self.clients:
+                cl.offer(frame)
 
     def publish_stream_event(self, stream_id: str, frame: dict) -> dict:
         """Sequence a per-stream control frame (status/error/exit) into the
@@ -303,16 +399,12 @@ class EventHub:
     def publish_terminal_bytes(self, tid: str, text: str) -> None:
         """Append raw PTY bytes to the stream's byte ring and fan out
         unsequenced ``terminal_output`` frames to subscribers."""
-        with self._sync:
-            ring = self._byte_rings.get(tid)
-            if ring is None:
-                ring = ByteRing()
-                self._byte_rings[tid] = ring
-            ring.append(text)
-            targets = [cl for cl in self.clients if tid in cl.subs]
         frame = {"t": "terminal_output", "tid": tid, "sid": tid, "data": text}
-        for cl in targets:
-            cl.offer(frame)
+        with self._sync:
+            self._byte_ring_locked(tid).append(text)
+            for cl in self.clients:
+                if tid in cl.subs:
+                    cl.offer(frame)
 
     def terminal_snapshot(self, tid: str) -> str:
         """Recent raw output for a terminal, for fresh-pane replay."""

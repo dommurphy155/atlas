@@ -28,6 +28,10 @@ def auth_status(request: Request) -> dict:
     if admin:
         sid = request.cookies.get(SESSION_COOKIE)
         sess = security.get_valid_session(sid) if sid else None
+        # Same IP pinning require_session enforces: status must not report
+        # authenticated for a session replayed from another address.
+        if sess and not security.session_ip_matches(sess, client_ip(request)):
+            sess = None
     return {
         "configured": admin,
         "authenticated": bool(sess),

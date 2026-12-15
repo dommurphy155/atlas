@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#050303" />
+    <title>Atlas — offline</title>
+    <style>
+      /* Self-contained: no external fonts or assets, this page must
+         render with the network down. Matte black / ember orange. */
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        display: grid;
+        place-items: center;
+        background: #050303;
+        color: #f4ede3;
+        font-family: Geist, system-ui, -apple-system, "Segoe UI", sans-serif;
+        padding: 24px;
+      }
+      main { max-width: 340px; text-align: center; }
+      .mark {
+        width: 56px; height: 56px; margin: 0 auto 20px;
+        border-radius: 14px; background: #c9712e; color: #1a0e03;
+        display: grid; place-items: center;
+        font-size: 28px; font-weight: 800; letter-spacing: -0.02em;
+      }
+      h1 { font-size: 20px; font-weight: 650; margin: 0 0 8px; }
+      p { color: #a08d74; font-size: 14px; line-height: 1.55; margin: 0 0 24px; }
+      a.retry { display: inline-block; text-decoration: none;
+        appearance: none; border: 1px solid rgba(201, 113, 46, 0.36);
+        background: rgba(201, 113, 46, 0.11); color: #f4ede3;
+        font: inherit; font-size: 14px; font-weight: 600;
+        padding: 10px 22px; border-radius: 9px; cursor: pointer;
+      }
+      a.retry:active { background: rgba(201, 113, 46, 0.22); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="mark">A</div>
+      <h1>Atlas is offline</h1>
+      <p>The dashboard could not be reached. Check the connection and try again — nothing has been lost.</p>
+      <a class="retry" href=".">Retry</a>
+    </main>
+  </body>
+</html>

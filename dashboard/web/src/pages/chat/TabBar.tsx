@@ -74,7 +74,7 @@ export default function TabBar({
                 onKeyDown={(e) => e.stopPropagation()}
                 aria-label={`Close ${t.label}`}
               >
-                <X size={12} strokeWidth={1.5} aria-hidden="true" />
+                <X size={12} strokeWidth={1.75} aria-hidden="true" />
               </button>
             </div>
           );
@@ -84,7 +84,7 @@ export default function TabBar({
           onClick={onNewTab}
           title="New terminal tab"
         >
-          <Plus size={13} strokeWidth={1.5} /> Terminal
+          <Plus size={13} strokeWidth={1.75} /> Terminal
         </button>
       </div>
       <div className="chat-tabbar-ctl">
@@ -94,7 +94,7 @@ export default function TabBar({
           title={split ? "Close split view" : "Split view — pick a second conversation"}
           disabled={!activeId && !tabs.some((t) => t.kind === "agent")}
         >
-          <Columns2 size={14} strokeWidth={1.5} /> Split View
+          <Columns2 size={14} strokeWidth={1.75} /> Split View
         </button>
       </div>
     </div>

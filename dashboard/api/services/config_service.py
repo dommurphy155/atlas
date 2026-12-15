@@ -7,9 +7,11 @@ proxy start — never the running process. That is stated in the API response.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
+import tempfile
 import time
 from typing import Any
 
@@ -44,6 +46,31 @@ def _proxy_config():
     return cfg
 
 
+def _atomic_write_text(path, text: str, mode: int = 0o600) -> None:
+    """Write ``text`` to ``path`` atomically with ``mode`` from the start.
+
+    tmp-in-same-dir + fchmod before any bytes land + os.replace: a crash
+    mid-write never leaves a truncated .env/runtime file, and the file is
+    never briefly world-readable between write and a later chmod.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent),
+                               prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def resolved() -> dict[str, Any]:
     """Effective proxy settings for display.
 
@@ -55,7 +82,8 @@ def resolved() -> dict[str, Any]:
     """
     cfg = _proxy_config()
     runtime = read_runtime_provider()
-    provider = (runtime.get("provider") or "").lower()
+    provider = runtime.get("provider")
+    provider = provider.lower() if isinstance(provider, str) else ""
     if provider not in ("openrouter", "nvidia", "kilo"):
         provider = cfg.PROVIDER
     return {
@@ -81,9 +109,13 @@ def providers() -> list[str]:
 
 def read_runtime_provider() -> dict[str, Any]:
     try:
-        return json.loads(_RUNTIME_PROVIDER.read_text(encoding="utf-8"))
+        data = json.loads(_RUNTIME_PROVIDER.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {"provider": "openrouter", "model": ""}
+    if not isinstance(data, dict):
+        # A JSON list/scalar on disk must not crash every .get() caller.
+        return {"provider": "openrouter", "model": ""}
+    return data
 
 
 def write_runtime_provider(provider: str, model: str = "") -> dict[str, Any]:
@@ -92,11 +124,12 @@ def write_runtime_provider(provider: str, model: str = "") -> dict[str, Any]:
     Merges into the existing object rather than replacing it, so fields the CLI
     owns (`selected_at`) survive a dashboard write and vice versa.
     """
-    _RUNTIME_PROVIDER.parent.mkdir(parents=True, exist_ok=True)
     existing: dict[str, Any] = {}
     if _RUNTIME_PROVIDER.exists():
         try:
-            existing = json.loads(_RUNTIME_PROVIDER.read_text(encoding="utf-8"))
+            loaded = json.loads(_RUNTIME_PROVIDER.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
         except (OSError, ValueError):
             existing = {}
     existing.update({
@@ -104,7 +137,7 @@ def write_runtime_provider(provider: str, model: str = "") -> dict[str, Any]:
         "model": model,
         "selected_at": int(time.time()),
     })
-    _RUNTIME_PROVIDER.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    _atomic_write_text(_RUNTIME_PROVIDER, json.dumps(existing, indent=2) + "\n")
     return existing
 
 
@@ -195,7 +228,11 @@ def validate_env(values: dict[str, str]) -> list[str]:
             except ValueError:
                 errs.append(f"{k} must be a number (got {v!r}).")
                 continue
-            if f < 0:
+            if not math.isfinite(f):
+                # float() accepts nan/inf/1e999; written to .env they would
+                # poison every downstream cooldown/suspend computation.
+                errs.append(f"{k} must be a finite number.")
+            elif f < 0:
                 errs.append(f"{k} must not be negative.")
         elif k in _BOOL_KEYS:
             if v.lower() not in ("0", "1", "true", "false", "yes", "no", "on", "off"):
@@ -255,9 +292,7 @@ def write_env(values: dict[str, str], backup: bool = True) -> dict[str, Any]:
     for k, v in safe.items():
         if k not in seen:
             lines.append(f"{k}={v}")
-    ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
-    ENV_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.chmod(ENV_FILE, 0o600)
+    _atomic_write_text(ENV_FILE, "\n".join(lines) + "\n", mode=0o600)
     # A LISTEN_PORT edit through the dashboard must move ports_state.json
     # with it — otherwise `atlas ports` and the harness registry keep
     # reporting (and syncing from) the old port.

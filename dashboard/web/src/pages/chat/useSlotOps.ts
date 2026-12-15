@@ -83,10 +83,15 @@ export function useSlotOps(d: SlotOpsDeps) {
       );
     } catch (e: unknown) {
       loading.delete(s.id);
-      setPaneErrors((prev) => ({
-        ...prev,
-        [slot]: `Could not load this conversation: ${errorMessage(e)}`,
-      }));
+      // Only banner the pane if it still shows THIS session: a slow
+      // failure landing after the user switched panes attached the
+      // error to the wrong conversation.
+      if (slotRef.current[slot].sid === s.id) {
+        setPaneErrors((prev) => ({
+          ...prev,
+          [slot]: `Could not load this conversation: ${errorMessage(e)}`,
+        }));
+      }
     }
   }
 
@@ -112,13 +117,29 @@ export function useSlotOps(d: SlotOpsDeps) {
         // A frame newer than the status that triggered this refetch already
         // landed: keep its buffer rather than clobbering it with the DB view.
         if (atSeq !== undefined && cur.after > atSeq) return prev;
+        const fetched = (r.messages || []) as Message[];
+        // Keep optimistic bubbles the DB has not caught up with yet
+        // (snapshot reload right after a draft materialises / a send):
+        // dropping them made the just-sent message vanish until the
+        // turn ended. Once the persisted copy is present (same role +
+        // content), the optimistic twin is retired instead.
+        const optimistic = cur.messages.filter(
+          (m) =>
+            m.id.startsWith("u-") &&
+            !fetched.some(
+              (f) => f.role === m.role && f.content === m.content,
+            ),
+        );
         return {
           ...cur,
           after: Math.max(cur.after, atSeq ?? 0),
-          messages: (r.messages || []) as Message[],
+          messages: [...fetched, ...optimistic],
           events: (r.events || []) as ChatEvent[],
-          streaming: "",
-          busy: false,
+          // Only a terminal-status refetch (atSeq set) ends the turn.
+          // Snapshot/resync refetches happen mid-turn and must not
+          // clear the streaming buffer or busy state.
+          streaming: atSeq !== undefined ? "" : cur.streaming,
+          busy: atSeq !== undefined ? false : cur.busy,
         };
       });
     } catch {

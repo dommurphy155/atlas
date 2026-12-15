@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
+import time
 import subprocess
 import sys
 from typing import Any
@@ -89,7 +91,7 @@ class PosixPlatform(Platform):
         # Set initial window size so line-oriented apps (vim, etc.) size right.
         try:
             fcntl.ioctl(slave, termios.TIOCSWINSZ,
-                        struct.pack("HHHH", rows, cols, 0, 0))
+                        struct.pack("HHHH", max(5,min(int(rows),300)), max(10,min(int(cols),500)), 0, 0))
         except OSError:
             pass
         try:
@@ -138,38 +140,71 @@ class PosixPlatform(Platform):
             return b""
 
     def write(self, h: PtyHandle, data: bytes) -> None:
-        try:
-            os.write(h.master_fd, data)  # type: ignore[arg-type]
-        except OSError:
-            pass
+        # Partial-write loop: one os.write may accept only part of a large
+        # paste; dropping the rest silently truncated terminal input.
+        if h.master_fd is None:
+            return
+        view = memoryview(data)
+        while view:
+            try:
+                n = os.write(h.master_fd, view)
+            except (BlockingIOError, InterruptedError):
+                time.sleep(0.01)
+                continue
+            except OSError:
+                return
+            if n <= 0:
+                return
+            view = view[n:]
 
     def resize(self, h: PtyHandle, cols: int, rows: int) -> None:
         import fcntl
         import struct
         import termios
+        cols = max(10, min(int(cols), 500))
+        rows = max(5, min(int(rows), 300))
         if h.master_fd is None:
             return
         try:
             fcntl.ioctl(h.master_fd, termios.TIOCSWINSZ,
-                        struct.pack("HHHH", rows, cols, 0, 0))  # type: ignore[arg-type]
+                        struct.pack("HHHH", max(5,min(int(rows),300)), max(10,min(int(cols),500)), 0, 0))  # type: ignore[arg-type]
         except OSError:
             pass
 
     def kill(self, h: PtyHandle) -> None:
+        """TERM the group, grace, KILL the group, reap. Synchronous —
+        callers on an event loop must run this in a thread (terminal.kill
+        does). Previously SIGTERM-only with no wait: shells ignoring TERM
+        lived forever and exited children stayed zombies."""
         if h.closed:
             return
         h.closed = True
-        try:
-            if h.proc and h.proc.poll() is None:
-                os.killpg(os.getpgid(h.pid), 15)  # SIGTERM the group
-        except OSError:
-            pass
+        proc = h.proc
+        if proc is not None and proc.poll() is None:
+            for sig, grace in ((signal.SIGTERM, 1.0),
+                               (getattr(signal, "SIGKILL", signal.SIGTERM), 1.0)):
+                try:
+                    os.killpg(os.getpgid(h.pid), sig)
+                except OSError:
+                    try:
+                        proc.send_signal(sig)
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    proc.wait(timeout=grace)
+                    break
+                except Exception:  # noqa: BLE001 - timeout: escalate
+                    continue
+        elif proc is not None:
+            try:
+                proc.wait(timeout=0.5)  # reap
+            except Exception:  # noqa: BLE001
+                pass
         try:
             if h.master_fd is not None:
                 os.close(h.master_fd)
         except OSError:
             pass
-        # Drop the number: a later read() must never touch a recycled fd.
         h.master_fd = None
 
     def poll(self, h: PtyHandle) -> int | None:
@@ -211,6 +246,8 @@ class WindowsPlatform(Platform):
             pass
 
     def resize(self, h: PtyHandle, cols: int, rows: int) -> None:
+        cols = max(10, min(int(cols), 500))
+        rows = max(5, min(int(rows), 300))
         try:
             h.proc.setwinsize(rows, cols)
         except Exception:  # noqa: BLE001
@@ -224,6 +261,14 @@ class WindowsPlatform(Platform):
             h.proc.terminate(force=True)
         except Exception:  # noqa: BLE001
             pass
+        # Reap so the ConPTY child does not linger as a zombie handle.
+        for _ in range(20):
+            try:
+                if not h.proc.isalive():
+                    break
+            except Exception:  # noqa: BLE001
+                break
+            time.sleep(0.05)
 
     def poll(self, h: PtyHandle) -> int | None:
         try:

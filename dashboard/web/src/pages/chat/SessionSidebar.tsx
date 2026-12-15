@@ -18,6 +18,8 @@ export default function SessionSidebar({
   activeId,
   query,
   onQuery,
+  searchResults = null,
+  searching = false,
   onSelect,
   onPrefetch,
   onNew,
@@ -38,6 +40,9 @@ export default function SessionSidebar({
   activeId: string;
   query: string;
   onQuery: (q: string) => void;
+  /** Backend title+content results for the query; null = not searched. */
+  searchResults?: Session[] | null;
+  searching?: boolean;
   onSelect: (s: Session) => void;
   onPrefetch?: (s: Session) => void;
   onNew: () => void;
@@ -74,11 +79,28 @@ export default function SessionSidebar({
     io.observe(el);
     return () => io.disconnect();
   }, [hasMore, collapsed]);
-  const shown = query
-    ? sessions.filter((s) =>
-        s.title.toLowerCase().includes(query.toLowerCase()),
-      )
-    : sessions;
+  // Title matches from the loaded list (covers history rows instantly)
+  // merged with backend title+content results (covers owned sessions
+  // beyond the loaded page, with snippets). Backend row wins on dupes
+  // because it carries the snippet.
+  const shown = (() => {
+    if (!query.trim()) return sessions;
+    const local = sessions.filter((s) =>
+      s.title.toLowerCase().includes(query.trim().toLowerCase()),
+    );
+    if (!searchResults) return local;
+    const byId = new Map<string, Session>();
+    for (const s of local) byId.set(s.id, s);
+    for (const s of searchResults) {
+      byId.set(s.id, { ...byId.get(s.id), ...s });
+    }
+    const localIds = new Set(local.map((s) => s.id));
+    return [
+      ...searchResults.map((s) => byId.get(s.id)!),
+      ...local.filter((s) => !searchResults.some((r) => r.id === s.id) &&
+        localIds.has(s.id)),
+    ];
+  })();
 
   return (
     <aside
@@ -103,21 +125,58 @@ export default function SessionSidebar({
           aria-label={collapsed ? "Show sessions panel" : "Collapse sessions panel"}
           title={collapsed ? "Show sessions panel" : "Collapse sessions panel"}
         >
-          <PanelLeft size={16} strokeWidth={1.5} aria-hidden="true" />
+          <PanelLeft size={16} strokeWidth={1.75} aria-hidden="true" />
         </button>
         <button className="chat-new-session" onClick={onNew}>
-          <Plus size={13} strokeWidth={1.5} /> New Session
+          <Plus size={13} strokeWidth={1.75} /> New Session
         </button>
       </div>
       {!collapsed && (
         <>
-      <input
-        className="chat-session-search"
-        placeholder="Search sessions…"
-        aria-label="Search sessions"
-        value={query}
-        onChange={(e) => onQuery(e.target.value)}
-      />
+      <div className="chat-session-searchwrap">
+        <input
+          id="chat-session-search"
+          className="chat-session-search"
+          placeholder="Search title and content…"
+          aria-label="Search sessions by title and content"
+          type="search"
+          value={query}
+          onChange={(e) => onQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              onQuery("");
+            } else if (e.key === "Enter" && shown.length) {
+              e.preventDefault();
+              if (splitPicker) onPickRight?.(shown[0]);
+              else onSelect(shown[0]);
+            } else if (e.key === "ArrowDown") {
+              e.preventDefault();
+              listRef.current
+                ?.querySelector<HTMLElement>(".chat-session-main")
+                ?.focus();
+            }
+          }}
+        />
+        {query && (
+          <button
+            type="button"
+            className="chat-session-search-clear"
+            aria-label="Clear search"
+            title="Clear search (Esc)"
+            onClick={() => onQuery("")}
+          >
+            <XCircle size={13} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      {query.trim() && (
+        <div className="chat-search-status" role="status" aria-live="polite">
+          {searching
+            ? "Searching content…"
+            : `${shown.length} result${shown.length === 1 ? "" : "s"} for “${query.trim()}”`}
+        </div>
+      )}
       <div className="chat-sessions-list" ref={listRef}>
         {loading && shown.length === 0 && (
           <div aria-label="Loading sessions" role="status">
@@ -126,11 +185,18 @@ export default function SessionSidebar({
             ))}
           </div>
         )}
-        {!loading && shown.length === 0 && (
+        {!loading && !searching && shown.length === 0 && (
           <div className="chat-empty-sm">
-            {query
-              ? `No sessions match “${query}”.`
-              : "No sessions for this agent yet — start one."}
+            {query.trim() ? (
+              <>
+                No sessions match “{query.trim()}” in title or content.{" "}
+                <button type="button" className="chat-link" onClick={() => onQuery("")}>
+                  Clear search
+                </button>
+              </>
+            ) : (
+              "No sessions for this agent yet — start one."
+            )}
           </div>
         )}
         {shown.map((s) => {
@@ -194,6 +260,11 @@ export default function SessionSidebar({
                     );
                   })()}
                 </div>
+                {s.snippet && (
+                  <div className="chat-session-snippet" title={s.snippet}>
+                    {s.snippet}
+                  </div>
+                )}
               </div>
               {badge ? (
                 <span className={`chat-badge ${s.status}`}>{badge}</span>
@@ -215,7 +286,7 @@ export default function SessionSidebar({
                   }}
                   onKeyDown={(e) => e.stopPropagation()}
                 >
-                  <Pencil size={12} aria-hidden="true" strokeWidth={1.5} />
+                  <Pencil size={12} aria-hidden="true" strokeWidth={1.75} />
                 </button>
                 <button
                   aria-label={`Delete ${s.title}`}
@@ -226,7 +297,7 @@ export default function SessionSidebar({
                   }}
                   onKeyDown={(e) => e.stopPropagation()}
                 >
-                  <XCircle size={13} aria-hidden="true" strokeWidth={1.5} />
+                  <XCircle size={13} aria-hidden="true" strokeWidth={1.75} />
                 </button>
               </div>
             </div>
