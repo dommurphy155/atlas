@@ -174,6 +174,15 @@ def _apply_build_steps(repo_root: Path, changed: list[str]) -> list[str]:
     """
     steps: list[str] = []
 
+    # Snapshot/API pushes strip exec bits (mode 100755 -> 100644), which
+    # breaks /usr/local/bin/atlas -> atlas/bin/atlas symlinks. Heal the
+    # known executables on every update.
+    if os.name != "nt":
+        for rel in ("atlas/bin/atlas", "install.sh", "npm/bin/atlas.js"):
+            p = repo_root / rel
+            if p.is_file() and not os.access(p, os.X_OK):
+                p.chmod(p.stat().st_mode | 0o111)
+
     if any(c in ("requirements.txt", "pyproject.toml") for c in changed):
         req = repo_root / "requirements.txt"
         if req.is_file():
