@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 
 from _console import make_console as _make_console  # shared factory (atlas/bin/_console.py)
 from rich.progress import Progress, SpinnerColumn, TextColumn
-from rich.prompt import Confirm, Prompt
+from rich.prompt import Prompt
 from rich.table import Table
 
 # Type-only import for the _ctx_str helper.
@@ -334,8 +334,7 @@ def _do_restart() -> bool:
 
     Calls `<bin> stop` then `<bin> start` via subprocess, where `<bin>`
     is the configured CLI name (`ATLAS_BIN_NAME`, defaults to `atlas`).
-    Subprocess chatter (runtime line, stopping/starting banners) is
-    summarised to one line per step; full output only on failure.
+    Subprocess chatter is swallowed; full output only on failure.
     """
     import subprocess
     bin_name = os.environ.get("ATLAS_BIN_NAME", "atlas")
@@ -348,27 +347,18 @@ def _do_restart() -> bool:
                 if out and out.strip():
                     CONSOLE.print(f"[dim]{out.strip()}[/dim]")
             return False
-        # e.g. "OK: stopped atlas-proxy.service" -> "stopped atlas-proxy.service"
-        detail = ""
-        for line in (result.stdout or "").splitlines():
-            if line.startswith("OK:"):
-                detail = line[3:].strip()
-        CONSOLE.print(f"[dim]  {detail or action + ' ok'}[/dim]")
     return True
 
 
-def _confirm_and_restart() -> None:
-    if Confirm.ask("Restart proxy now?", default=True):
-        if _do_restart():
-            CONSOLE.print("[green]✓[/green] Proxy restarted")
-    else:
-        CONSOLE.print("[dim]Restart later with: atlas restart[/dim]")
+def _restart() -> None:
+    """Auto-restart after a selection — no prompt, one line on success."""
+    if _do_restart():
+        CONSOLE.print("[green]✓[/green] Proxy restarted")
 
 
 def _report_selected(label: str, model: str) -> None:
     CONSOLE.print()
     CONSOLE.print(f"[green]✓[/green] [bold]{model}[/bold] [dim]· {label}[/dim]")
-    CONSOLE.print(f"[dim]  saved to {RUNTIME_PROVIDER_FILE}[/dim]")
 
 
 def cmd_switch(args) -> int:
@@ -383,14 +373,14 @@ def cmd_switch(args) -> int:
     provider_arg = getattr(args, "provider", None)
     model_arg = getattr(args, "model", None)
 
-    # Direct pick: atlas switch --nvidia <model> — save + offer restart,
+    # Direct pick: atlas switch --nvidia <model> — save + restart,
     # no interactive menu.
     if provider_arg in ("openrouter", "nvidia", "kilo") and model_arg:
         provider_slug = provider_arg
         label = _label_for_slug(provider_slug)
         _save_selected(provider_slug, model_arg)
         _report_selected(label, model_arg)
-        _confirm_and_restart()
+        _restart()
         return 0
 
     if provider_arg in ("openrouter", "nvidia", "kilo"):
@@ -449,6 +439,6 @@ def cmd_switch(args) -> int:
     # Save selection + restart
     _save_selected(provider_slug, chosen)
     _report_selected(label, chosen)
-    _confirm_and_restart()
+    _restart()
 
     return 0

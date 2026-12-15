@@ -239,7 +239,7 @@ def test_switch_pure_helpers(tmp_path, monkeypatch):
     assert [m.id for m in sw._filter_models(models, "CONV")] == ["b/chat-y"]
 
 
-def test_switch_pick_provider_and_restart(tmp_path, monkeypatch):
+def test_switch_pick_provider_and_restart(tmp_path, monkeypatch, capsys):
     import bin.switch as sw
     import rich.prompt
     monkeypatch.setattr(rich.prompt.Prompt, "ask", staticmethod(lambda *a, **k: "2"))
@@ -250,13 +250,16 @@ def test_switch_pick_provider_and_restart(tmp_path, monkeypatch):
 
     class R:
         returncode = 0
-        stdout = "ok"
+        stdout = "OK: stopped atlas-proxy.service"
         stderr = ""
 
     import subprocess as _sp
     monkeypatch.setattr(_sp, "run", lambda cmd, **kw: calls.append(cmd) or R())
-    sw._do_restart()
+    capsys.readouterr()  # drain provider menu
+    assert sw._do_restart() is True
     assert [c[1] for c in calls] == ["stop", "start"]
+    # Success is silent — only the caller's "✓ Proxy restarted" shows.
+    assert capsys.readouterr().out == ""
 
 
 # ---------------------------------------------------------------------------
@@ -310,7 +313,7 @@ def test_switch_picker_paging(tmp_path, monkeypatch):
     assert sw._pick_model_interactive(models, "OpenRouter") == "p/m20"
 
 
-def test_switch_cmd_flow_happy_and_back(tmp_path, monkeypatch):
+def test_switch_cmd_flow_happy_and_back(tmp_path, monkeypatch, capsys):
     import bin.switch as sw
     from bin.models import Model
     monkeypatch.setattr(sw, "RUNTIME_PROVIDER_FILE", tmp_path / "rp.json")
@@ -321,11 +324,15 @@ def test_switch_cmd_flow_happy_and_back(tmp_path, monkeypatch):
 
     monkeypatch.setattr(sw, "_fetch_for_provider", fake_fetch)
     monkeypatch.setattr(sw, "_pick_model_interactive", lambda models, label: "p/m1")
-    monkeypatch.setattr(sw, "_do_restart", lambda: None)
-    import rich.prompt
-    monkeypatch.setattr(rich.prompt.Confirm, "ask", staticmethod(lambda *a, **k: True))
+    monkeypatch.setattr(sw, "_do_restart", lambda: True)
     assert sw.cmd_switch(_args()) == 0
     assert (tmp_path / "rp.json").exists()
+    out = capsys.readouterr().out
+    # Selection summary + single restart line; no saved-path, no prompt,
+    # no stopped/started service chatter.
+    assert "p/m1" in out and "Proxy restarted" in out
+    assert "saved to" not in out and "Restart proxy now" not in out
+    assert "stopped atlas" not in out and "started atlas" not in out
     # Back out at picker -> 0, nothing saved anew.
     monkeypatch.setattr(sw, "_pick_model_interactive", lambda models, label: None)
     assert sw.cmd_switch(_args()) == 0
