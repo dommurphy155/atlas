@@ -275,6 +275,9 @@ def update_github(repo_root: Path) -> UpdateResult:
 
     # git pull --ff-only: fetch + fast-forward in one step. Refuses (safely) if
     # the local tree has diverged or has conflicting local commits.
+    # Exec-bit healing (snapshot pushes strip modes) must not block the
+    # next pull as a "local change": ignore file-mode diffs in this repo.
+    _git("config", "core.fileMode", "false", cwd=repo_root, timeout=15)
     pull = _git("pull", "--ff-only", cwd=repo_root, timeout=180)
     if pull.returncode != 0:
         raise UpdateError(
