@@ -41,6 +41,19 @@ _SESSION_DATA_DIR = os.environ.get("DASHBOARD_DATA_DIR") or tempfile.mkdtemp(
 os.environ.setdefault("DASHBOARD_DATA_DIR", _SESSION_DATA_DIR)
 
 
+def pytest_pyfunc_call(pyfuncitem):
+    """Run ``async def test_*`` without pytest-asyncio (not a dependency)."""
+    import asyncio
+    import inspect
+
+    if inspect.iscoroutinefunction(pyfuncitem.function):
+        kwargs = {name: pyfuncitem.funcargs[name]
+                  for name in pyfuncitem._fixtureinfo.argnames}
+        asyncio.run(pyfuncitem.function(**kwargs))
+        return True
+    return None
+
+
 @pytest.fixture()
 def _db_env(tmp_path, monkeypatch):
     """Isolated dashboard DB fixture (single definition, used suite-wide).

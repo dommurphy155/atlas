@@ -6,13 +6,34 @@ export default function AgentPicker({
   agents,
   active,
   onSelect,
+  multiActive = false,
+  onMulti,
 }: {
   agents: Agent[];
   active: string;
   onSelect: (name: string) => void;
+  /** Multi-Chat room tab, first and prominent (spec §2.11). */
+  multiActive?: boolean;
+  onMulti?: () => void;
 }) {
   return (
     <div className="chat-agents">
+      {onMulti && (
+        <button
+          className={`chat-agent-chip room-multi-chip ${multiActive ? "on" : ""}`}
+          onClick={onMulti}
+          aria-pressed={multiActive}
+          aria-label="Multi-Chat — Hermes, Claude and Codex in one room"
+          title="Multi-Chat: Hermes leads, Claude writes, Codex reviews"
+        >
+          <span className="room-multi-marks" aria-hidden="true">
+            <AgentIcon agent="hermes" size={16} />
+            <AgentIcon agent="claude" size={16} />
+            <AgentIcon agent="codex" size={16} />
+          </span>
+          <span className="chat-agent-name">Multi-Chat</span>
+        </button>
+      )}
       {agents.map((a) => {
         const authNote =
           a.name === "codex" && a.installed

@@ -60,11 +60,14 @@ export default function PermissionsButton({
   mode,
   onChange,
   disabled,
+  modes,
 }: {
   agent: string;
   mode: PermissionMode;
   onChange: (mode: PermissionMode) => void;
   disabled?: boolean;
+  /** Restrict offered modes (room: Codex is read-only, no Full access). */
+  modes?: PermissionMode[];
 }) {
   const [open, setOpen] = useState(false);
   const note = harnessNote(agent);
@@ -91,7 +94,7 @@ export default function PermissionsButton({
         label="Permissions"
         className="perm-menu"
       >
-        {PERMISSION_MODES.map((m) => (
+        {PERMISSION_MODES.filter((m) => !modes || modes.includes(m.id)).map((m) => (
           <button
             key={m.id}
             type="button"

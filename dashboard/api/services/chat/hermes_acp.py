@@ -50,7 +50,9 @@ ACP_MODES = {"ask": "default", "approve_for_me": "accept_edits",
 APPROVAL_TIMEOUT_S = 50.0
 
 
-def new_ctx(turn: Turn, mode: str) -> dict[str, Any]:
+def new_ctx(turn: Turn, mode: str,
+            mcp_servers: list[dict[str, Any]] | None = None,
+            ) -> dict[str, Any]:
     return {
         "stage": "init",          # init -> session -> mode -> model -> prompt -> ready
         "next_id": 0,
@@ -65,6 +67,9 @@ def new_ctx(turn: Turn, mode: str) -> dict[str, Any]:
         "cwd": turn.cwd or "",
         "acp_mode": ACP_MODES.get(mode, "default"),
         "tried_new": False,
+        # ACP session/new|resume mcpServers (room delegation tool);
+        # [] keeps the plain-chat behaviour byte-identical.
+        "mcp_servers": mcp_servers or [],
     }
 
 
@@ -212,12 +217,12 @@ def _response(obj: dict[str, Any], ctx: dict[str, Any]) -> list[Event]:
             ctx["replay"] = True
             _send(ctx, "session/resume", {
                 "sessionId": ctx["ref"], "cwd": ctx["cwd"],
-                "mcpServers": []})
+                "mcpServers": ctx.get("mcp_servers") or []})
         else:
             ctx["tried_new"] = True
             _send(ctx, "session/new", {
                 "cwd": ctx["cwd"],
-                "mcpServers": []})
+                "mcpServers": ctx.get("mcp_servers") or []})
         return []
 
     if method in ("session/new", "session/resume"):
@@ -230,7 +235,7 @@ def _response(obj: dict[str, Any], ctx: dict[str, Any]) -> list[Event]:
                 ctx["ref"] = ""
                 _send(ctx, "session/new", {
                     "cwd": ctx["cwd"],
-                    "mcpServers": []})
+                    "mcpServers": ctx.get("mcp_servers") or []})
                 return [Event("raw", text="ACP resume failed; new session")]
             return _fail(ctx, f"Hermes ACP {method} failed: {_err(error)}")
         ctx["session_id"] = str(result.get("sessionId") or ctx["ref"] or "")

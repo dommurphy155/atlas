@@ -10,6 +10,7 @@ import "./styles/tokens.css";
 import "./styles/shell.css";
 import "./styles/chat.css";
 import "./styles/chat-responsive.css";
+import "./styles/room.css";
 import PwaPrompt from "./pwa/PwaPrompt";
 import { registerServiceWorker } from "./pwa/register";
 

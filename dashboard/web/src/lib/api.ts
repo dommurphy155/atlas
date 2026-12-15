@@ -661,6 +661,107 @@ export const api = {
       body: JSON.stringify({ path }),
     }),
 
+  // Multi-Agent Room (spec §2.11): rooms, timeline, board, approvals.
+  roomList: (q = "", archived = false, limit = 50, offset = 0) =>
+    req<{ rooms: import("../pages/chat/room/roomTypes").Room[]; total: number }>(
+      `/room/rooms?q=${encodeURIComponent(q)}&archived=${archived}&limit=${limit}&offset=${offset}`),
+  roomSearch: (q: string, limit = 30) =>
+    req<{ rooms: import("../pages/chat/room/roomTypes").Room[]; total?: number }>(
+      `/room/search?q=${encodeURIComponent(q)}&limit=${limit}`),
+  roomCreate: (title: string, cwd: string,
+               permissionModes: Record<string, string> = {}) =>
+    req<import("../pages/chat/room/roomTypes").RoomDetail>("/room/rooms", {
+      method: "POST",
+      body: JSON.stringify({ title, cwd, permission_modes: permissionModes }),
+    }),
+  roomGet: (roomId: string) =>
+    req<import("../pages/chat/room/roomTypes").RoomDetail>(
+      `/room/rooms/${roomId}`),
+  roomPatch: (roomId: string, patch: Record<string, unknown>) =>
+    req<{ room: import("../pages/chat/room/roomTypes").Room }>(
+      `/room/rooms/${roomId}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  roomArchive: (roomId: string) =>
+    req<{ room: import("../pages/chat/room/roomTypes").Room }>(
+      `/room/rooms/${roomId}/archive`, { method: "POST" }),
+  roomRestore: (roomId: string) =>
+    req<{ room: import("../pages/chat/room/roomTypes").Room }>(
+      `/room/rooms/${roomId}/restore`, { method: "POST" }),
+  roomPostMessage: (roomId: string, content: string,
+                    replyTo = "", replyToAgent = "") =>
+    req<{ message: import("../pages/chat/room/roomTypes").TimelineItem;
+          mentions: string[]; unknown_mentions: string[];
+          routed_to: string[]; dispatch?: string }>(
+      `/room/rooms/${roomId}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ content, reply_to: replyTo || null,
+                               reply_to_agent: replyToAgent || null }),
+      }, 60_000),
+  roomTimeline: (roomId: string, afterSeq = 0, limit = 200) =>
+    req<{ items: import("../pages/chat/room/roomTypes").TimelineItem[];
+          max_seq?: number }>(
+      `/room/rooms/${roomId}/timeline?after_seq=${afterSeq}&limit=${limit}`),
+  roomTasks: (roomId: string) =>
+    req<{ tasks: import("../pages/chat/room/roomTypes").RoomTask[];
+          board: Record<string, import("../pages/chat/room/roomTypes").RoomTask[]>;
+          columns: string[] }>(`/room/rooms/${roomId}/tasks`),
+  roomTask: (roomId: string, taskId: string) =>
+    req<{ task: import("../pages/chat/room/roomTypes").RoomTask;
+          handover?: Record<string, unknown> }>(
+      `/room/rooms/${roomId}/tasks/${taskId}`),
+  roomApprovals: (roomId: string, status = "pending") =>
+    req<{ approvals: import("../pages/chat/room/roomTypes").RoomApproval[];
+          available?: boolean }>(
+      `/room/rooms/${roomId}/approvals?status=${status}`),
+  roomResolveApproval: (roomId: string, approvalId: string,
+                        decision: "allow_once" | "always" | "deny") =>
+    req<{ ok: boolean }>(`/room/rooms/${roomId}/approvals/${approvalId}`, {
+      method: "POST", body: JSON.stringify({ decision }),
+    }),
+  roomStop: (roomId: string, agent: string) =>
+    req<{ ok: boolean }>(`/room/rooms/${roomId}/stop`, {
+      method: "POST", body: JSON.stringify({ agent }),
+    }),
+  roomStopAll: (roomId: string) =>
+    req<{ ok: boolean }>(`/room/rooms/${roomId}/stop-all`, { method: "POST" }),
+  roomResume: (roomId: string, agent = "", taskId = "", budgetRaise?: number) =>
+    req<{ ok: boolean }>(`/room/rooms/${roomId}/resume`, {
+      method: "POST",
+      body: JSON.stringify({ agent: agent || null, task_id: taskId || null,
+                             budget_raise: budgetRaise ?? null }),
+    }),
+  roomRedirect: (roomId: string, content: string, agent = "") =>
+    req<{ ok: boolean; routed_to: string[] }>(
+      `/room/rooms/${roomId}/redirect`, {
+        method: "POST",
+        body: JSON.stringify({ content, agent: agent || null }),
+      }),
+  roomSetMemberPermission: (roomId: string, agent: string, mode: string) =>
+    req<{ member: import("../pages/chat/room/roomTypes").RoomMember }>(
+      `/room/rooms/${roomId}/members/${agent}`, {
+        method: "PATCH", body: JSON.stringify({ permission_mode: mode }),
+      }),
+  roomCheckpoints: (roomId: string) =>
+    req<{ checkpoints: import("../pages/chat/room/roomTypes").RoomCheckpoint[] }>(
+      `/room/rooms/${roomId}/checkpoints`),
+  roomCompareCheckpoints: (roomId: string, a: string, b: string) =>
+    req<{ files: { path: string; additions?: number; deletions?: number }[];
+          available?: boolean; a?: unknown; b?: unknown }>(
+      `/room/rooms/${roomId}/checkpoints/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`),
+  roomRollbackRequest: (roomId: string, checkpointId: string) =>
+    req<{ approval?: import("../pages/chat/room/roomTypes").RoomApproval }>(
+      `/room/rooms/${roomId}/checkpoints/${checkpointId}/rollback-request`,
+      { method: "POST" }),
+  roomDigest: (roomId: string) =>
+    req<{ digest: { content: string; data?: Record<string, unknown>;
+                    version?: number; source_seq?: number } }>(
+      `/room/rooms/${roomId}/digest`),
+  roomChanges: (roomId: string) =>
+    req<{ files: { path: string; additions?: number; deletions?: number }[];
+          available?: boolean;
+          checkpoint?: import("../pages/chat/room/roomTypes").RoomCheckpoint | null;
+          diff_stats?: Record<string, unknown> }>(
+      `/room/rooms/${roomId}/changes`),
+
   // Overview: per-harness usage from stored chat data
   harnessUsage: () => req<HarnessUsageResult>("/analytics/harness-usage"),
 };

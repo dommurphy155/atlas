@@ -17,6 +17,7 @@ import { useSessionOps } from "./useSessionOps";
 import { useFrameApply } from "./useFrameApply";
 import { useChatActions } from "./useChatActions";
 import PaneView from "./PaneView";
+import RoomWorkspace from "./room/RoomWorkspace";
 import Shortcuts from "./Shortcuts";
 import { notifyEnabled, setNotifyEnabled } from "./notify";
 import { Agent, Session, Notification, Tab, PermissionMode } from "./types";
@@ -113,6 +114,16 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     () => typeof window !== "undefined" && window.innerWidth <= 640,
   );
   const [expanded, setExpanded] = useState(false);
+  // Multi-Chat room (spec §2.11): first tab beside individual harness
+  // chats. Persisted so a reload lands back in the room.
+  const [multiActive, setMultiActive] = useState(
+    () => { try { return localStorage.getItem("atlas.chat.multi") === "1"; }
+            catch { return false; } },
+  );
+  useEffect(() => {
+    try { localStorage.setItem("atlas.chat.multi", multiActive ? "1" : "0"); }
+    catch { /* persistence is best-effort */ }
+  }, [multiActive]);
   const [slotA, setSlotA] = useState<Slot>(emptySlot);
   const [slotB, setSlotB] = useState<Slot>(emptySlot);
   const [notifications, setNotifications] = useState<Notification[]>([]);
@@ -449,6 +460,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
      is left untouched. */
   const switchAgent = (name: string) => {
     if (!name) return;
+    setMultiActive(false);
     setActiveAgent(name);
     const cur = getDraft(activeTab);
     if (cur && cur.agent !== name && slotA.sid === cur.id && slotA.messages.length === 0) {
@@ -833,9 +845,16 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
 
       <AgentPicker
         agents={agents}
-        active={activeAgent}
+        active={multiActive ? "" : activeAgent}
         onSelect={switchAgent}
+        multiActive={multiActive}
+        onMulti={() => setMultiActive(true)}
       />
+
+      {multiActive ? (
+        <RoomWorkspace user={user} />
+      ) : (
+        <>
 
       <TabBar
         tabs={tabs}
@@ -960,6 +979,9 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
           )}
         </div>
       </div>
+
+        </>
+      )}
 
       <Shortcuts
         open={shortcutsOpen}

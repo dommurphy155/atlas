@@ -25,7 +25,7 @@ from .config import (
     SECURITY_CONTACT,
     WEB_DIST,
 )
-from .routers import analytics, auth, config, git, harness, keys, models, monitor, security, system
+from .routers import analytics, auth, config, git, harness, keys, models, monitor, room, security, system
 from .routers.chat_pkg import attachments as _chat_attachments
 from .routers.chat_pkg import discovery as _chat_discovery
 from .routers.chat_pkg import folders as _chat_folders
@@ -391,6 +391,9 @@ def _startup() -> None:
     try:
         from .services.chat import store as _chat_store
         _chat_store.init_chat_tables()
+        # Multi-Agent Room tables (additive, same pattern).
+        from .services.room import store as _room_store
+        _room_store.init_room_tables()
         # A turn that died with the previous process must not leave its row
         # "active" forever — that would wedge the composer for that session.
         from .services.chat import runtime as _chat_runtime
@@ -473,6 +476,7 @@ app.include_router(security.router)    # /security/* — session + CSRF + reauth
 app.include_router(models.router)      # /models/* — session + CSRF + reauth
 app.include_router(harness.router)     # /harness/* — session + CSRF + reauth
 app.include_router(git.router)         # /git/* — session + CSRF (mutations audited)
+app.include_router(room.router)        # /room/* — Multi-Agent Room (session + CSRF)
 app.include_router(_chat_sessions.router)  # /chat/sessions*
 app.include_router(_chat_discovery.router)  # /chat/agents, /chat/commands
 app.include_router(_chat_terminals.router)  # /chat/terminals*
