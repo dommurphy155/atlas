@@ -70,3 +70,33 @@ test("registration is production-only and scope-relative", () => {
   assert.match(reg, /import\.meta\.env\.PROD/);
   assert.match(reg, /register\("sw\.js", \{ scope: "\.\/"/);
 });
+
+test("install prompt: gated on first chat + auth, dismissal persists, 44px, top", () => {
+  const tsx = read("src/pwa/PwaPrompt.tsx");
+  const css = read("src/pwa/pwa.css");
+  const send = read("src/pages/chat/useSend.ts");
+  // No ambush on login/first load: needs first successful chat + session.
+  assert.match(tsx, /atlas-first-chat-sent/);
+  assert.match(tsx, /installPending && authed/);
+  assert.match(send, /atlas-first-chat-sent/);
+  // Dismissal persists for the install prompt, not just iOS hint.
+  assert.match(tsx, /atlas-install-prompt-dismissed/);
+  assert.match(tsx, /localStorage\.setItem\(INSTALL_DISMISSED_KEY/);
+  // Never over bottom nav/composer; 44px dismiss + action targets.
+  assert.match(css, /top: calc\(var\(--topbar-h/);
+  assert.doesNotMatch(css, /\.pwa-prompts \{[^}]*bottom:/);
+  assert.match(css, /width: 44px;\s*height: 44px/);
+  assert.match(css, /min-height: 44px/);
+});
+
+test("composer: 16px input wins specificity, overflow menu + fades exist", () => {
+  const css = read("src/styles/chat-responsive.css");
+  const conv = read("src/pages/chat/Conversation.tsx");
+  const picker = read("src/pages/chat/AgentPicker.tsx");
+  assert.match(css, /\.chat-composer textarea\.chat-input[\s\S]*?font-size: 16px/);
+  assert.match(css, /\.chat-quick \.chat-quick-secondary \{ display: none; \}/);
+  assert.match(css, /scroll-fade-r/);
+  assert.match(conv, /chat-quick-more/);
+  assert.match(conv, /More composer actions/);
+  assert.match(picker, /scrollIntoView/);
+});

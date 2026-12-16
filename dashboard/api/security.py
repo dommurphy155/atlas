@@ -836,3 +836,22 @@ def rate_limit_check(key: str, limit: int, window: int = 60) -> tuple[bool, int]
             # Cleanup old entries
             conn.execute("DELETE FROM rate_limit WHERE window_start < ?", (ts - 3600,))
     return count <= limit, max(0, limit - count)
+
+
+def rate_limit_peek(key: str, limit: int, window: int = 60) -> int:
+    """Seconds until this bucket frees up (0 = under the limit).
+
+    Read-only: checking must not consume budget. Retry-After used to
+    be the full window regardless of position in it, so the login
+    countdown hit zero while still limited and "lied" (swarm4).
+    """
+    ts = db.now()
+    window_start = ts - (ts % window)
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT count FROM rate_limit WHERE key = ? AND window_start = ?",
+            (key, window_start),
+        ).fetchone()
+    if row and row["count"] >= limit:
+        return max(1, window_start + window - ts)
+    return 0

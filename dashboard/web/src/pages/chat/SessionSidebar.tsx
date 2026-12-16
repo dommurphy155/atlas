@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { rovingIndex } from "../../lib/keyboard";
 import { CheckCircle2, XCircle, Plus, Pencil, PanelLeft } from "lucide-react";
 import { Session, statusColor, statusLabel, relTime, absTime, shortDate, isoTime } from "./types";
 import AgentIcon from "./AgentIcon";
@@ -60,6 +61,7 @@ export default function SessionSidebar({
   hasMore?: boolean;
   onLoadMore?: () => void;
 }) {
+  const [focusId, setFocusId] = useState("");
   const sentinelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const loadMoreRef = useRef(onLoadMore);
@@ -101,6 +103,54 @@ export default function SessionSidebar({
         localIds.has(s.id)),
     ];
   })();
+
+  /* Roving tabindex: the whole list is ONE Tab stop (was 3 per session —
+     156 Tabs to the composer). Arrows move, Right reaches rename/delete,
+     Left returns. */
+  const rovingId =
+    shown.some((x) => x.id === focusId) ? focusId
+    : shown.some((x) => x.id === activeId) ? activeId
+    : shown[0]?.id || "";
+  const onListKey = (e: React.KeyboardEvent) => {
+    const list = listRef.current;
+    if (!list) return;
+    const target = e.target as HTMLElement;
+    const row = target.closest(".chat-session");
+    // Actions are horizontal (rename, delete): Right walks
+    // session -> rename -> delete, Left walks back. The buttons
+    // must NOT stopPropagation on keydown or this handler never
+    // fires and Delete is keyboard-unreachable (swarm3 regression).
+    if (target.closest(".chat-session-actions") &&
+        (e.key === "ArrowRight" || e.key === "ArrowLeft" ||
+         e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      const btns = Array.from(row?.querySelectorAll<HTMLElement>(
+        ".chat-session-actions button") || []);
+      const idx = btns.indexOf(target);
+      if (e.key === "ArrowLeft" && idx === 0) {
+        e.preventDefault();
+        row?.querySelector<HTMLElement>(".chat-session-main")?.focus();
+        return;
+      }
+      const horiz = e.key === "ArrowRight" ? "ArrowDown"
+        : e.key === "ArrowLeft" ? "ArrowUp" : e.key;
+      const next = rovingIndex(horiz, idx, btns.length);
+      if (next >= 0) { e.preventDefault(); btns[next]?.focus(); }
+      return;
+    }
+    if (e.key === "ArrowRight" && target.classList.contains("chat-session-main")) {
+      e.preventDefault();
+      row?.querySelector<HTMLElement>(".chat-session-actions button")?.focus();
+      return;
+    }
+    const mains = Array.from(list.querySelectorAll<HTMLElement>(".chat-session-main:not(:disabled)"));
+    const idx = mains.indexOf(target.closest(".chat-session-main") as HTMLElement);
+    const next = rovingIndex(e.key, idx, mains.length, "vertical");
+    if (next >= 0) {
+      e.preventDefault();
+      mains[next]?.focus();
+      mains[next]?.scrollIntoView({ block: "nearest" });
+    }
+  };
 
   return (
     <aside
@@ -177,7 +227,7 @@ export default function SessionSidebar({
             : `${shown.length} result${shown.length === 1 ? "" : "s"} for “${query.trim()}”`}
         </div>
       )}
-      <div className="chat-sessions-list" ref={listRef}>
+      <div className="chat-sessions-list" ref={listRef} role="listbox" aria-label="Sessions. Arrow keys move, right arrow for rename and delete." onKeyDown={onListKey}>
         {loading && shown.length === 0 && (
           <div aria-label="Loading sessions" role="status">
             {[0, 1, 2].map((i) => (
@@ -216,6 +266,8 @@ export default function SessionSidebar({
               <button
                 type="button"
                 className="chat-session-main"
+                tabIndex={s.id === rovingId ? 0 : -1}
+                onFocus={() => setFocusId(s.id)}
                 aria-current={activeId === s.id ? "true" : undefined}
                 aria-label={`${s.title}, ${statusLabel(s.status)}`}
                 disabled={splitPicker && s.id === splitLeftId}
@@ -247,7 +299,7 @@ export default function SessionSidebar({
                     return (
                       <>
                         <span>
-                          {statusLabel(s.status)}
+                          {!badge && statusLabel(s.status)}
                           {s.source === "history" && (
                             <span className="chat-hist-tag" title="From local harness history">
                               {" "}· history{s.project ? ` · ${s.project}` : ""}
@@ -278,24 +330,24 @@ export default function SessionSidebar({
               </button>
               <div className="chat-session-actions">
                 <button
-                  aria-label={`Rename ${s.title}`}
+                  tabIndex={-1}
+                  aria-label={`Rename ${s.title} (right arrow from the session)`}
                   title="Rename"
                   onClick={(e) => {
                     e.stopPropagation();
                     onRename(s);
                   }}
-                  onKeyDown={(e) => e.stopPropagation()}
                 >
                   <Pencil size={12} aria-hidden="true" strokeWidth={1.75} />
                 </button>
                 <button
-                  aria-label={`Delete ${s.title}`}
+                  tabIndex={-1}
+                  aria-label={`Delete ${s.title} (right arrow from the session)`}
                   title="Delete"
                   onClick={(e) => {
                     e.stopPropagation();
                     onDelete(s);
                   }}
-                  onKeyDown={(e) => e.stopPropagation()}
                 >
                   <XCircle size={13} aria-hidden="true" strokeWidth={1.75} />
                 </button>

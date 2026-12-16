@@ -20,6 +20,7 @@ import { toEpochSeconds } from "../../lib/dates";
 import AgentIcon from "./AgentIcon";
 import Composer from "./Composer";
 import Greeting from "./Greeting";
+import ModelPicker from "./ModelPicker";
 import ActivityRow, { ErrorRow, Call } from "./ActivityRow";
 import Markdown from "./Markdown";
 import Menu from "./Menu";
@@ -28,6 +29,7 @@ import FolderPicker from "./FolderPicker";
 import ApprovalCard, { approvalsFromEvents } from "./ApprovalCard";
 import { buildTrail } from "./trail";
 import { api, errorMessage, BASE, type SessionUsage } from "../../lib/api";
+import { useScrollFade } from "../../lib/useScrollFade";
 import {
   ACCEPT, capabilityNote, splitMarkers, speechCtor, validateFile,
   voiceUnavailableReason, type Attachment,
@@ -441,6 +443,7 @@ export default function Conversation({
   onEditMessage,
   onRetryMessage,
   user,
+  proxyDown = false,
 }: {
   session: Session;
   agents: Agent[];
@@ -461,6 +464,8 @@ export default function Conversation({
   onEditMessage: (mid: string, text: string) => Promise<void>;
   onRetryMessage: (mid: string) => Promise<void>;
   user?: string;
+  /** Proxy stopped: send fails fast in-place, draft kept. */
+  proxyDown?: boolean;
 }) {
   // Keyed by session id from the parent, so a draft typed for one conversation
   // cannot be delivered to another when the pane is reused.
@@ -484,10 +489,45 @@ export default function Conversation({
   const [usage, setUsage] = useState<SessionUsage | null>(null);
   const [sessionMenu, setSessionMenu] = useState(false);
   const [agentMenu, setAgentMenu] = useState(false);
+  const [moreMenu, setMoreMenu] = useState(false);
+  // <=640px Attach/Voice also move into More (bar cannot fit them);
+  // the menu only lists what is actually hidden at this width.
+  const [phoneBar, setPhoneBar] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(max-width: 640px)").matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 640px)");
+    const on = () => setPhoneBar(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  const quickFade = useScrollFade<HTMLDivElement>([session.agent]);
   const scroller = useRef<HTMLDivElement>(null);
   const ta = useRef<HTMLTextAreaElement>(null);
   const stick = useRef(true);
   const stickRaf = useRef(0);
+  /* Composer focus on arrival / new chat / skip link — keyboard users
+     should not Tab 156 times to type. Fine-pointer only: autofocusing
+     on touch pops the on-screen keyboard over the greeting. */
+  const focusComposer = useCallback(() => {
+    // Skip only coarse-pointer phones (keyboard would cover the chat);
+    // desktop/iPad/headless all get composer focus.
+    if (window.matchMedia("(pointer: coarse)").matches && window.innerWidth <= 640)
+      return;
+    const el = ta.current;
+    if (!el || el.closest(".pane[aria-hidden='true']")) return;
+    if (document.querySelector('[aria-modal="true"]')) return;
+    el.focus();
+  }, []);
+  useEffect(() => {
+    const t = setTimeout(focusComposer, 60);
+    const on = () => focusComposer();
+    window.addEventListener("atlas:focus-composer", on);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener("atlas:focus-composer", on);
+    };
+  }, [session.id, focusComposer]);
 
   // Bottom anchoring, done deliberately:
   // - On mount / session change: jump to the LATEST message after paint
@@ -505,9 +545,17 @@ export default function Conversation({
   const scheduleBottom = useCallback(() => {
     cancelAnimationFrame(stickRaf.current);
     stickRaf.current = requestAnimationFrame(() => {
-      stickRaf.current = requestAnimationFrame(() => scrollToBottom("auto"));
+      stickRaf.current = requestAnimationFrame(() => {
+        // Empty chat = greeting: anchoring to the bottom clipped its
+        // top and left the void below it (swarm4 1920).
+        if (!messages.length && !streaming) {
+          scroller.current?.scrollTo({ top: 0 });
+          return;
+        }
+        scrollToBottom("auto");
+      });
     });
-  }, [scrollToBottom]);
+  }, [scrollToBottom, messages.length, streaming]);
 
   useEffect(() => {
     stick.current = true;
@@ -570,6 +618,14 @@ export default function Conversation({
   function submit() {
     const t = draft.trim();
     if ((!t && !pending.length) || readOnly || uploading > 0) return;
+    if (proxyDown) {
+      // Fail fast where the complaint is (swarm3): no optimistic
+      // bubble, no "Thinking…" hang, draft and attachments kept.
+      setAttachError(
+        "The Atlas proxy is stopped, so this cannot be sent yet. " +
+        "Start it from the banner above — your message is kept here.");
+      return;
+    }
     stopVoice();
     setDraft("");
     const atts = pending.map((p) => p.att);
@@ -775,77 +831,48 @@ export default function Conversation({
   return (
     <div className="chat-conv">
       <div className="chat-conv-head">
-        <AgentIcon agent={session.agent} size={20} />
-        <div className="chat-conv-titlewrap">
-          <div className="chat-conv-title">
-            {session.title}
-            <span
-              className="chat-pill"
-              style={{ color: statusColor(session.status) }}
-            >
-              {statusLabel(session.status)}
-            </span>
-          </div>
-          <div className="chat-conv-sub">
-            {session.model || "default model"}
-            {" · "}
-            {usage?.has_usage ? (
-              <span
-                className="chat-usage mono"
-                title={
-                  `${usage.input_tokens.toLocaleString()} input tokens` +
-                  (usage.cache_read_tokens
-                    ? ` (${usage.cache_read_tokens.toLocaleString()} cache read)`
-                    : "") +
-                  `, ${usage.output_tokens.toLocaleString()} output tokens` +
-                  ` over ${usage.turns} reported turn${usage.turns === 1 ? "" : "s"}` +
-                  (usage.cost_usd != null
-                    ? `, provider-reported cost $${usage.cost_usd.toFixed(4)}`
-                    : ", cost not reported by this provider")
-                }
-              >
-                {fmtTokens(usage.input_tokens)} in ·{" "}
-                {fmtTokens(usage.output_tokens)} out
-                {usage.cost_usd != null &&
-                  ` · $${usage.cost_usd < 0.01
-                    ? usage.cost_usd.toFixed(4)
-                    : usage.cost_usd.toFixed(2)}`}
-              </span>
-            ) : (
-              <span
-                className="chat-usage mono"
-                title="No token usage reported by this agent for this session yet"
-              >
-                — tokens
-              </span>
-            )}
-            {session.history && " · continuing from history"}
-            {session.draft && " · new chat"}
-            {!session.draft && (session.created_at || session.updated_at) ? (
-              <>
-                {" · "}
-                {session.created_at ? (
-                  <time dateTime={isoTime(session.created_at)} title={absTime(session.created_at)}>
-                    Created {absTime(session.created_at)}
-                  </time>
-                ) : null}
-                {session.updated_at && session.updated_at !== session.created_at ? (
-                  <>
-                    {" · last active "}
-                    <time dateTime={isoTime(session.updated_at)} title={absTime(session.updated_at)}>
-                      {absTime(session.updated_at)}
-                    </time>
-                  </>
-                ) : null}
-              </>
-            ) : null}
-          </div>
-        </div>
+        {/* One compact line: the session title lives in the tab (it was
+            repeated in tab + header + greeting). Status, the routing
+            model picker and usage are what the header earns. */}
+        <AgentIcon agent={session.agent} size={16} />
+        <span className="sr-only">{session.title}</span>
+        <span
+          className="chat-pill"
+          style={{ color: statusColor(session.status) }}
+        >
+          {statusLabel(session.status)}
+        </span>
+        <ModelPicker sessionModel={session.model} />
+        {usage?.has_usage ? (
+          <span
+            className="chat-usage mono"
+            title={
+              `${usage.input_tokens.toLocaleString()} input tokens` +
+              (usage.cache_read_tokens
+                ? ` (${usage.cache_read_tokens.toLocaleString()} cache read)`
+                : "") +
+              `, ${usage.output_tokens.toLocaleString()} output tokens` +
+              ` over ${usage.turns} reported turn${usage.turns === 1 ? "" : "s"}` +
+              (usage.cost_usd != null
+                ? `, provider-reported cost $${usage.cost_usd.toFixed(4)}`
+                : ", cost not reported by this provider")
+            }
+          >
+            {fmtTokens(usage.input_tokens)} in ·{" "}
+            {fmtTokens(usage.output_tokens)} out
+            {usage.cost_usd != null &&
+              ` · $${usage.cost_usd < 0.01
+                ? usage.cost_usd.toFixed(4)
+                : usage.cost_usd.toFixed(2)}`}
+          </span>
+        ) : null}
+        {session.history && <span className="chat-conv-tag">from history</span>}
+        {session.draft && <span className="chat-conv-tag">new chat</span>}
         <div className="chat-conv-actions">
           <div className="chat-menu-wrap">
             <button
               className="chat-hbtn chat-hbtn-ic"
-              onClick={() => setSessionMenu((v) => !v)}
+              onClick={() => { setAgentMenu(false); setMoreMenu(false); setSessionMenu((v) => !v); }}
               aria-label="Session options"
               aria-haspopup="menu"
               aria-expanded={sessionMenu}
@@ -857,8 +884,7 @@ export default function Conversation({
               onClose={() => setSessionMenu(false)}
               items={
                 session.draft
-                  ? // Unsent draft: no backend session to rename/delete/stop.
-                    [
+                  ? [
                       {
                         label: "Stop current turn",
                         onClick: onCancel,
@@ -897,6 +923,10 @@ export default function Conversation({
             display={session.display}
             user={user}
             sessionId={session.id}
+            onPick={(text) => {
+              setDraft(text);
+              requestAnimationFrame(() => ta.current?.focus());
+            }}
           />
         )}
         {hidden > 0 && (
@@ -1020,7 +1050,7 @@ export default function Conversation({
             }
           />
           <div className="chat-composer-bar">
-            <div className="chat-quick">
+            <div className={`chat-quick ${quickFade.fadeClass}`} ref={quickFade.ref} onScroll={quickFade.onScroll}>
               <FolderPicker
                 cwd={session.cwd || ""}
                 onChange={onFolderChange}
@@ -1035,6 +1065,7 @@ export default function Conversation({
               <EffortSelect session={session} disabled={readOnly} />
               <button
                 type="button"
+                className="chat-quick-phone-secondary"
                 onClick={() => fileInput.current?.click()}
                 disabled={readOnly}
                 title={`Attach image or video. ${capabilityNote(session.agent)}`}
@@ -1058,7 +1089,7 @@ export default function Conversation({
                 type="button"
                 onClick={toggleVoice}
                 disabled={readOnly || !!voiceReason}
-                className={listening ? "chat-mic-live" : ""}
+                className={`chat-quick-phone-secondary ${listening ? "chat-mic-live" : ""}`}
                 title={
                   voiceReason ||
                   (listening
@@ -1074,21 +1105,22 @@ export default function Conversation({
                 <span>{listening ? "Stop" : "Voice"}</span>
               </button>
               <button
+                className="chat-quick-secondary"
                 onClick={onQuickTerminal}
                 title="Open a new terminal"
                 aria-label="Open a new terminal"
               >
                 <SquareTerminal size={14} strokeWidth={1.75} /> <span>Terminal</span>
               </button>
-              <div className="chat-menu-wrap">
+              <div className="chat-menu-wrap chat-quick-secondary">
                 <button
-                  onClick={() => setAgentMenu((v) => !v)}
+                  onClick={() => { setSessionMenu(false); setMoreMenu(false); setAgentMenu((v) => !v); }}
                   title={`Currently ${session.display || session.agent}. Tap to start a new session with another agent (Claude / Codex / Hermes)`}
                   aria-label={`Switch agent. Currently ${session.display || session.agent}; tap to choose another`}
                   aria-haspopup="menu"
                   aria-expanded={agentMenu}
                 >
-                  <ArrowLeftRight size={14} strokeWidth={1.75} /> <span>Switch agent · {session.display || session.agent}</span>
+                  <ArrowLeftRight size={14} strokeWidth={1.75} /> <span>Switch</span>
                 </button>
                 <Menu
                   open={agentMenu}
@@ -1116,6 +1148,69 @@ export default function Conversation({
                   }
                 />
               </div>
+              {/* Small screens: Terminal + Switch agent live here instead
+                  of scrolling silently off-screen (critic item 3). */}
+              <div className="chat-menu-wrap chat-quick-more">
+                <button
+                  type="button"
+                  onClick={() => { setSessionMenu(false); setAgentMenu(false); setMoreMenu((v) => !v); }}
+                  title="More composer actions"
+                  aria-label="More composer actions: terminal and switch agent"
+                  aria-haspopup="menu"
+                  aria-expanded={moreMenu}
+                >
+                  <MoreHorizontal size={16} strokeWidth={1.75} />
+                  <span className="chat-quick-more-label">More</span>
+                </button>
+                <Menu
+                  open={moreMenu}
+                  onClose={() => setMoreMenu(false)}
+                  placement="up"
+                  items={[
+                    ...(phoneBar
+                      ? [
+                          {
+                            label: "Attach image or video",
+                            icon: <Paperclip size={14} strokeWidth={1.75} />,
+                            disabled: readOnly,
+                            onClick: () => fileInput.current?.click(),
+                          },
+                          {
+                            label: listening ? "Stop dictation" : "Dictate with your voice",
+                            icon: <Mic size={14} strokeWidth={1.75} />,
+                            disabled: readOnly || !!voiceReason,
+                            hint: voiceReason || undefined,
+                            onClick: toggleVoice,
+                          },
+                        ]
+                      : []),
+                    {
+                      label: "Open terminal",
+                      icon: <SquareTerminal size={14} strokeWidth={1.75} />,
+                      onClick: onQuickTerminal,
+                    },
+                    ...(otherAgents.length
+                      ? otherAgents.map((a) => ({
+                          label: `Switch agent · ${a.display}`,
+                          icon: <ArrowLeftRight size={14} strokeWidth={1.75} />,
+                          hint: a.configured
+                            ? "routed"
+                            : a.installed
+                              ? "not configured"
+                              : "not installed",
+                          disabled: !a.installed,
+                          onClick: () => onSwitchAgent(a.name),
+                        }))
+                      : [
+                          {
+                            label: "No other agents installed",
+                            disabled: true,
+                            onClick: () => {},
+                          },
+                        ]),
+                  ]}
+                />
+              </div>
             </div>
             <div className="chat-composer-right">
               <span className="chat-composer-agent">
@@ -1126,6 +1221,7 @@ export default function Conversation({
                 <button
                   className="chat-send stop"
                   onClick={onCancel}
+                  aria-label="Stop current turn"
                   title="Stop"
                 >
                   <span className="chat-stop-sq" />
@@ -1135,7 +1231,8 @@ export default function Conversation({
                   className="chat-send"
                   onClick={submit}
                   disabled={(!draft.trim() && !pending.length) || readOnly || uploading > 0}
-                  title={readOnly ? "This transcript is read-only" : "Send"}
+                  aria-label={proxyDown ? "Send (proxy stopped — start it first)" : "Send message"}
+                  title={readOnly ? "This transcript is read-only" : proxyDown ? "Proxy stopped — start it from the banner above" : "Send"}
                 >
                   <Send size={16} strokeWidth={1.75} />
                 </button>

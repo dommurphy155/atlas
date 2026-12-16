@@ -7,6 +7,9 @@ import {
   type Overview as OverviewData,
 } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
+import ProxyAction from "../components/ProxyAction";
+import { drillTo } from "../lib/drilldown";
+import { absTimeSec, relTime, shortDate } from "../lib/dates";
 import {
   Badge,
   Bar,
@@ -82,6 +85,21 @@ export default function Overview({ go }: { go: (p: string) => void }) {
   const healthyPct = k.total ? (k.healthy / k.total) * 100 : 0;
   const healthOk = live.reachable && healthyPct > 90;
   const repo = git?.default;
+  // One plain-English truth: configured-on-disk counts are the truth
+  // when the proxy is down (live counts are then zero/unknown, which
+  // used to read as "0/0 keys · 0% healthy" next to 1,175 real keys).
+  const configured = d.keypool;
+  const checked = live.checked_at ? clock(live.checked_at) : null;
+  const statusName = !live.reachable
+    ? runtime.running
+      ? "Atlas isn't working — the proxy process is running but not answering"
+      : "Atlas isn't working — the proxy is stopped"
+    : healthOk
+      ? "Atlas is working"
+      : "Atlas is working, but degraded";
+  const statusMeta = !live.reachable
+    ? `${configured?.keyless ? "keyless provider" : `${fmt(configured?.total)} keys configured (${fmt(configured?.enabled)} enabled)`} · health unknown until the proxy is up${checked ? ` · checked ${checked}` : ""}`
+    : `${fmt(k.healthy)}/${fmt(k.total)} keys healthy${checked ? ` · checked ${checked}` : ""}`;
 
   return (
     <>
@@ -103,18 +121,21 @@ export default function Overview({ go }: { go: (p: string) => void }) {
 
       <StatusBar
         ok={live.reachable ? healthOk : false}
-        name={
-          !live.reachable
-            ? "Proxy unreachable"
-            : healthOk
-              ? "All systems operational"
-              : "Degraded"
-        }
-        meta={`${config.listen} · ${runtime.mode || "unknown mode"}`}
+        name={statusName}
+        meta={statusMeta}
         right={
-          <span className="status-meta">
-            {fmt(k.healthy)}/{fmt(k.total)} keys · {fmt(k.in_flight)} in flight
-          </span>
+          !live.reachable ? (
+            <ProxyAction
+              action={runtime.running ? "restart" : "start"}
+              onDone={() => void load()}
+            />
+          ) : !healthOk ? (
+            <ProxyAction action="restart" primary={false} onDone={() => void load()} />
+          ) : (
+            <span className="status-meta">
+              {config.listen} · {fmt(k.in_flight)} in flight
+            </span>
+          )
         }
       />
 
@@ -123,23 +144,23 @@ export default function Overview({ go }: { go: (p: string) => void }) {
           {
             label: "Active requests",
             value: fmt(metrics.active_requests),
-            foot: "in flight now",
+            foot: live.reachable ? "in flight now" : "proxy down",
           },
           {
             label: "Requests (pool)",
             value: fmt(metrics.total_requests),
-            foot: "lifetime, all keys",
+            foot: live.reachable ? "lifetime, all keys" : "proxy down",
           },
           {
             label: "Avg latency",
             value: secs(metrics.avg_latency_ms),
-            foot: "last upstream response",
+            foot: live.reachable ? "last upstream response" : "proxy down",
           },
           {
             label: "Error rate",
-            value: metrics.error_rate_pct,
-            unit: "%",
-            foot: "pool lifetime",
+            value: metrics.error_rate_pct ?? "—",
+            unit: live.reachable ? "%" : undefined,
+            foot: live.reachable ? "pool lifetime" : "proxy down",
             tone: (metrics.error_rate_pct ?? 0) > 5 ? "bad" : undefined,
           },
         ]}
@@ -148,20 +169,33 @@ export default function Overview({ go }: { go: (p: string) => void }) {
       <div className="grid grid-2-wide" style={{ marginBottom: 12 }}>
         <Card
           title="Keypool health"
-          sub={`${fmt(k.total)} keys · ${healthyPct.toFixed(0)}% healthy`}
+          sub={
+            live.reachable
+              ? `${fmt(k.total)} keys · ${healthyPct.toFixed(0)}% healthy`
+              : configured?.keyless
+                ? "keyless provider · proxy down"
+                : `${fmt(configured?.total)} keys configured (${fmt(configured?.enabled)} enabled) · proxy down`
+          }
           link={
             <button className="card-link" onClick={() => go("keypool")}>
               manage →
             </button>
           }
         >
-          <Bar
-            segments={[
-              { label: "Healthy", value: k.healthy, color: "var(--ok)" },
-              { label: "Cooling", value: k.cooling ?? 0, color: "var(--warn)" },
-              { label: "Suspended", value: k.suspended ?? 0, color: "var(--bad)" },
-            ]}
-          />
+          {live.reachable ? (
+            <Bar
+              segments={[
+                { label: "Healthy", value: k.healthy, color: "var(--ok)" },
+                { label: "Cooling", value: k.cooling ?? 0, color: "var(--warn)" },
+                { label: "Suspended", value: k.suspended ?? 0, color: "var(--bad)" },
+              ]}
+            />
+          ) : (
+            <div className="hint">
+              {runtime.running ? "Restart" : "Start"} the proxy above to
+              read live key health (dashes are not zero).
+            </div>
+          )}
           <div style={{ marginTop: 14 }}>
             <KV
               rows={[
@@ -252,7 +286,7 @@ export default function Overview({ go }: { go: (p: string) => void }) {
           <div className="skeleton" style={{ height: 110 }} />
         ) : (
           <div className="table-wrap ov-usage-wrap">
-            <table className="table">
+            <table className="table stack-table">
               <thead>
                 <tr>
                   <th>Harness</th>
@@ -266,7 +300,7 @@ export default function Overview({ go }: { go: (p: string) => void }) {
               <tbody>
                 {usage.harnesses.map((h) => (
                   <tr key={h.agent}>
-                    <td style={{ fontWeight: 550 }}>{h.display}</td>
+                    <td data-label="Harness" style={{ fontWeight: 550 }}>{h.display}</td>
                     <td className="num">
                       {fmt(h.sessions)}
                       {h.discovered_sessions > 0 && (
@@ -307,14 +341,31 @@ export default function Overview({ go }: { go: (p: string) => void }) {
       </Card>
 
       {d.errors?.length ? (
-        <Card title="Latest errors" sub="from the proxy log">
+        <Card title="Latest errors" sub={`from the proxy log, grouped by request — select one to inspect${d.errors[0]?.ts ? ` · newest ${relTime(d.errors[0].ts)}` : ""}`}
+          link={
+            <button className="card-link"
+              onClick={() => drillTo({ page: "live", failedOnly: true }, go)}>
+              all failed →
+            </button>
+          }>
           <div className="activity">
-            {d.errors.map((e, i: number) => (
+            {Object.values(d.errors.reduce((acc: Record<string, any>, e: any) => {
+              const k = `${e.id || ""}|${e.status ?? ""}|${(e.detail || "").replace(/attempt=\d+/g, "attempt=N")}`;
+              if (acc[k]) acc[k].count += 1; else acc[k] = { ...e, count: 1 };
+              return acc;
+            }, {})).map((e: any, i: number) => (
               <div className="activity-row" key={i}>
-                <Badge tone="bad">{e.status ?? "ERR"}</Badge>
-                <span className="mono" style={{ fontSize: 11 }}>
-                  {e.id}
-                </span>
+                <Badge tone="bad">{e.status ?? "ERR"}{e.count > 1 ? ` ×${e.count}` : ""}</Badge>
+                {e.id ? (
+                  <button type="button" className="row-link mono"
+                    title={`Inspect request ${e.id}`}
+                    onClick={() => drillTo(
+                      { page: "live", q: e.id, requestId: e.id, failedOnly: true }, go)}>
+                    {e.id}
+                  </button>
+                ) : (
+                  <span className="mono" style={{ fontSize: 12 }}>—</span>
+                )}
                 <span
                   style={{
                     color: "var(--text-2)",
@@ -326,7 +377,10 @@ export default function Overview({ go }: { go: (p: string) => void }) {
                 >
                   {e.detail}
                 </span>
-                <span className="activity-time mono">{clock(e.ts)}</span>
+                <span className="activity-time mono"
+                  title={e.ts ? `${absTimeSec(e.ts)} · ${relTime(e.ts)}` : undefined}>
+                  {e.ts ? shortDate(e.ts) : ""}
+                </span>
               </div>
             ))}
           </div>

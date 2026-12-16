@@ -62,6 +62,9 @@ export function useSessionOps(deps: SessionOpsDeps) {
           cwd: r.cwd || cwd, forSession,
         },
       ]);
+      // Only a terminal the user just asked for grabs focus; a restored
+      // one on reload must not trap the keyboard (critic item 6).
+      try { sessionStorage.setItem("atlas.term-autofocus", id); } catch { /* best-effort */ }
       setActiveTab(id);
     } catch (e: unknown) {
       toast(`Terminal failed: ${errorMessage(e)}`, "bad");

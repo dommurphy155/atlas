@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import { NAV } from "./Sidebar";
+import { rankPalette, trapTab } from "../lib/keyboard";
 
 /* Shared navigation flag: set by go() before onGo so the close-cleanup
    knows focus belongs to the destination page, not the palette trigger. */
 const navigatedShared = { current: false };
 
-type PaletteItem = { id: string; label: string; action: string };
+type PaletteItem = { id: string; label: string; action: string; sectionLabel?: string; destinationLabel?: string };
 const ACTIONS: PaletteItem[] = [
   { id: "chat", label: "Chat — new session", action: "new-session" },
   { id: "chat", label: "Chat — open terminal", action: "new-terminal" },
-  { id: "system", label: "System Settings — run doctor", action: "doctor" },
+  { id: "system", label: "Services — run doctor", action: "doctor" },
 ];
 
 /* Ctrl+K. One box over the page — not a modal, the workspace stays as it is and
@@ -28,19 +29,20 @@ export default function Palette({
   const [q, setQ] = useState("");
   const [i, setI] = useState(0);
   const box = useRef<HTMLInputElement>(null);
+  const dialog = useRef<HTMLDivElement>(null);
 
   // Destinations PLUS the top actions chat users reach for - the palette
   // earns its place beyond duplicating the sidebar list. Module-level
   // constant (below): a render-local array made the memo "miss" a dep
   // on identity churn every render.
   const items = useMemo(() => {
-    const needle = q.trim().toLowerCase();
-    const pages: PaletteItem[] = NAV.map((n) => ({ id: n.id, label: n.label, action: "" }));
-    const all = [...ACTIONS.map((a) => ({ ...a })), ...pages];
-    if (!needle) return all;
-    return all.filter(
-      (n) => n.label.toLowerCase().includes(needle) || n.id.includes(needle),
-    );
+    const pages: PaletteItem[] = NAV.map((n) => ({
+      id: n.id, label: n.label, action: "",
+      sectionLabel: n.sectionLabel, destinationLabel: n.destination.label,
+    }));
+    // Exact pages outrank actions: "chat"/"settings" + Enter opens the
+    // page, never creates a session / runs doctor (critic item 6).
+    return rankPalette([...ACTIONS.map((a) => ({ ...a })), ...pages], q);
   }, [q]);
 
   useEffect(() => {
@@ -93,7 +95,7 @@ export default function Palette({
       className="palette-scrim"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+      <div className="palette" role="dialog" aria-modal="true" aria-label="Command palette" ref={dialog} onKeyDown={(e) => trapTab(e.nativeEvent, dialog.current)}>
         <div className="palette-input">
           <Search size={14} strokeWidth={1.75} />
           <input
@@ -138,7 +140,7 @@ export default function Palette({
                 onClick={() => goTo(it)}
               >
                 {Icon && <Icon size={13} strokeWidth={1.75} aria-hidden="true" />}
-                <span>{it.label}</span>
+                <span>{it.label}</span>{it.action && <span className="palette-action-tag">action</span>}
               </button>
             );
           })}

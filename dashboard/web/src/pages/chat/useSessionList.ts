@@ -23,6 +23,9 @@ export function useSessionList(displayOf: (agent: string) => string) {
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [sessionsHasMore, setSessionsHasMore] = useState(false);
   const [sessionsLoadingMore, setSessionsLoadingMore] = useState(false);
+  // Agent whose list has actually loaded (even if empty): lets the
+  // restore logic tell "no sessions" from "not fetched yet".
+  const [sessionsLoadedFor, setSessionsLoadedFor] = useState("");
   const sessionsForAgent = useRef("");
   const sessionsLoadGen = useRef(0);
   const sessionsOffset = useRef(0);
@@ -76,6 +79,7 @@ export function useSessionList(displayOf: (agent: string) => string) {
             );
         });
         if (isSwitch) sessionsForAgent.current = agent;
+        setSessionsLoadedFor(agent);
       } catch {
         if (!quiet && sessionsForAgent.current !== agent) setSessions([]);
       } finally {
@@ -122,6 +126,7 @@ export function useSessionList(displayOf: (agent: string) => string) {
     sessions,
     setSessions,
     sessionsLoading,
+    sessionsLoadedFor,
     sessionsHasMore,
     sessionsLoadingMore,
     loadSessions,

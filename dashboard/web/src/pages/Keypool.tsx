@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorMessage, type KeyPage } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
 import {
@@ -15,10 +15,13 @@ import {
   secs,
 } from "../components/ui";
 import { useToast } from "../components/Toast";
+import ProxyAction from "../components/ProxyAction";
+import { onDrill } from "../lib/drilldown";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
 export type KeyPoolKey = {
   index: number;
+  pool_index?: number | null;
   masked: string;
   fingerprint: string;
   enabled: boolean;
@@ -40,10 +43,25 @@ const stateTone = (s: string): "ok" | "warn" | "bad" | "muted" => {
   return "muted";
 };
 
-export default function Keypool() {
+export default function Keypool({ go: _go }: { go: (p: string) => void }) {
   const [d, setD] = useState<KeyPage | null>(null);
   const [err, setErr] = useState("");
   const [q, setQ] = useState("");
+  const [debouncedQ, setDebouncedQ] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => { setDebouncedQ(q); setPage(0); }, 300);
+    return () => clearTimeout(t);
+  }, [q]);
+  // Drill-down in: Live/Analytics key link lands here searching #pool.
+  useEffect(() => onDrill("keypool", (intent) => {
+    setQ(intent.q ?? "");
+    setDebouncedQ(intent.q ?? "");
+    setFilter("all");
+    setPage(0);
+    setSel(new Set());
+    setModal(null);
+    setTarget(null);
+  }), []);
   const [filter, setFilter] = useState<"all" | "healthy" | "cooling" | "suspended" | "disabled">("all");
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [modal, setModal] = useState<null | "import" | "import-file" | "remove" | "toggle" | "bulk">(null);
@@ -63,14 +81,17 @@ export default function Keypool() {
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
     try {
-      const r = await api.keysPage(page * PAGE, PAGE);
+      // Search/filter run on the server across the WHOLE pool, then
+      // paginate — page-local search hid keys on other pages.
+      const r = await api.keysPage(page * PAGE, PAGE, debouncedQ.trim(),
+        filter === "all" ? "" : filter);
       if (seq !== loadSeq.current) return;
       setD(r);
       setErr("");
     } catch (e: unknown) {
       if (seq === loadSeq.current) setErr(errorMessage(e));
     }
-  }, [page]);
+  }, [page, debouncedQ, filter]);
   usePolling(load, 6000);
   // Page changes fetch now (the pager otherwise appeared broken for up to
   // one 6s poll interval). `load` identity tracks `page`. Mount is
@@ -81,24 +102,7 @@ export default function Keypool() {
     void load();
   }, [load]);
 
-  const rows = useMemo(() => {
-    let ks: KeyPoolKey[] = d?.keys || [];
-    if (filter === "healthy") ks = ks.filter((k) => (k.state || "").startsWith("HEALTHY"));
-    if (filter === "cooling") ks = ks.filter((k) => k.state === "COOLING");
-    if (filter === "suspended") ks = ks.filter((k) => k.state === "SUSPENDED");
-    if (filter === "disabled") ks = ks.filter((k) => !k.enabled);
-    if (q.trim()) {
-      const s = q.trim().toLowerCase();
-      ks = ks.filter(
-        (k) =>
-          k.masked.toLowerCase().includes(s) ||
-          k.fingerprint.includes(s) ||
-          String(k.index) === s,
-      );
-    }
-    return ks;
-  }, [d, q, filter]);
-
+  const rows: KeyPoolKey[] = d?.keys || [];
   const shown = rows;
 
   async function act(fn: () => Promise<unknown>, okMsg: string) {
@@ -122,7 +126,12 @@ export default function Keypool() {
   if (!d) return <div className="skeleton" style={{ height: 400 }} />;
 
   const p = d.pool || { total: 0, enabled: 0, disabled: 0 };
+  const matched = d.page?.matched ?? p.total;
+  const searching = !!debouncedQ.trim() || filter !== "all";
   const s = d.summary || {};
+  // Proxy down => states are UNKNOWN because health cannot be read,
+  // not because keys broke; strip shows unknown, not 0% healthy.
+  const proxyDown = d.proxy_reachable === false;
 
   return (
     <>
@@ -165,14 +174,28 @@ export default function Keypool() {
         }
       />
 
+      {proxyDown && (
+        <div className="statusbar" style={{ marginBottom: 12 }}>
+          <span className="dot" style={{ background: "var(--bad)" }} />
+          <span className="status-name">
+            The proxy is down, so key health is unknown — the counts below
+            are what is configured on disk.
+          </span>
+          <span className="grow" />
+          <ProxyAction action="start" onDone={() => void load()} />
+        </div>
+      )}
+
       <div className="strip" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(155px,1fr))" }}>
         {[
-          ["Total keys", fmt(s.total ?? p.total), `${fmt(p.enabled)} enabled · ${fmt(p.disabled)} disabled`],
-          ["Healthy", fmt(s.healthy ?? 0), p.total ? `${Math.round(((s.healthy ?? 0) / p.total) * 100)}% of pool` : "—"],
-          ["Cooling", fmt(s.cooling ?? 0), "waiting out cooldown"],
-          ["Suspended", fmt(s.suspended ?? 0), "needs attention"],
-          ["In flight", fmt(s.in_flight ?? 0), "requests running now"],
-          ["Showing", `${shown.length}`, `of ${fmt(p.total)} · page ${page + 1}/${Math.max(1, Math.ceil(p.total / PAGE))}`],
+          ["Total keys", fmt(p.total), `${fmt(p.enabled)} enabled · ${fmt(p.disabled)} disabled`],
+          ["Healthy", proxyDown ? "—" : fmt(s.healthy ?? 0), proxyDown ? "proxy down" : p.total ? `${Math.round(((s.healthy ?? 0) / p.total) * 100)}% of pool` : "—"],
+          ["Cooling", proxyDown ? "—" : fmt(s.cooling ?? 0), proxyDown ? "proxy down" : "waiting out cooldown"],
+          ["Suspended", proxyDown ? "—" : fmt(s.suspended ?? 0), proxyDown ? "proxy down" : "needs attention"],
+          ["In flight", proxyDown ? "—" : fmt(s.in_flight ?? 0), proxyDown ? "proxy down" : "requests running now"],
+          ["Showing", `${shown.length}`, searching
+            ? `of ${fmt(matched)} matching · page ${page + 1}/${Math.max(1, Math.ceil(matched / PAGE))}`
+            : `of ${fmt(p.total)} · page ${page + 1}/${Math.max(1, Math.ceil(p.total / PAGE))}`],
         ].map(([l, v, foot]) => (
           <div className="strip-item" key={l}>
             <div className="strip-label">{l}</div>
@@ -182,26 +205,36 @@ export default function Keypool() {
         ))}
       </div>
 
-      <Card title="Pool health" sub="share of the pool by state" style={{ marginBottom: 16 }}>
-        <Bar
-          segments={[
-            { label: "Healthy", value: s.healthy ?? 0, color: "var(--ok)" },
-            { label: "Cooling", value: s.cooling ?? 0, color: "var(--warn)" },
-            { label: "Suspended", value: s.suspended ?? 0, color: "var(--bad)" },
-          ]}
-        />
+      <Card
+        title="Pool health"
+        sub={proxyDown ? "proxy down" : "share of the pool by state"}
+        style={{ marginBottom: 16 }}
+      >
+        {proxyDown ? (
+          <div className="hint">
+            Start the proxy above to read live health (dashes are not zero).
+          </div>
+        ) : (
+          <Bar
+            segments={[
+              { label: "Healthy", value: s.healthy ?? 0, color: "var(--ok)" },
+              { label: "Cooling", value: s.cooling ?? 0, color: "var(--warn)" },
+              { label: "Suspended", value: s.suspended ?? 0, color: "var(--bad)" },
+            ]}
+          />
+        )}
       </Card>
 
       <Card
         title="Keys"
-        sub={`${PAGE} per page · search and filters apply to this page`}
+        sub={`${PAGE} per page · search and filters cover all ${fmt(p.total)} keys`}
       >
         <div className="toolbar">
           <input
             className="input"
             style={{ width: 240 }}
-            placeholder="Search masked key / fingerprint / #"
-            aria-label="Search keys on this page"
+            placeholder="Search all keys: masked / fingerprint / #pool"
+            aria-label="Search all keys"
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
@@ -211,7 +244,9 @@ export default function Keypool() {
                 key={f}
                 className={filter === f ? "on hot" : ""}
                 aria-pressed={filter === f}
-                onClick={() => setFilter(f)}
+                disabled={proxyDown && f !== "all" && f !== "disabled"}
+                title={proxyDown && f !== "all" && f !== "disabled" ? "Health filters need the proxy running" : undefined}
+                onClick={() => { setFilter(f); setPage(0); }}
               >
                 {f}
               </button>
@@ -219,12 +254,14 @@ export default function Keypool() {
           </div>
           <span className="spacer" />
           <span className="card-sub">
-            {sel.size ? `${sel.size} selected` : `${shown.length} shown`}
+            {sel.size ? `${sel.size} selected`
+              : searching ? `${fmt(matched)} matching`
+              : `${shown.length} shown`}
           </span>
         </div>
         {shown.length ? (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table stack-table">
               <thead>
                 <tr>
                   <th style={{ width: 24 }} />
@@ -254,37 +291,40 @@ export default function Keypool() {
                         }}
                       />
                     </td>
-                    <td>
+                    <td data-label="Key">
                       <div className="mono" style={{ fontSize: 12 }}>
                         <span className="key-mask" title={k.masked}>{k.masked}</span>
                       </div>
-                      <div className="mono" style={{ fontSize: 10.5, color: "var(--text-3)" }}>
-                        #{k.index} · {k.fingerprint.slice(0, 10)}
+                      <div className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
+                        {k.pool_index !== null && k.pool_index !== undefined ? (
+                          <button type="button" className="row-link mono" title={`Show only key #${k.pool_index}`}
+                            onClick={() => { setQ(`#${k.pool_index}`); setPage(0); }}>pool #{k.pool_index}</button>
+                        ) : null}{k.pool_index != null ? " · " : ""}line {k.index} · {k.fingerprint.slice(0, 10)}
                         {k.in_flight ? ` · ${k.in_flight} in flight` : ""}
                         {k.cooldown_remaining_s ? ` · cools ${Math.ceil(k.cooldown_remaining_s)}s` : ""}
                       </div>
                     </td>
-                    <td>
+                    <td data-label="State">
                       <Badge tone={stateTone(k.state)}>{k.state}</Badge>
                     </td>
-                    <td className="usage-cell">
+                    <td className="usage-cell" data-label="Usage">
                       <span className="mono" style={{ fontSize: 11.5 }}>{fmt(k.total_requests)} req</span>
                       <div className="usage-bar" aria-hidden="true">
                         <div className="usage-fill" style={{ width: `${Math.max(2, (k.total_requests / maxReq) * 100)}%` }} />
                       </div>
                     </td>
-                    <td className="num col-hide-sm">
+                    <td className="num" data-label="Errors">
                       {k.total_errors ? (
                         <span style={{ color: "var(--bad)" }}>{k.total_errors}</span>
                       ) : (
                         "0"
                       )}
                     </td>
-                    <td className="num col-hide-sm">{k.last_status ?? "—"}</td>
-                    <td className="num col-hide-sm">
+                    <td className="num" data-label="Last status">{k.last_status ?? "—"}</td>
+                    <td className="num" data-label="Latency">
                       {secs(k.last_latency_ms)}
                     </td>
-                    <td>
+                    <td data-label="Actions">
                       <div className="row tight" style={{ justifyContent: "flex-end" }}>
                         <button
                           className="btn btn-sm btn-ghost"
@@ -315,20 +355,28 @@ export default function Keypool() {
             </table>
           </div>
         ) : (
-          <Empty>No keys match this filter</Empty>
+          <Empty>
+            {proxyDown && filter !== "all" && filter !== "disabled"
+              ? `“${filter}” can’t be known while the proxy is down — this is not 0 ${filter} keys. `
+              : <>No keys match{debouncedQ.trim() ? ` “${debouncedQ.trim()}”` : filter !== "all" ? ` the “${filter}” filter` : ""} in the whole pool.{" "}</>}
+            <button type="button" className="row-link"
+              onClick={() => { setQ(""); setDebouncedQ(""); setFilter("all"); setPage(0); }}>
+              Clear search
+            </button>
+          </Empty>
         )}
         <div className="pager">
           <span className="pager-info">
-            Page {page + 1} of {Math.max(1, Math.ceil(p.total / PAGE))} · keys {p.total ? page * PAGE + 1 : 0}–{Math.min(p.total, (page + 1) * PAGE)} of {fmt(p.total)}
+            Page {page + 1} of {Math.max(1, Math.ceil(matched / PAGE))} · keys {matched ? page * PAGE + 1 : 0}–{Math.min(matched, (page + 1) * PAGE)} of {fmt(matched)}{searching ? " matching" : ""}
           </span>
           <button className="btn btn-sm" disabled={page === 0} onClick={() => setPage(0)}>First</button>
           <button className="btn btn-sm" disabled={page === 0} aria-label="Previous page" onClick={() => setPage((n) => n - 1)}>
             <ChevronLeft size={14} strokeWidth={1.75} aria-hidden="true" /> Prev
           </button>
-          <button className="btn btn-sm" disabled={(page + 1) * PAGE >= p.total} aria-label="Next page" onClick={() => setPage((n) => n + 1)}>
+          <button className="btn btn-sm" disabled={(page + 1) * PAGE >= matched} aria-label="Next page" onClick={() => setPage((n) => n + 1)}>
             Next <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
           </button>
-          <button className="btn btn-sm" disabled={(page + 1) * PAGE >= p.total} onClick={() => setPage(Math.max(0, Math.ceil(p.total / PAGE) - 1))}>Last</button>
+          <button className="btn btn-sm" disabled={(page + 1) * PAGE >= matched} onClick={() => setPage(Math.max(0, Math.ceil(matched / PAGE) - 1))}>Last</button>
         </div>
       </Card>
 

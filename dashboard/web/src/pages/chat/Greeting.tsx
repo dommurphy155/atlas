@@ -265,15 +265,25 @@ function pickLine(agent: string, band: Bucket, now: Date): string {
   return line.split("{local_time}").join(formatLocalTime(now));
 }
 
+const STARTERS = [
+  "Fix a bug: ",
+  "Review my current changes",
+  "Explain how this codebase is put together",
+  "Write a test for ",
+];
+
 export default function Greeting({
   agent,
   display,
   user,
+  onPick,
 }: {
   agent: string;
   display?: string;
   user?: string;
   sessionId: string;
+  /** Starter actions fill the composer (never auto-send). */
+  onPick?: (text: string) => void;
 }) {
   const [now] = useState(() => new Date());
   const b = bucket(now.getHours());
@@ -297,7 +307,7 @@ export default function Greeting({
         style={brand ? { color: brand.color } : undefined}
         aria-hidden="true"
       >
-        <AgentIcon agent={agent} size={a === "hermes" ? 104 : 72} />
+        <AgentIcon agent={agent} size={a === "hermes" ? 44 : 30} />
       </div>
       <h2 className="chat-greeting-head">
         Good {b}
@@ -315,12 +325,26 @@ export default function Greeting({
       </h2>
       <p className="chat-greeting-line">{punchline}</p>
       <div className="chat-greeting-pill">
-        <Clock size={14} strokeWidth={1.75} aria-hidden="true" />
+        <Clock size={13} strokeWidth={1.75} aria-hidden="true" />
         <span>
           {time} · {date}
           {display ? ` · ${display}` : ""}
         </span>
       </div>
+      {onPick && (
+        <div className="chat-greeting-actions">
+          {STARTERS.map((t) => (
+            <button
+              key={t}
+              type="button"
+              className="chat-greeting-action"
+              onClick={() => onPick(t)}
+            >
+              {t.trim()}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

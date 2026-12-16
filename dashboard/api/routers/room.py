@@ -613,10 +613,18 @@ async def search_rooms(request: Request, q: str = "", limit: int = 30) -> dict:
     return _as_dict(await _call("list_rooms", owner, q, False, limit, 0), "rooms")
 
 
+def _check_room_cwd(cwd: str) -> None:
+    from ..services.room.safeguards import broad_folder_reason
+    reason = broad_folder_reason(cwd or "")
+    if reason:
+        raise HTTPException(400, reason)
+
+
 @router.post("/rooms")
 async def create_room(body: CreateRoom, request: Request) -> dict:
     owner = _write(request, 30)
     _check_modes(body.permission_modes)
+    _check_room_cwd(body.cwd)
     result = _as_dict(
         await _call("create_room", owner, body.title.strip(), body.cwd,
                     body.permission_modes, body.budgets),
@@ -638,6 +646,8 @@ async def patch_room(room_id: str, body: PatchRoom, request: Request) -> dict:
     owner = _write(request)
     _check_modes(body.permission_modes)
     patch = {k: v for k, v in body.model_dump().items() if v is not None}
+    if patch.get("cwd"):
+        _check_room_cwd(str(patch["cwd"]))
     if not patch:
         raise HTTPException(400, "nothing to update")
     return _as_dict(await _call("update_room", owner, room_id, patch), "room")

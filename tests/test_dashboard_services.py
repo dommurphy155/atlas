@@ -96,6 +96,30 @@ def test_remove_key(key_file):
     assert oct(key_file.stat().st_mode)[-3:] == "600"
 
 
+def test_configured_counts_matches_list_keys_without_live(key_file, monkeypatch):
+    # Critic batch 1: Overview must agree with API Keys when proxy down.
+    from dashboard.api.services import key_service as ks
+    monkeypatch.setattr(ks, "_live_by_index", lambda: {})
+    with key_file.open("a") as fh:
+        fh.write("#sk-or-v1-cccccccccccccccccccc\n")
+    counts = ks.configured_counts()
+    rows = ks.list_keys()
+    assert counts == {"total": 3, "enabled": 2, "disabled": 1, "keyless": False}
+    assert counts["total"] == len(rows)
+    assert counts["enabled"] == sum(1 for r in rows if r["enabled"])
+
+
+def test_dashboard_unit_status_never_inactive_while_serving(monkeypatch):
+    from dashboard.api.services import system_service as ss
+    monkeypatch.setattr(ss, "unit_status", lambda unit: {
+        "unit": unit, "active": "inactive", "sub": "dead", "pid": 0,
+        "since": "", "loaded": True})
+    st = ss.dashboard_unit_status()
+    assert st["active"] == "active"
+    assert st["pid"] > 0
+    assert "not under systemd" in st["sub"]
+
+
 def test_pool_summary_counts(key_file, monkeypatch):
     from dashboard.api.services import key_service as ks
     monkeypatch.setattr(ks, "_live_by_index", lambda: {})

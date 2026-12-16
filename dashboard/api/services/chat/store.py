@@ -965,6 +965,16 @@ def add_notification(kind: str, title: str, body: str = "", agent: str = "",
     title = (title or "")[:300]
     body = (body or "")[:1000]
     with db.write_lock() as conn:
+        # Dedupe: identical notification inside 10 minutes is the same
+        # event re-emitted (reconnect/replay spam filled the bell with
+        # 50 copies). Return the existing row; do not insert or re-badge.
+        dup = conn.execute(
+            "SELECT * FROM chat_notification WHERE kind=? AND agent=? "
+            "AND session_id=? AND title=? AND body=? AND ts>=? "
+            "ORDER BY ts DESC LIMIT 1",
+            (kind, agent, session_id, title, body, ts - 600)).fetchone()
+        if dup is not None:
+            return dict(dup)
         conn.execute(
             "INSERT INTO chat_notification (id,kind,agent,session_id,title,body,"
             "ts,read) VALUES (?,?,?,?,?,?,?,0)",

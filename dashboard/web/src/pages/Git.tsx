@@ -314,6 +314,13 @@ export default function Git() {
             </div>
           </div>
 
+          {status.files.some((f) => /(^|\/)(data|\.env|.*key.*|.*secret.*|.*token.*)/i.test(f.path)) && (
+            <div className="git-banner" role="alert">
+              ⚠ Some changed files look like runtime data / secrets
+              ({status.files.filter((f) => /(^|\/)(data|\.env|.*key.*|.*secret.*|.*token.*)/i.test(f.path)).slice(0, 3).map((f) => f.path).join(", ")}).
+              Staging “all” would commit them — stage files individually and check .gitignore first.
+            </div>
+          )}
           {status.operation && (
             <div className="git-banner" role="alert">
               A {status.operation} is in progress
@@ -337,7 +344,11 @@ export default function Git() {
                     <button
                       className="btn btn-sm"
                       disabled={!!busy}
-                      onClick={() => void mutate("stage", () => api.gitStage(selected, [], true), "Staged all changes")}
+                      onClick={() => {
+                        const risky = status.files.filter((f) => /(^|\/)(data|\.env|.*key.*|.*secret.*|.*token.*)/i.test(f.path));
+                        if (risky.length && !window.confirm(`Stage ALL including ${risky.length} data/secret-looking file(s)?\n${risky.slice(0,5).map((f)=>f.path).join("\n")}`)) return;
+                        void mutate("stage", () => api.gitStage(selected, [], true), "Staged all changes");
+                      }}
                     >
                       Stage all
                     </button>

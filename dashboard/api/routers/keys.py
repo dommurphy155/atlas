@@ -19,7 +19,8 @@ MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024
 
 
 @router.get("/keys")
-def list_keys(request: Request, limit: int = 400, offset: int = 0) -> dict:
+def list_keys(request: Request, limit: int = 400, offset: int = 0,
+              q: str = "", state: str = "") -> dict:
     require_session(request)
     rate_limit(request, 120, window=60)
     live = proxy_client.key_health()
@@ -27,6 +28,31 @@ def list_keys(request: Request, limit: int = 400, offset: int = 0) -> dict:
         live = {}
     keys = key_service.list_keys()
     total = len(keys)
+    # Global search/filter BEFORE pagination: page-local search over 47
+    # pages meant a key on page 30 was unfindable. q matches masked form,
+    # fingerprint, file index, or pool index ("#24" / "pool:24" — the
+    # index Live Requests shows). state: healthy|cooling|suspended|disabled.
+    matched = keys
+    needle = (q or "").strip().lower()
+    if needle:
+        pool_q = needle[5:] if needle.startswith("pool:") else (
+            needle[1:] if needle.startswith("#") else "")
+        def _hit(k: dict) -> bool:
+            if pool_q.isdigit():
+                return k.get("pool_index") == int(pool_q)
+            return (needle in (k.get("masked") or "").lower()
+                    or needle in (k.get("fingerprint") or "").lower()
+                    or needle == str(k.get("index")))
+        matched = [k for k in matched if _hit(k)]
+    st = (state or "").strip().lower()
+    if st == "healthy":
+        matched = [k for k in matched if (k.get("state") or "").startswith("HEALTHY")]
+    elif st == "cooling":
+        matched = [k for k in matched if k.get("state") == "COOLING"]
+    elif st == "suspended":
+        matched = [k for k in matched if k.get("state") == "SUSPENDED"]
+    elif st == "disabled":
+        matched = [k for k in matched if not k.get("enabled")]
     # Bounded page. limit=0 historically meant "everything" (an unbounded
     # export on every poll); it now means the default page. Negative values
     # clamp to a sane page instead of producing nonsense slices.
@@ -35,16 +61,20 @@ def list_keys(request: Request, limit: int = 400, offset: int = 0) -> dict:
         limit = 400
     limit = min(limit, 2000)
     offset = max(0, int(offset))
-    window = keys[offset:offset + limit]
+    window = matched[offset:offset + limit]
     return {
         "keys": window,
         "summary": live.get("summary") if isinstance(live.get("summary"), dict) else {},
+        # False => every state below is UNKNOWN because the proxy is
+        # down, not because the keys are broken. UI says so + offers start.
+        "proxy_reachable": bool(live),
         "pool": {
             "total": total,
             "enabled": sum(1 for k in keys if k["enabled"]),
             "disabled": sum(1 for k in keys if not k["enabled"]),
         },
-        "page": {"limit": limit, "offset": int(offset), "returned": len(window)},
+        "page": {"limit": limit, "offset": int(offset),
+                 "returned": len(window), "matched": len(matched)},
     }
 
 

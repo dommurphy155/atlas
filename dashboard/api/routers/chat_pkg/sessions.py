@@ -15,7 +15,7 @@ from ...deps import (
     require_reauth,
     require_session,
 )
-from ...services import config_service, harness_service, model_service
+from ...services import config_service, harness_service, model_service, proxy_client
 from ...services.chat import attachments as attach_svc
 from ...services.chat import folders, providers, rewind, store
 from ...services.chat import runtime as agent_svc
@@ -426,6 +426,30 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
     if sess_row is None:
         raise HTTPException(404, "unknown session")
     target_id = sess_row["id"]
+    # Fail fast when this agent routes through Atlas and the proxy is
+    # stopped: previously the turn spawned, sat at "Thinking…" and
+    # only failed whenever the harness gave up on ECONNREFUSED
+    # (swarm3). The message is NOT stored, so resending after Start
+    # cannot duplicate it. Agents with their own auth are untouched,
+    # and a broken probe never blocks a send.
+    def _proxy_down_for_agent() -> bool:
+        try:
+            adapter = harness_service._adapter(sess_row.get("agent", ""))
+            if not adapter.config_state().get("points_at_proxy"):
+                return False
+        except Exception:  # noqa: BLE001
+            return False
+        try:
+            return not proxy_client.reachable(timeout=1.0)
+        except Exception:  # noqa: BLE001
+            return False
+
+    if await asyncio.to_thread(_proxy_down_for_agent):
+        raise HTTPException(
+            503,
+            "The Atlas proxy is stopped, so this agent cannot reply. "
+            "Start the proxy (banner in Chat, or Overview), then "
+            "resend — your message was not sent.")
     if body.cwd.strip():
         # Folder picked while draft/history (or changed in another
         # tab): persist before the turn; runtime respawns Claude if

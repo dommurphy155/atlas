@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, useCallback } from "react";
-import { Bell, MessageSquare, Maximize2, Keyboard } from "lucide-react";
+import { Bell, Maximize2, Keyboard, PanelLeft } from "lucide-react";
 import { api, errorMessage } from "../../lib/api";
 import { usePolling } from "../../lib/usePolling";
 import { useToast } from "../../components/Toast";
+import ProxyAction from "../../components/ProxyAction";
 import AgentPicker from "./AgentPicker";
 import TabBar from "./TabBar";
 import SessionSidebar from "./SessionSidebar";
 import NotificationCentre from "./NotificationCentre";
+import { collapseNotifications } from "../../lib/humanise";
 import PromptModal from "./PromptModal";
 import { useChatSocket } from "./useChatSocket";
 import { useSessionList } from "./useSessionList";
@@ -97,6 +99,11 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   const toast = useToast();
   const boot = useRef(readChatState()).current;
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [agentsLoaded, setAgentsLoaded] = useState(false);
+  const [agentsError, setAgentsError] = useState("");
+  // null = not checked yet (no banner flash); false = proxy stopped.
+  const [proxy, setProxy] = useState<{ reachable: boolean; running?: boolean } | null>(null);
+  const proxyDown = proxy !== null && !proxy.reachable;
   const [activeAgent, setActiveAgent] = useState("");
   const [tabs, setTabs] = useState<Tab[]>(boot.tabs);
   const [activeTab, setActiveTab] = useState(boot.activeTab);
@@ -111,7 +118,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   // Default collapsed on phone widths so the sessions rail never crushes
   // the conversation/greeting; the toggle still expands it on demand.
   const [sessionsCollapsed, setSessionsCollapsed] = useState(
-    () => typeof window !== "undefined" && window.innerWidth <= 640,
+    () => typeof window !== "undefined" && window.innerWidth <= 700,
   );
   const [expanded, setExpanded] = useState(false);
   // Multi-Chat room (spec §2.11): first tab beside individual harness
@@ -135,10 +142,40 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     return () => window.removeEventListener("atlas:set-multi", onSet);
   }, []);
   const [slotA, setSlotA] = useState<Slot>(emptySlot);
+  // Restored terminal tab: focus it (was BODY — first Tab landed
+  // mid-chrome, skip link unreachable). Ctrl+] still escapes.
+  useEffect(() => {
+    const t = boot.tabs.find((x) => x.id === boot.activeTab);
+    if (t?.kind === "terminal") {
+      try { sessionStorage.setItem("atlas.term-autofocus", t.id); } catch { /* ignore */ }
+      const id = setTimeout(() =>
+        window.dispatchEvent(new window.CustomEvent("atlas:focus-terminal", { detail: t.id })), 350);
+      return () => clearTimeout(id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [slotB, setSlotB] = useState<Slot>(emptySlot);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unread, setUnread] = useState(0);
-  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifLoaded, setNotifLoaded] = useState(false);
+  // Badge counts distinct ATTENTION events: 47 copies of one
+  // proxy-down error (across 47 sessions) is 1, and "Session
+  // completed" rows never badge at all — 53 unread completions made
+  // the badge permanent noise nobody trusts (swarm3). They still
+  // list in the panel. No badge until the list loads either: the
+  // raw unread fallback flashed the ungrouped number.
+  void unread;
+  const displayUnread = notifLoaded
+    ? collapseNotifications(
+        notifications.filter((n) => !n.read && n.kind !== "done")).length
+    : 0;
+  const [notifOpen, setNotifOpen] = useState(() => {
+    try {
+      const open = sessionStorage.getItem("atlas.open-notifications") === "1";
+      if (open) sessionStorage.removeItem("atlas.open-notifications");
+      return open;
+    } catch { return false; }
+  });
   const [query, setQuery] = useState("");
   const [searchResults, setSearchResults] = useState<Session[] | null>(null);
   const [searching, setSearching] = useState(false);
@@ -209,24 +246,39 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   // All frames for a stream are applied to whichever slot owns it. Nothing is
   // dropped because a session is not one of the two visible panes: the event
   // is folded into that slot's state so switching tabs shows the whole turn.
+  const loadAgents = useCallback(async () => {
+    try {
+      const a = await api.chatAgents();
+      const list: Agent[] = a.agents || [];
+      setAgents(list);
+      if (a.proxy) setProxy(a.proxy);
+      // Land on an agent that will actually work: routed first, then
+      // installed, then whatever exists. Otherwise the first chip is often
+      // a red dot with no explanation. Only the first load chooses;
+      // the 15s poll refreshes dots/proxy truth without stealing
+      // the user's agent switch.
+      // A restored tab names its agent: land on THAT agent, or the
+      // session list filters to a different harness and the restored
+      // chat resolves to nothing ("That chat could not be opened"
+      // dead end on first click into Chat — swarm4).
+      const bootTab = boot.tabs.find((t) => t.id === boot.activeTab);
+      const preferred =
+        list.find((x) => x.name === bootTab?.agent && x.installed) ||
+        list.find((x) => x.configured) ||
+        list.find((x) => x.installed) ||
+        list[0];
+      if (preferred) setActiveAgent((prev) => prev || preferred.name);
+      setAgentsError("");
+    } catch (e) {
+      // API failure is NOT "no agents installed" (swarm4): keep any
+      // last-known agents, surface the error with a retry.
+      setAgentsError(errorMessage(e));
+    } finally {
+      setAgentsLoaded(true);
+    }
+  }, [boot]);
+  usePolling(loadAgents, 15000);
   useEffect(() => {
-    (async () => {
-      try {
-        const a = await api.chatAgents();
-        const list: Agent[] = a.agents || [];
-        setAgents(list);
-        // Land on an agent that will actually work: routed first, then
-        // installed, then whatever exists. Otherwise the first chip is often
-        // a red dot with no explanation.
-        const preferred =
-          list.find((x) => x.configured) ||
-          list.find((x) => x.installed) ||
-          list[0];
-        if (preferred) setActiveAgent(preferred.name);
-      } catch (e) {
-        console.error("chat agents load failed", e);
-      }
-    })();
     (async () => {
       // Owned terminals survive page reloads server-side: re-list them so
       // invisible PTYs never silently consume the owner's cap again.
@@ -264,6 +316,8 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
         setUnread(n.unread || 0);
       } catch {
         /* ignore */
+      } finally {
+        setNotifLoaded(true);
       }
     })();
   }, []);
@@ -276,7 +330,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     [agents],
   );
   const {
-    sessions, setSessions, sessionsLoading, sessionsHasMore,
+    sessions, setSessions, sessionsLoading, sessionsLoadedFor, sessionsHasMore,
     sessionsLoadingMore, loadSessions, loadMoreSessions,
   } = useSessionList(displayOf);
   const apply = useFrameApply({
@@ -321,6 +375,14 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
 
 
   useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
+  // Last-known session rows by id: switching the agent filter must not
+  // blank an open conversation from another harness into the
+  // "could not be opened" placeholder (swarm4 dead end). The list is
+  // per-agent; the open pane is not.
+  const sessionCache = useRef(new Map<string, Session>());
+  useEffect(() => {
+    for (const s of sessions) sessionCache.current.set(s.id, s);
+  }, [sessions]);
 
   const PAGE_SIZE = 20;
 
@@ -362,7 +424,8 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
      could restore 1 pane instead of 2 - evaluator-flaky). */
   const restored = useRef(false);
   useEffect(() => {
-    if (restored.current || !activeAgent || !sessions.length) return;
+    if (restored.current || !activeAgent) return;
+    if (!sessions.length && sessionsLoadedFor !== activeAgent) return;
     // Only restore when the visible sessions belong to the current agent
     // filter (a stale list from another agent must not consume the restore).
     if (sessions.some((x) => x.id === activeTab) || sessions.some((x) => x.id === splitId) || !split) {
@@ -373,12 +436,35 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     const open = (id: string, slot: "a" | "b") => {
       const s = sessions.find((x) => x.id === id);
       if (s) void loadIntoRef.current(s, slot);
+      return !!s;
     };
     if (split && splitId) {
       open(splitId, "b");
       open(activeTab, "a");
-    } else if (activeTab) {
-      open(activeTab, "a");
+    } else if (activeTab && !open(activeTab, "a")) {
+      // Restored tab is gone (deleted / another agent's, list now
+      // loaded): never land on the no-composer dead end. Drop the
+      // dead tab and open the most recent real session, or a fresh
+      // draft when there are none.
+      const dead = tabsRef.current.find((t) => t.id === activeTab);
+      if (dead?.kind === "agent") {
+        setTabs((prev) => prev.filter((t) => t.id !== activeTab));
+        const recent = sessions[0];
+        if (recent) {
+          setTabs((prev) =>
+            prev.some((t) => t.id === recent.id)
+              ? prev
+              : [...prev, {
+                  kind: "agent" as const, id: recent.id,
+                  agent: recent.agent, label: recent.title,
+                  status: recent.status,
+                }]);
+          setActiveTab(recent.id);
+          void loadIntoRef.current(recent, "a");
+        } else {
+          void newSession();
+        }
+      }
     }
     // Intentionally keyed on sessions.length (restore-once per list
     // shape), not the sessions array identity: re-running on every
@@ -387,7 +473,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     // is needed for it; sessions/activeAgent remain length-gated by
     // the restored.current guard above.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- restore-once keyed on list length; loadInto via ref
-  }, [sessions.length, split, splitId, activeTab]);
+  }, [sessions.length, sessionsLoadedFor, activeAgent, split, splitId, activeTab, newSession]);
 
   // Safety net only (Stage 4.4): sessions_changed push is primary. A
   // session used purely from the CLI has no WS presence, so a slow poll
@@ -421,10 +507,14 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   // list: drafts must not appear in Sessions, but their pane still
   // renders the greeting + composer.
   const activeSession =
-    sessions.find((s) => s.id === activeTab) || getDraft(activeTab);
+    sessions.find((s) => s.id === activeTab) ||
+    sessionCache.current.get(activeTab) ||
+    getDraft(activeTab);
   const tabObj = tabs.find((t) => t.id === activeTab);
   const splitSession = split
-    ? sessions.find((s) => s.id === splitId) || getDraft(splitId)
+    ? sessions.find((s) => s.id === splitId) ||
+      sessionCache.current.get(splitId) ||
+      getDraft(splitId)
     : null;
   const splitTab = split ? tabs.find((t) => t.id === splitId) : null;
 
@@ -452,16 +542,32 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
       const back =
         tabs.find((t) => t.id === lastAgentTab.current && t.kind === "agent") ||
         tabs.find((t) => t.kind === "agent");
-      if (back) setActiveTab(back.id);
+      if (back) {
+        setActiveTab(back.id);
+        requestAnimationFrame(() =>
+          document.querySelector<HTMLElement>(".chat-input")?.focus());
+      }
       return;
     }
     if (cur?.kind === "agent") lastAgentTab.current = cur.id;
     const term = tabs.find((t) => t.kind === "terminal");
-    if (term) setActiveTab(term.id);
+    if (term) {
+      try { sessionStorage.setItem("atlas.term-autofocus", term.id); } catch { /* ignore */ }
+      setActiveTab(term.id);
+      // Already-mounted pane (split) won't remount: ask it directly.
+      requestAnimationFrame(() =>
+        window.dispatchEvent(new window.CustomEvent("atlas:focus-terminal", { detail: term.id })));
+    }
     else void openTerminalRef.current();
   }, [tabs, activeTab]);
   const toggleTerminalRef = useRef(toggleTerminal);
   useEffect(() => { toggleTerminalRef.current = toggleTerminal; }, [toggleTerminal]);
+  // Terminal Ctrl+` arrives as an event (xterm eats the raw chord).
+  useEffect(() => {
+    const on = () => toggleTerminalRef.current();
+    window.addEventListener("atlas:toggle-terminal", on);
+    return () => window.removeEventListener("atlas:toggle-terminal", on);
+  }, []);
 
   /* Harness switch: the session list re-filters to the new agent. If the
      open pane is an unsent draft, it simply becomes a draft for the new
@@ -652,6 +758,10 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
         onNewSession={() => newSession()}
         onGoHarnesses={() => go("harnesses")}
         user={user}
+        loading={!agentsLoaded || sessionsLoading}
+        agentsError={agentsError}
+        onRetryAgents={() => void loadAgents()}
+        proxyDown={proxyDown}
       />
     );
   };
@@ -794,17 +904,19 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   }, [shortcutsOpen, newSession]);
 
   return (
-    <div className={`chat-page ${expanded ? "expanded" : ""}`}>
+    <div className={`chat-page ${expanded ? "expanded" : ""} ${multiActive ? "chat-page-multi" : ""}`}>
+      {/* One chrome row (swarm3): title + agent chips + bell/expand
+          share a line on desktop instead of stacking three bands
+          before any content. Phone keeps the stacked layout. */}
+      <div className="chat-chrome-row">
       <div className="chat-pagehead">
-        <div className="chat-pageicon">
-          <MessageSquare size={22} strokeWidth={1.75} />
-        </div>
-        <div>
-          <h1 className="chat-h1">Chat</h1>
-          <div className="chat-sub">
-            Claude Code, Codex, Hermes and real terminals — one workspace.
-          </div>
-        </div>
+        {!multiActive && (
+          <button className="chat-bell chat-sessions-fab" onClick={() => setSessionsCollapsed((v) => !v)}
+            aria-expanded={!sessionsCollapsed} aria-label={sessionsCollapsed ? "Show sessions" : "Hide sessions"} title="Sessions">
+            <PanelLeft size={18} strokeWidth={1.75} />
+          </button>
+        )}
+        <h1 className="chat-h1">{multiActive ? "Multi-Chat" : "Chat"}</h1>
         <div className="chat-pagehead-right">
           <button
             className="chat-bell"
@@ -817,11 +929,15 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
           <button
             className="chat-bell"
             onClick={() => setNotifOpen((v) => !v)}
-            aria-label="Notifications"
+            aria-label={displayUnread > 0 ? `Notifications, ${displayUnread} unread` : "Notifications"}
             aria-expanded={notifOpen}
           >
             <Bell size={18} strokeWidth={1.75} />
-            {unread > 0 && <span className="chat-bell-badge">{unread}</span>}
+            {displayUnread > 0 && (
+              <span className="chat-bell-badge" title={`${displayUnread} unread`}>
+                {displayUnread > 99 ? "99+" : displayUnread}
+              </span>
+            )}
           </button>
           <NotificationCentre
             open={notifOpen}
@@ -859,10 +975,35 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
         onSelect={switchAgent}
         multiActive={multiActive}
         onMulti={() => setMultiActive(true)}
+        proxyDown={proxyDown}
+        loading={!agentsLoaded}
+        error={agentsError}
+        onRetry={() => void loadAgents()}
       />
+      </div>
+
+      {proxyDown && (
+        <div className="chat-proxy-banner" role="alert">
+          <span className="chat-proxy-banner-dot" aria-hidden="true" />
+          <span className="chat-proxy-banner-text">
+            <strong>
+              {proxy?.running
+                ? "The Atlas proxy is running but not answering."
+                : "The Atlas proxy is stopped."}
+            </strong>{" "}
+            Agents routed through Atlas cannot reply until it is{" "}
+            {proxy?.running ? "restarted" : "started"} — sending fails
+            fast and keeps your draft.
+          </span>
+          <ProxyAction
+            action={proxy?.running ? "restart" : "start"}
+            onDone={() => { void loadAgents(); }}
+          />
+        </div>
+      )}
 
       {multiActive ? (
-        <RoomWorkspace user={user} />
+        <RoomWorkspace user={user} proxyDown={proxyDown} />
       ) : (
         <>
 

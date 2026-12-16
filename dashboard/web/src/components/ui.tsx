@@ -1,4 +1,5 @@
 import { ReactNode, useEffect, useId, useRef } from "react";
+import { trapTab, focusablesIn } from "../lib/keyboard";
 
 /* Shared primitives. Everything here is graphite + amber, hairline borders,
    tight radii. No gradients, no glow, no drop-shadow cards. */
@@ -271,10 +272,10 @@ export function Modal({
     const prevFocus = document.activeElement as HTMLElement | null;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    const first = box.current?.querySelector<HTMLElement>(
-      'button, input, select, textarea, [href], [tabindex]:not([tabindex="-1"])',
-    );
-    first?.focus();
+    // Prefer a field (password/search) over Cancel; never a disabled one.
+    const items = focusablesIn(box.current);
+    (items.find((el) => el.tagName === "INPUT" || el.tagName === "TEXTAREA")
+      || items[0])?.focus();
     return () => {
       document.body.style.overflow = prevOverflow;
       prevFocus?.focus?.();
@@ -283,22 +284,7 @@ export function Modal({
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
-      if (e.key !== "Tab") return;
-      // Keep focus inside the dialog: a modal that lets Tab escape into the
-      // page behind it is a keyboard trap in the wrong direction.
-      const items = box.current?.querySelectorAll<HTMLElement>(
-        'button, input, select, textarea, [href], [tabindex]:not([tabindex="-1"])',
-      );
-      if (!items || items.length === 0) return;
-      const first = items[0];
-      const last = items[items.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
+      trapTab(e, box.current);
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
@@ -313,7 +299,7 @@ export function Modal({
         ref={box}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="modal-title">{title}</div>
+        <div className="modal-head"><div className="modal-title">{title}</div><button type="button" className="modal-close" onClick={onClose} aria-label="Close dialog">×</button></div>
         {children}
         {actions && <div className="modal-actions">{actions}</div>}
       </div>

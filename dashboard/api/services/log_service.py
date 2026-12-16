@@ -7,7 +7,10 @@ request/response bodies and redacts anything key-shaped.
 Line shapes it understands (from proxy/prettylog.py + routes.py):
 
     11:57:05  INFO    req=fb34f0 payload_saved /tmp/... (328645 bytes)
-    11:57:05  INFO    ▶ fb34f0 OPENAI baidu/ernie-5.5:free STREAM
+    11:57:05  INFO    ▶ fb34f0 OPENAI baidu/ernie-5.5:free provider=openrouter STREAM
+    (OPENAI/ANTHROPIC is the client wire format, NOT the provider — the
+    provider= field carries the real upstream; older lines lack it and
+    parse with provider="" rather than lying about the format.)
     11:57:07  INFO    req=fb34f0 key_idx=24 status=200 stream=1
     11:57:07  SUCCESS ✓ fb34f0 200 OPENAI/baidu/ernie-5.5:free
     11:37:55  WARNING req=2b9ecc key_idx=23 upstream rejected status=429 stream=1
@@ -18,7 +21,7 @@ from __future__ import annotations
 import re
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +75,55 @@ RE_WARNREQ = re.compile(
 RE_STATUS = re.compile(r"status=(\d{3})")
 RE_ERRBODY = re.compile(rf"^{_TS}\s+\w+\s+req=([0-9a-f]{{4,12}})\s+upstream_error_body\s+status=(\d+)\s+body=(.*)$")
 RE_GENERIC = re.compile(rf"^{_TS}\s+(\w+)\s+(.*)$")
+RE_PROVIDER = re.compile(r"\bprovider=([A-Za-z0-9_.-]+)")
+# Wire-format tags prettylog paints instead of the real provider.
+_FORMAT_TAGS = {"OPENAI", "ANTHROPIC", "KILO"}
+_LEVEL_ALIASES = {"WARN": "WARNING", "FATAL": "ERROR", "CRITICAL": "ERROR"}
+
+
+def normalize_level(level: str, msg: str = "") -> str:
+    """Canonical level for display/filtering.
+
+    The file formatter writes WARN/FATAL while the UI filters on
+    WARNING/ERROR, and several terminal failures are logged at INFO/WARN
+    (upstream_error_body, status=400 validation, ✗ completion at WARN).
+    Filtering ERROR therefore showed 0 lines while failures sat in INFO.
+    Upgrade by content: a 4xx/5xx status, an error body, or a ✗ mark is
+    an ERROR whatever the call site claimed; retryable rejections stay
+    WARNING so a 429-then-success does not read as a failure.
+    """
+    lvl = _LEVEL_ALIASES.get((level or "").upper(), (level or "").upper())
+    if lvl in ("ERROR", "SUCCESS"):
+        return lvl
+    m = RE_STATUS.search(msg) or re.search(r"[✗⚠]\s+(?:REQ\s+)?[0-9a-f]{4,12}\s+(\d{3})", msg)
+    status = int(m.group(1)) if m else None
+    if "upstream_error_body" in msg or "✗" in msg:
+        return "ERROR"
+    if status is not None and status >= 400:
+        if status in (408, 429) or "retry" in msg.lower():
+            return "WARNING"
+        return "ERROR"
+    if "upstream rejected" in msg or "all keys unhealthy" in msg:
+        return "WARNING" if lvl == "INFO" else lvl
+    return lvl or "INFO"
+
+
+def derived_state(rec: dict[str, Any], now: float | None = None) -> str:
+    """Display state: an OPEN record that already carries a terminal
+    failure (4xx/5xx status or error detail, no completion line ever
+    arrived) IS failed — the failed filter used to hide exactly the 400
+    the user was hunting. Long-open with no outcome is stalled."""
+    state = rec.get("state") or "open"
+    if state != "open":
+        return state
+    status = rec.get("status")
+    if rec.get("ok") is False or (isinstance(status, int) and status >= 400
+                                  and status not in (408, 429)):
+        return "failed"
+    stamp = time.time() if now is None else now
+    if stamp - float(rec.get("ts") or stamp) > 900:
+        return "stalled"
+    return state
 
 
 def _secs(h: str, m: str, s: str) -> int:
@@ -88,6 +140,21 @@ def _wallclock(secs: int) -> float:
     return ts
 
 
+_RE_COLLAPSE_STATUS = re.compile(r"status=(\d{3})")
+_RE_COLLAPSE_REQ = re.compile(r"req=[0-9a-f]{4,12}")
+_RE_COLLAPSE_HEX = re.compile(r"\b[0-9a-f]{8,}\b")
+
+
+def _collapse_key(msg: str) -> str:
+    """Spam identity: numbers and request ids vary per repeat; the
+    status code and wording are the event."""
+    statuses = _RE_COLLAPSE_STATUS.findall(msg)
+    key = _RE_COLLAPSE_REQ.sub("req=#", msg)
+    key = _RE_COLLAPSE_HEX.sub("#", key)
+    key = re.sub(r"\d+", "#", key)
+    return key + "|" + ",".join(statuses)
+
+
 class RequestRecord(dict):
     """A single upstream request, assembled from several log lines."""
 
@@ -100,13 +167,18 @@ def parse_line(line: str) -> dict[str, Any] | None:
 
     m = RE_START.match(line)
     if m:
+        tag = m.group(5)
+        prov = RE_PROVIDER.search(line)
         return {
             "kind": "start",
             "ts": _wallclock(_secs(m.group(1), m.group(2), m.group(3))),
             "id": m.group(4),
-            "provider": m.group(5),
+            # Real upstream only; the tag is the client wire format.
+            "provider": prov.group(1) if prov else (
+                "" if tag.upper() in _FORMAT_TAGS else tag.lower()),
+            "format": tag.upper() if tag.upper() in _FORMAT_TAGS else "",
             "model": m.group(6),
-            "stream": (m.group(7) or "").upper() == "STREAM",
+            "stream": "STREAM" in line.upper().split(),
         }
 
     m = RE_KEYREQ.match(line)
@@ -150,7 +222,8 @@ def parse_line(line: str) -> dict[str, Any] | None:
             "kind": "done",
             "ts": _wallclock(_secs(m.group(1), m.group(2), m.group(3))),
             "id": rid,
-            "ok": level in ("SUCCESS", "INFO"),
+            "ok": level in ("SUCCESS", "INFO")
+            and not (status_s and int(status_s) >= 400),
             "status": int(status_s) if status_s else None,
             "tail": tail,
         }
@@ -165,7 +238,7 @@ class LogTail:
     """Reads the proxy log incrementally and keeps assembled request records."""
 
     MAX_RECORDS = 400
-    MAX_RAW = 600
+    MAX_RAW = 5000  # errors must survive the success-line flood
     # Bounds so a huge/backlogged log can never make one poll (or the
     # initial backfill) read unboundedly into memory: leftover lines are
     # picked up by the next poll.
@@ -226,15 +299,26 @@ class LogTail:
             self._offset = 0
 
     def _ingest(self, line: str) -> None:
+        # EVERY line lands in the raw tail, parsed or not: excluding the
+        # parsed request lines is why ERROR filtering showed 0 — the
+        # failures were exactly the lines parse_line claimed. Level is
+        # normalised/upgraded here so filters mean what they say.
+        m = RE_GENERIC.match(line.rstrip("\n"))
+        if m:
+            msg = redact(m.group(5))[:300]
+            # Error bodies can carry prompt content: raw tail gets the
+            # same summarised shape as request detail, never the body.
+            eb = RE_ERRBODY.match(line.rstrip("\n"))
+            if eb:
+                msg = (f"req={eb.group(4)} upstream_error_body "
+                       f"status={eb.group(5)} {summarize_error_body(eb.group(6))}")
+            self._raw.append({
+                "ts": _wallclock(_secs(m.group(1), m.group(2), m.group(3))),
+                "level": normalize_level(m.group(4), msg),
+                "msg": msg,
+            })
         parsed = parse_line(line)
         if parsed is None:
-            m = RE_GENERIC.match(line.rstrip("\n"))
-            if m:
-                self._raw.append({
-                    "ts": _wallclock(_secs(m.group(1), m.group(2), m.group(3))),
-                    "level": m.group(4).upper(),
-                    "msg": redact(m.group(5))[:300],
-                })
             return
 
         kind = parsed["kind"]
@@ -253,7 +337,7 @@ class LogTail:
         rec = self._by_id.get(rid)
         if rec is None:
             rec = RequestRecord(
-                id=rid, ts=parsed["ts"], provider="", model="", stream=False,
+                id=rid, ts=parsed["ts"], provider="", format="", model="", stream=False,
                 key_index=None, status=None, ok=None, duration_ms=None,
                 detail="", state="open",
             )
@@ -262,6 +346,7 @@ class LogTail:
 
         if kind == "start":
             rec["provider"] = parsed["provider"]
+            rec["format"] = parsed.get("format", "")
             rec["model"] = parsed["model"]
             rec["stream"] = parsed["stream"]
         elif kind == "keyreq":
@@ -273,11 +358,18 @@ class LogTail:
             if parsed.get("key_index") is not None:
                 rec["key_index"] = parsed["key_index"]
             rec["detail"] = parsed.get("detail", "")
-            rec["ok"] = False
+            # Retryable rejection (429/408) is not yet a failure: a later
+            # key may succeed. Terminal status / error body is.
+            st = parsed.get("status")
+            if kind == "error" or (isinstance(st, int) and st >= 400
+                                   and st not in (408, 429)):
+                rec["ok"] = False
         elif kind == "done":
             if parsed.get("status"):
                 rec["status"] = parsed["status"]
-            rec["ok"] = parsed["ok"] and not rec.get("detail")
+            # A success completion after a retryable rejection is a
+            # success; detail stays as the note of what was retried.
+            rec["ok"] = parsed["ok"]
             rec["state"] = "done" if rec["ok"] else "failed"
             rec["duration_ms"] = max(0, int((parsed["ts"] - rec["ts"]) * 1000))
 
@@ -381,13 +473,20 @@ class LogTail:
                  query: str = "") -> list[dict[str, Any]]:
         with self._lock:
             items = list(self._records)
+        out = []
+        for r in items:
+            d = dict(r)
+            d["state"] = derived_state(r)
+            out.append(d)
         if only_errors:
-            items = [r for r in items if r.get("state") == "failed"]
+            out = [r for r in out if r.get("state") in ("failed", "stalled")]
         if query:
             q = query.lower()
-            items = [r for r in items if q in r["id"] or q in (r.get("model") or "").lower()]
-        items.reverse()
-        return [dict(r) for r in items[:limit]]
+            out = [r for r in out if q in r["id"]
+                   or q in (r.get("model") or "").lower()
+                   or q in (r.get("provider") or "").lower()]
+        out.reverse()
+        return out[:limit]
 
     def raw_lines(self, limit: int = 200, level: str = "",
                   query: str = "") -> list[dict[str, Any]]:
@@ -398,7 +497,27 @@ class LogTail:
         if query:
             q = query.lower()
             items = [r for r in items if q in r["msg"].lower()]
-        return [dict(r) for r in items[-limit:]]
+        # Collapse repeats across the WHOLE window, not just
+        # consecutive ones (swarm3): spam interleaved with real lines
+        # (health check, request, health check…) flooded the tail
+        # because each repeat was its own row. Same level + same
+        # message modulo numbers/ids becomes one row with a count,
+        # positioned at its LATEST occurrence so chronology by last
+        # sighting holds. Status codes are preserved in the key: a
+        # 400 and a 500 with the same template are different events.
+        by_key: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
+        for r in items:
+            key = (r["level"], _collapse_key(r["msg"]))
+            hit = by_key.get(key)
+            if hit is not None:
+                hit["count"] += 1
+                hit["ts"] = r["ts"]
+                hit["msg"] = r["msg"]
+                by_key.move_to_end(key)
+            else:
+                by_key[key] = {**r, "count": 1, "first_ts": r["ts"]}
+        collapsed = list(by_key.values())
+        return collapsed[-limit:]
 
     def recent_errors(self, limit: int = 25) -> list[dict[str, Any]]:
         with self._lock:
@@ -409,7 +528,8 @@ class LogTail:
         with self._lock:
             recs = list(self._records)
         total = len(recs)
-        failed = sum(1 for r in recs if r.get("state") == "failed")
+        failed = sum(1 for r in recs
+                     if derived_state(r) in ("failed", "stalled"))
         lat = [r["duration_ms"] for r in recs if r.get("duration_ms")]
         return {
             "total": total,

@@ -1,11 +1,16 @@
 import { useEffect, useRef } from "react";
 import { X } from "lucide-react";
+import { trapTab } from "../../lib/keyboard";
 
 // Keyboard shortcuts overlay. Every row is a real, implemented binding
 // (Chat.tsx key handler + Composer). Plain keys are ignored while typing
 // in the composer, search box or terminal; modifier combos still work.
 
 const ROWS: [string, string][] = [
+  ["Ctrl/Cmd + K", "Command palette (works inside the terminal too)"],
+  ["Ctrl + ]", "Leave the terminal (focus back to the chat)"],
+  ["↑ / ↓", "Move through sessions, nav and menus"],
+  ["← / →", "Expand / collapse nav groups; move across chat tabs"],
   ["?", "Open / close this shortcuts overlay"],
   ["Ctrl/Cmd + /", "Open / close this shortcuts overlay"],
   ["Ctrl/Cmd + Shift + O", "New chat"],
@@ -28,9 +33,18 @@ export default function Shortcuts({
   onToggleNotify: (on: boolean) => void;
 }) {
   const closeRef = useRef<HTMLButtonElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (open) closeRef.current?.focus();
-  }, [open ]);
+    if (!open) return;
+    const prev = document.activeElement as HTMLElement | null;
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => trapTab(e, boxRef.current);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      prev?.focus?.();
+    };
+  }, [open]);
   if (!open) return null;
   const permission =
     !("Notification" in window) ? "unsupported" : window.Notification.permission;
@@ -41,6 +55,7 @@ export default function Shortcuts({
         role="dialog"
         aria-modal="true"
         aria-label="Keyboard shortcuts"
+        ref={boxRef}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="chat-shortcuts-head">

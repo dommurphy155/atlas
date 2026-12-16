@@ -15,6 +15,10 @@ import PermissionsButton from "../permissions";
 import type { PermissionMode } from "../types";
 import { absTime, relTime } from "../../../lib/dates";
 import {
+  humaniseDiffStats, humaniseDigest, humaniseResultJson,
+  staleLabel, stateWords,
+} from "../../../lib/humanise";
+import {
   BOARD_COLUMNS, BoardColumnId, IDENTITIES, Room, RoomAgent, RoomApproval,
   RoomCheckpoint, RoomDetail, RoomMember, RoomTask, TimelineItem,
   basename, fmtElapsed, fmtTokens, identityOf, isActiveStatus,
@@ -76,7 +80,7 @@ function parseBodyJson(body: string): Record<string, unknown> | null {
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
-export default function RoomWorkspace({ user }: { user?: string }) {
+export default function RoomWorkspace({ user, proxyDown = false }: { user?: string; proxyDown?: boolean }) {
   const toast = useToast();
   const [rooms, setRooms] = useState<Room[]>([]);
   const [archivedRooms, setArchivedRooms] = useState<Room[]>([]);
@@ -104,7 +108,26 @@ export default function RoomWorkspace({ user }: { user?: string }) {
     () => typeof window !== "undefined" && window.innerWidth > 1500,
   );
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("board");
-  const [composer, setComposer] = useState("");
+  const [composer, setComposerState] = useState(() => {
+    try { return localStorage.getItem("atlas.room.draft.draft") || ""; } catch { return ""; }
+  });
+  const draftsRef = useRef<Record<string, string>>({});
+  const setComposer = (v: string) => {
+    setComposerState(v);
+    const key = activeIdRef.current || "draft";
+    draftsRef.current[key] = v;
+    try {
+      if (v) localStorage.setItem(`atlas.room.draft.${key}`, v);
+      else localStorage.removeItem(`atlas.room.draft.${key}`);
+    } catch { /* best-effort */ }
+  };
+  const restoreDraft = (key: string) => {
+    let v = draftsRef.current[key];
+    if (v === undefined) {
+      try { v = localStorage.getItem(`atlas.room.draft.${key}`) || ""; } catch { v = ""; }
+    }
+    setComposerState(v);
+  };
   const [sending, setSending] = useState(false);
   const [reply, setReply] = useState<{ id: string; agent: string } | null>(null);
   const [mentionOpen, setMentionOpen] = useState(false);
@@ -115,6 +138,20 @@ export default function RoomWorkspace({ user }: { user?: string }) {
   const [compareResult, setCompareResult] = useState<string>("");
   const [nowTick, setNowTick] = useState(() => Date.now());
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  // Escape closes the inspector/board sheet at every width (swarm4:
+  // sheet covered composer+Send and ignored Escape on iPad).
+  useEffect(() => {
+    if (!inspectorOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !mentionOpen) {
+        e.preventDefault();
+        setInspectorOpen(false);
+        composerRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [inspectorOpen, mentionOpen]);
   const timelineRef = useRef<HTMLDivElement | null>(null);
   const activeIdRef = useRef("");
   useEffect(() => { activeIdRef.current = activeId; }, [activeId]);
@@ -187,25 +224,39 @@ export default function RoomWorkspace({ user }: { user?: string }) {
     if (cp.status === "fulfilled") setCheckpoints(cp.value.checkpoints || []);
   }, []);
 
+  const clearInspector = useCallback(() => {
+    setTasks([]);
+    setBoard({});
+    setApprovals([]);
+    setApprovalsAvailable(true);
+    setCheckpoints([]);
+    setDigest(null);
+    setChanges(null);
+    setHandover({});
+    setCompareSel([]);
+    setCompareResult("");
+    setExpandedTasks(new Set());
+  }, []);
+
   const openRoom = useCallback((roomId: string) => {
+    restoreDraft(roomId);
     setDraft(null);
     setActiveId(roomId);
     activeIdRef.current = roomId;
     setDetail(null);
     setTimeline([]);
     setReply(null);
+    clearInspector();
     void loadRoom(roomId);
-  }, [loadRoom]);
+  }, [loadRoom, clearInspector]);
 
   const newDraft = useCallback(() => {
+    restoreDraft("draft");
     setActiveId("");
     activeIdRef.current = "";
     setDetail(null);
     setTimeline([]);
-    setTasks([]);
-    setBoard({});
-    setApprovals([]);
-    setCheckpoints([]);
+    clearInspector();
     setReply(null);
     setDraft({ cwd: room?.cwd || "" });
     requestAnimationFrame(() => composerRef.current?.focus());
@@ -274,14 +325,18 @@ export default function RoomWorkspace({ user }: { user?: string }) {
 
   useEffect(() => {
     if (!activeId || !inspectorOpen) return;
+    let live = true;
     if (inspectorTab === "digest") {
       api.roomDigest(activeId)
-        .then((r) => setDigest(r.digest)).catch(() => setDigest(null));
+        .then((r) => { if (live && activeIdRef.current === activeId) setDigest(r.digest); })
+        .catch(() => { if (live) setDigest(null); });
     }
     if (inspectorTab === "changes") {
       api.roomChanges(activeId)
-        .then(setChanges).catch(() => setChanges(null));
+        .then((c) => { if (live && activeIdRef.current === activeId) setChanges(c); })
+        .catch(() => { if (live) setChanges(null); });
     }
+    return () => { live = false; };
   }, [activeId, inspectorOpen, inspectorTab, timeline.length]);
 
   const send = async () => {
@@ -376,8 +431,8 @@ export default function RoomWorkspace({ user }: { user?: string }) {
   }, [mentionQuery]);
 
   const insertMention = (agent: string) => {
-    setComposer((c) => c.replace(/(?:^|\s)@[A-Za-z]*$/,
-      (m) => `${m.startsWith(" ") || m.startsWith("\n") ? m[0] : ""}@${agent} `));
+    setComposer(composer.replace(/(?:^|\s)@[A-Za-z]*$/,
+      (m: string) => `${m.startsWith(" ") || m.startsWith("\n") ? m[0] : ""}@${agent} `));
     setMentionOpen(false);
     requestAnimationFrame(() => composerRef.current?.focus());
   };
@@ -393,6 +448,8 @@ export default function RoomWorkspace({ user }: { user?: string }) {
   const listedRooms = searchResults ?? rooms;
   const pendingApprovals = approvals.filter(
     (a) => !a.status || a.status === "pending");
+  const anyActive = members.some(({ identity, member }) =>
+    identity.agent !== "dominic" && isActiveStatus(member.status));
 
   const renderRosterCard = (
     identity: (typeof IDENTITIES)[number], member: RoomMember,
@@ -438,6 +495,19 @@ export default function RoomWorkspace({ user }: { user?: string }) {
         {verb && isActiveStatus(status) && (
           <div className="room-roster-verb">{verb}</div>
         )}
+        {!isHuman && !isActiveStatus(status) && (() => {
+          const stuck = tasks.find((t) => t.to_agent === identity.agent
+            && ["in_progress", "accepted", "verifying"].includes(t.state));
+          const stale = stuck
+            ? staleLabel(stuck.updated_at ?? stuck.state_changed_at ?? stuck.created_at, nowTick)
+            : "";
+          return stuck ? (
+            <div className="room-roster-verb stale">
+              Board says {stateWords(stuck.state)} but {identity.name} is{" "}
+              {stateWords(status)}{stale ? ` · ${stale}` : ""}
+            </div>
+          ) : null;
+        })()}
         {!isHuman && (
           <div className="room-roster-actions">
             <PermissionsButton
@@ -482,6 +552,8 @@ export default function RoomWorkspace({ user }: { user?: string }) {
           {basename(r.cwd) || "no folder"}
           {r.updated_at ? ` · ${relTime(r.updated_at)}` : ""}
           {r.status === "paused" ? " · paused" : ""}
+          {r.status !== "archived" && staleLabel(r.updated_at, nowTick, 24 * 3600 * 1000)
+            ? " · stale" : ""}
         </span>
         {r.snippet && <span className="room-list-snippet">{r.snippet}</span>}
       </span>
@@ -547,8 +619,11 @@ export default function RoomWorkspace({ user }: { user?: string }) {
       ["Context provided", Array.isArray(env.context_refs)
         ? env.context_refs.join(", ") : ""],
       ["Output format", str(env.output_format)],
-      ["Budget", env.budget ? JSON.stringify(env.budget) : ""],
-      ["State", `${task.state} · cycle ${task.cycle ?? 0}`],
+      ["Budget", env.budget && typeof env.budget === "object"
+        ? Object.entries(env.budget as Record<string, unknown>)
+            .map(([k, v]) => `${k.replace(/_/g, " ")}: ${String(v)}`).join(" · ")
+        : ""],
+      ["State", `${stateWords(task.state)} · cycle ${task.cycle ?? 0}`],
     ].filter(([, v]) => v) as [string, string][];
     return (
       <div className="room-handover">
@@ -584,7 +659,7 @@ export default function RoomWorkspace({ user }: { user?: string }) {
         <div className="room-board-card-meta">
           {identityOf(task.from_agent || "hermes").name}
           {" → "}{identityOf(task.to_agent || "").name}
-          {` · ${task.state}`}
+          {` · ${stateWords(task.state)}`}
           {(task.cycle ?? 0) > 0 && ` · cycle ${task.cycle}`}
           {task.elapsed_s !== undefined && ` · ${fmtElapsed(task.elapsed_s)}`}
           {fmtTokens((task.tokens_in || 0) + (task.tokens_out || 0))
@@ -592,6 +667,13 @@ export default function RoomWorkspace({ user }: { user?: string }) {
           {task.checkpoint_ref && ` · checkpoint ${task.checkpoint_ref.slice(0, 8)}`}
         </div>
         {reason && <div className="room-board-card-blocker">{reason}</div>}
+        {["in_progress", "accepted", "verifying", "assigned", "proposed"].includes(task.state)
+          && staleLabel(task.updated_at ?? task.state_changed_at ?? task.created_at, nowTick) && (
+          <div className="room-stale-flag">
+            {staleLabel(task.updated_at ?? task.state_changed_at ?? task.created_at, nowTick)}
+            {" "}— check the timeline or Stop All, then re-delegate.
+          </div>
+        )}
         <button type="button" className="room-link"
           aria-expanded={expanded} onClick={() => void toggleHandover(task)}>
           Handover record <ChevronDown size={12} />
@@ -654,14 +736,37 @@ export default function RoomWorkspace({ user }: { user?: string }) {
             <ArrowRight size={15} />
             <Mark agent={to || "claude"} size={20} />
             <span>{identityOf(to).name}</span>
-            {task && <StatusPill status={task.state === "in_progress"
-              ? "working" : task.state} />}
+            {task && (() => {
+              const stale = ["in_progress", "accepted", "verifying",
+                "assigned", "proposed"].includes(task.state)
+                ? staleLabel(task.updated_at ?? task.state_changed_at
+                    ?? task.created_at, nowTick)
+                : "";
+              return stale
+                ? <span className="room-pill attention" title={stale}>
+                    stale · {stateWords(task.state)}
+                  </span>
+                : <StatusPill status={task.state === "in_progress"
+                    ? "working" : task.state} />;
+            })()}
           </div>
           <div className="room-card-title">
             {task?.intent || str(json?.intent) || item.body}
           </div>
           {(task?.objective || str(json?.objective)) && (
             <p className="room-card-body">{task?.objective || str(json?.objective)}</p>
+          )}
+          {task && ["in_progress", "accepted", "verifying", "assigned",
+            "proposed"].includes(task.state)
+            && staleLabel(task.updated_at ?? task.state_changed_at
+              ?? task.created_at, nowTick) && (
+            <div className="room-stale-flag">
+              {staleLabel(task.updated_at ?? task.state_changed_at
+                ?? task.created_at, nowTick)}
+              {memberOf(to)?.status && !isActiveStatus(memberOf(to)?.status)
+                ? ` — board says ${stateWords(task.state)} but ${identityOf(to).name} is ${stateWords(memberOf(to)?.status || "idle")}. Stop All, then re-delegate.`
+                : " — check the timeline or Stop All, then re-delegate."}
+            </div>
           )}
           {task && (
             <>
@@ -738,10 +843,24 @@ export default function RoomWorkspace({ user }: { user?: string }) {
             {str(verdict.verdict) ? `Verdict: ${str(verdict.verdict)}` : "Result"}
             {cp && <span> · checkpoint {cp.ref?.slice(0, 8) || cp.id.slice(0, 8)}</span>}
           </div>
-          <Markdown text={str(json?.summary) || item.body} />
-          {cp?.diff_stats && Object.keys(cp.diff_stats).length > 0 && (
+          {str(json?.summary) || !json ? (
+            <Markdown text={str(json?.summary) || item.body} />
+          ) : (
+            <div className="room-result-rows">
+              {(humaniseResultJson(json) ?? []).map((row) => (
+                <div key={row.label} className="room-handover-row">
+                  <span>{row.label}</span><span>{row.value}</span>
+                </div>
+              ))}
+              <details>
+                <summary>Raw result, verbatim</summary>
+                <pre>{item.body}</pre>
+              </details>
+            </div>
+          )}
+          {cp?.diff_stats && humaniseDiffStats(cp.diff_stats) && (
             <div className="room-card-note">
-              {JSON.stringify(cp.diff_stats)}
+              Changes: {humaniseDiffStats(cp.diff_stats)}
             </div>
           )}
           <div className="room-card-actions">
@@ -898,7 +1017,10 @@ export default function RoomWorkspace({ user }: { user?: string }) {
             <div className="room-empty">
               <ShieldAlert size={20} />
               <p>{approvalsAvailable
-                ? "Nothing needs you. Approval cards queue here and pin above the composer."
+                ? `No approvals waiting. Approval cards queue here and pin above the composer.${
+                    (board.pending?.length ?? 0) > 0
+                      ? ` The board shows ${board.pending.length} pending task${board.pending.length === 1 ? "" : "s"} — pending means queued work, not an approval.`
+                      : ""}`
                 : "Approvals arrive with the dispatcher — no agent can ask yet, and none can approve itself."}</p>
             </div>
           ) : pendingApprovals.map((a) => approvalCard(a))
@@ -907,14 +1029,20 @@ export default function RoomWorkspace({ user }: { user?: string }) {
           digest?.content ? (
             <>
               <div className="room-note">
-                Dispatcher-maintained room state (v{digest.version ?? 0}) —
-                what Hermes routes on, derived from the board, not chat.
+                Room state Hermes routes on (v{digest.version ?? 0}),
+                derived from the board — not a chat summary. Steps here
+                count the busiest chain; the header counts the whole room.
               </div>
-              <pre className="room-digest">{digest.content}</pre>
+              <pre className="room-digest">{humaniseDigest(digest.content)}</pre>
+              <details className="room-digest-raw">
+                <summary>Verbatim digest</summary>
+                <pre className="room-digest">{digest.content}</pre>
+              </details>
             </>
           ) : (
-            <div className="room-empty"><p>No digest yet. It is derived
-              from board, ledger and timeline state as the room works.</p></div>
+            <div className="room-empty"><p>{activeId
+              ? "No digest yet. It is derived from board, ledger and timeline state as the room works."
+              : "Draft room — no digest until the first message creates the room."}</p></div>
           )
         )}
       </div>
@@ -989,7 +1117,7 @@ export default function RoomWorkspace({ user }: { user?: string }) {
         </section>
       </div>
 
-      <main className="room-centre">
+      <div className="room-centre">
         <header className="room-header">
           <div className="room-header-main">
             {activeId && room ? (
@@ -1005,7 +1133,8 @@ export default function RoomWorkspace({ user }: { user?: string }) {
               <span className="room-title-input draft">New room</span>
             )}
             <FolderPicker
-              cwd={room?.cwd || draft?.cwd || ""}
+              refuseBroad
+              cwd={activeId ? room?.cwd || "" : draft?.cwd || ""}
               onChange={(path) => {
                 if (activeId) void act(() => api.roomPatch(activeId, { cwd: path }));
                 else setDraft({ cwd: path });
@@ -1038,15 +1167,24 @@ export default function RoomWorkspace({ user }: { user?: string }) {
                   newDraft();
                 }, "Room archived — state retained")}>
                 <Archive size={15} />
+                <span className="room-archive-label">Archive</span>
               </button>
             )}
-            <button type="button" className="room-icon-btn"
+            <button type="button" className="room-inspector-btn"
               title="Inspector: board, changes, approvals, digest"
-              aria-label="Toggle inspector" aria-expanded={inspectorOpen}
+              aria-label="Toggle inspector (board, changes, approvals, digest)"
+              aria-expanded={inspectorOpen}
               onClick={() => setInspectorOpen((v) => !v)}>
               <PanelRight size={16} />
+              <span>Board</span>
+              {pendingApprovals.length > 0 && (
+                <span className="room-inspector-badge">{pendingApprovals.length}</span>
+              )}
             </button>
-            <button type="button" className="room-stop-all"
+            <button type="button"
+              className={`room-stop-all ${anyActive ? "" : "idle"}`}
+              title={anyActive ? "Stop all agents in this room"
+                : "No agent is running — Stop All still clears stale work"}
               disabled={!activeId}
               onClick={() => activeId && void act(
                 () => api.roomStopAll(activeId), "Stop All sent")}>
@@ -1125,6 +1263,13 @@ export default function RoomWorkspace({ user }: { user?: string }) {
         )}
 
         <div className="room-composer">
+          {proxyDown && (
+            <div className="room-proxy-note" role="status">
+              Proxy is stopped — sending saves your message to the room, but
+              agents can’t reply until it’s started (banner above). Your
+              draft is kept per room if sending fails.
+            </div>
+          )}
           {reply && (
             <div className="room-reply-chip">
               <Reply size={13} />
@@ -1218,7 +1363,7 @@ export default function RoomWorkspace({ user }: { user?: string }) {
             <span>Enter to send · Shift+Enter for a new line</span>
           </div>
         </div>
-      </main>
+      </div>
 
       {inspectorOpen && (
         <button type="button" className="room-inspector-backdrop"

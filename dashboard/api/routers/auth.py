@@ -11,8 +11,8 @@ from ..config import (
     SESSION_ABSOLUTE_SECONDS,
     SESSION_COOKIE,
 )
-from ..deps import (CSRF_COOKIE, client_ip, is_direct_loopback, rate_limit,
-                    require_session)
+from ..deps import (CSRF_COOKIE, client_ip, is_direct_loopback, rate_bucket,
+                    rate_limit, require_session)
 
 router = APIRouter(prefix="/api", tags=["auth"])
 
@@ -33,9 +33,18 @@ def auth_status(request: Request) -> dict:
         # authenticated for a session replayed from another address.
         if sess and not security.session_ip_matches(sess, client_ip(request)):
             sess = None
+    # Lockout state on load, so the login page shows the countdown
+    # after a reload instead of a clean form that bounces (swarm4).
+    retry = 0
+    if admin and not sess:
+        bucket = rate_bucket(request, RATE_LIMIT_LOGIN, 60,
+                             route_key="/api/auth/login")
+        retry = max(security.lockout_remaining(client_ip(request)),
+                    security.rate_limit_peek(bucket, RATE_LIMIT_LOGIN, 60))
     return {
         "configured": admin,
         "authenticated": bool(sess),
+        "login_retry_after": retry,
     }
 
 
@@ -71,8 +80,17 @@ class LoginBody(BaseModel):
 def login(body: LoginBody, request: Request, response: Response) -> dict:
     ip = client_ip(request)
 
-    # Rate limiting (stricter than lockout — per-IP, per-minute)
-    rate_limit(request, RATE_LIMIT_LOGIN, window=60)
+    # Rate limiting (stricter than lockout — per-IP, per-minute).
+    # Peek first, count only FAILURES below: successful sign-ins by
+    # the legit admin (phone+laptop+TUI) must not burn the budget
+    # that then locks them out (swarm4).
+    bucket = rate_bucket(request, RATE_LIMIT_LOGIN, 60)
+    wait = security.rate_limit_peek(bucket, RATE_LIMIT_LOGIN, 60)
+    if wait > 0:
+        raise HTTPException(
+            429, "Too many attempts. Try again later.",
+            headers={"Retry-After": str(wait)},
+        )
 
     # Exponential lockout for password attempts (5 to 15m, 10 to 1h, 20 to 24h).
     remaining = security.lockout_remaining(ip)
@@ -90,6 +108,7 @@ def login(body: LoginBody, request: Request, response: Response) -> dict:
     ok, new_hash = security.verify_password(body.password, admin["password_hash"])
     security.record_login(ip, "", ok)
     if not ok:
+        security.rate_limit_check(bucket, RATE_LIMIT_LOGIN, 60)
         security.audit("login_failed", "", ip)
         raise HTTPException(401, "Invalid credentials")
 

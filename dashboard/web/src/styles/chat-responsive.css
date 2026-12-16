@@ -1070,7 +1070,7 @@ html[data-awake="0"] *::after {
   .chat-composer textarea { min-height: 36px; }
   .chat-quick button { min-width: 42px; min-height: 42px; justify-content: center; padding: 4px 6px; }
   .effort-wrap > span { display: none; }
-  .effort-wrap select { max-width: 78px; min-height: 42px; }
+  .effort-wrap select { min-height: 42px; }
   .chat-composer-agent { display: none; }
   .chat-send { width: 42px; height: 42px; }
   .chat-act, .chat-stack { margin-left: 0; }
@@ -1089,4 +1089,432 @@ html[data-awake="0"] *::after {
 @media (max-width: 1180px) {
   .chat-composer-agent { display: none; }
   .effort-wrap > span { display: none; }
+}
+
+/* ==========================================================================
+   Critic swarm batch 1, item 3 — composer overflow / pill scroll / 16px.
+   ========================================================================== */
+
+/* Edge fades, applied by useScrollFade only when content actually
+   overflows that edge. */
+.scroll-fade-r {
+  mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+}
+.scroll-fade-l {
+  mask-image: linear-gradient(to right, transparent, black 28px);
+  -webkit-mask-image: linear-gradient(to right, transparent, black 28px);
+}
+.scroll-fade-l.scroll-fade-r {
+  mask-image: linear-gradient(to right, transparent, black 28px, black calc(100% - 28px), transparent);
+  -webkit-mask-image: linear-gradient(to right, transparent, black 28px, black calc(100% - 28px), transparent);
+}
+
+/* More menu only exists where Terminal/Switch would scroll off. */
+.chat-quick-more { display: none; }
+
+@media (max-width: 1180px) {
+  /* Icon-only quick actions on tablet/phone: labels were what pushed
+     Switch agent off-viewport on iPad. aria-labels/titles remain. */
+  .chat-quick > button span,
+  .chat-quick > div > button span { display: none; }
+  .chat-quick button { min-width: 44px; min-height: 44px; justify-content: center; padding: 4px 6px; }
+  /* Folder/permissions chevrons are pure width here. */
+  .chat-quick .folder-btn svg:last-child,
+  .chat-quick .perm-btn svg:last-child { display: none; }
+  .effort-wrap select { min-height: 44px; }
+}
+
+@media (max-width: 900px) {
+  /* Terminal + Switch agent move into the More menu; the remaining
+     bar fits a 375px phone without horizontal scrolling. */
+  .chat-quick .chat-quick-secondary { display: none; }
+  .chat-quick-more { display: inline-flex; }
+}
+
+/* 16px inputs prevent iOS focus zoom. The old rule targeted
+   .chat-input (0,1,0) and lost to .chat-composer textarea (0,1,1),
+   so the composer really rendered 13px and zoomed. Match/beat it. */
+@media (max-width: 1180px) {
+  .chat-composer textarea.chat-input,
+  .room-composer-box textarea,
+  .chat-edit-box textarea {
+    font-size: 16px;
+  }
+}
+
+/* A popover inside the scrolling quick bar would be clipped by
+   overflow-x:auto; while one is open the bar stops scrolling. */
+.chat-quick:has(.chat-menu, .glass-menu) {
+  overflow: visible;
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+
+@media (max-width: 640px) {
+  /* Attach/Voice join Terminal/Switch in the More menu: even icon-only,
+     seven controls cannot fit beside the sessions rail + Send. */
+  .chat-quick .chat-quick-phone-secondary { display: none; }
+}
+/* More menu opens leftwards from the bar's right end, never off-screen. */
+.chat-quick .chat-quick-more .chat-menu {
+  left: auto;
+  right: 0;
+  max-width: calc(100vw - 24px);
+}
+
+/* ==========================================================================
+   Critic batch 2, items 4–6 — compact chrome/greeting, model picker,
+   keyboard (skip link, terminal escape, palette tags).
+   ========================================================================== */
+.sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
+.skip-link {
+  position: fixed; top: -48px; left: 12px; z-index: 200;
+  background: var(--surface-2); color: var(--text);
+  border: 1px solid var(--accent-line); border-radius: var(--r-2);
+  padding: 10px 14px; font-size: 13px; font-weight: 600;
+  transition: top 0.15s var(--ease);
+}
+.skip-link:focus-visible { top: 10px; outline: 2px solid var(--accent); }
+#main-content:focus { outline: none; }
+.palette-action-tag {
+  margin-left: auto; font-size: 11px; text-transform: uppercase;
+  letter-spacing: 0.08em; color: var(--text-3);
+  border: 1px solid var(--border-soft); border-radius: 999px; padding: 1px 7px;
+}
+
+/* Item 4: five chrome bands (~230px) -> compact rows. */
+.chat-page { gap: 6px; }
+.chat-pagehead { min-height: 32px; gap: 8px; }
+.chat-h1 { font-size: 15px; font-weight: 650; }
+.chat-bell { width: 30px; height: 30px; }
+.chat-agent-chip { padding: 5px 10px; font-size: 12.5px; }
+.chat-tabs-scroll { min-height: 32px; }
+.chat-tab { padding: 5px 10px; }
+.chat-conv-head { padding: 6px 12px; gap: 8px; min-height: 38px; }
+.chat-conv-tag { font-size: var(--t-xs); color: var(--text-3); white-space: nowrap; }
+.chat-usage { font-size: var(--t-xs); color: var(--text-3); white-space: nowrap; }
+
+/* Greeting: small Geist empty state, not 58px serif cosplay. */
+.chat-greeting {
+  min-height: 0; padding: 28px 16px 12px; justify-content: flex-start;
+}
+.chat-greeting-mark { margin-bottom: 10px; }
+.chat-greeting-mark svg, .chat-greeting-mark img { width: 30px; }
+.chat-greeting[data-agent="hermes"] .chat-greeting-mark img { width: 44px; }
+.chat-greeting-head {
+  font-family: inherit; font-size: 20px; font-weight: 650;
+  letter-spacing: -0.01em; max-width: none;
+}
+.chat-greeting-line {
+  font-family: inherit; font-size: 13.5px; margin-top: 5px; max-width: 44ch;
+}
+.chat-greeting-pill { margin-top: 12px; padding: 4px 11px; font-size: 12px; }
+.chat-greeting-actions {
+  display: flex; flex-wrap: wrap; gap: 7px; justify-content: center;
+  margin-top: 16px; max-width: 560px;
+}
+.chat-greeting-action {
+  background: var(--surface-2); border: 1px solid var(--border);
+  color: var(--text-2); border-radius: 999px; padding: 7px 13px;
+  font-size: 12.5px; cursor: pointer; min-height: 36px;
+}
+.chat-greeting-action:hover { color: var(--text); border-color: var(--accent-line); }
+/* Keyboard-up / composer focused: greeting yields the screen. */
+.chat-conv:focus-within .chat-greeting { padding-top: 12px; }
+.chat-conv:focus-within .chat-greeting-mark,
+.chat-conv:focus-within .chat-greeting-pill { display: none; }
+@media (max-width: 640px) {
+  .chat-pagehead { min-height: 40px; }
+  .chat-h1 { font-size: 15px; }
+  .chat-greeting { padding: 18px 10px 8px; }
+  .chat-greeting-head { font-size: 18px; }
+  .chat-greeting-action { min-height: 44px; }
+  .chat-usage, .chat-conv-tag { display: none; }
+  /* Multi on phone: bottom nav is the switcher; Chat header + agent
+     pills were pure cost above the room. */
+  .chat-page-multi .chat-pagehead,
+  .chat-page-multi .chat-agents { display: none; }
+}
+@media (min-width: 1601px) {
+  .chat-greeting-head { font-size: 22px; }
+}
+
+/* Item 5: in-chat model picker. */
+.chat-model-btn {
+  display: inline-flex; align-items: center; gap: 5px; min-width: 0;
+  background: var(--surface-2); border: 1px solid var(--border);
+  color: var(--text-2); border-radius: var(--r-2);
+  padding: 4px 9px; font-size: 11.5px; cursor: pointer; min-height: 30px;
+}
+.chat-model-btn:hover { color: var(--text); border-color: var(--accent-line); }
+.chat-model-id {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: min(38vw, 340px);
+}
+.model-picker-note { font-size: 12px; color: var(--text-2); line-height: 1.55; margin-bottom: 12px; }
+.model-picker-search { width: 100%; margin-bottom: 10px; }
+.model-picker-list {
+  display: flex; flex-direction: column; gap: 4px;
+  max-height: 46dvh; overflow-y: auto; margin-bottom: 12px;
+}
+.model-picker-row {
+  display: flex; align-items: center; gap: 10px; text-align: left;
+  background: var(--surface-2); border: 1px solid var(--border-soft);
+  border-radius: var(--r-2); padding: 9px 11px; cursor: pointer;
+  color: var(--text); min-height: 44px; width: 100%;
+}
+.model-picker-row:hover:not(:disabled) { border-color: var(--accent-line); }
+.model-picker-row.on { border-color: var(--accent-line); background: var(--accent-wash); cursor: default; }
+.model-picker-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.model-picker-id { font-size: 12px; overflow-wrap: anywhere; }
+.model-picker-sub { font-size: 11px; color: var(--text-3); }
+.model-picker-undo {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  font-size: 12px; color: var(--text-2);
+  border: 1px solid var(--border-soft); border-radius: var(--r-2);
+  padding: 8px 11px; margin-bottom: 12px; background: var(--surface-2);
+}
+
+/* Item 6: terminal escape hint. */
+.chat-term-escape {
+  margin-left: auto; font-size: 11px; color: var(--text-3); white-space: nowrap;
+}
+.chat-term-escape kbd {
+  font-family: var(--font-mono); font-size: 10.5px;
+  border: 1px solid var(--border); border-bottom-width: 2px;
+  border-radius: 4px; padding: 0 4px; background: var(--surface-2);
+}
+@media (max-width: 640px) { .chat-term-escape { display: none; } }
+@media (max-width: 640px) {
+  /* Starters as a compact 2-col grid so the whole greeting fits a
+     phone viewport without the scroller cutting its head off. */
+  .chat-greeting { padding-top: 12px; }
+  .chat-greeting-actions {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+    margin-top: 12px; width: 100%;
+  }
+  .chat-greeting-action { padding: 6px 8px; font-size: 12px; min-height: 40px; }
+}
+
+/* ===== Swarm3 remaining top issues ===== */
+
+/* Chrome merge: title + agent chips + actions one row (desktop/tablet).
+   The agents strip is the flexible middle and scrolls internally;
+   title and bell/expand never clip. Phone keeps stacked rows. */
+.chat-chrome-row { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+@media (min-width: 641px) {
+  .chat-chrome-row {
+    flex-direction: row; align-items: center; gap: 14px;
+  }
+  .chat-chrome-row .chat-pagehead { flex: none; }
+  .chat-chrome-row .chat-pagehead-right { margin-left: 0; }
+  .chat-chrome-row .chat-agents { flex: 1 1 auto; min-width: 0; order: 2; }
+  .chat-chrome-row .chat-pagehead { order: 1; }
+  /* bell/expand sit after the chips: pagehead is title+actions in DOM,
+     so visually split it — title left, actions right of chips. */
+  .chat-chrome-row .chat-h1 { order: 1; }
+}
+@media (min-width: 641px) {
+  /* DOM order is pagehead(title, actions) then agents; flex order on
+     the row cannot interleave children of pagehead, so pagehead
+     becomes display:contents and its children join the row. */
+  .chat-chrome-row .chat-pagehead { display: contents; }
+  .chat-chrome-row .chat-h1 { flex: none; }
+  .chat-chrome-row .chat-pagehead-right { order: 3; flex: none; }
+}
+
+/* Proxy-down banner in Chat: where the complaint is, with Start. */
+.chat-proxy-banner {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 9px 12px; border-radius: var(--r-2);
+  border: 1px solid rgba(224, 119, 95, .45);
+  background: var(--bad-wash, rgba(224, 119, 95, .08));
+  font-size: var(--t-sm); color: var(--text-2);
+}
+.chat-proxy-banner-dot {
+  width: 9px; height: 9px; border-radius: 999px; flex: none;
+  background: var(--bad);
+}
+.chat-proxy-banner-text { flex: 1 1 260px; min-width: 0; }
+.chat-proxy-banner .btn { flex: none; min-height: 40px; }
+
+/* Effort select: 16px (no iOS zoom) and wide enough for "Default" —
+   it rendered "Defa⌄" at 56-78px caps (swarm3). The quick bar
+   scrolls, so the honest width costs nothing pinned. */
+.effort-wrap select {
+  font-size: 16px; min-width: 104px; max-width: none; min-height: 36px;
+}
+@media (max-width: 1180px) {
+  .effort-wrap select { max-width: none; min-width: 100px; }
+}
+@media (max-width: 640px) {
+  .effort-wrap select { max-width: none; min-width: 98px; min-height: 42px; }
+}
+
+/* Switch agent clipped on desktop ("Switc" at 1440): label is now
+   "Switch", the duplicate composer-right agent name yields below
+   1500px, and folder/permission labels ellipsize instead of
+   pushing the row off-screen. */
+@media (max-width: 1500px) {
+  .chat-composer-agent { display: none; }
+}
+.chat-quick .folder-btn, .chat-quick .perm-btn {
+  max-width: 190px;
+}
+.chat-quick .folder-btn > span, .chat-quick .perm-btn > span {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  min-width: 0;
+}
+
+/* Agent skeleton chips while agents load. */
+.chat-agent-chip.skeleton-chip { pointer-events: none; }
+.chat-placeholder .skeleton { border-radius: var(--r-2); }
+
+/* Bell grouped rows: Open target is a real target. */
+.chat-notif .chat-view-btn { min-height: 36px; padding-inline: 12px; }
+@media (pointer: coarse) {
+  .chat-notif .chat-view-btn { min-height: 44px; }
+}
+
+/* ===== Swarm4 P1: phone single-column, no dead rail, compact chrome ===== */
+.chat-sessions-fab { display: none; }
+@media (max-width: 700px) {
+  .chat-sessions-fab { display: inline-flex; width:44px; height:44px; min-width:44px; align-items:center; justify-content:center; }
+  .chat-page { gap: 4px; }
+  .chat-chrome-row { display:flex; align-items:center; gap:6px; min-height:44px; }
+  .chat-pagehead { min-height:44px; flex:none; }
+  .chat-h1 { display:none; } /* bottom nav already names the page */
+  .chat-pagehead-right .chat-bell:first-child { display:none; } /* shortcuts */
+  .chat-pagehead-right .chat-ctl { display:none; } /* expand: no room, no value */
+  .chat-agents { flex:1 1 auto; min-width:0; }
+  .chat-agent-chip { min-height:44px; padding:6px 9px; font-size:12.5px; }
+  /* Single column: conversation owns full width; sessions overlay. */
+  .chat-body, .chat-body:has(.chat-sessions.collapsed), .chat-body.is-split {
+    grid-template-columns: minmax(0,1fr) !important; position:relative;
+  }
+  .chat-sessions.collapsed { display:none !important; }
+  .chat-sessions:not(.collapsed) {
+    position:absolute; inset:0 auto 0 0; z-index:40;
+    width:min(300px,86vw); max-width:86vw;
+    background:var(--surface); border-right:1px solid var(--border);
+    box-shadow:var(--shadow-pop); display:flex; flex-direction:column;
+  }
+  .chat-main { grid-column:1; min-width:0; }
+  /* Proxy banner: one compact row, not a 128px card. */
+  .chat-proxy-banner { padding:6px 10px; gap:8px; align-items:center; }
+  .chat-proxy-banner-text { font-size:12.5px; line-height:1.35; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .chat-proxy-banner .btn, .chat-proxy-banner button { min-height:44px; flex:none; }
+  .chat-tabbar { min-height:44px; }
+  .chat-conv-head { padding:6px 10px; min-height:44px; }
+  .chat-model-btn, .chat-hbtn { min-height:44px; }
+  .chat-send { width:44px; height:44px; }
+  .chat-quick button, .effort-wrap select { min-height:44px; }
+  .chat-greeting { padding:10px; }
+  .chat-greeting-head { font-size:clamp(24px,7vw,32px); }
+}
+/* Keyboard up / short viewport: chrome yields, composer always visible. */
+@media (max-width: 700px) and (max-height: 560px) {
+  .chat-chrome-row, .chat-tabbar, .chat-conv-head { display:none !important; }
+  .chat-proxy-banner-text { -webkit-line-clamp:1; }
+  .chat-greeting, .chat-greeting-pills { display:none !important; }
+  .chat-messages { padding:8px 10px; }
+  .chat-composer { flex:none; padding:6px 8px calc(6px + env(safe-area-inset-bottom,0px)); }
+  .chat-composer textarea { max-height:72px; }
+}
+@media (max-height: 500px) {
+  .chat-composer { flex:none; }
+}
+.modal-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
+.modal-close { width:44px; height:44px; min-width:44px; margin:-8px -8px 0 0; background:none; border:none; color:var(--text-2); font-size:24px; line-height:1; cursor:pointer; border-radius:var(--r-2); }
+.modal-close:hover { color:var(--text); background:var(--surface-3); }
+@media (max-width:700px){ .model-picker-note:last-child{ display:none; } }
+/* Swarm4: sessions rail fits at 820; More is visible; targets >=44 coarse */
+@media (min-width:701px) and (max-width:900px){
+  .chat-body{grid-template-columns:260px minmax(0,1fr);}
+  .chat-body:has(.chat-sessions.collapsed){grid-template-columns:44px minmax(0,1fr);}
+  .chat-new-session{min-height:44px;}
+  .chat-sessions-head{flex-wrap:wrap;}
+}
+.chat-quick-more button{min-height:44px;min-width:44px;padding-inline:10px;gap:4px;display:inline-flex;align-items:center;}
+@media (pointer:coarse){
+  .chat-sessions-toggle,.chat-tab-close,.room-icon-btn,.chat-hbtn{min-width:44px;min-height:44px;}
+  input[type="checkbox"]{width:24px;height:24px;}
+}
+/* Swarm4 batch5: filter scroll, log mobile, sub-44 targets, bell */
+.seg{overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none;max-width:100%;}
+.seg::-webkit-scrollbar{display:none;}
+.seg button{flex:none;min-height:36px;}
+.toolbar{flex-wrap:wrap;}
+.chat-notif-explain{font-size:12px;color:var(--text-3);padding:0 14px 8px;line-height:1.4;}
+.chat-notif-filter{margin:0 14px 8px;}
+.chat-notif-head .modal-close{margin:0 -6px 0 0;}
+@media (max-width:700px){
+  .logrow{grid-template-columns:64px 48px minmax(0,1fr);gap:6px;}
+  .logrow .lt{white-space:normal;font-size:11px;line-height:1.3;}
+  .logrow>span:last-child{overflow-wrap:anywhere;}
+  .activity-row{flex-wrap:wrap;}
+  .activity-row>span[style]{white-space:normal !important;}
+}
+@media (pointer:coarse){
+  .btn,.btn-sm,.card-link,.row-link,.seg button,.chat-link{min-height:44px;}
+  .btn-sm{padding-inline:12px;}
+  input[type="checkbox"]{width:24px;height:24px;accent-color:var(--accent);}
+  .auth-forgot{min-height:44px;}
+}
+@media (max-width:700px){
+  .chat-chrome-row{align-items:center;min-height:48px;}
+  .chat-agents{align-self:center;padding-bottom:0;}
+  .chat-proxy-banner{flex-wrap:nowrap;}
+  .chat-proxy-banner-text{flex:1 1 auto;min-width:0;}
+  .chat-conv-head .chat-model-btn{flex:1 1 auto;min-width:0;}
+  .chat-model-id{direction:rtl;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+}
+@media (max-width:700px){
+  .chat-chrome-row{flex-direction:row;}
+  .chat-chrome-row .chat-pagehead{display:contents;}
+  .chat-sessions-fab{order:1;flex:none;}
+  .chat-chrome-row .chat-agents{order:2;}
+  .chat-chrome-row .chat-pagehead-right{order:3;flex:none;}
+}
+
+/* Swarm4 remaining: agent chips must fit beside the header icons at
+   tablet widths — Hermes slid under keyboard/bell at 820/1024.
+   The H1 repeats what nav + chips already say there; dropping it
+   (and tightening chips) makes all four chips fit without scroll. */
+@media (min-width: 641px) and (max-width: 1180px) {
+  .chat-chrome-row .chat-h1 { display: none; }
+  .chat-agent-chip { padding: 6px 9px; gap: 6px; font-size: 12.5px; }
+}
+
+/* Swarm4: palette selection must be visible normally AND in
+   forced-colors (it was identical to unselected rows there). */
+.palette-row.active {
+  background: var(--accent-wash);
+  box-shadow: inset 3px 0 0 var(--accent);
+  color: var(--text); font-weight: 600;
+}
+@media (forced-colors: active) {
+  .palette-row.active {
+    background: Highlight; color: HighlightText;
+    outline: 2px solid Highlight; outline-offset: -2px;
+    forced-color-adjust: none;
+  }
+  .chat-notif.unread { outline: 2px solid Highlight; outline-offset: -2px; }
+}
+/* Dense targets: WCAG 2.5.8 floor 24px, aim 32+ on desktop. */
+.row-link, .card-link { min-height: 32px; min-width: 36px; padding-inline: 8px; justify-content: center; }
+.chat-tab-x { min-width: 28px; min-height: 28px; display: inline-flex; align-items: center; justify-content: center; }
+input[type="checkbox"] { width: 24px; height: 24px; flex: none; }
+
+/* Swarm4: greeting fills tall viewports instead of top-aligning
+   over a 500px void; composer column aligns with message column. */
+@media (min-height: 900px) {
+  .chat-greeting { min-height: min(62dvh, calc(100dvh - 440px)); justify-content: center; }
+}
+@media (min-width: 1601px) {
+  .chat-composer-box, .chat-composer-bar { max-width: 980px; margin-inline: auto; }
 }

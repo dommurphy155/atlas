@@ -77,7 +77,7 @@ def overview(deep: bool = False) -> dict[str, Any]:
     ``deep`` runs each adapter's verify() — that shells out to the harness and
     costs seconds, so the UI asks for it only on an explicit refresh.
     """
-    from . import proxy_client
+    from . import proxy_client, runtime_service
 
     items = [status(h, deep=deep) for h in list_harnesses()]
     health = proxy_client.health()
@@ -85,6 +85,9 @@ def overview(deep: bool = False) -> dict[str, Any]:
         "harnesses": items,
         "proxy": {
             "reachable": health is not None,
+            # Lets Integrations offer Start vs Restart where the
+            # "proxy unreachable" complaint actually is.
+            "running": bool(runtime_service.status().get("running")),
             "status": (health or {}).get("status", "unreachable"),
             "listen": (health or {}).get("listen", ""),
         },

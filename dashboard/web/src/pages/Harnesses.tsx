@@ -10,6 +10,7 @@ import {
   PasswordField,
 } from "../components/ui";
 import { useToast } from "../components/Toast";
+import ProxyAction from "../components/ProxyAction";
 import AgentIcon from "./chat/AgentIcon";
 
 type Routing = {
@@ -71,11 +72,23 @@ export default function Harnesses() {
   const [apply, setApply] = useState<{ name: string; display: string } | null>(null);
   const [pw, setPw] = useState("");
   const [install, setInstall] = useState<InstallState | null>(null);
+  // Per-harness Test results from THIS page session. Testing one
+  // harness must not badge all three verified (the old flow deep-
+  // reloaded every adapter after a single Test — swarm4).
+  const [tested, setTested] = useState<Record<string, { ok: boolean; message: string }>>({});
   const toast = useToast();
 
   async function load(deep = false) {
     try {
-      setD(await api.harnesses(deep));
+      const r = await api.harnesses(deep);
+      setD(r);
+      if (deep) {
+        // "Run tests" really did verify every row: record each result.
+        const all: Record<string, { ok: boolean; message: string }> = {};
+        for (const h of r.harnesses || [])
+          all[h.name] = { ok: !!h.active, message: h.active ? "verified" : "not verified — see row detail" };
+        setTested(all);
+      }
       setErr("");
     } catch (e: unknown) {
       setErr(errorMessage(e));
@@ -140,8 +153,9 @@ export default function Harnesses() {
     setBusy(true);
     try {
       const r = await api.harnessVerify(name);
+      setTested((prev) => ({ ...prev, [name]: { ok: !!r.ok, message: r.message } }));
       toast(r.ok ? `Verified: ${r.message}` : r.message, r.ok ? "ok" : "bad");
-      await load(true);
+      await load();
     } catch (e: unknown) {
       toast(errorMessage(e), "bad");
     } finally {
@@ -178,8 +192,8 @@ export default function Harnesses() {
   return (
     <>
       <PageHead
-        title="Integrations"
-        sub={`${s.configured ?? 0} of ${s.total ?? 0} integrations routed through Atlas`}
+        title="Agent setup"
+        sub={`${s.configured ?? 0} of ${s.total ?? 0} integrations configured for Atlas${proxyOk ? "" : " · proxy stopped — no traffic is flowing yet"}`}
         actions={
           <>
             <button className="btn" disabled={busy} onClick={() => load(true)}>
@@ -192,7 +206,7 @@ export default function Harnesses() {
         }
       />
 
-      <StatusBarLine ok={proxyOk} />
+      <StatusBarLine ok={proxyOk} running={!!d.proxy?.running} onDone={() => void load()} />
 
       <Card
         title="Your coding agents"
@@ -216,7 +230,7 @@ export default function Harnesses() {
                   <tr key={h.name} className="harness-row">
                     <td>
                       <div style={{ fontWeight: 600, display: "flex", alignItems: "center", gap: 8 }}><AgentIcon agent={h.name} size={18} />{h.display}</div>
-                      <div className="mono" style={{ fontSize: 10.5, color: "var(--text-3)" }}>
+                      <div className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
                         {h.name}
                       </div>
                     </td>
@@ -230,8 +244,17 @@ export default function Harnesses() {
                             {h.configured ? "configured" : "not configured"}
                           </Badge>
                         )}
-                        {h.active && <Badge tone="ok">verified</Badge>}
+                        {tested[h.name] && (
+                          <Badge tone={tested[h.name].ok ? "ok" : "bad"}>
+                            {tested[h.name].ok ? "verified" : "test failed"}
+                          </Badge>
+                        )}
                       </div>
+                      {tested[h.name] && (
+                        <div style={{ fontSize: 11.5, marginTop: 4, color: tested[h.name].ok ? "var(--ok)" : "var(--bad)" }}>
+                          Test: {tested[h.name].message}
+                        </div>
+                      )}
                     </td>
                     <td
                       className="mono"
@@ -249,7 +272,7 @@ export default function Harnesses() {
                     </td>
                     <td
                       className="mono"
-                      style={{ fontSize: 10.5, color: "var(--text-3)", maxWidth: 220 }}
+                      style={{ fontSize: 11.5, color: "var(--text-3)", maxWidth: 220 }}
                     >
                       {h.config_path || "—"}
                       {h.routing?.endpoint ? (
@@ -437,14 +460,32 @@ function applyActionCopy(name: string, items: H[]): string {
   return `Edits ${h.config_path || "the config file"} to route through Atlas. A timestamped backup is written and the change is rolled back if verification fails.`;
 }
 
-function StatusBarLine({ ok }: { ok: boolean }) {
+function StatusBarLine({
+  ok,
+  running,
+  onDone,
+}: {
+  ok: boolean;
+  running: boolean;
+  onDone: () => void;
+}) {
   const color = ok ? "var(--ok)" : "var(--bad)";
   return (
     <div className="statusbar" style={{ marginBottom: 12 }}>
       <span className="dot" style={{ background: color }} />
       <span className="status-name">
-        {ok ? "Proxy reachable — harnesses can route" : "Proxy unreachable — configure now, traffic fails until it is up"}
+        {ok
+          ? "Atlas is working — harnesses can route through the proxy"
+          : running
+            ? "Atlas isn't working — the proxy process is running but not answering. You can configure now; traffic fails until it is back."
+            : "Atlas isn't working — the proxy is stopped. You can configure now; traffic fails until it is started."}
       </span>
+      {!ok && (
+        <>
+          <span className="grow" />
+          <ProxyAction action={running ? "restart" : "start"} onDone={onDone} />
+        </>
+      )}
     </div>
   );
 }

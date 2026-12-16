@@ -575,6 +575,12 @@ class RequestTrace:
                 f"{_paint(C_CYAN, '▶')} {_paint(C_WHITE, short_rid(self.rid))}  "
                 f"{_protocol_tag(self.provider or self.endpoint)}  "
                 f"{_paint(C_WHITE, self.model)}"
+                # Real upstream for the dashboard parser: the tag above
+                # is only the client wire format (OPENAI/ANTHROPIC),
+                # which the Provider column used to display as if it
+                # were the provider.
+                + (f"  provider={sanitize_log_text(self.provider)}"
+                   if self.provider else "")
             )
             _emit(logging.INFO, msg)
         except Exception:

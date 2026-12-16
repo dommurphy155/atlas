@@ -82,6 +82,27 @@ def dashboard_action(action: str) -> dict[str, Any]:
     return _systemctl(DASHBOARD_SERVICE, action)
 
 
+def dashboard_unit_status() -> dict[str, Any]:
+    """Status of the dashboard serving this very request.
+
+    The systemd unit is authoritative only when active. Otherwise the
+    truth is "running, just not under systemd" (tmux/bare/dev) — the
+    page must never call itself inactive/dead while serving itself.
+    """
+    unit = unit_status(DASHBOARD_SERVICE)
+    if unit.get("active") == "active":
+        return {**unit, "supervisor": "systemd"}
+    return {
+        "unit": DASHBOARD_SERVICE,
+        "active": "active",
+        "sub": "running (not under systemd)",
+        "pid": os.getpid(),
+        "since": "",
+        "loaded": unit.get("loaded", False),
+        "supervisor": "direct",
+    }
+
+
 def unit_status(unit: str) -> dict[str, Any]:
     rc, out = _run(["systemctl", "show", unit,
                     "--property=ActiveState,SubState,MainPID,ExecMainStartTimestamp",
@@ -144,16 +165,28 @@ def health_checks() -> dict[str, Any]:
         summary = {}
     healthy = _int_or_zero(summary.get("healthy"))
     total = _int_or_zero(summary.get("total"))
-    checks.append({
-        "name": "keypool has healthy keys",
-        "ok": healthy > 0,
-        "detail": f"{healthy}/{total} healthy",
-    })
+    if not isinstance(h, dict):
+        # Proxy down: key health is UNKNOWN, not 0/0 failed (swarm4) —
+        # Overview already says "health unknown, not zero".
+        checks.append({
+            "name": "keypool has healthy keys",
+            "ok": None,
+            "state": "unknown",
+            "detail": "unknown — proxy down, not zero",
+        })
+    else:
+        checks.append({
+            "name": "keypool has healthy keys",
+            "ok": healthy > 0,
+            "detail": f"{healthy}/{total} healthy",
+        })
     checks.append({"name": "dashboard database", "ok": _db_ok(),
                    "detail": "write/read ok" if _db_ok() else "unavailable"})
     checks.append({"name": "file permissions", "ok": _perms_ok(),
                    "detail": _perms_detail()})
-    return {"checks": checks, "ok": all(c["ok"] for c in checks)}
+    known = [c for c in checks if c.get("ok") is not None]
+    return {"checks": checks, "ok": all(c["ok"] for c in known),
+            "unknown": len(known) != len(checks)}
 
 
 def _perms_ok() -> bool:
@@ -338,7 +371,7 @@ def diagnostics() -> dict[str, Any]:
     return {
         "version": version_info(),
         "proxy_unit": proxy_unit_status(),
-        "dashboard_unit": unit_status(DASHBOARD_SERVICE),
+        "dashboard_unit": dashboard_unit_status(),
         "proxy": proxy_client.health(),
         "health": health_checks(),
         "env_file": str(ENV_FILE),

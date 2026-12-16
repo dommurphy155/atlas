@@ -11,6 +11,7 @@ export default function Security() {
   const [modal, setModal] = useState<null | "password" | "revoke">(null);
   const [cur, setCur] = useState("");
   const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const toast = useToast();
 
@@ -61,7 +62,7 @@ export default function Security() {
   return (
     <>
       <PageHead
-        title="Security & Account"
+        title="Security"
         sub="password, sessions and the administrative audit trail"
         actions={
           <>
@@ -90,10 +91,10 @@ export default function Security() {
       <div className="grid grid-2">
         <Card
           title="Active sessions"
-          sub={`${sessions.filter((s) => !s.revoked).length} live`}
+          sub={`${sessions.filter((s) => !s.revoked).length} live · max 5 — signing in beyond that ends the oldest session`}
         >
           {sessions.length ? (
-            <table className="table">
+            <table className="table stack-table">
               <thead>
                 <tr>
                   <th>Session</th>
@@ -103,7 +104,7 @@ export default function Security() {
                 </tr>
               </thead>
               <tbody>
-                {sessions.map((s) => (
+                {sessions.filter((s) => !s.revoked).map((s) => (
                   <tr key={s.id}>
                     <td className="mono" style={{ fontSize: 11 }}>
                       {(s.id || "").slice(0, 8)}
@@ -131,30 +132,40 @@ export default function Security() {
                 ))}
               </tbody>
             </table>
-          ) : (
-            <Empty>No sessions</Empty>
+          ) : null}
+          {sessions.some((s) => s.revoked) && (
+            <details style={{ marginTop: 10 }}>
+              <summary style={{ cursor: "pointer", color: "var(--text-3)", fontSize: 12.5 }}>
+                {sessions.filter((s) => s.revoked).length} revoked / ended sessions
+              </summary>
+              <div className="hint" style={{ marginTop: 6 }}>
+                Ended by sign-out, password change, or the 5-session limit
+                (oldest ends first when a new sign-in would exceed it).
+              </div>
+            </details>
           )}
+          {!sessions.length && <Empty>No sessions</Empty>}
         </Card>
 
         <Card title="Account">
           <KV
             rows={[
-              ["Role", "administrator"],
-              ["Password hashing", "argon2id"],
-              ["Session cookie", "HttpOnly · SameSite=Strict"],
-              ["CSRF", "double-submit token"],
-              ["Login throttle", "exponential (5→15m, 10→1h, 20→24h)"],
-              ["Max sessions", "5 concurrent"],
-              ["Password history", "last 5 rejected"],
+              ["Role", "administrator (only account)"],
+              ["Password storage", "hashed with argon2id — never stored in plain text"],
+              ["Session cookie", "not readable by page scripts (HttpOnly, SameSite=Strict)"],
+              ["Cross-site protection", "every change needs a token only this dashboard can read"],
+              ["Login lockout", "after repeated failures: 5 → 15 min, 10 → 1 hour, 20 → 24 hours"],
+              ["Max sessions", "5 signed in at once"],
+              ["Password history", "your last 5 passwords cannot be reused"],
               [
                 "Audit chain",
                 chainUnconfigured
-                  ? "UNCONFIGURED"
+                  ? "not set up (optional)"
                   : chainAnchorInvalid
-                    ? "ANCHOR INVALID"
+                    ? "anchor file unreadable"
                     : chainOk
                       ? "verified"
-                      : "BROKEN",
+                      : "check failed — see below",
               ],
               ["Setup", "closed (admin exists)"],
             ]}
@@ -168,28 +179,38 @@ export default function Security() {
 
       <Card
         title="Audit trail"
-        sub="administrative events · HMAC-chained"
+        sub="who did what in this dashboard, newest first"
         style={{ marginTop: 12 }}
       >
-        {(!chainOk || chainUnconfigured) && (
+        {chainUnconfigured && (
+          <div className="hint" style={{ marginBottom: 12 }}>
+            The audit log below is recorded normally. Optional extra: set{" "}
+            <span className="mono">DASHBOARD_AUDIT_HMAC_KEY</span> in the
+            dashboard environment and restart to make it tamper-evident —
+            each entry then cryptographically seals the one before it, so
+            edited or deleted history is detectable. Nothing is wrong
+            until you choose to turn that on.
+          </div>
+        )}
+        {/* Unconfigured chain reports ok=false (fail-closed backend)
+            but that is "not set up", never a tampering alarm. */}
+        {((!chainOk && !chainUnconfigured) || chainAnchorInvalid) && (
           <div className="form-error" style={{ marginBottom: 12 }} role="alert">
             <AlertTriangle size={14} strokeWidth={1.75} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }} />
             {chainAnchorInvalid
-              ? "Audit anchor is unreadable — tail truncation cannot be ruled out. Restore data/audit_anchor.json from backup."
-              : !chainOk
-                ? "Audit chain integrity check failed — possible tampering detected."
-                : "Audit chain is not configured — set DASHBOARD_AUDIT_HMAC_KEY to make the log tamper-evident."}
+              ? "The audit anchor file cannot be read, so Atlas cannot prove the newest entries were not cut off. This usually means a restore, a moved data folder, or disk trouble — not necessarily an attack. Restore data/audit_anchor.json from backup, or check the dashboard log."
+              : "The audit history no longer seals correctly: an entry was edited, deleted, or restored from an older backup. Treat the trail below as unreliable until you know which. Check for recent restores first; if none, assume someone with disk access changed it and rotate your password."}
           </div>
         )}
-        {chainOk && !chainUnconfigured && (
+        {chainOk && !chainUnconfigured && !chainAnchorInvalid && (
           <div className="hint" style={{ marginBottom: 8 }}>
             <Check size={13} strokeWidth={1.75} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 4 }} />
-            Audit chain verified
+            Audit chain verified — history seals correctly, nothing edited or removed.
           </div>
         )}
         {d.audit?.length ? (
           <div className="table-wrap" style={{ maxHeight: 420 }}>
-            <table className="table">
+            <table className="table stack-table">
               <thead>
                 <tr>
                   <th>Time</th>
@@ -257,7 +278,7 @@ export default function Security() {
                 className="btn btn-primary"
                 disabled={
                   busy ||
-                  (modal === "password" ? !cur || !next : false)
+                  (modal === "password" ? !cur || next.length < 8 || next !== confirm || next === cur : false)
                 }
                 onClick={submit}
               >
@@ -293,6 +314,15 @@ export default function Security() {
                   At least 8 characters. Cannot reuse last 5 passwords. Other
                   sessions are revoked.
                 </div>
+                {next && next.length < 8 && <div className="form-error">New password is {next.length}/8 characters minimum.</div>}
+                {next && next === cur && <div className="form-error">New password must differ from the current one.</div>}
+              </div>
+              <div className="field">
+                <label htmlFor="sec-confirm-password">Confirm new password</label>
+                <input id="sec-confirm-password" className="input" type="password"
+                  value={confirm} onChange={(e) => setConfirm(e.target.value)}
+                  autoComplete="new-password" aria-invalid={!!confirm && confirm !== next} />
+                {confirm && confirm !== next && <div className="form-error">Passwords don’t match yet.</div>}
               </div>
             </>
           ) : (

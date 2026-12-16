@@ -218,6 +218,15 @@ def _reauth_recent(request: Request) -> bool:
     return (db.now() - row["reauth_at"]) <= REAUTH_WINDOW_SECONDS
 
 
+def rate_bucket(request: Request, limit: int, window: int = 60,
+                route_key: str | None = None) -> str:
+    ip = client_ip(request)
+    scope = getattr(request, "scope", {}) or {}
+    route = scope.get("route")
+    rk = route_key or getattr(route, "path", None) or scope.get("path", "") or ""
+    return f"rl:{ip}:{rk}:{limit}:{window}"
+
+
 def rate_limit(request: Request, limit: int, window: int = 60) -> None:
     """Enforce per-IP rate limit. Raises 429 if exceeded.
 
@@ -230,10 +239,7 @@ def rate_limit(request: Request, limit: int, window: int = 60) -> None:
     # Bucket by route TEMPLATE ("/api/chat/sessions/{sid}") when available so
     # parameterized routes share one honest budget instead of minting a fresh
     # bucket per id; fall back to the concrete path pre-routing.
-    scope = getattr(request, "scope", {}) or {}
-    route = scope.get("route")
-    route_key = getattr(route, "path", None) or scope.get("path", "") or ""
-    bucket = f"rl:{ip}:{route_key}:{limit}:{window}"
+    bucket = rate_bucket(request, limit, window)
     allowed, remaining = security.rate_limit_check(bucket, limit, window)
     request.state.rate_remaining = remaining
     if not allowed:
@@ -241,7 +247,8 @@ def rate_limit(request: Request, limit: int, window: int = 60) -> None:
             status_code=429,
             detail="Rate limit exceeded. Try again later.",
             headers={
-                "Retry-After": str(window),
+                "Retry-After": str(
+                    security.rate_limit_peek(bucket, limit, window) or window),
                 "X-RateLimit-Limit": str(limit),
                 "X-RateLimit-Remaining": "0",
             },

@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from .. import security
 from ..deps import client_ip, rate_limit, require_csrf, require_reauth_strict, require_session
-from ..services import config_service
+from ..services import config_service, proxy_client
 
 router = APIRouter(prefix="/api", tags=["config"])
 
@@ -15,7 +15,11 @@ router = APIRouter(prefix="/api", tags=["config"])
 def get_config(request: Request) -> dict:
     require_session(request)
     rate_limit(request, 60, window=60)
+    health = proxy_client.health()
     return {
+        # Lets the UI say "will use when started" instead of inventing
+        # a live proxy from resolved file values (swarm4).
+        "proxy": {"reachable": health is not None},
         "resolved": config_service.resolved(),
         "runtime_provider": config_service.read_runtime_provider(),
         "providers": config_service.providers(),
@@ -53,7 +57,7 @@ def set_provider(body: ProviderBody, request: Request) -> dict:
 
 class EnvBody(BaseModel):
     values: dict[str, str]
-    password: str
+    password: str = ""
 
 
 @router.post("/config/env/preview")
@@ -61,8 +65,9 @@ def preview_env(body: EnvBody, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 20, window=60)  # max 20 previews/min
-    if not require_reauth_strict(request, body.password):
-        raise HTTPException(403, "Reauthentication failed")
+    # Preview is a read-only diff of values the session already sees on
+    # this page; demanding the password just to LOOK was pure friction.
+    # Applying (POST /config/env) still requires reauth.
     return config_service.preview_env(body.values)
 
 

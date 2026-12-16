@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { rovingIndex, trapTab, focusablesIn } from "../lib/keyboard";
 import {
   LayoutDashboard,
   MessageSquare,
@@ -36,13 +37,24 @@ export default function PhoneNav({
     d.sections.some((s) => s.id === page),
   );
 
+  const sheetRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!adminOpen) return;
+    const prev = document.activeElement as HTMLElement | null;
+    focusablesIn(sheetRef.current)[0]?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setAdminOpen(false);
+      trapTab(e, sheetRef.current);
+      const items = focusablesIn(sheetRef.current);
+      const idx = items.indexOf(document.activeElement as HTMLElement);
+      const next = rovingIndex(e.key, idx, items.length, "vertical");
+      if (next >= 0) { e.preventDefault(); items[next]?.focus(); }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      prev?.focus?.();
+    };
   }, [adminOpen]);
 
   const item = (
@@ -65,7 +77,7 @@ export default function PhoneNav({
   return (
     <>
       {adminOpen && (
-        <div className="phone-sheet-wrap" role="dialog" aria-label="Admin">
+        <div className="phone-sheet-wrap" role="dialog" aria-modal="true" aria-label="Admin" ref={sheetRef}>
           <div
             className="phone-sheet-scrim"
             onClick={() => setAdminOpen(false)}
@@ -121,7 +133,12 @@ export default function PhoneNav({
           </div>
         </div>
       )}
-      <nav className="phone-nav" aria-label="Primary">
+      <nav className="phone-nav" aria-label="Primary" onKeyDown={(e) => {
+        const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(".phone-nav-item"));
+        const idx = items.indexOf(document.activeElement as HTMLElement);
+        const next = rovingIndex(e.key, idx, items.length, "horizontal");
+        if (next >= 0) { e.preventDefault(); items[next]?.focus(); }
+      }}>
         {item("Chat", MessageSquare, inChat && !multi, () => onMulti(false))}
         {item("Multi", Users, inChat && multi, () => onMulti(true))}
         {item("Status", LayoutDashboard, page === "overview", () =>

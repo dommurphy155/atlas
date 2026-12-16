@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorMessage, type AnalyticsResult } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
+import { drillTo } from "../lib/drilldown";
 import {
   Card,
   PageHead,
@@ -13,7 +14,7 @@ import {
   fmt,
 } from "../components/ui";
 
-export default function Analytics() {
+export default function Analytics({ go }: { go: (p: string) => void }) {
   const [d, setD] = useState<AnalyticsResult | null>(null);
   const [hours, setHours] = useState(6);
   const [err, setErr] = useState("");
@@ -135,7 +136,7 @@ export default function Analytics() {
                   color: ["var(--accent)", "var(--info)", "var(--ok)", "var(--warn)", "var(--bad)", "var(--text-3)"][i % 6],
                 }))}
               />
-              <table className="table" style={{ marginTop: 14 }}>
+              <table className="table stack-table" style={{ marginTop: 14 }}>
                 <thead>
                   <tr>
                     <th>Model</th>
@@ -146,11 +147,18 @@ export default function Analytics() {
                 <tbody>
                   {(d.models || []).map((m) => (
                     <tr key={m.model}>
-                      <td className="mono" style={{ fontSize: 11 }}>
-                        {m.model}
+                      <td className="mono" data-label="Model" style={{ fontSize: 12 }}>
+                        <button type="button" className="row-link mono"
+                          title={`See ${m.model} requests in Live`}
+                          onClick={() => drillTo({ page: "live", q: m.model }, go)}>
+                          {m.model}
+                        </button>
+                        {m.provider && (
+                          <div className="ov-cell-sub">{m.provider}</div>
+                        )}
                       </td>
-                      <td className="num">{fmt(m.requests)}</td>
-                      <td className="num">
+                      <td className="num" data-label="Requests">{fmt(m.requests)}</td>
+                      <td className="num" data-label="Share">
                         {totalReq ? ((m.requests / totalReq) * 100).toFixed(1) : 0}%
                       </td>
                     </tr>
@@ -165,7 +173,7 @@ export default function Analytics() {
 
         <Card title="Key utilisation" sub="busiest keys this session">
           {(d.keys || []).length ? (
-            <table className="table">
+            <table className="table stack-table">
               <thead>
                 <tr>
                   <th>#</th>
@@ -178,15 +186,19 @@ export default function Analytics() {
               <tbody>
                 {(d.keys || []).map((k) => (
                   <tr key={k.index}>
-                    <td className="num" style={{ color: "var(--text-3)" }}>
-                      {k.index}
+                    <td className="num" data-label="#" style={{ color: "var(--text-3)" }}>
+                      <button type="button" className="row-link"
+                        title={`Open key #${k.index} in API Keys`}
+                        onClick={() => drillTo({ page: "keypool", q: `#${k.index}` }, go)}>
+                        #{k.index}
+                      </button>
                     </td>
-                    <td className="mono" style={{ fontSize: 11 }}>
+                    <td className="mono" data-label="Key" style={{ fontSize: 12 }}>
                       {k.masked}
                     </td>
-                    <td style={{ color: "var(--text-3)" }}>{k.state}</td>
-                    <td className="num">{fmt(k.requests)}</td>
-                    <td className="num">{k.errors}</td>
+                    <td data-label="State" style={{ color: "var(--text-3)" }}>{k.state}</td>
+                    <td className="num" data-label="Requests">{fmt(k.requests)}</td>
+                    <td className="num" data-label="Errors">{k.errors}</td>
                   </tr>
                 ))}
               </tbody>

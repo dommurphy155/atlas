@@ -16,6 +16,7 @@ from ..deps import (
 from ..services import (
     analytics_service,
     config_service,
+    key_service,
     log_service,
     proxy_client,
     runtime_service,
@@ -47,16 +48,21 @@ def overview(request: Request) -> dict:
     error_rate = round((total_err / total_req) * 100, 2) if total_req else 0.0
     tail = log_service.TAIL.summary()
 
+    reachable = bool(live.get("reachable"))
     return {
         "live": live,
+        # Configured-on-disk counts: the truth when the proxy is down
+        # (live keys are then all zero, which read as "no keys").
+        "keypool": key_service.configured_counts(),
         "runtime": rt,
         "config": cfg,
         "runtime_provider": rp,
         "metrics": {
-            "active_requests": live["keys"]["in_flight"],
-            "total_requests": total_req,
-            "avg_latency_ms": avg_latency,
-            "error_rate_pct": error_rate,
+            # Unknown (null), not zero, when the proxy cannot be asked.
+            "active_requests": live["keys"]["in_flight"] if reachable else None,
+            "total_requests": total_req if reachable else None,
+            "avg_latency_ms": avg_latency if reachable else None,
+            "error_rate_pct": error_rate if reachable else None,
             "session_requests": tail["total"],
             "session_failed": tail["failed"],
         },
@@ -77,7 +83,7 @@ def system_status(request: Request) -> dict:
         "runtime": runtime_service.status(),
         "proxy": proxy_client.health() or {"status": "unreachable"},
         "proxy_unit": unit,
-        "dashboard_unit": system_service.unit_status(system_service.DASHBOARD_SERVICE),
+        "dashboard_unit": system_service.dashboard_unit_status(),
         "process": system_service.process_info(unit.get("pid", 0)),
         "version": system_service.version_info(),
         "health": system_service.health_checks(),

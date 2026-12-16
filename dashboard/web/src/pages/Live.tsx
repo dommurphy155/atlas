@@ -1,11 +1,33 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, errorMessage, type LiveData, type LiveRequest, type LiveError } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
 import { useLiveSocket } from "../lib/useLiveSocket";
-import { Card, PageHead, Badge, Empty, KV, LoadError, StaleBanner, Modal, fmt, secs, clock } from "../components/ui";
-import { absTimeSec } from "../lib/dates";
+import { Card, PageHead, Badge, Empty, KV, LoadError, StaleBanner, Modal, fmt, secs } from "../components/ui";
+import { absTimeSec, relTime, shortDate } from "../lib/dates";
+import { drillTo, onDrill } from "../lib/drilldown";
 
-export default function Live() {
+/** Failed includes terminal-status records with no completion line and
+    long-open stalled ones — the old state==="failed" filter hid the 400. */
+export const isFailed = (r: LiveRequest): boolean =>
+  r.state === "failed" || r.state === "stalled" ||
+  (r.state === "open" && typeof r.status === "number" && r.status >= 400
+    && r.status !== 408 && r.status !== 429);
+
+export const failureReason = (r: LiveRequest): string => {
+  // Only failures get a "why": a done request can carry a retry note
+  // in detail, and labelling that "Why it failed" lied (swarm3).
+  if (!isFailed(r)) return "";
+  if (r.detail) return r.detail;
+  if (r.state === "stalled")
+    return "No completion line ever arrived — the request stalled or the proxy died mid-flight.";
+  if (typeof r.status === "number" && r.status >= 400)
+    return `Upstream returned ${r.status} and no completion was logged.`;
+  if (r.state === "failed")
+    return "The proxy logged a terminal failure (✗) with no upstream status or error detail — check View in Logs for the surrounding lines.";
+  return "This request never completed and no error detail was logged — check View in Logs.";
+};
+
+export default function Live({ go }: { go: (p: string) => void }) {
   const [d, setD] = useState<LiveData | null>(null);
   const [errs, setErrs] = useState<LiveError[]>([]);
   const [err, setErr] = useState("");
@@ -13,6 +35,20 @@ export default function Live() {
   const [onlyErr, setOnlyErr] = useState(false);
   const [insp, setInsp] = useState<LiveRequest | null>(null);
   const [shownCount, setShownCount] = useState(50);
+  const pendingInspect = useRef("");
+
+  // Drill-down in: Overview error / Analytics model lands here filtered,
+  // with the request inspector open when the row exists.
+  useEffect(() => onDrill("live", (intent) => {
+    // Reset ALL local filter state to the intent (swarm3): pages stay
+    // mounted, so a previous q/failed/inspector silently narrowed
+    // the next drill-down to nothing.
+    setQ(intent.q ?? "");
+    setOnlyErr(!!intent.failedOnly);
+    setInsp(null);
+    setShownCount(50);
+    pendingInspect.current = intent.requestId ?? "";
+  }), []);
 
   async function load() {
     try {
@@ -41,29 +77,51 @@ export default function Live() {
   if (!d) return <div className="skeleton" style={{ height: 420 }} />;
 
   let reqs: LiveRequest[] = d.requests || [];
-  if (onlyErr) reqs = reqs.filter((r) => r.state === "failed");
+  if (onlyErr) reqs = reqs.filter(isFailed);
+  if (pendingInspect.current && !insp) {
+    const hit = (d.requests || []).find((r) => r.id === pendingInspect.current);
+    if (hit) {
+      pendingInspect.current = "";
+      // Defer: setState during render of the same component.
+      queueMicrotask(() => setInsp(hit));
+    }
+  }
   if (q.trim()) {
     const s = q.trim().toLowerCase();
     reqs = reqs.filter(
-      (r) => (r.id || "").toLowerCase().includes(s) || (r.model || "").toLowerCase().includes(s),
+      (r) => [r.id, r.model, r.provider, r.detail, String(r.status ?? "")]
+        .some((v) => (v || "").toLowerCase().includes(s)),
     );
   }
   const p = d.proxy || {};
   const summary = d.summary || {};
+  // Dead columns: when every row is provider-unknown / key #0 (older
+  // log lines), drop the columns instead of repeating the lie.
+  const allReqs = d.requests || [];
+  const showProvider = allReqs.some((r) => r.provider && r.provider !== "unknown");
+  const showKey = allReqs.some((r) => r.key_index != null && r.key_index !== 0);
+  const newest = allReqs.reduce((m, r) => Math.max(m, r.ts || 0), 0);
+  const stale = !p.reachable || (newest > 0 && Date.now() / 1000 - newest > 900);
 
   return (
     <>
       {err && d && <StaleBanner message={err} />}
       <PageHead
         title="Live Requests"
-        sub={`${summary.total ?? 0} parsed · ${summary.failed ?? 0} failed · ${fmt(p.keys?.in_flight)} in flight`}
+        sub={`${summary.total ?? 0} parsed · ${summary.failed ?? 0} failed · ${fmt(p.keys?.in_flight)} in flight${newest ? ` · newest ${relTime(newest)}` : ""}`}
       />
 
+      {stale && (
+        <div className="hint" role="status" style={{ marginBottom: 10 }}>
+          {p.reachable ? "No recent requests." : "Proxy is down — this is history from the log, not live traffic."}
+          {newest ? ` Newest request ${relTime(newest)} (${shortDate(newest)}).` : ""}
+        </div>
+      )}
       <div className="strip">
         {[
           ["In flight", fmt(p.keys?.in_flight)],
-          ["Keys healthy", `${fmt(p.keys?.healthy)}/${fmt(p.keys?.total)}`],
-          ["Session avg latency", secs(summary.avg_latency_ms)],
+          ["Keys healthy", p.reachable ? `${fmt(p.keys?.healthy)}/${fmt(p.keys?.total)}` : "unknown — proxy down"],
+          ["Avg latency (log window)", secs(summary.avg_latency_ms)],
           ["Proxy", p.reachable ? "reachable" : "down"],
         ].map(([l, v]) => (
           <div className="strip-item" key={l}>
@@ -81,8 +139,8 @@ export default function Live() {
             <input
               className="input"
               style={{ width: 160, padding: "3px 8px", fontSize: 12 }}
-              placeholder="filter id / model"
-              aria-label="Filter by id or model"
+              placeholder="filter id / model / provider / status"
+              aria-label="Filter requests"
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
@@ -108,14 +166,14 @@ export default function Live() {
         {reqs.length ? (
           <>
           <div className="table-wrap">
-            <table className="table">
+            <table className="table stack-table">
               <thead>
                 <tr>
                   <th>Time</th>
                   <th>Id</th>
                   <th>Model</th>
-                  <th>Provider</th>
-                  <th className="num">Key</th>
+                  {showProvider && <th>Provider</th>}
+                  {showKey && <th className="num">Key</th>}
                   <th className="num">Status</th>
                   <th className="num">Duration</th>
                   <th>State</th>
@@ -128,10 +186,11 @@ export default function Live() {
                     style={{ cursor: "pointer" }}
                     onClick={() => setInsp(r)}
                   >
-                    <td className="mono" style={{ color: "var(--text-3)" }}>
-                      {clock(r.ts)}
+                    <td className="mono" data-label="Time" style={{ color: "var(--text-3)" }}
+                      title={`${absTimeSec(r.ts)} · ${relTime(r.ts)}`}>
+                      {shortDate(r.ts)}
                     </td>
-                    <td className="mono" style={{ fontSize: 11 }}>
+                    <td className="mono" data-label="Id" style={{ fontSize: 12 }}>
                       <button
                         type="button"
                         className="row-link"
@@ -144,26 +203,42 @@ export default function Live() {
                         {r.id}
                       </button>
                     </td>
-                    <td className="mono" style={{ fontSize: 11 }}>
+                    <td className="mono" data-label="Model" style={{ fontSize: 12 }}>
                       {r.model || "—"}
                     </td>
-                    <td style={{ color: "var(--text-3)" }}>{r.provider || "—"}</td>
-                    <td className="num">{r.key_index ?? "—"}</td>
-                    <td className="num">{r.status ?? "—"}</td>
-                    <td className="num">
+                    {showProvider && (
+                    <td data-label="Provider" style={{ color: "var(--text-3)" }}
+                      title={r.format ? `Client format ${r.format}` : undefined}>
+                      {r.provider && r.provider !== "unknown" ? r.provider : "—"}
+                    </td>)}
+                    {showKey && (
+                    <td className="num" data-label="Key">
+                      {r.key_index === null || r.key_index === undefined ? "—" : (
+                        <button type="button" className="row-link"
+                          title={`Open key #${r.key_index} in API Keys`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            drillTo({ page: "keypool", q: `#${r.key_index}` }, go);
+                          }}>
+                          #{r.key_index}
+                        </button>
+                      )}
+                    </td>)}
+                    <td className="num" data-label="Status">{r.status ?? "—"}</td>
+                    <td className="num" data-label="Duration">
                       {secs(r.duration_ms)}
                     </td>
-                    <td>
+                    <td data-label="State">
                       <Badge
                         tone={
                           r.state === "done"
                             ? "ok"
-                            : r.state === "failed"
+                            : isFailed(r)
                               ? "bad"
                               : "muted"
                         }
                       >
-                        {r.state}
+                        {isFailed(r) && r.state === "open" ? "failed" : r.state}
                       </Badge>
                     </td>
                   </tr>
@@ -188,21 +263,39 @@ export default function Live() {
           </div>
           </>
         ) : (
-          <Empty>No requests match</Empty>
+          <Empty>
+            {onlyErr
+              ? "No failed requests in the current log window."
+              : "No requests match"}
+          </Empty>
         )}
       </Card>
 
-      <Card title="Errors" sub="latest upstream failures" style={{ marginTop: 12 }}>
+      <Card title="Errors" sub={`latest upstream failures, grouped by request${errs[0]?.ts ? ` · newest ${relTime(errs[0].ts)}` : ""}`} style={{ marginTop: 12 }}>
         {errs.length ? (
           <div className="activity">
-            {errs.map((e, i) => (
+            {Object.values(errs.reduce((acc: Record<string, typeof errs[number] & { count: number }>, e) => {
+              const k = `${e.id || ""}|${e.status ?? e.kind}|${(e.detail || "").replace(/attempt=\d+/g, "attempt=N")}`;
+              if (acc[k]) acc[k].count += 1; else acc[k] = { ...e, count: 1 };
+              return acc;
+            }, {})).map((e, i) => (
               <div className="activity-row" key={i}>
                 <Badge tone={e.kind === "error" ? "bad" : "warn"}>
-                  {e.status ?? e.kind}
+                  {e.status ?? e.kind}{e.count > 1 ? ` ×${e.count}` : ""}
                 </Badge>
-                <span className="mono" style={{ fontSize: 11 }}>
-                  {e.id}
-                </span>
+                {e.id ? (
+                  <button type="button" className="row-link mono"
+                    title="Inspect this request"
+                    onClick={() => {
+                      setQ(e.id || "");
+                      setOnlyErr(true);
+                      pendingInspect.current = e.id || "";
+                    }}>
+                    {e.id}
+                  </button>
+                ) : (
+                  <span className="mono" style={{ fontSize: 12 }}>—</span>
+                )}
                 <span
                   style={{
                     color: "var(--text-2)",
@@ -214,7 +307,10 @@ export default function Live() {
                 >
                   {e.detail}
                 </span>
-                <span className="activity-time mono">{clock(e.ts)}</span>
+                <span className="activity-time mono"
+                  title={e.ts ? `${absTimeSec(e.ts)} · ${relTime(e.ts)}` : undefined}>
+                  {e.ts ? shortDate(e.ts) : ""}
+                </span>
               </div>
             ))}
           </div>
@@ -228,27 +324,44 @@ export default function Live() {
           title={`Request ${insp.id}`}
           onClose={() => setInsp(null)}
           actions={
-            <button className="btn" onClick={() => setInsp(null)}>
-              Close
-            </button>
+            <>
+              <button className="btn" onClick={() => {
+                setInsp(null);
+                drillTo({ page: "logs", q: insp.id }, go);
+              }}>
+                View in Logs
+              </button>
+              {insp.key_index !== null && insp.key_index !== undefined && (
+                <button className="btn" onClick={() => {
+                  setInsp(null);
+                  drillTo({ page: "keypool", q: `#${insp.key_index}` }, go);
+                }}>
+                  View key #{insp.key_index}
+                </button>
+              )}
+              <button className="btn btn-primary" onClick={() => setInsp(null)}>
+                Close
+              </button>
+            </>
           }
         >
             <KV
               rows={[
-                ["Time", absTimeSec(insp.ts)],
-                ["Provider", insp.provider || "—"],
+                ["Time", `${absTimeSec(insp.ts)} (${relTime(insp.ts)})`],
+                ["Provider", insp.provider || "unknown (older log line)"],
+                ["Client format", insp.format || "—"],
                 ["Model", insp.model || "—"],
                 ["Stream", insp.stream ? "yes" : "no"],
                 ["Key index", insp.key_index ?? "—"],
                 ["Status", insp.status ?? "—"],
                 ["Duration", secs(insp.duration_ms)],
-                ["State", insp.state],
+                ["State", isFailed(insp) && insp.state === "open" ? "failed" : insp.state],
               ]}
             />
-            {insp.detail && (
+            {failureReason(insp) && (
               <div style={{ marginTop: 12 }}>
                 <div className="card-sub" style={{ marginBottom: 4 }}>
-                  Detail (redacted)
+                  Why it failed (redacted)
                 </div>
                 <pre
                   className="mono"
@@ -262,7 +375,7 @@ export default function Live() {
                     padding: 8,
                   }}
                 >
-                  {insp.detail}
+                  {failureReason(insp)}
                 </pre>
               </div>
             )}

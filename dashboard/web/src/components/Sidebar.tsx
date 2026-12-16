@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { rovingIndex } from "../lib/keyboard";
 import {
   LayoutDashboard,
   KeyRound,
@@ -40,7 +41,7 @@ export const DESTINATIONS: Destination[] = [
     id: "overview",
     label: "Overview",
     icon: LayoutDashboard,
-    group: "Infrastructure",
+    group: "Home",
     sections: [{ id: "overview", label: "Overview", icon: LayoutDashboard }],
   },
   {
@@ -53,44 +54,44 @@ export const DESTINATIONS: Destination[] = [
   },
   {
     id: "providers",
-    label: "Providers & Routing",
+    label: "Providers",
     icon: Network,
-    group: "Configuration",
+    group: "Providers & models",
     sections: [
       { id: "keypool", label: "API Keys", icon: KeyRound },
-      { id: "models", label: "Models & Routing", icon: Boxes },
-      { id: "harnesses", label: "Integrations", icon: Plug },
+      { id: "models", label: "Models", icon: Boxes },
+      { id: "harnesses", label: "Agent setup", icon: Plug },
     ],
   },
   {
     id: "settings",
-    label: "System Settings",
+    label: "Settings",
     icon: SlidersHorizontal,
-    group: "Configuration",
+    group: "Settings",
     sections: [
-      { id: "config", label: "Configuration", icon: Settings },
-      { id: "system", label: "Infrastructure", icon: Server },
+      { id: "config", label: "Proxy settings", icon: Settings },
+      { id: "system", label: "Services", icon: Server },
     ],
   },
   {
     id: "monitoring",
     label: "Monitoring",
     icon: Activity,
-    group: "Observability",
+    group: "Monitoring",
     sections: [
       { id: "live", label: "Live Requests", icon: Activity },
       { id: "analytics", label: "Analytics", icon: BarChart3 },
       { id: "git", label: "Git", icon: GitBranch },
-      { id: "logs", label: "Logs & Diagnostics", icon: ScrollText },
+      { id: "logs", label: "Logs", icon: ScrollText },
     ],
   },
   {
     id: "security",
-    label: "Security & Account",
+    label: "Security",
     icon: ShieldCheck,
     group: "Account",
     sections: [
-      { id: "security", label: "Security & Account", icon: ShieldCheck },
+      { id: "security", label: "Security", icon: ShieldCheck },
     ],
   },
 ];
@@ -172,6 +173,52 @@ export default function Sidebar({
     setExpanded(isOpen ? {} : { [d.id]: true });
   };
 
+  const navRef = useRef<HTMLElement>(null);
+  const [navFocus, setNavFocus] = useState("");
+  /* Arrow keys walk the nav (critic: grouped sub-items were tabIndex=-1
+     with no arrow handling — 9 pages unreachable by keyboard). Up/Down
+     move across headers + open sub-items; Right expands a group and
+     lands on its first sub-item; Left collapses / returns to header. */
+  const onNavKey = (e: React.KeyboardEvent) => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const target = e.target as HTMLElement;
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      const header = target.closest<HTMLElement>("[data-nav-group]");
+      const sub = target.closest<HTMLElement>("[data-nav-sub]");
+      if (e.key === "ArrowRight" && header) {
+        const gid = header.dataset.navGroup!;
+        if (!expanded[gid]) {
+          e.preventDefault();
+          setExpanded({ [gid]: true });
+          requestAnimationFrame(() =>
+            nav.querySelector<HTMLElement>(`[data-nav-sub="${gid}"]`)?.focus());
+        } else {
+          e.preventDefault();
+          nav.querySelector<HTMLElement>(`[data-nav-sub="${gid}"]`)?.focus();
+        }
+      } else if (e.key === "ArrowLeft" && sub) {
+        e.preventDefault();
+        nav.querySelector<HTMLElement>(`[data-nav-group="${sub.dataset.navSub}"]`)?.focus();
+      } else if (e.key === "ArrowLeft" && header && expanded[header.dataset.navGroup!]) {
+        e.preventDefault();
+        setExpanded({});
+      }
+      return;
+    }
+    const items = Array.from(
+      nav.querySelectorAll<HTMLElement>(
+        ".nav-item, .nav-sub.open .nav-sub-item",
+      ),
+    );
+    const idx = items.indexOf(target.closest<HTMLElement>("button") as HTMLElement);
+    const next = rovingIndex(e.key, idx, items.length, "vertical");
+    if (next >= 0) {
+      e.preventDefault();
+      items[next]?.focus();
+    }
+  };
+
   let lastGroup = "";
   return (
     <aside className={`sidebar ${open ? "open" : ""}`}>
@@ -179,10 +226,10 @@ export default function Sidebar({
         <div className="brand-mark">A</div>
         <div>
           <div className="brand-name">Atlas</div>
-          <div className="brand-sub">Infrastructure</div>
+          <div className="brand-sub">Control centre</div>
         </div>
       </div>
-      <nav className="nav" aria-label="Primary">
+      <nav className="nav" aria-label="Primary" ref={navRef} onKeyDown={onNavKey}>
         {DESTINATIONS.map((d) => {
           const showGroup = d.group !== lastGroup;
           lastGroup = d.group;
@@ -199,7 +246,11 @@ export default function Sidebar({
                   d.primary ? "nav-item-primary" : ""
                 }`}
                 aria-current={!grouped && active ? "page" : undefined}
+                tabIndex={(navFocus || current.id) === d.id ? 0 : -1}
+                onFocus={() => setNavFocus(d.id)}
+                data-nav-group={grouped ? d.id : undefined}
                 aria-expanded={grouped ? isOpen : undefined}
+                title={grouped ? `${d.label} — expand to choose a page` : undefined}
                 aria-controls={grouped ? `nav-sub-${d.id}` : undefined}
                 onClick={() =>
                   grouped
@@ -210,6 +261,9 @@ export default function Sidebar({
                 <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
                 <span className="nav-label">{d.label}</span>
                 {d.primary && <span className="nav-badge">Primary</span>}
+                {grouped && (
+                  <span className="nav-group-hint">{d.sections.length} pages</span>
+                )}
                 {grouped && (
                   <ChevronDown
                     size={14}
@@ -233,7 +287,8 @@ export default function Sidebar({
                         <button
                           key={s.id}
                           type="button"
-                          tabIndex={isOpen ? 0 : -1}
+                          data-nav-sub={d.id}
+                          tabIndex={-1}
                           className={`nav-sub-item ${
                             subActive ? "active" : ""
                           }`}

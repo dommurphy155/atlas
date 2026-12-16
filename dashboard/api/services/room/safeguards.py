@@ -71,6 +71,38 @@ def _norm_tool(tool: str) -> str:
     return (tool or "").strip().lower().replace("-", "_").replace(" ", "_")
 
 
+def broad_folder_reason(path: str) -> str:
+    """Why a room must not open in this folder, or "" if it is fine.
+
+    A room snapshots its folder for Codex review and checkpoints: opening
+    one in home or / once copied essentially the whole home directory
+    (78G). Refuse the filesystem root, the home directory itself, and
+    top-level system dirs; a project folder inside home is fine.
+    """
+    raw = (path or "").strip()
+    if not raw:
+        return ""
+    try:
+        resolved = Path(raw).expanduser().resolve(strict=False)
+    except (OSError, RuntimeError):
+        return ""
+    if str(resolved) == resolved.anchor:
+        return ("Rooms cannot open in the filesystem root — the room "
+                "snapshots its folder for review. Pick a project folder.")
+    try:
+        home = Path.home().resolve(strict=False)
+    except (OSError, RuntimeError):
+        home = None
+    if home is not None and resolved == home:
+        return ("Rooms cannot open in your home folder — the room "
+                "snapshots its folder for review, which would copy "
+                "everything. Pick a project folder inside home.")
+    if len(resolved.parts) <= 2 and str(resolved) not in ("/tmp",):
+        return (f"Rooms cannot open in {resolved} — too broad to "
+                "snapshot safely. Pick a project folder.")
+    return ""
+
+
 def is_secret_path(path: str) -> bool:
     p = str(path).replace("\\", "/")
     return any(pat.search(p) for pat in _SECRET_PATTERNS)

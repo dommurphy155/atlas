@@ -9,7 +9,7 @@ from ...deps import (
     rate_limit,
     require_session,
 )
-from ...services import harness_service
+from ...services import harness_service, proxy_client, runtime_service
 from ...services.chat import providers
 
 REVALIDATE_SECONDS = 30
@@ -61,7 +61,19 @@ def agents(request: Request) -> dict:
             items.append(item)
     except Exception:  # noqa: BLE001
         items = []
-    return {"agents": items}
+    # Proxy truth rides along: Chat shows a stopped-proxy banner with
+    # Start/Restart and greys the agent dots instead of green dots
+    # over a dead proxy (swarm3). One short probe, never raises.
+    try:
+        proxy_up = proxy_client.reachable(timeout=1.0)
+    except Exception:  # noqa: BLE001
+        proxy_up = False
+    try:
+        proxy_running = bool(runtime_service.status().get("running"))
+    except Exception:  # noqa: BLE001
+        proxy_running = proxy_up
+    return {"agents": items,
+            "proxy": {"reachable": proxy_up, "running": proxy_running}}
 
 
 # ---------------------------------------------------------------------------

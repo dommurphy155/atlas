@@ -1,6 +1,8 @@
-import { Menu, LogOut, Search } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Bell, Menu, LogOut, Search } from "lucide-react";
 import { destinationForPage, sectionForPage } from "./Sidebar";
 import { api } from "../lib/api";
+import { collapseNotifications } from "../lib/humanise";
 
 export default function TopBar({
   page,
@@ -14,6 +16,27 @@ export default function TopBar({
   const destination = destinationForPage(page);
   const section = sectionForPage(page);
   const grouped = destination.sections.length > 1;
+  // Bell outside Chat too (swarm4: unread was invisible from the
+  // landing page). Same badge math as Chat; click lands in Chat
+  // with the panel open. Hidden in Chat, which has its own bell.
+  const [unread, setUnread] = useState(0);
+  useEffect(() => {
+    if (page === "chat") return;
+    let live = true;
+    const load = () =>
+      api.chatNotifications()
+        .then((n) => {
+          if (live)
+            setUnread(collapseNotifications(
+              (n.notifications || []).filter(
+                (x: { read?: number; kind: string }) => !x.read && x.kind !== "done"),
+            ).length);
+        })
+        .catch(() => {});
+    void load();
+    const t = setInterval(load, 30000);
+    return () => { live = false; clearInterval(t); };
+  }, [page]);
   return (
     <header className="topbar">
       <button
@@ -36,6 +59,21 @@ export default function TopBar({
         )}
       </div>
       <div className="topbar-right">
+        {page !== "chat" && (
+          <button
+            type="button"
+            className="icon-btn topbar-bell"
+            aria-label={unread > 0 ? `Notifications, ${unread} unread — open in Chat` : "Notifications — open in Chat"}
+            title="Notifications"
+            onClick={() => {
+              try { sessionStorage.setItem("atlas.open-notifications", "1"); } catch { /* ignore */ }
+              location.hash = "#/chat";
+            }}
+          >
+            <Bell size={15} strokeWidth={1.75} aria-hidden="true" />
+            {unread > 0 && <span className="chat-bell-badge">{unread > 99 ? "99+" : unread}</span>}
+          </button>
+        )}
         <button
           type="button"
           className="palette-trigger"

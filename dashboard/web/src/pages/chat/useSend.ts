@@ -160,6 +160,17 @@ export function useSend(deps: SendDeps) {
           attachments.map((a) => a.id),
           localStorage.getItem(`atlas-effort-${sid}`) || sessions.find((x) => x.id === sid)?.effort || "");
 
+        // First successful send unlocks the PWA install offer (it used
+        // to ambush people on login / over the composer).
+        try {
+          if (!localStorage.getItem("atlas-first-chat-sent")) {
+            localStorage.setItem("atlas-first-chat-sent", "1");
+            window.dispatchEvent(new Event("atlas-first-chat-sent"));
+          }
+        } catch {
+          /* private mode: no install offer, no harm */
+        }
+
         // A session created from the default title should adopt its first
         // prompt as a name, so the sidebar reads like a conversation list
         // instead of "claude session" repeated twenty times. Discovered rows

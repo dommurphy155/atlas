@@ -1,4 +1,5 @@
 import { Columns2, X, Plus } from "lucide-react";
+import { rovingIndex } from "../../lib/keyboard";
 import { Tab, statusColor, statusLabel } from "./types";
 import AgentIcon from "./AgentIcon";
 
@@ -25,7 +26,48 @@ export default function TabBar({
 }) {
   return (
     <div className="chat-tabbar">
-      <div className="chat-tabs-scroll" role="tablist">
+      <div className="chat-tabs-scroll" role="tablist" aria-label="Open chats and terminals"
+        onKeyDown={(e) => {
+          const mains = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(".chat-tab-main"));
+          const active = document.activeElement as HTMLElement;
+          // Close (×) buttons: Left returns to the tab, Delete/Backspace
+          // closes, arrows move between tabs. Their old keydown
+          // stopPropagation made them a keyboard dead end (swarm3).
+          if (active.classList.contains("chat-tab-x")) {
+            const tabEl = active.closest(".chat-tab");
+            const main = tabEl?.querySelector<HTMLElement>(".chat-tab-main");
+            const ti = main ? mains.indexOf(main) : -1;
+            if ((e.key === "ArrowLeft" || e.key === "ArrowUp") && main) { e.preventDefault(); main.focus(); return; }
+            if ((e.key === "Delete" || e.key === "Backspace") && ti >= 0) {
+              e.preventDefault();
+              onClose(tabs[ti].id);
+              requestAnimationFrame(() =>
+                document.querySelector<HTMLElement>('.chat-tab-main[aria-selected="true"]')?.focus());
+              return;
+            }
+            const nx = rovingIndex(e.key, ti, mains.length, "horizontal");
+            if (nx >= 0) { e.preventDefault(); mains[nx]?.focus(); }
+            return;
+          }
+          const idx = mains.indexOf(active);
+          if (idx < 0) return;
+          if (e.key === "ArrowDown") {
+            // Down from a tab reaches its close button; Left/Up returns.
+            e.preventDefault();
+            active.closest(".chat-tab")
+              ?.querySelector<HTMLElement>(".chat-tab-x")?.focus();
+            return;
+          }
+          if (e.key === "Delete" || e.key === "Backspace") {
+            e.preventDefault();
+            onClose(tabs[idx].id);
+            requestAnimationFrame(() =>
+              document.querySelector<HTMLElement>('.chat-tab-main[aria-selected="true"]')?.focus());
+            return;
+          }
+          const next = rovingIndex(e.key, idx, mains.length, "horizontal");
+          if (next >= 0) { e.preventDefault(); mains[next]?.focus(); }
+        }}>
         {tabs.map((t) => {
           const isActive = activeId === t.id;
           const isSplit = split && splitId === t.id;
@@ -66,13 +108,12 @@ export default function TabBar({
               <button
                 type="button"
                 className="chat-tab-x"
-                tabIndex={isActive ? 0 : -1}
+                tabIndex={-1}
                 onClick={(e) => {
                   e.stopPropagation();
                   onClose(t.id);
                 }}
-                onKeyDown={(e) => e.stopPropagation()}
-                aria-label={`Close ${t.label}`}
+                aria-label={`Close ${t.label} (Delete key on the tab)`}
               >
                 <X size={12} strokeWidth={1.75} aria-hidden="true" />
               </button>

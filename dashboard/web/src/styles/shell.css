@@ -1321,3 +1321,116 @@ input[type="checkbox"] {
      clipping the last button off the right edge. */
   .page-actions { flex-wrap: wrap; }
 }
+
+/* ===== Critic batch 3 (items 9–10): type/targets/headers/tables ===== */
+/* Targets: >=36px desktop, 44px on coarse pointers; links get padding. */
+.btn { min-height: 36px; font-size: var(--t-base); }
+.btn-sm { min-height: 32px; font-size: var(--t-sm); padding: 5px 10px; }
+.icon-btn { width: 36px; height: 36px; }
+.card-link, .row-link {
+  display: inline-flex; align-items: center; min-height: 28px;
+  padding: 2px 4px; font-size: var(--t-sm); color: var(--accent);
+  cursor: pointer; background: none; border: none; font-family: inherit;
+  text-align: left;
+}
+.card-link:hover, .row-link:hover { text-decoration: underline; }
+.nav-item, .nav-sub-item { min-height: 38px; }
+.nav-group-hint {
+  margin-left: auto; font-size: var(--t-2xs); color: var(--text-3);
+  font-weight: 500; white-space: nowrap;
+}
+.seg button { min-height: 34px; padding: 5px 12px; font-size: var(--t-sm); }
+.input, .select { min-height: 38px; }
+.card-head .input, .card-head .select { min-height: 34px; font-size: var(--t-base); }
+.log-count { color: var(--accent); font-weight: 650; }
+.logview .lt { white-space: nowrap; }
+
+/* Login show/forgot */
+.password-row { display: flex; gap: 8px; }
+.password-row .input { flex: 1; min-width: 0; }
+.password-show { flex: none; min-height: 44px; }
+.auth-forgot {
+  margin-top: 14px; min-height: 36px; color: var(--accent);
+  font-size: var(--t-sm); cursor: pointer; background: none; border: none;
+  font-family: inherit; padding: 4px 2px;
+}
+.auth-forgot:hover { text-decoration: underline; }
+.auth-forgot-body { margin-top: 4px; line-height: 1.55; font-size: var(--t-sm); }
+
+/* Config: compact fields, English labels, no cavernous inputs */
+.config-grid {
+  display: grid; gap: 14px 20px;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+}
+.config-field .input, .config-field .select { max-width: 340px; }
+.config-key {
+  margin-left: 8px; font-size: var(--t-2xs); color: var(--text-3);
+  font-weight: 500;
+}
+.config-flag {
+  margin-left: 8px; font-size: var(--t-2xs); color: var(--accent);
+  font-weight: 650; text-transform: uppercase; letter-spacing: .05em;
+}
+.config-flag.muted { color: var(--text-3); }
+
+/* Touch: 16px inputs stop iOS auto-zoom; 44px targets. */
+@media (pointer: coarse), (max-width: 820px) {
+  .input, .select, textarea.input,
+  .chat-composer textarea, .room-composer-box textarea,
+  .folder-search input, .room-search input, .chat-session-search,
+  .model-picker-search {
+    font-size: 16px !important;
+  }
+  .btn, .seg button, .nav-item, .nav-sub-item { min-height: 44px; }
+  .btn-sm { min-height: 40px; }
+  .icon-btn { width: 44px; height: 44px; }
+  .card-link, .row-link { min-height: 36px; }
+  input[type="checkbox"] { width: 22px; height: 22px; }
+}
+
+/* Phone tables stack into labelled rows — no amputated columns. */
+@media (max-width: 640px) {
+  .table.stack-table thead { display: none; }
+  .table.stack-table, .table.stack-table tbody,
+  .table.stack-table tr, .table.stack-table td { display: block; width: 100%; }
+  .table.stack-table tr {
+    padding: 8px 4px; border-bottom: 1px solid var(--border-soft);
+  }
+  .table.stack-table td {
+    border-bottom: none; padding: 3px 8px; text-align: left !important;
+    display: flex; justify-content: space-between; gap: 16px;
+    align-items: baseline; overflow-wrap: anywhere;
+  }
+  .table.stack-table td::before {
+    content: attr(data-label);
+    font-size: var(--t-2xs); font-weight: 650; text-transform: uppercase;
+    letter-spacing: .06em; color: var(--text-3); flex: none;
+  }
+  .table.stack-table td:not([data-label])::before { content: none; }
+  .table.stack-table td:first-child:has(input[type="checkbox"]) {
+    width: auto; padding: 6px 8px;
+  }
+  .table-wrap { max-height: none; }
+  .page-head { flex-wrap: wrap; }
+  .page-actions { flex-wrap: wrap; margin-left: 0; }
+}
+/* Password confirm fields need not span the card. */
+.field > .input[type="password"] { max-width: 420px; }
+.topbar-bell { position: relative; }
+/* Phone Models cards keep comparison data (context/price/score were
+   stripped with the hidden columns — swarm4). */
+.model-meta-sm { display: none; color: var(--text-3); font-size: 11.5px; margin-top: 2px; }
+@media (max-width: 640px) { .model-meta-sm { display: block; } }
+
+/* Skeletons read as loading, not blank slabs: visible shimmer band. */
+.skeleton {
+  border: 1px solid var(--border-soft);
+  background: linear-gradient(100deg, var(--surface-2) 40%, var(--surface-3) 50%, var(--surface-2) 60%);
+  background-size: 200% 100%;
+  animation: skeleton-sweep 1.4s ease-in-out infinite;
+}
+@keyframes skeleton-sweep {
+  from { background-position: 120% 0; }
+  to { background-position: -80% 0; }
+}
+@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }

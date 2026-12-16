@@ -89,7 +89,7 @@
 .room-roster-id { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .room-roster-name { font-weight: 650; display: flex; align-items: center; gap: 6px; }
 .room-lead {
-  font-size: 10px; font-weight: 700; letter-spacing: .06em;
+  font-size: 11px; font-weight: 700; letter-spacing: .06em;
   text-transform: uppercase; color: var(--accent-hover);
   border: 1px solid var(--accent-line); border-radius: 999px; padding: 1px 6px;
 }
@@ -548,3 +548,109 @@
 .room-inspector-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .room-inspector-tabs::-webkit-scrollbar { display: none; }
 .room-inspector-tabs button { flex: none; }
+
+/* Critic batch 3 (item 8): inspector tabs fit, labelled toggle, stale flags */
+.room-inspector-head { flex-wrap: nowrap; }
+.room-inspector-tabs {
+  flex: 1; min-width: 0; flex-wrap: nowrap; overflow: visible;
+}
+.room-inspector-tabs button {
+  flex: 1 1 auto; min-width: 0; padding: 6px 6px; min-height: 34px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.room-inspector-btn {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 36px;
+  padding: 6px 11px; border-radius: var(--r-1);
+  background: var(--surface-2); border: 1px solid var(--border-soft);
+  color: var(--text-2); cursor: pointer; font: inherit;
+  font-size: var(--t-sm); font-weight: 650; white-space: nowrap;
+}
+.room-inspector-btn:hover { color: var(--text); border-color: var(--border); }
+.room-inspector-badge {
+  background: var(--accent); color: var(--on-accent); border-radius: 999px;
+  font-size: var(--t-2xs); font-weight: 700; padding: 0 6px; line-height: 18px;
+}
+.room-stale-flag {
+  margin-top: 6px; font-size: var(--t-sm); color: var(--warn);
+  border: 1px solid rgba(224, 180, 92, .4); border-radius: var(--r-1);
+  padding: 5px 8px; background: var(--warn-wash);
+}
+.room-roster-verb.stale { color: var(--warn); font-style: normal; }
+.room-result-rows details summary, .room-digest-raw summary {
+  cursor: pointer; font-size: var(--t-sm); color: var(--text-3); margin-top: 6px;
+}
+.room-icon-btn { width: 36px; height: 36px; }
+.room-icon-btn.subtle { width: 30px; height: 30px; }
+.room-link { min-height: 30px; padding: 4px 2px; }
+.room-btn { min-height: 38px; }
+@media (pointer: coarse), (max-width: 820px) {
+  .room-inspector-btn, .room-icon-btn, .room-btn { min-height: 44px; }
+  .room-icon-btn { width: 44px; }
+  .room-inspector-tabs button { min-height: 42px; }
+}
+/* Inspector tabs: 2x2 grid — four labels never fit one row at 320px. */
+.room-inspector-tabs {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+}
+.room-inspector-tabs button { width: 100%; }
+
+/* ===== Swarm3: room header overlap + stale timeline ===== */
+/* Header is a grid: title column can shrink (ellipsis), actions
+   column cannot — budget text used to paint over the title input
+   when the inspector narrowed the centre. */
+.room-header {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center; flex-wrap: nowrap;
+}
+.room-header-main { flex-wrap: nowrap; overflow: hidden; }
+.room-title-input {
+  flex: 1 1 auto; width: 100%; min-width: 0; max-width: 340px;
+  text-overflow: ellipsis;
+}
+.room-header-main .folder-btn { flex: none; max-width: 200px; }
+.room-header-right { flex-wrap: nowrap; }
+@media (max-width: 1500px) {
+  .room-budget-bar { display: none; }
+  .room-archive-label { display: none; }
+}
+@media (max-width: 1280px) {
+  /* Budget detail lives in the header title tooltip + digest. */
+  .room-budget { display: none; }
+}
+@media (max-width: 640px) {
+  .room-header { grid-template-columns: minmax(0, 1fr) auto; }
+  .room-title-input { max-width: none; }
+}
+/* Stop All is not bright orange when nothing is running; it stays
+   enabled (stale tasks are exactly when you may want it). */
+.room-stop-all.idle {
+  background: var(--surface-2); color: var(--text-2);
+  border-color: var(--border-soft);
+}
+.room-stop-all.idle:hover:not(:disabled) {
+  background: var(--surface-3, var(--surface-2)); color: var(--text);
+}
+.room-icon-btn .room-archive-label { font-size: var(--t-sm); font-weight: 650; }
+.room-icon-btn:has(.room-archive-label) { width: auto; padding-inline: 10px; gap: 6px; }
+.room-proxy-note{font-size:12.5px;color:var(--warn,#d8a24a);padding:6px 10px;border:1px solid var(--border-soft);border-radius:var(--r-2);margin-bottom:6px;}
+
+/* Swarm4 remaining: inspector-open header — title yields last.
+   Budget + folder give up width before the title crushes to 14px. */
+.room-title-input { min-width: 140px; flex: 1 1 140px; }
+.room-header-main .folder-btn { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 1600px) {
+  .room-shell.with-inspector .room-budget { display: none; }
+  .room-shell.with-inspector .room-header-main .folder-btn { max-width: 118px; }
+}
+@media (min-width: 1181px) {
+  /* Archive gets its word back on desktop (icon-only was guesswork);
+     budget hiding above pays for it when the inspector is open. */
+  .room-archive-label { display: inline; }
+}
+@media (max-width: 640px) {
+  .room-title-input { min-width: 0; }
+}
+@media (max-width: 1500px) {
+  .room-shell.with-inspector .room-header-main .folder-btn { display: none; }
+  .room-shell.with-inspector .room-title-input { max-width: 300px; }
+}

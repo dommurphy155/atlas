@@ -1,6 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./lib/api";
-import Sidebar, { destinationForPage } from "./components/Sidebar";
+import Sidebar, { sectionForPage } from "./components/Sidebar";
 import PhoneNav from "./components/PhoneNav";
 import TopBar from "./components/TopBar";
 import Palette from "./components/Palette";
@@ -31,21 +31,21 @@ function Page({ page, go, user }: { page: string; go: (p: string) => void; user:
     case "overview":
       return <Overview go={go} />;
     case "keypool":
-      return <Keypool />;
+      return <Keypool go={go} />;
     case "models":
       return <Models />;
     case "harnesses":
       return <Harnesses />;
     case "live":
-      return <Live />;
+      return <Live go={go} />;
     case "analytics":
-      return <Analytics />;
+      return <Analytics go={go} />;
     case "config":
       return <Config />;
     case "system":
       return <System />;
     case "logs":
-      return <Logs />;
+      return <Logs go={go} />;
     case "security":
       return <Security />;
     case "git":
@@ -135,9 +135,43 @@ export default function App() {
         setPalette((v) => !v);
       }
     };
+    // The terminal swallows Ctrl+K before it reaches window; it
+    // re-issues it as this event so the palette is an escape hatch.
+    const onOpen = () => setPalette(true);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("atlas:open-palette", onOpen);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("atlas:open-palette", onOpen);
+    };
   }, []);
+
+  /* Page titles + focus that never drops to <body> on transitions.
+     If navigation left focus nowhere (or inside the now-hidden pane),
+     land on the main landmark — or the composer in Chat. A click in
+     the sidebar keeps its focus; we only rescue lost focus. */
+  const firstPage = useRef(true);
+  useEffect(() => {
+    if (phase !== "app") return;
+    const section = sectionForPage(ws.page);
+    document.title =
+      section.label === "Chat" ? "Chat · Atlas" : `${section.label} · Atlas`;
+    if (firstPage.current) {
+      firstPage.current = false;
+      return;
+    }
+    const t = setTimeout(() => {
+      const ae = document.activeElement as HTMLElement | null;
+      const lost =
+        !ae || ae === document.body ||
+        !!ae.closest(".pane[aria-hidden='true']");
+      if (!lost) return;
+      if (ws.page === "chat")
+        window.dispatchEvent(new Event("atlas:focus-composer"));
+      else document.getElementById("main-content")?.focus();
+    }, 30);
+    return () => clearTimeout(t);
+  }, [ws.page, phase]);
 
   /* Mobile drawer: Escape closes and returns focus to the menu button. */
   useEffect(() => {
@@ -170,7 +204,7 @@ export default function App() {
         className="pane"
         key={pageId}
         id={`pane-${pageId}`}
-        aria-label={pageId}
+        aria-label={sectionForPage(pageId).label}
         aria-hidden={!visible}
         style={visible ? undefined : { display: "none" }}
       >
@@ -185,6 +219,18 @@ export default function App() {
 
   return (
     <ToastProvider>
+      <a
+        className="skip-link"
+        href="#main-content"
+        onClick={(e) => {
+          e.preventDefault();
+          if (ws.page === "chat")
+            window.dispatchEvent(new Event("atlas:focus-composer"));
+          else document.getElementById("main-content")?.focus();
+        }}
+      >
+        Skip to main content
+      </a>
       <div className="app-shell">
         {sidebarOpen && (
           <div className="scrim" onClick={() => setSidebarOpen(false)} />
@@ -198,26 +244,19 @@ export default function App() {
           user={user}
           open={sidebarOpen}
         />
-        <div className={ws.page === "chat" ? "main main-chat" : "main"}>
+        <main id="main-content" tabIndex={-1} className={ws.page === "chat" ? "main main-chat" : "main"}>
           <TopBar
             page={ws.page}
             onMenu={() => setSidebarOpen(true)}
             onPalette={() => setPalette(true)}
           />
           <div className={ws.page === "chat" ? "content content-chat" : "content"}>
-            {/* Grouped destinations (Providers & Routing, System Settings,
-                Monitoring) carry their sections as dropdown undertabs in
-                the sidebar; the page area just titles the destination. */}
-            {destinationForPage(ws.page).sections.length > 1 && (
-              <div className="subnav">
-                <div className="subnav-title">
-                  {destinationForPage(ws.page).label}
-                </div>
-              </div>
-            )}
+            {/* Single header system: TopBar breadcrumb + the page's own
+                PageHead. The old destination-title band repeated both
+                (double headers on every grouped page). */}
             {ws.visited.map(pane)}
           </div>
-        </div>
+        </main>
       </div>
       <PhoneNav
         page={ws.page}

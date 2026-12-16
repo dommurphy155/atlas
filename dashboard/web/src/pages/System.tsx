@@ -141,7 +141,7 @@ export default function System() {
     <>
       {err && d && <StaleBanner message={err} />}
       <PageHead
-        title="System"
+        title="Services"
         sub={`dashboard ${d.version?.dashboard} · commit ${d.version?.commit}`}
         actions={
           <>
@@ -174,7 +174,9 @@ export default function System() {
         {[
           ["Proxy", unit.active === "active" ? "running" : unit.active || "unknown"],
           ["Dashboard", dash.active === "active" ? "running" : dash.active || "unknown"],
-          ["Health", d.health?.ok ? "all checks pass" : "check failed"],
+          ["Health", unit.active !== "active"
+            ? "unknown — proxy down"
+            : d.health?.ok ? "all checks pass" : "check failed"],
           ["Disk free", diag?.disk_free_gb != null ? `${diag.disk_free_gb} GB` : "—"],
         ].map(([l, v]) => (
           <div className="strip-item" key={l}>
@@ -203,12 +205,14 @@ export default function System() {
               <button
                 key={a}
                 className={`btn ${a === "stop" ? "btn-danger" : ""}`}
+                disabled={(a === "start" && unit.active === "active") || (a !== "start" && unit.active !== "active")}
+                title={(a === "start" && unit.active === "active") ? "Proxy is already running" : (a !== "start" && unit.active !== "active") ? "Proxy is not running" : undefined}
                 onClick={() => {
                   setModal({ unit: "proxy", action: a });
                   setPw("");
                 }}
               >
-                {a}
+                {a} proxy
               </button>
             ))}
           </div>
@@ -228,12 +232,14 @@ export default function System() {
               <button
                 key={a}
                 className={`btn ${a === "stop" ? "btn-danger" : ""}`}
+                disabled={a === "start" && dash.active === "active"}
+                title={a === "start" && dash.active === "active" ? "Dashboard is already running" : undefined}
                 onClick={() => {
                   setModal({ unit: "dashboard", action: a });
                   setPw("");
                 }}
               >
-                {a}
+                {a} dashboard
               </button>
             ))}
           </div>
@@ -248,12 +254,12 @@ export default function System() {
                 <div className="activity-row" key={c.name}>
                   <span
                     className="activity-dot"
-                    style={{ background: c.ok ? "var(--ok)" : "var(--bad)" }}
+                    style={{ background: c.ok == null ? "var(--text-3)" : c.ok ? "var(--ok)" : "var(--bad)" }}
                   />
                   <span>{c.name}</span>
                   <span
                     className="activity-time mono"
-                    style={{ color: c.ok ? "var(--text-3)" : "var(--bad)" }}
+                    style={{ color: c.ok === false ? "var(--bad)" : "var(--text-3)" }}
                   >
                     {c.detail}
                   </span>
@@ -378,7 +384,7 @@ export default function System() {
                 ? "Update Atlas"
                 : modal === "port"
                   ? "Change dashboard port"
-                  : `${modal.action} ${modal.unit}`
+                  : `${modal.action[0].toUpperCase()}${modal.action.slice(1)} the ${modal.unit}`
           }
           onClose={() => setModal(null)}
           actions={
@@ -391,7 +397,11 @@ export default function System() {
                 disabled={busy || !pw || (modal === "port" && !port)}
                 onClick={run}
               >
-                {busy ? "Working…" : "Confirm"}
+                {busy ? "Working…"
+                  : modal === "backup" ? "Back up"
+                  : modal === "update" ? "Update"
+                  : modal === "port" ? "Save port"
+                  : `${modal.action[0].toUpperCase()}${modal.action.slice(1)} ${modal.unit}`}
               </button>
             </>
           }
@@ -403,11 +413,17 @@ export default function System() {
                 ? "Runs atlas update. Incremental and data-preserving; the proxy is not restarted."
                 : modal === "port"
                   ? "Writes DASHBOARD_PORT to .env. Takes effect on the next dashboard restart."
-                  : modal.action === "restart"
-                    ? "The proxy restarts. In-flight requests are dropped. The dashboard stays up."
-                    : modal.action === "stop"
-                      ? "The proxy stops. API traffic fails until you start it again."
-                      : "The proxy starts."}
+                  : modal.unit === "dashboard"
+                    ? modal.action === "restart"
+                      ? "This dashboard restarts. You will be disconnected for a few seconds and may need to sign in again. The proxy keeps serving API traffic."
+                      : modal.action === "stop"
+                        ? "This dashboard stops. You will lose this page until someone starts it again on the machine (atlas dashboard start). The proxy keeps serving API traffic."
+                        : "The dashboard service starts."
+                    : modal.action === "restart"
+                      ? "The proxy restarts. In-flight requests are dropped. This dashboard stays up."
+                      : modal.action === "stop"
+                        ? "The proxy stops. Coding agents lose their model endpoint until you start it again. This dashboard stays up."
+                        : "The proxy starts. Coding agents can reach models again."}
           </p>
           {modal === "port" && (
             <div className="field">

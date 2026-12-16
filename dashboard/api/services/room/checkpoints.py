@@ -36,7 +36,8 @@ from typing import Any
 GIT_TIMEOUT = 120
 _SNAPSHOT_MAX_FILES = 5000
 _SNAPSHOT_MAX_BYTES = 200 * 1024 * 1024
-_SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv"}
+_SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv",
+              ".atlas-room", ".cache", ".local", ".npm", ".cargo"}
 
 
 class CheckpointError(RuntimeError):
@@ -152,6 +153,12 @@ def _name_status(cwd: str, from_tree: str, to_tree: str) -> list[dict]:
 # Non-git snapshot manifest
 # ---------------------------------------------------------------------------
 def _snapshot_manifest(cwd: str) -> dict[str, dict[str, Any]]:
+    # Defence in depth behind the router check: never snapshot home/root
+    # even if a legacy room row points there.
+    from .safeguards import broad_folder_reason
+    reason = broad_folder_reason(cwd)
+    if reason:
+        raise CheckpointError(reason)
     root = Path(cwd)
     manifest: dict[str, dict[str, Any]] = {}
     total = 0

@@ -176,6 +176,30 @@ def pool_summary() -> dict:
     }
 
 
+def configured_counts() -> dict:
+    """Key counts from the file on disk, no live proxy state.
+
+    Mirrors list_keys() row semantics exactly (enabled rows including
+    duplicates, disabled commented rows) so Overview and API Keys can
+    never disagree about how many keys are configured — the critic
+    swarm saw "0/0 keys" on Overview while API Keys showed 1,175,
+    because Overview only read the (down) proxy. Cheap: no live join,
+    no fingerprinting, safe on the 5s overview poll.
+    """
+    if keyless_active():
+        return {"total": 0, "enabled": 0, "disabled": 0, "keyless": True}
+    prefix = _proxy_config().get_key_prefix()
+    enabled = disabled = 0
+    for ln in _read_lines():
+        s = ln.strip()
+        if s.startswith(prefix):
+            enabled += 1
+        elif s.startswith("#") and s[1:].strip().startswith(prefix):
+            disabled += 1
+    return {"total": enabled + disabled, "enabled": enabled,
+            "disabled": disabled, "keyless": False}
+
+
 def set_enabled(fingerprint_to_toggle: str, enabled: bool) -> bool:
     """Comment a key out (disable) or uncomment it (enable), atomically.
 

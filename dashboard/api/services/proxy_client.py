@@ -60,6 +60,17 @@ def health() -> dict | None:
     return _get_data("/health")
 
 
+def reachable(timeout: float = 1.0) -> bool:
+    """Cheap proxy liveness for chat: one short /health probe.
+
+    Connection-refused (proxy stopped) returns immediately; the short
+    timeout bounds the running-but-wedged case so send fail-fast and
+    the chat banner never hang on the full 3s client timeout.
+    """
+    data, _err = _get("/health", timeout=timeout)
+    return data is not None
+
+
 def key_health() -> dict | None:
     return _get_data("/health/keys")
 

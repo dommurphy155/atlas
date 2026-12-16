@@ -94,7 +94,8 @@ def _cache_meta_path(repo_root: Path, provider: str) -> Path:
     return repo_root / CACHE_DIR_NAME / f"{provider}_models.meta.json"
 
 
-def load_cached(repo_root: Path, provider: str, ttl: int = CACHE_TTL_SECONDS) -> list[Model] | None:
+def load_cached(repo_root: Path, provider: str, ttl: int = CACHE_TTL_SECONDS,
+                require_full: bool = False) -> list[Model] | None:
     path = _cache_path(repo_root, provider)
     meta_path = _cache_meta_path(repo_root, provider)
     if not path.exists() or not meta_path.exists():
@@ -102,6 +103,11 @@ def load_cached(repo_root: Path, provider: str, ttl: int = CACHE_TTL_SECONDS) ->
     try:
         meta = json.loads(meta_path.read_text())
         if time.time() - meta.get("fetched_at", 0) > ttl:
+            return None
+        # Older caches stored only the free-filtered list, so the
+        # "all" catalogue could never show a paid model (swarm4).
+        # A full-list request must refetch rather than trust them.
+        if require_full and not meta.get("full"):
             return None
         return [Model(**m) for m in json.loads(path.read_text())]
     except Exception:
@@ -114,7 +120,9 @@ def save_cache(repo_root: Path, provider: str, models: list[Model]) -> None:
     path = _cache_path(repo_root, provider)
     meta_path = _cache_meta_path(repo_root, provider)
     path.write_text(json.dumps([m.__dict__ for m in models], indent=2))
-    meta_path.write_text(json.dumps({"fetched_at": int(time.time()), "provider": provider}, indent=2))
+    meta_path.write_text(json.dumps(
+        {"fetched_at": int(time.time()), "provider": provider, "full": True},
+        indent=2))
 
 
 # ---------------------------------------------------------------------------
@@ -352,7 +360,8 @@ async def openrouter_models(repo_root: Path, ttl: int = CACHE_TTL_SECONDS,
     optionally to free-only, and rank. Pagination matters: a single page
     per sort hid every model outside the top 200.
     """
-    cached = load_cached(repo_root, "openrouter", ttl)
+    cached = load_cached(repo_root, "openrouter", ttl,
+                         require_full=not free_only)
     if cached is not None:
         return _finalize_openrouter(cached, free_only=free_only)
 
@@ -375,12 +384,11 @@ async def openrouter_models(repo_root: Path, ttl: int = CACHE_TTL_SECONDS,
 
     models = list(by_id.values())
     models = filter_relevant(models)
-    if free_only:
-        models = filter_free_only(models)
     models = rank(models)
-
+    # Cache the FULL relevant list; free-filtering happens on read,
+    # or "all" permanently equals "free" (swarm4).
     save_cache(repo_root, "openrouter", models)
-    return models
+    return _finalize_openrouter(models, free_only=free_only)
 
 
 def _finalize_openrouter(models: list[Model], free_only: bool) -> list[Model]:
@@ -588,7 +596,8 @@ async def kilo_models(repo_root: Path, ttl: int = CACHE_TTL_SECONDS,
     auto-routing alias. Paid models are never offered for keyless serving.
     On outage/failure returns [] (callers fall back to the alias default).
     """
-    cached = load_cached(repo_root, "kilo", ttl)
+    cached = load_cached(repo_root, "kilo", ttl,
+                         require_full=not free_only)
     if cached is not None:
         return _finalize_kilo(cached, free_only=free_only)
 
@@ -599,11 +608,9 @@ async def kilo_models(repo_root: Path, ttl: int = CACHE_TTL_SECONDS,
 
     models = [_parse_kilo(row) for row in rows if row.get("id")]
     models = filter_relevant(models)
-    if free_only:
-        models = [m for m in models if _kilo_is_free(m.raw)]
     models = rank(models)
-    save_cache(repo_root, "kilo", models)
-    return models
+    save_cache(repo_root, "kilo", models)  # full list; filter on read
+    return _finalize_kilo(models, free_only=free_only)
 
 
 def _finalize_kilo(models: list[Model], free_only: bool) -> list[Model]:
@@ -632,8 +639,10 @@ def _parse_kilo(item: dict) -> Model:
     # Kilo reports pricing per-token in some entries; normalize to $0 for
     # free-tier rows so Model.is_free agrees with the catalogue flag.
     if _kilo_is_free(item):
-        pricing.setdefault("prompt", "0")
-        pricing.setdefault("completion", "0")
+        # Force, not setdefault: a priced ":free" row leaked into the
+        # free tab showing a nonzero price (swarm4).
+        pricing["prompt"] = "0"
+        pricing["completion"] = "0"
     tasks = _infer_or_tasks(item)
     return Model(
         id=item.get("id", ""),

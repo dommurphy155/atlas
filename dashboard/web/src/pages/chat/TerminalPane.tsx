@@ -124,10 +124,14 @@ export default function TerminalPane({
       }
       subscribe(tid);
       scheduleFlush();
-      // Focus so the user can type immediately (the #1 terminal papercut:
-      // an opened pane that ignores keystrokes until clicked).
+      // Focus only a terminal the user just created (flag set by
+      // newTerminalTab). Restored/reloaded terminals never steal the
+      // keyboard — that was the trap: Tab/Ctrl+K/Ctrl+` never escaped.
       try {
-        term.focus();
+        if (sessionStorage.getItem("atlas.term-autofocus") === tid) {
+          sessionStorage.removeItem("atlas.term-autofocus");
+          term.focus();
+        }
       } catch {
         /* focus is best-effort */
       }
@@ -159,6 +163,40 @@ export default function TerminalPane({
     fitNow();
     termRef.current = term;
 
+    /* Escape hatches out of the PTY (xterm otherwise eats every key):
+       Ctrl+] / F6 leave to the chat, Ctrl+K opens the palette,
+       Ctrl+` toggles back to chat. Returning false keeps the chord
+       out of the shell. Plain Tab stays completion, Esc stays vim's. */
+    term.attachCustomKeyEventHandler((e) => {
+      if (e.type !== "keydown") return true;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        // Stop the raw chord reaching window: App's Ctrl+K toggle would
+        // immediately close the palette this dispatch just opened.
+        e.stopPropagation();
+        window.dispatchEvent(new Event("atlas:open-palette"));
+        return false;
+      }
+      if (mod && e.key === "`") {
+        e.preventDefault();
+        e.stopPropagation(); // else Chat's window handler toggles twice
+        window.dispatchEvent(new Event("atlas:toggle-terminal"));
+        return false;
+      }
+      if ((e.ctrlKey && e.key === "]") || e.key === "F6") {
+        e.preventDefault();
+        e.stopPropagation();
+        const target =
+          document.querySelector<HTMLElement>(".chat-input") ||
+          document.querySelector<HTMLElement>('.chat-tab-main[aria-selected="true"]') ||
+          document.getElementById("main-content");
+        target?.focus();
+        return false;
+      }
+      return true;
+    });
+
     // Terminal input → server.
     const onData = term.onData((d) =>
       send({ t: "terminal_input", tid, data: d }),
@@ -177,6 +215,10 @@ export default function TerminalPane({
       );
     });
 
+    const onFocusReq = (e: Event) => {
+      if ((e as CustomEvent<string>).detail === tid) term.focus();
+    };
+    window.addEventListener("atlas:focus-terminal", onFocusReq);
     const ro = new ResizeObserver(() => {
       fitNow();
     });
@@ -185,6 +227,7 @@ export default function TerminalPane({
     return () => {
       if (resizeTimer) clearTimeout(resizeTimer);
       if (flushRaf) cancelAnimationFrame(flushRaf);
+      window.removeEventListener("atlas:focus-terminal", onFocusReq);
       ro.disconnect();
       onData.dispose();
       onResize.dispose();
@@ -194,5 +237,5 @@ export default function TerminalPane({
     };
   }, [tid, send, subscribe, unsubscribe, registerOutput]);
 
-  return <div className="chat-term-host" ref={hostRef} />;
+  return <div className="chat-term-host" ref={hostRef} role="application" aria-label="Terminal. Press Control right-bracket to leave the terminal, Control K for the command palette." />;
 }

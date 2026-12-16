@@ -34,6 +34,11 @@ export type PaneViewProps = {
   onNewSession: () => void;
   onGoHarnesses: () => void;
   user?: string;
+  /** Agents/sessions still loading: skeleton, never "no agents". */
+  loading?: boolean;
+  proxyDown?: boolean;
+  agentsError?: string;
+  onRetryAgents?: () => void;
 };
 
 export default function PaneView(p: PaneViewProps) {
@@ -60,6 +65,9 @@ export default function PaneView(p: PaneViewProps) {
           ) : (
             <span className="chat-term-cwd">folder unknown</span>
           )}
+          <span className="chat-term-escape" title="Keyboard: leave the terminal">
+            <kbd>Ctrl+]</kbd> leave · <kbd>Ctrl+K</kbd> palette
+          </span>
           {moved && (
             <span className="chat-term-moved" role="status">
               Chat folder is now <span className="mono">{p.chatCwd}</span> —
@@ -96,6 +104,27 @@ export default function PaneView(p: PaneViewProps) {
   }
   if (!s) {
     const available = p.agents.filter((a) => a.installed);
+    // Loading is a skeleton, not a verdict (swarm3): agents=[] before
+    // the first fetch flashed "No agents are installed yet", then
+    // "Opening a new chat…" with no composer for seconds.
+    if (p.loading) {
+      return (
+        <div className="chat-placeholder" aria-busy="true" aria-label="Loading chat">
+          <div className="skeleton" style={{ width: 220, height: 22 }} />
+          <div className="skeleton" style={{ width: 320, maxWidth: "80%", height: 14 }} />
+          <div className="skeleton" style={{ width: "min(560px, 90%)", height: 72 }} />
+        </div>
+      );
+    }
+    if (p.agentsError && !available.length) {
+      return (
+        <div className="chat-placeholder" role="alert">
+          <div className="chat-placeholder-ic"><MessageSquare size={26} strokeWidth={1.75} /></div>
+          <p>Couldn’t load agents — the dashboard API didn’t answer ({p.agentsError}). This doesn’t mean no agents are installed.</p>
+          <button className="btn btn-primary" onClick={p.onRetryAgents}>Retry</button>
+        </div>
+      );
+    }
     return (
       <div className="chat-placeholder">
         <div className="chat-placeholder-ic">
@@ -103,7 +132,7 @@ export default function PaneView(p: PaneViewProps) {
         </div>
         {available.length ? (
           <>
-            <p>Opening a new chat…</p>
+            <p>That chat could not be opened — it may belong to another agent or have been deleted.</p>
             <button className="btn btn-primary" onClick={p.onNewSession} disabled={!p.activeAgent}>
               New chat
             </button>
@@ -143,6 +172,7 @@ export default function PaneView(p: PaneViewProps) {
       onEditMessage={p.onEditMessage}
       onRetryMessage={p.onRetryMessage}
       user={p.user}
+      proxyDown={p.proxyDown}
     />
   );
 }

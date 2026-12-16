@@ -14,23 +14,24 @@ import {
 import { absTime } from "../lib/dates";
 import { useToast } from "../components/Toast";
 
-export type CatalogueModel = {
-  id: string;
-  name: string;
-  provider: string;
-  context: string;
-  tasks: string[];
-  prompt_price: number;
-  completion_price: number;
-  is_free: boolean;
-  score_hint: number;
-};
+import {
+  SCORE_EXPLAIN,
+  recommendedId,
+  scoreLabel,
+  withActivePinned,
+  type CatalogueModel,
+} from "../lib/modelCatalogue";
+export type { CatalogueModel };
+
+const price = (v: number) =>
+  v === 0 ? "0" : v < 0.001 ? `$${(v * 1_000_000).toFixed(2)}/1M` : `$${v}`;
 
 export default function Models() {
   const [base, setBase] = useState<ProvidersResult | null>(null);
   const [usage, setUsage] = useState<AnalyticsModel[]>([]);
   const [err, setErr] = useState("");
-  const [provider, setProvider] = useState("openrouter");
+  const [provider, setProvider] = useState("");
+  const [undo, setUndo] = useState<{ provider: string; model: string } | null>(null);
   const [cat, setCat] = useState<ModelCatalogue | null>(null);
   const catSeq = useRef(0);
   const [loading, setLoading] = useState(false);
@@ -46,6 +47,9 @@ export default function Models() {
     try {
       const [b, a] = await Promise.all([api.modelProviders(), api.analytics()]);
       setBase(b);
+      // Land on the ACTIVE provider's catalogue so the running model
+      // is in the list you first see (critic: active missing entirely).
+      setProvider((cur) => cur || b.active?.provider || b.resolved?.provider || "openrouter");
       setUsage(a.models || []);
       setErr("");
     } catch (e: unknown) {
@@ -75,29 +79,45 @@ export default function Models() {
     void loadBase();
   }, [loadBase]);
   useEffect(() => {
-    void loadCat(provider, false, freeOnly);
+    if (provider) void loadCat(provider, false, freeOnly);
   }, [loadCat, provider, freeOnly]);
 
+  const activeIdEarly = base?.active?.model || base?.resolved?.default_model;
+  const activeProviderEarly = base?.active?.provider || base?.resolved?.provider;
   const models = useMemo(() => {
-    let ms: CatalogueModel[] = cat?.models || [];
+    let ms: CatalogueModel[] = withActivePinned(cat?.models || [], {
+      activeId: activeIdEarly,
+      activeProvider: activeProviderEarly,
+      provider,
+      query: q,
+    });
     if (q.trim()) {
       const s = q.trim().toLowerCase();
       ms = ms.filter(
         (m) =>
+          m.pinnedActive ||
           (m.id || "").toLowerCase().includes(s) ||
           (m.name || "").toLowerCase().includes(s) ||
           (m.tasks || []).some((t) => t.includes(s)),
       );
     }
     return ms;
-  }, [cat, q]);
+  }, [cat, q, activeIdEarly, activeProviderEarly, provider]);
+  const recommended = recommendedId(cat?.models || []);
 
   async function doSwitch() {
     if (!pick) return;
     setBusy(true);
     try {
-      await api.switchModel(provider, pick.id, pw);
+      const prevProvider = base?.active?.provider || base?.resolved?.provider;
+      const prevModel = base?.active?.model || base?.resolved?.default_model;
+      await api.switchModel(pick.provider || provider, pick.id, pw);
       toast(`Switched to ${pick.id} — proxy restarted`);
+      setUndo(
+        prevProvider && prevModel && prevModel !== pick.id
+          ? { provider: prevProvider, model: prevModel }
+          : null,
+      );
       setPick(null);
       setPw("");
       await loadBase();
@@ -119,8 +139,8 @@ export default function Models() {
   return (
     <>
       <PageHead
-        title="Models & Routing"
-        sub="Switching writes the routing file and restarts the proxy — same as `atlas switch`"
+        title="Models"
+        sub="One routing model for every harness through the proxy. This page, the in-chat picker and `atlas switch` all write the same file — whichever you used last wins."
         actions={
           <button
             className="btn"
@@ -136,7 +156,7 @@ export default function Models() {
         {[
           ["Provider", activeProvider],
           ["Active model", activeId],
-          ["Catalogue", cat ? `${fmt(cat.count ?? 0)} models` : "—"],
+          ["Catalogue", cat ? `${fmt(cat.count ?? 0)} ${freeOnly ? "free " : ""}models · ${provider}` : "—"],
           ["Source", cat?.source === "live" ? "live fetch" : cat ? "cache" : "—"],
         ].map(([l, v]) => (
           <div className="strip-item" key={l}>
@@ -152,9 +172,32 @@ export default function Models() {
         ))}
       </div>
 
+      {undo && (
+        <div className="model-picker-undo" role="status" style={{ marginBottom: 12 }}>
+          <span>
+            Switched from <span className="mono">{undo.model}</span> ({undo.provider}).
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              setPick({
+                id: undo.model, name: undo.model, provider: undo.provider,
+                context: "—", tasks: [], prompt_price: 0,
+                completion_price: 0, is_free: undo.model.endsWith(":free"),
+                score_hint: 0,
+              });
+              setPw("");
+            }}
+          >
+            Undo switch
+          </button>
+        </div>
+      )}
+
       <Card
         title="Switch model"
-        sub="picking one writes the routing file and restarts the proxy"
+        sub="provider tabs only browse that provider's catalogue — nothing changes until you press Switch on a model"
         link={
           <div className="row tight" style={{ marginLeft: "auto" }}>
             <input
@@ -185,7 +228,7 @@ export default function Models() {
         }
       >
         <div className="row" style={{ marginBottom: 12 }}>
-          <div className="seg" role="group" aria-label="Provider">
+          <div className="seg" role="group" aria-label="Catalogue provider (browse only, does not switch)">
             {(base.providers || []).map((p) => (
               <button
                 key={p.key}
@@ -198,10 +241,23 @@ export default function Models() {
             ))}
           </div>
           <span className="card-sub">
-            {(base.providers || []).find((p) => p.key === provider)?.description}
+            Browsing {(base.providers || []).find((p) => p.key === provider)?.label} catalogue
+            {provider !== activeProvider
+              ? ` — active model is on ${activeProvider}, switch tabs to see it marked`
+              : " — active model is marked below"}
+            . {(base.providers || []).find((p) => p.key === provider)?.description}
           </span>
         </div>
 
+        <div className="hint" style={{ marginBottom: 10 }}>
+          Score: {SCORE_EXPLAIN} “Recommended” = first row in Atlas’s
+          ranked order (task fit, then score) — a starting pick, not a benchmark winner. Prices are per token unless shown /1M.
+          {!freeOnly && cat && (cat.count ?? 0) <= 12 && (
+            <> Showing the full cached catalogue for {provider} — if
+            this looks like only the free list, Refresh catalogue to
+            refetch the paid models too.</>
+          )}
+        </div>
         {cat?.ok === false ? (
           <div className="form-error">{cat.error}</div>
         ) : loading && !cat ? (
@@ -215,8 +271,8 @@ export default function Models() {
                   <th>Model</th>
                   <th>Tasks</th>
                   <th className="num col-hide-sm">Context</th>
-                  <th className="num col-hide-sm">In / out $</th>
-                  <th className="num col-hide-sm">Score</th>
+                  <th className="num col-hide-sm">In / out price</th>
+                  <th className="num col-hide-sm" title={SCORE_EXPLAIN}>Score ⓘ</th>
                   <th />
                 </tr>
               </thead>
@@ -231,9 +287,13 @@ export default function Models() {
                           {m.id}
                         </div>
                         <div
-                          style={{ color: "var(--text-3)", fontSize: 10.5 }}
+                          style={{ color: "var(--text-3)", fontSize: 11.5 }}
                         >
                           {m.name}
+                        </div>
+                        <div className="model-meta-sm">
+                          {m.context} context · {m.is_free ? "free" : `${price(m.prompt_price)} / ${price(m.completion_price)} tok`}
+                          {scoreLabel(m.score_hint) !== "—" && ` · score ${scoreLabel(m.score_hint)}`}
                         </div>
                       </td>
                       <td>
@@ -250,13 +310,23 @@ export default function Models() {
                         {m.is_free ? (
                           <Badge tone="ok">free</Badge>
                         ) : (
-                          `${m.prompt_price} / ${m.completion_price}`
+                          `${price(m.prompt_price)} / ${price(m.completion_price)} tok`
                         )}
                       </td>
-                      <td className="num col-hide-sm">{(m.score_hint ?? 0).toFixed(2)}</td>
+                      <td className="num col-hide-sm" title={SCORE_EXPLAIN}>{scoreLabel(m.score_hint)}</td>
                       <td className="model-switch-cell">
                         {active ? (
                           <Badge tone="ok">active</Badge>
+                        ) : m.id === recommended ? (
+                          <>
+                            <Badge tone="info">recommended</Badge>{" "}
+                            <button
+                              className="btn btn-sm"
+                              onClick={() => { setPick(m); setPw(""); }}
+                            >
+                              Switch
+                            </button>
+                          </>
                         ) : (
                           <button
                             className="btn btn-sm"
@@ -277,7 +347,8 @@ export default function Models() {
           </div>
           <div className="pager">
             <span className="pager-info">
-              Showing {Math.min(shownCount, models.length)} of {fmt(models.length)} models
+              Showing {Math.min(shownCount, models.length)} of {fmt(models.length)} matching{models.some((m) => m.pinnedActive) ? " (incl. pinned active)" : ""}
+            {cat ? ` · catalogue has ${fmt(cat.count ?? 0)} ${freeOnly ? "free " : ""}models on ${provider}${q.trim() ? `, search “${q.trim()}” narrows it` : ""}` : ""}
             </span>
             {shownCount < models.length && (
               <button className="btn btn-sm" onClick={() => setShownCount((n) => n + 25)}>
@@ -398,9 +469,10 @@ export default function Models() {
             }}
           >
             Writes the routing file with provider{" "}
-            <strong>{provider}</strong> and model{" "}
+            <strong>{pick.provider || provider}</strong> and model{" "}
             <strong>{pick.id}</strong>, then restarts the proxy. In-flight
-            requests are dropped.
+            requests are dropped; every harness uses the new model from
+            its next message. You can switch back (Undo) any time.
           </p>
           <PasswordField value={pw} onChange={setPw} />
         </Modal>

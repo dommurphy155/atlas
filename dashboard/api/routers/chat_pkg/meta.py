@@ -38,10 +38,12 @@ class SettingsUpdate(BaseModel):
 # Notifications
 # ---------------------------------------------------------------------------
 @router.get("/notifications")
-def notifications(request: Request) -> dict:
+def notifications(request: Request, limit: int = 200) -> dict:
     require_session(request)
     rate_limit(request, 120, window=60)
-    notes = store.list_notifications()
+    # 200 (the store cap): the bell groups duplicates client-side, so
+    # it needs the whole backlog in view or the badge undercounts.
+    notes = store.list_notifications(limit)
     unread = sum(1 for n in notes if not n["read"])
     return {"notifications": notes, "unread": unread}
 
