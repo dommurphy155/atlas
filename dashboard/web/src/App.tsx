@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { api } from "./lib/api";
 import Sidebar, { destinationForPage } from "./components/Sidebar";
+import PhoneNav from "./components/PhoneNav";
 import TopBar from "./components/TopBar";
 import Palette from "./components/Palette";
 import PaneBoundary from "./components/PaneBoundary";
@@ -69,7 +70,23 @@ export default function App() {
   const [user, setUser] = useState("admin");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [palette, setPalette] = useState(false);
+  /* Phone bottom nav needs to know Chat vs Multi-Chat; Chat owns the
+     state and broadcasts changes, PhoneNav requests switches. */
+  const [multi, setMulti] = useState(() => {
+    try {
+      return localStorage.getItem("atlas.chat.multi") === "1";
+    } catch {
+      return false;
+    }
+  });
   const ws = useWorkspace();
+
+  useEffect(() => {
+    const onMulti = (e: Event) =>
+      setMulti(!!(e as Event & { detail?: boolean }).detail);
+    window.addEventListener("atlas:multi-changed", onMulti);
+    return () => window.removeEventListener("atlas:multi-changed", onMulti);
+  }, []);
 
   usePageAwake();
 
@@ -202,6 +219,24 @@ export default function App() {
           </div>
         </div>
       </div>
+      <PhoneNav
+        page={ws.page}
+        multi={multi}
+        go={go}
+        onPalette={() => setPalette(true)}
+        onMulti={(v) => {
+          setMulti(v);
+          try {
+            localStorage.setItem("atlas.chat.multi", v ? "1" : "0");
+          } catch {
+            /* best-effort */
+          }
+          window.dispatchEvent(
+            new window.CustomEvent<boolean>("atlas:set-multi", { detail: v }),
+          );
+          go("chat");
+        }}
+      />
       <Palette open={palette} onClose={() => setPalette(false)} onGo={go} />
     </ToastProvider>
   );

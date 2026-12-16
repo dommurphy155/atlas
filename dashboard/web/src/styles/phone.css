@@ -1,0 +1,161 @@
+/* Phone structure (<=640px only). Dominic: iPad/desktop layout is fine,
+   phone was bloated. Chat/Multi front via a bottom nav, admin tucked in
+   a sheet, no sidebar drawer, no topbar on chat. Nothing here applies
+   above 640px. */
+
+.phone-nav,
+.phone-sheet-wrap {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  :root {
+    --phone-nav-h: calc(56px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Sidebar drawer is replaced by the bottom nav + Admin sheet. */
+  .sidebar {
+    display: none;
+  }
+  .mobile-menu {
+    display: none !important;
+  }
+
+  /* Slim topbar on non-chat pages; chat's own agent row is its header. */
+  .topbar {
+    height: 44px;
+    padding: 0 12px;
+  }
+  .main-chat .topbar {
+    display: none;
+  }
+  .palette-trigger kbd {
+    display: none;
+  }
+  .subnav {
+    display: none;
+  }
+  .content {
+    padding: 12px 12px calc(var(--phone-nav-h) + 16px);
+  }
+  .page-head {
+    margin-bottom: 14px;
+  }
+
+  /* Chat fills everything above the bottom nav; composer sits on it. */
+  .main-chat {
+    height: calc(100dvh - var(--phone-nav-h));
+  }
+  .main .content-chat {
+    padding-bottom: 0;
+  }
+  /* Bottom nav already carries Multi; the agent-row chip duplicates it
+     and pushes Codex/Hermes off-screen. */
+  .room-multi-chip {
+    display: none;
+  }
+
+  /* Bottom nav */
+  .phone-nav {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: var(--phone-nav-h);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    background: var(--sidebar);
+    border-top: 1px solid var(--border-soft);
+    z-index: var(--z-drawer);
+  }
+  .phone-nav-item {
+    background: none;
+    border: none;
+    font-family: inherit;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-height: 52px;
+    color: var(--text-3);
+    font-size: 11px;
+    font-weight: 550;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .phone-nav-item.active {
+    color: var(--accent);
+  }
+
+  /* Admin sheet */
+  .phone-sheet-wrap {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--z-drawer) + 1);
+  }
+  .phone-sheet-scrim {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.55);
+  }
+  .phone-sheet {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    max-height: 84dvh;
+    overflow-y: auto;
+    background: var(--sidebar);
+    border-top: 1px solid var(--border);
+    border-radius: 16px 16px 0 0;
+    padding: 8px 12px calc(var(--phone-nav-h) + 8px);
+  }
+  .phone-sheet-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 650;
+    font-size: var(--t-lg);
+    padding: 8px 4px 4px;
+  }
+  .phone-sheet-group {
+    font-size: var(--t-2xs);
+    font-weight: 650;
+    letter-spacing: 0.11em;
+    text-transform: uppercase;
+    color: var(--text-3);
+    padding: 16px 4px 4px;
+  }
+  .phone-sheet-row {
+    width: 100%;
+    background: none;
+    border: none;
+    font-family: inherit;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 48px;
+    padding: 8px;
+    border-radius: var(--r-2);
+    color: var(--text-2);
+    font-size: var(--t-base);
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .phone-sheet-row svg {
+    color: var(--text-3);
+    flex: none;
+  }
+  .phone-sheet-row.active {
+    background: var(--accent-wash);
+    color: var(--text);
+  }
+  .phone-sheet-row.active svg {
+    color: var(--accent);
+  }
+}

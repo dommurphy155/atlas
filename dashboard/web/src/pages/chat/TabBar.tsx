@@ -93,8 +93,9 @@ export default function TabBar({
           onClick={() => onSplit()}
           title={split ? "Close split view" : "Split view — pick a second conversation"}
           disabled={!activeId && !tabs.some((t) => t.kind === "agent")}
+          aria-label={split ? "Close split view" : "Split view"}
         >
-          <Columns2 size={14} strokeWidth={1.75} /> Split View
+          <Columns2 size={14} strokeWidth={1.75} /> <span>Split View</span>
         </button>
       </div>
     </div>

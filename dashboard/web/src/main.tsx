@@ -11,6 +11,7 @@ import "./styles/shell.css";
 import "./styles/chat.css";
 import "./styles/chat-responsive.css";
 import "./styles/room.css";
+import "./styles/phone.css";
 import PwaPrompt from "./pwa/PwaPrompt";
 import { registerServiceWorker } from "./pwa/register";
 

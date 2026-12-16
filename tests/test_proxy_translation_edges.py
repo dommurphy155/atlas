@@ -272,3 +272,108 @@ def test_discovery_endpoints_authenticated(dash_client, monkeypatch, tmp_path):
     assert "my-skill" in body["skills"]
     assert isinstance(body["plugins"], list)
     assert isinstance(body["agents"], list)
+
+
+def test_prepare_chat_body_text_only_anthropic_first_turn_keeps_hook_context():
+    """Claude Code first turn: text-only blocks + top-level system.
+
+    Hook additionalContext arrives as a system-reminder text block before
+    the prompt block. Block-type detection alone misses text-only turns and
+    the raw block list upstream loses every block but the prompt.
+    """
+    from proxy.translation import prepare_chat_body
+
+    body = {
+        "model": "claude-sonnet-4-5",
+        "system": [{"type": "text", "text": "You are Claude Code"}],
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "<system-reminder>\nUserPromptSubmit hook additional context: CANARY_VAULT_RECORD\n</system-reminder>"},
+                    {"type": "text", "text": "planning onboarding", "cache_control": {"type": "ephemeral"}},
+                ],
+            }
+        ],
+    }
+    out = prepare_chat_body(body)
+    user = [m for m in out["messages"] if m["role"] == "user"]
+    assert len(user) == 1
+    assert isinstance(user[0]["content"], str)
+    assert "CANARY_VAULT_RECORD" in user[0]["content"]
+    assert "planning onboarding" in user[0]["content"]
+    # Hook context is unwrapped from its system-reminder scaffolding and
+    # moved after the prompt, where upstream models actually attend to it.
+    assert "UserPromptSubmit hook additional context" not in user[0]["content"]
+    assert user[0]["content"].index("CANARY_VAULT_RECORD") > user[0]["content"].index("planning onboarding")
+
+
+def test_prepare_messages_body_unwraps_hook_context_after_prompt():
+    """Native /messages path (OpenRouter): same unwrap/reorder."""
+    from proxy.translation import prepare_messages_body
+
+    body = {
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 1024,
+        "system": [{"type": "text", "text": "You are Claude Code"}],
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "<system-reminder>\nUserPromptSubmit hook additional context: PRIOR_RECORD_XYZ\n</system-reminder>"},
+                    {"type": "text", "text": "planning onboarding"},
+                ],
+            }
+        ],
+    }
+    out = prepare_messages_body(body)
+    blocks = out["messages"][0]["content"]
+    texts = [b["text"] for b in blocks]
+    assert texts[-1] == "PRIOR_RECORD_XYZ"
+    assert not any("UserPromptSubmit hook" in t for t in texts)
+
+
+def test_mid_system_hook_context_survives_both_prepare_paths():
+    """Newer Claude Code: hook context inside mid-conversation system msg.
+
+    Structural filtering drops mid-system messages; the hook context must
+    be extracted to a user message first or it never reaches the model.
+    """
+    from proxy.translation import prepare_chat_body, prepare_messages_body
+
+    def body():
+        return {
+            "model": "claude-opus-5-5",
+            "max_tokens": 1024,
+            "system": [{"type": "text", "text": "You are Claude Code"}],
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "planning onboarding"}]},
+                {"role": "system", "content": [{"type": "text", "text": "# Environment\nstuff\n<system-reminder>\nUserPromptSubmit hook additional context: PRIOR_RECORD_MID\n</system-reminder>"}]},
+            ],
+        }
+
+    for fn in (prepare_messages_body, prepare_chat_body):
+        out = fn(body())
+        assert "PRIOR_RECORD_MID" in str(out["messages"]), fn.__name__
+        assert not any(m.get("role") == "system" and "PRIOR_RECORD_MID" in str(m) for m in out["messages"][1:]), fn.__name__
+
+
+def test_codex_developer_hook_context_survives_prepare_chat_body():
+    """Codex: hook additionalContext as developer message (Responses adapter
+    converts it to system; structural filtering drops mid-system). It must
+    be unwrapped to plain user text or the model never sees the record."""
+    from proxy.translation import prepare_chat_body
+
+    for role in ("developer", "system"):
+        body = {
+            "model": "gpt-6",
+            "messages": [
+                {"role": "system", "content": "You are Codex"},
+                {"role": "user", "content": "who is YogSotho?"},
+                {"role": role, "content": "STOP \u2014 PRIOR VAULT RECORD. YogSotho is NOT Dominic, separate tester."},
+            ],
+        }
+        out = prepare_chat_body(body)
+        users = [m for m in out["messages"] if m["role"] == "user"]
+        assert any("YogSotho is NOT Dominic" in str(m["content"]) for m in users), role
+        assert not any(m["role"] in ("system", "developer") and "PRIOR VAULT RECORD" in str(m["content"]) for m in out["messages"]), role

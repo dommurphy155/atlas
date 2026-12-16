@@ -36,7 +36,6 @@ from .config import (
     CONNECT_TIMEOUT,
     EMPTY_RESPONSE_MAX_RETRIES,
     FREE_MODEL_MAX_CONCURRENT,
-    HEALTH_CHECK_INTERVAL,
     KEEPALIVE_EXPIRY,
     MAX_CONNECTIONS,
     MAX_KEEPALIVE_CONNECTIONS,
@@ -308,7 +307,6 @@ class ProxyCore(_StreamForwardMixin):
         self.provider = provider
         self.client: httpx.AsyncClient | None = None
         self._prewarm_task: asyncio.Task | None = None
-        self._health_task: asyncio.Task | None = None
         # Cap concurrent streams so we stay under Nvidia free-worker limit (~32)
         self._free_sem = asyncio.Semaphore(FREE_MODEL_MAX_CONCURRENT)
 
@@ -350,10 +348,9 @@ class ProxyCore(_StreamForwardMixin):
         # Pre-warming is strictly background work. Never delay proxy readiness
         # or the first real request waiting for an upstream connection.
         self._prewarm_task = asyncio.create_task(self._prewarm_loop())
-        self._health_task = asyncio.create_task(self._health_loop())
 
     async def stop(self) -> None:
-        for task in (self._prewarm_task, self._health_task):
+        for task in (self._prewarm_task,):
             if task:
                 task.cancel()
                 try:
@@ -384,7 +381,6 @@ class ProxyCore(_StreamForwardMixin):
                 timeout=10.0,
             )
             await resp.aread()
-            log.info("TLS pre-warm complete (status=%s)", resp.status_code)
         except Exception as e:
             log.warning("Pre-warm failed (non-fatal): %s", e)
 
@@ -395,21 +391,6 @@ class ProxyCore(_StreamForwardMixin):
         while True:
             await self._prewarm()
             await asyncio.sleep(PREWARM_INTERVAL)
-
-    async def _health_loop(self) -> None:
-        """Periodically log key-pool health; recovery is lazy inside next_key."""
-        while True:
-            await asyncio.sleep(HEALTH_CHECK_INTERVAL)
-            s = self.pool.stats()
-            pl.keys_health(s)  # logging-only rendering
-            log.info(
-                "Key health: total=%d healthy=%d cooling=%d suspended=%d in_flight=%d",
-                s["total"],
-                s["healthy"],
-                s["cooling"],
-                s["suspended"],
-                s.get("in_flight", 0),
-            )
 
     def _headers(
         self, key: str | None, extra: dict[str, str] | None = None

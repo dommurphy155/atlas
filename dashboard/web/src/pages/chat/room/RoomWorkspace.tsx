@@ -101,7 +101,7 @@ export default function RoomWorkspace({ user }: { user?: string }) {
     available?: boolean;
   } | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(
-    () => typeof window !== "undefined" && window.innerWidth > 1280,
+    () => typeof window !== "undefined" && window.innerWidth > 1500,
   );
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("board");
   const [composer, setComposer] = useState("");

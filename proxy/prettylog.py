@@ -12,7 +12,6 @@ Architecture
   chunks → usage → finish). Keyed by the full 16-hex rid; displays 6 hex chars.
 • instrument_aiter() — transparent async-iterator wrapper that counts chunks /
   measures TTFT without altering yielded bytes, order, or timing semantics.
-• keys_health() — compact/degraded key-pool rendering for the health loop.
 • Thresholds via env: ATLAS_TTFT_GOOD_MS / _BAD_MS, ATLAS_TOTAL_GOOD_S /
   _BAD_S, ATLAS_TPS_GOOD / _TPS_BAD. Colour: ATLAS_LOG_COLOR=auto|always|never.
 
@@ -872,52 +871,6 @@ async def instrument_aiter(
     finally:
         pass
 
-
-# ---------------------------------------------------------------------------
-# Key-pool health rendering
-# ---------------------------------------------------------------------------
-DEGRADED_RATIO = 0.9  # healthy/total below this ⇒ ⚠ DEGRADED
-
-
-def keys_health(stats: dict[str, Any], *, logger: logging.Logger | None = None) -> None:
-    if stats.get("keyless"):
-        cooling = stats.get("cooling", 0)
-        dot = DOT_WARN if cooling else DOT_GOOD
-        _emit(
-            logging.INFO,
-            f"KEYLESS {dot} provider needs no API key "
-            f"(cooling={cooling} inflight={stats.get('in_flight', 0)})",
-        )
-        return
-    total = stats.get("total", 0)
-    healthy = stats.get("healthy", 0)
-    cooling = stats.get("cooling", 0)
-    suspended = stats.get("suspended", 0)
-    inflight = stats.get("in_flight", 0)
-
-    ratio_ok = total == 0 or (healthy / total) >= DEGRADED_RATIO
-    clean = ratio_ok and suspended == 0
-
-    if clean:
-        dot = DOT_GOOD if total and healthy == total else DOT_WARN
-        _emit(
-            logging.INFO,
-            f"KEYS {dot} total={total} healthy={healthy} cooling={cooling}"
-            f" suspended={suspended} inflight={inflight}",
-        )
-        return
-
-    dot = DOT_WARN if healthy > 0 else DOT_BAD
-    body = "\n".join([
-        f"          total       {total}",
-        f"          healthy     {healthy}  {'🟢' if ratio_ok else '🔴'}",
-        f"          cooling     {cooling}",
-        f"          suspended   {suspended}",
-        f"          in-flight   {inflight}",
-    ])
-    _emit(logging.WARNING, f"KEYS ⚠ DEGRADED {dot}\n{body}")
-
-
 # ---------------------------------------------------------------------------
 # Internal emission
 # ---------------------------------------------------------------------------
@@ -940,7 +893,6 @@ __all__ = [
     "trace",
     "drop_trace",
     "instrument_aiter",
-    "keys_health",
     "dur",
     "dur_ms",
     "tok",

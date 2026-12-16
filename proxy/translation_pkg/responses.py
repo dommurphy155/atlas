@@ -4,7 +4,7 @@ from __future__ import annotations
 from . import base as _base  # noqa: E402
 from .base import *  # noqa: F401,F403
 from .base import _normalize_message_reasoning  # noqa: E402
-from .messages import anthropic_messages_to_openai, openai_messages_to_anthropic
+from .messages import anthropic_messages_to_openai, openai_messages_to_anthropic, unwrap_hook_context_blocks
 from .reasoning import (
     _collect_reasoning_hints,
     _emit_reasoning_for_openai_chat,
@@ -141,8 +141,15 @@ def prepare_chat_body(
     # ----- messages (heuristic conversion) -----
     msgs = body.get("messages")
     if msgs and isinstance(msgs, list) and msgs:
-        # Convert when any Anthropic-style block is present (not only first msg)
-        if _messages_look_anthropic(msgs):
+        msgs = unwrap_hook_context_blocks(msgs)
+        body["messages"] = msgs
+        # Convert when any Anthropic-style block is present (not only first msg).
+        # A top-level "system" field is Anthropic-shaped too: Claude Code's
+        # first turn is text-only blocks (system-reminders incl. hook
+        # additionalContext + prompt), which block-type detection misses.
+        # Passing that raw block list upstream loses every block but the
+        # prompt on some providers; conversion joins them into one string.
+        if _messages_look_anthropic(msgs) or body.get("system") is not None:
             system = body.pop("system", None)
             body["messages"] = anthropic_messages_to_openai(msgs, system)
 
@@ -258,6 +265,8 @@ def prepare_messages_body(
     # ----- messages -----
     msgs = body.get("messages")
     if msgs and isinstance(msgs, list):
+        msgs = unwrap_hook_context_blocks(msgs)
+        body["messages"] = msgs
         if _messages_look_openai_tools(msgs) or any(
             isinstance(m, dict) and m.get("role") in ("system", "developer", "tool")
             for m in msgs
@@ -269,6 +278,7 @@ def prepare_messages_body(
             if system and "system" not in body:
                 body["system"] = system
         # else: pure Anthropic messages left alone
+        body["messages"] = unwrap_hook_context_blocks(body["messages"])
 
     # ----- message-level reasoning deduplication -----
     if "messages" in body and isinstance(body["messages"], list):

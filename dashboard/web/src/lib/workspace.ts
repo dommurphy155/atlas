@@ -21,7 +21,14 @@ const PAGE_IDS = new Set(NAV.map((n) => n.id));
 function read(): { page: string; visited: string[] } {
   try {
     const raw = localStorage.getItem(KEY);
-    if (!raw) return { page: "overview", visited: ["overview"] };
+    /* Phones land in Chat, not the admin Overview. */
+    if (!raw) {
+      const page =
+        typeof window !== "undefined" && window.innerWidth <= 640
+          ? "chat"
+          : "overview";
+      return { page, visited: [page] };
+    }
     const s = JSON.parse(raw) as Legacy;
     // New shape: { page, visited }
     if (typeof s.page === "string" && PAGE_IDS.has(s.page)) {

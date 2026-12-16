@@ -952,3 +952,141 @@ html[data-awake="0"] *::after {
   .chat-sessions-toggle { width: 28px; height: 28px; flex: none; }
   .chat-new-session { padding: 4px 7px; font-size: var(--t-xs); }
 }
+
+/* ==========================================================================
+   Responsive reorganisation 2026-12-16 — one breakpoint system for Chat:
+   phone <=640 · small tablet 641-900 · tablet/laptop 901-1180 ·
+   laptop 1181-1400 · desktop 1401-1600 · wide >=1601.
+   Rules: chrome never wraps into extra rows (rows scroll horizontally
+   instead), composer is one bar + send pinned, sessions rail yields
+   before the conversation does, reading measure widens on big screens.
+   ========================================================================== */
+
+/* Agent chips + tab bar: single row at every width, scrolls if needed. */
+.chat-agents {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 2px;
+}
+.chat-agents::-webkit-scrollbar { display: none; }
+.chat-agent-chip { flex: none; white-space: nowrap; }
+.chat-tabbar { flex-wrap: nowrap; min-width: 0; }
+.chat-tabs-scroll { min-width: 0; }
+.chat-tab { flex: none; }
+.chat-tabbar-ctl { flex: none; }
+
+/* Composer bar: one row everywhere; quick actions scroll, send pinned. */
+.chat-composer-bar { flex-wrap: nowrap; min-width: 0; }
+.chat-quick {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  flex: 1 1 auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 2px;
+}
+.chat-quick::-webkit-scrollbar { display: none; }
+.chat-quick > * { flex: none; }
+.chat-composer-right { flex: none; }
+.chat-conv-title { min-width: 0; }
+.chat-conv-title > span:first-child {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.chat-bell-badge { top: 2px; right: 2px; }
+
+/* Tablet/laptop: rails yield width to the conversation. */
+@media (min-width: 641px) and (max-width: 900px) {
+  .chat-body { grid-template-columns: 216px minmax(0, 1fr); }
+  .chat-body:has(.chat-sessions.collapsed) { grid-template-columns: 44px minmax(0, 1fr); }
+  .chat-composer-agent { display: none; }
+}
+@media (min-width: 901px) and (max-width: 1180px) {
+  .chat-body { grid-template-columns: 212px minmax(0, 1fr); }
+  .chat-body:has(.chat-sessions.collapsed) { grid-template-columns: 44px minmax(0, 1fr); }
+  .chat-sub { max-width: 46ch; }
+}
+@media (min-width: 1181px) and (max-width: 1400px) {
+  .chat-body { grid-template-columns: 240px minmax(0, 1fr); }
+  .chat-body:has(.chat-sessions.collapsed) { grid-template-columns: 44px minmax(0, 1fr); }
+}
+
+/* Wide screens: use the space — wider workspace + reading measure. */
+@media (min-width: 1601px) {
+  .content { max-width: 1680px; }
+  .content-chat { max-width: 1760px; margin-inline: auto; width: 100%; }
+  .chat-messages-inner { max-width: 980px; margin-inline: auto; }
+  .chat-composer-wrap { max-width: 980px; margin-inline: auto; }
+  .chat-greeting-head { font-size: clamp(44px, 3.4vw, 64px); }
+  .chat-body { grid-template-columns: 288px minmax(0, 1fr); }
+  .chat-body:has(.chat-sessions.collapsed) { grid-template-columns: 44px minmax(0, 1fr); }
+}
+
+/* Phone: compact chrome, greeting fits, composer one row. */
+@media (max-width: 640px) {
+  .chat-page { gap: 6px; }
+  .chat-pagehead { gap: 8px; min-height: 44px; }
+  .chat-h1 { font-size: 18px; }
+  .chat-pagehead-right { gap: 6px; }
+  /* Keyboard-shortcuts button is desktop-only value; bell + expand stay. */
+  .chat-pagehead-right .chat-bell:first-child { display: none; }
+  .chat-bell, .chat-ctl { width: 44px; height: 44px; min-width: 44px; min-height: 44px; justify-content: center; padding: 0; }
+  .chat-agent-chip { padding: 8px 11px; font-size: 12.5px; min-height: 44px; gap: 6px; }
+  .chat-tabbar { min-height: 44px; gap: 4px; padding-bottom: 0; }
+  .chat-tabs-scroll { min-height: 44px; }
+  .chat-tab { padding: 8px 9px; min-height: 44px; }
+  .chat-tab-label { max-width: 112px; }
+  .chat-tab-new { padding: 8px 7px; min-height: 44px; }
+  .chat-tabbar-ctl { padding-bottom: 0; }
+  .chat-ctl span { display: none; }
+
+  /* Sessions: 44px rail; expanded list overlays as a drawer instead of
+     squeezing the conversation to ~190px. */
+  .chat-body { grid-template-columns: 44px minmax(0, 1fr); position: relative; }
+  .chat-body:has(.chat-sessions.collapsed) { grid-template-columns: 44px minmax(0, 1fr); }
+  .chat-sessions:not(.collapsed) {
+    position: absolute; left: 0; top: 0; bottom: 0; z-index: 30;
+    width: min(284px, 84vw);
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    box-shadow: var(--shadow-pop);
+  }
+
+  .chat-conv-head { padding: 8px 10px; gap: 8px; }
+  .chat-conv-sub { max-width: 52vw; }
+  .chat-hbtn { min-height: 40px; }
+  .chat-messages { padding: 12px; }
+  .chat-greeting { min-height: 0; padding: 18px 10px; }
+  .chat-greeting-mark { margin-bottom: 12px; }
+  .chat-greeting-mark svg, .chat-greeting-mark img { width: clamp(40px, 12vw, 54px); }
+  .chat-greeting-head { font-size: clamp(26px, 8vw, 34px); }
+  .chat-greeting-line { font-size: 15px; }
+  .chat-greeting-pill { white-space: normal; text-align: center; }
+
+  .chat-composer { padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px)); }
+  .chat-composer textarea { min-height: 36px; }
+  .chat-quick button { min-width: 42px; min-height: 42px; justify-content: center; padding: 4px 6px; }
+  .effort-wrap > span { display: none; }
+  .effort-wrap select { max-width: 78px; min-height: 42px; }
+  .chat-composer-agent { display: none; }
+  .chat-send { width: 42px; height: 42px; }
+  .chat-act, .chat-stack { margin-left: 0; }
+  .chat-msg-main { max-width: 88%; }
+}
+
+/* Chrome rows never shrink vertically when the workspace is height-bound. */
+.chat-pagehead, .chat-agents, .chat-tabbar { flex: none; }
+@media (max-width: 640px) {
+  .chat-tabbar-ctl .chat-ctl { width: 44px; }
+}
+@media (max-width: 900px) {
+  .chat-tab { padding-block: 6px; }
+  .chat-tabbar { align-items: center; }
+}
+@media (max-width: 1180px) {
+  .chat-composer-agent { display: none; }
+  .effort-wrap > span { display: none; }
+}

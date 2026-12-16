@@ -199,6 +199,7 @@ def _anthropic_user_to_openai(content: list) -> list[dict]:
     """
     _out: list[dict] = []
     text_parts: list[str] = []
+    hook_parts: list[str] = []
     tool_results: list[dict[str, Any]] = []
     image_parts: list[dict[str, Any]] = []
     other_parts: list[Any] = []
@@ -212,7 +213,20 @@ def _anthropic_user_to_openai(content: list) -> list[dict]:
             continue
         btype = block.get("type")
         if btype == "text":
-            text_parts.append(block.get("text", ""))
+            text = block.get("text", "")
+            # Claude Code hook additionalContext arrives as a
+            # system-reminder block buried among env/skills reminders.
+            # Upstream models treat that wrapper as untrusted scaffolding
+            # and ignore it. Unwrap it and move it next to the prompt
+            # (appended after the other text parts below).
+            marker = "UserPromptSubmit hook additional context:"
+            if marker in text:
+                inner = text.split(marker, 1)[1]
+                inner = inner.replace("</system-reminder>", "").strip()
+                if inner:
+                    hook_parts.append(inner)
+            else:
+                text_parts.append(text)
             cc = block.get("cache_control")
             if cc:
                 user_cache_controls.append(cc)
@@ -228,6 +242,8 @@ def _anthropic_user_to_openai(content: list) -> list[dict]:
     _out.extend(tool_results)
     if tool_image_parts:
         _out.append({"role": "user", "content": tool_image_parts})
+    if hook_parts:
+        text_parts = text_parts + hook_parts
     if text_parts or image_parts or other_parts:
         if image_parts or other_parts:
             content_list: list[Any] = [{"type": "text", "text": t} for t in text_parts] + image_parts
@@ -477,3 +493,84 @@ def openai_messages_to_anthropic(
     else:
         system = None
     return out, system
+
+
+_HOOK_CONTEXT_MARKER = "UserPromptSubmit hook additional context:"
+
+# Codex delivers UserPromptSubmit additionalContext as a developer-role
+# message whose content is the hook text itself (no Claude-style marker).
+# The Responses adapter converts developer -> system, then structural
+# filtering drops mid-conversation system messages, so the context never
+# reaches the model. Recognise the vault hook's own openings and unwrap
+# those messages to plain user text, same as the Claude path.
+_VAULT_HOOK_OPENINGS = (
+    "STOP \u2014 PRIOR VAULT RECORD",
+    "PRIOR VAULT RECORD",
+    "Vault match (standing instruction):",
+    "Vault check (standing instruction):",
+    "Vault judgement (standing instruction):",
+    "Context from Dominic own Obsidian vault",
+    "Context from Dominic's Obsidian vault",
+)
+
+
+def _extract_hook_context(text: str) -> str | None:
+    if _HOOK_CONTEXT_MARKER in text:
+        inner = text.split(_HOOK_CONTEXT_MARKER, 1)[1]
+        return inner.replace("[escaped: /system-reminder>", "").strip() or None
+    stripped = text.strip()
+    for opening in _VAULT_HOOK_OPENINGS:
+        idx = stripped.find(opening)
+        if idx != -1 and idx <= 300:
+            return stripped[idx:].strip() or None
+    return None
+
+
+def unwrap_hook_context_blocks(messages: list[dict]) -> list[dict]:
+    """Unwrap hook additionalContext (Claude Code + Codex) in messages.
+
+    Claude: system-reminder text block buried among env/skills reminders.
+    Codex: developer-role message (converted to system by the Responses
+    adapter) carrying the hook text directly. Upstream models ignore that
+    scaffolding and structural filtering drops mid-system messages, so
+    extract the hook context as plain user text after the prompt.
+    """
+    out: list[dict] = []
+    for msg in messages:
+        if isinstance(msg, dict) and msg.get("role") in ("system", "developer"):
+            content = msg.get("content")
+            texts: list[str] = []
+            if isinstance(content, str):
+                texts = [content]
+            elif isinstance(content, list):
+                texts = [str(b.get("text", "")) for b in content if isinstance(b, dict)]
+            hook_blocks = []
+            for text in texts:
+                inner = _extract_hook_context(text)
+                if inner:
+                    hook_blocks.append({"type": "text", "text": inner})
+            if hook_blocks:
+                # Plain string: chat-completions upstreams may ignore
+                # Anthropic-style text-block lists on user messages.
+                out.append({"role": "user", "content": "\n\n".join(
+                    b["text"] for b in hook_blocks)})
+                continue
+        if not isinstance(msg, dict) or msg.get("role") != "user" or not isinstance(msg.get("content"), list):
+            out.append(msg)
+            continue
+        blocks = msg["content"]
+        if not any(isinstance(b, dict) and _HOOK_CONTEXT_MARKER in str(b.get("text", "")) for b in blocks):
+            out.append(msg)
+            continue
+        kept: list[Any] = []
+        hook_blocks: list[dict] = []
+        for b in blocks:
+            if isinstance(b, dict) and b.get("type") == "text" and _HOOK_CONTEXT_MARKER in str(b.get("text", "")):
+                inner = str(b["text"]).split(_HOOK_CONTEXT_MARKER, 1)[1]
+                inner = inner.replace("</system-reminder>", "").strip()
+                if inner:
+                    hook_blocks.append({"type": "text", "text": inner})
+            else:
+                kept.append(b)
+        out.append({**msg, "content": kept + hook_blocks})
+    return out

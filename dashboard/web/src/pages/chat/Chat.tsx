@@ -123,7 +123,17 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   useEffect(() => {
     try { localStorage.setItem("atlas.chat.multi", multiActive ? "1" : "0"); }
     catch { /* persistence is best-effort */ }
+    window.dispatchEvent(
+      new window.CustomEvent<boolean>("atlas:multi-changed", { detail: multiActive }),
+    );
   }, [multiActive]);
+  /* Phone bottom nav (Chat / Multi) switches the room from outside. */
+  useEffect(() => {
+    const onSet = (e: Event) =>
+      setMultiActive(!!(e as Event & { detail?: boolean }).detail);
+    window.addEventListener("atlas:set-multi", onSet);
+    return () => window.removeEventListener("atlas:set-multi", onSet);
+  }, []);
   const [slotA, setSlotA] = useState<Slot>(emptySlot);
   const [slotB, setSlotB] = useState<Slot>(emptySlot);
   const [notifications, setNotifications] = useState<Notification[]>([]);
