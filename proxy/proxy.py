@@ -779,6 +779,23 @@ class ProxyCore(_StreamForwardMixin):
                         _repaired = await self._repair_success_response(resp_r, status_r, data_r, key_idx_r, request_id, t0)
                         return _repaired, status_r, resp_r
                     # Still failing — record and try next repair step.
+                    # A classified-auth 403 is a dead-credential signal,
+                    # not evidence the repaired body needs more fields
+                    # stripped: cool that key, tag the response/body for
+                    # forward() to rotate with this repaired payload, and
+                    # stop consuming repair steps.
+                    if status_r == 403:
+                        _cls_r = _classify_403(data_r)
+                        resp_r._atlas_403_class = _cls_r
+                        resp_r._atlas_rejected_key_idx = key_idx_r
+                        resp_r._atlas_retry_body = repaired_body
+                        if _cls_r in ("auth", "auth-exact"):
+                            await self.pool.mark_error(
+                                key_idx_r, status_r, count=_cls_r,
+                            )
+                            status = status_r
+                            resp = resp_r
+                            break
                     await self.pool.mark_error(
                         key_idx_r, status_r,
                         retry_after=_retry_after_of(resp_r) if status_r == 429 else None,
@@ -841,6 +858,7 @@ class ProxyCore(_StreamForwardMixin):
             result.headers["x-request-id"] = request_id
             return result
         # --- 400 repair-and-retry for streaming (pre-stream 400) ---
+        _retry_body = body
         if result.status_code == 400:
             _err_body = bytes(result.body) if isinstance(result, Response) and hasattr(result, "body") else b""
             for repair_step, repair_fields, repaired_body in self._repair_attempts(body, _err_body, stream=True):
@@ -862,8 +880,34 @@ class ProxyCore(_StreamForwardMixin):
                 if isinstance(result_r, StreamingResponse):
                     return result_r
                 result = result_r
+                _retry_body = repaired_body
                 if result_r.status_code != 400:
                     break
+        # A classified-auth 403 is per-credential (e.g. NVIDIA legacy
+        # keys in a mixed pool): the key has already been cooled by
+        # _classify_rejected_stream, so rotate within this request
+        # instead of returning the failure and leaving the dead key
+        # sticky for the next turn. Permission/gate 403s do not retry.
+        _403_cls = getattr(result, "_atlas_403_class", None)
+        _rejected_key_idx = getattr(
+            result, "_atlas_rejected_key_idx", key_idx,
+        )
+        if (
+            result.status_code == 403
+            and _403_cls in ("auth", "auth-exact")
+            and attempt < MAX_RETRIES
+        ):
+            log.warning(
+                "req=%s key_idx=%d status=403 class=%s attempt=%d — "
+                "retrying with next key",
+                request_id, _rejected_key_idx, _403_cls, attempt + 1,
+            )
+            self._trace_retry(
+                request_id, attempt + 1, f"stream status=403 class={_403_cls}",
+            )
+            if _retry_body is not body:
+                return ("retry", 403, _retry_body, attempt, False)
+            return ("retry", 403)
         # Streaming upstream failures normally retry only for
         # RETRY_STATUSES.
         if result.status_code in RETRY_STATUSES and attempt < MAX_RETRIES:
@@ -876,14 +920,30 @@ class ProxyCore(_StreamForwardMixin):
             )
             self._trace_retry(request_id, attempt + 1, f"stream status={result.status_code}")
             return ("retry", result.status_code)
-        # Last repair attempt consumed — return the
-        # final 400 verbatim (status from _stream_forward)
-        # without penalising the key further.
-        log.warning(
-            "req=%s key_idx=%d status=400 validation failure — "
-            "key not penalised (request fault)",
-            request_id, key_idx,
-        )
+        # Terminal pre-stream failure: report the actual status/class.
+        # This used to hard-code "status=400 validation failure" for
+        # every fall-through, so a 403 auth rejection was immediately
+        # followed by a misleading 400 log line.
+        if result.status_code == 400:
+            log.warning(
+                "req=%s key_idx=%d status=400 validation failure — "
+                "key not penalised (request fault)",
+                request_id, _rejected_key_idx,
+            )
+        elif result.status_code == 403:
+            log.warning(
+                "req=%s key_idx=%d status=403 class=%s — returning 403%s",
+                request_id,
+                _rejected_key_idx,
+                _403_cls or "permission",
+                " (auth retries exhausted)"
+                if _403_cls in ("auth", "auth-exact") else "",
+            )
+        else:
+            log.warning(
+                "req=%s key_idx=%d status=%d — returning upstream failure",
+                request_id, _rejected_key_idx, result.status_code,
+            )
         result.headers["x-request-id"] = request_id
         return result
 
@@ -1008,6 +1068,28 @@ class ProxyCore(_StreamForwardMixin):
                 return self._too_large_response(request_id)
             status = resp.status_code
 
+            # Classified-auth 403: cool this credential and rotate in
+            # the same request. Permission/gate 403s fall through to
+            # the verdict and are returned without key penalty/retry.
+            if status == 403:
+                _403_cls = _classify_403(resp.content)
+                resp._atlas_403_class = _403_cls
+                resp._atlas_rejected_key_idx = key_idx
+                if _403_cls in ("auth", "auth-exact") and attempt < MAX_RETRIES:
+                    await self.pool.mark_error(
+                        key_idx, status, count=_403_cls,
+                    )
+                    log.warning(
+                        "req=%s key_idx=%d status=403 class=%s attempt=%d — "
+                        "retrying with next key",
+                        request_id, key_idx, _403_cls, attempt + 1,
+                    )
+                    self._trace_retry(
+                        request_id, attempt + 1,
+                        f"status=403 class={_403_cls}",
+                    )
+                    return ("retry", status)
+
             if status in RETRY_STATUSES and attempt < MAX_RETRIES:
                 await self.pool.mark_error(
                     key_idx, status,
@@ -1031,6 +1113,33 @@ class ProxyCore(_StreamForwardMixin):
                 if _repaired is not None:
                     return _repaired
                 _repair_exhausted = True
+                # Repair selected a dead credential: _nonstream_repair
+                # already cooled/tagged it. Rotate with the repaired
+                # body rather than resending the original 400 payload.
+                _repair_403_cls = getattr(resp, "_atlas_403_class", None)
+                if (
+                    status == 403
+                    and _repair_403_cls in ("auth", "auth-exact")
+                    and attempt < MAX_RETRIES
+                ):
+                    _repair_key_idx = getattr(
+                        resp, "_atlas_rejected_key_idx", key_idx,
+                    )
+                    log.warning(
+                        "req=%s key_idx=%d status=403 class=%s attempt=%d — "
+                        "retrying repaired body with next key",
+                        request_id, _repair_key_idx, _repair_403_cls,
+                        attempt + 1,
+                    )
+                    self._trace_retry(
+                        request_id, attempt + 1,
+                        f"status=403 class={_repair_403_cls} after 400 repair",
+                    )
+                    return (
+                        "retry", status,
+                        getattr(resp, "_atlas_retry_body", body),
+                        attempt, False,
+                    )
 
             # Repair exhaustion: every repair key was already marked for
             # its own outcome inside _nonstream_repair. Running the verdict
@@ -1043,7 +1152,11 @@ class ProxyCore(_StreamForwardMixin):
             if _verdict is not None:
                 return _verdict
 
-            return await self._shape_nonstream_response(resp, status, key_idx, request_id, latency_ms)
+            return await self._shape_nonstream_response(
+                resp, status,
+                getattr(resp, "_atlas_rejected_key_idx", key_idx),
+                request_id, latency_ms,
+            )
         finally:
             await self.pool.release(key_idx)
 
@@ -1131,13 +1244,17 @@ class ProxyCore(_StreamForwardMixin):
                         method, url, body, extra_headers, headers, key_idx, request_id, t0, attempt)
                 if isinstance(_out, tuple):
                     last_status = _out[1]
-                    # Empty-turn retries carry (next_body, attempt):
-                    # resend the mutated body after a backoff so a
-                    # flaky upstream window can pass. Other retry
-                    # paths return the plain 2-tuple, unchanged.
+                    # Body-carrying retries are
+                    # ("retry", status, next_body, attempt[, delay]).
+                    # Empty turns delay (flaky upstream window); auth
+                    # rotation after a 400 repair passes delay=False
+                    # and resends the repaired body immediately.
                     if len(_out) > 2:
                         body = _out[2]
-                        _delay = _empty_retry_delay(_out[3])
+                        _delay = (
+                            _empty_retry_delay(_out[3])
+                            if len(_out) <= 4 or _out[4] else 0
+                        )
                         if _delay > 0:
                             await asyncio.sleep(_delay)
                     continue
@@ -1175,12 +1292,16 @@ class ProxyCore(_StreamForwardMixin):
             headers={"x-request-id": request_id},
         )
 
-    async def _classify_rejected_stream(self, key_idx: int, status: int, data: bytes, request_id: str) -> None:
+    async def _classify_rejected_stream(
+        self, key_idx: int, status: int, data: bytes, request_id: str,
+    ) -> str | None:
         """Mark the key for a rejected pre-stream status (never raises).
 
         400/404/422 are request faults; 403 is body-classified (only
         genuine auth failures count); the agentic-harness gate on
         openrouter is a provider-side restriction, not a key fault.
+        Returns the 403 class (``auth``/``auth-exact``/``permission``)
+        so forward() can rotate classified-auth failures, else None.
         """
         try:
             if status == 403:
@@ -1189,11 +1310,12 @@ class ProxyCore(_StreamForwardMixin):
                     await self.pool.mark_error(key_idx, status, count=_cls)
                 else:
                     log.warning(
-                        "req=%s key_idx=%d status=403 class=permission — "
+                        "req=%s key_idx=%d status=403 class=%s — "
                         "key not penalised",
-                        request_id, key_idx,
+                        request_id, key_idx, _cls,
                     )
-            elif status not in (400, 404, 422):
+                return _cls
+            if status not in (400, 404, 422):
                 _gate = (
                     self.provider == "openrouter"
                     and _is_agentic_harness_gate(status, data)
@@ -1206,6 +1328,7 @@ class ProxyCore(_StreamForwardMixin):
                 "failed — continuing to cleanup",
                 request_id, key_idx, status, exc_info=True,
             )
+        return None
 
 
     async def _open_upstream_stream(
@@ -1312,7 +1435,9 @@ class ProxyCore(_StreamForwardMixin):
                     headers={"x-request-id": request_id},
                 )
             data = b"".join(_chunks)
-            await self._classify_rejected_stream(key_idx, status, data, request_id)
+            _403_cls = await self._classify_rejected_stream(
+                key_idx, status, data, request_id,
+            )
             try:
                 log.warning(
                     "req=%s upstream_error_body status=%d body=%s",
@@ -1324,13 +1449,17 @@ class ProxyCore(_StreamForwardMixin):
             await self.pool.release(key_idx)
             if _free_acquired:
                 self._free_sem.release()
-            return Response(
+            _rejected = Response(
                 content=data,
                 status_code=upstream.status_code,
                 media_type=upstream.headers.get(
                     "content-type", "application/json"
                 ),
             )
+            if status == 403:
+                _rejected._atlas_403_class = _403_cls or "permission"
+                _rejected._atlas_rejected_key_idx = key_idx
+            return _rejected
         log.info(
             "req=%s key_idx=%d status=%d stream=1",
             request_id, key_idx, status,

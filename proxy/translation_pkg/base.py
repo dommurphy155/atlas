@@ -304,6 +304,83 @@ def _apply_nvidia_compat(body: dict[str, Any]) -> dict[str, Any]:
             if e and e != "none":
                 body["reasoning_effort"] = e
 
+    # NVIDIA's deserializer is strict about tool shapes (live 400s
+    # 2026-12-16, qwen/qwen4-35b-a3b): a typed/server tool forwarded
+    # without function.name -> "missing field `name`", and tools=[]
+    # -> "tools array cannot be empty; omit the field entirely".
+    # Keep only callable function tools; drop the rest.
+    tools = body.get("tools")
+    if isinstance(tools, list):
+        kept = []
+        for t in tools:
+            if not isinstance(t, dict):
+                continue
+            fn = t.get("function") if isinstance(t.get("function"), dict) else None
+            if fn is None and t.get("name"):
+                fn = {"name": t["name"]}
+                if t.get("description") is not None:
+                    fn["description"] = t["description"]
+                fn["parameters"] = (
+                    t.get("parameters") or t.get("input_schema")
+                    or {"type": "object", "properties": {}}
+                )
+                t = {"type": "function", "function": fn}
+            if fn and isinstance(fn.get("name"), str) and fn["name"].strip():
+                fn.pop("_anthropic_cache_control", None)
+                kept.append(t)
+        if kept:
+            body["tools"] = kept
+        else:
+            body.pop("tools", None)
+            body.pop("tool_choice", None)
+            body.pop("parallel_tool_calls", None)
+    elif "tools" in body:
+        body.pop("tools", None)
+        body.pop("tool_choice", None)
+        body.pop("parallel_tool_calls", None)
+
+    # tool_choice naming a tool we dropped (or no tools at all) 400s too.
+    tc = body.get("tool_choice")
+    if isinstance(tc, dict):
+        names = {
+            t["function"]["name"] for t in body.get("tools") or []
+            if isinstance(t, dict) and isinstance(t.get("function"), dict)
+        }
+        tc_name = (tc.get("function") or {}).get("name") if isinstance(tc.get("function"), dict) else None
+        if tc.get("type") == "function" and tc_name not in names:
+            body["tool_choice"] = "auto" if names else None
+            if body["tool_choice"] is None:
+                body.pop("tool_choice", None)
+
+    # History tool_calls with a missing/empty function.name hit the
+    # same deserializer error; drop those calls, keep the text.
+    msgs = body.get("messages")
+    if isinstance(msgs, list):
+        for m in msgs:
+            if not isinstance(m, dict) or not isinstance(m.get("tool_calls"), list):
+                continue
+            valid = [
+                c for c in m["tool_calls"]
+                if isinstance(c, dict)
+                and isinstance(c.get("function"), dict)
+                and isinstance(c["function"].get("name"), str)
+                and c["function"]["name"].strip()
+            ]
+            if valid:
+                m["tool_calls"] = valid
+            else:
+                m.pop("tool_calls", None)
+                if not m.get("content"):
+                    m["content"] = ""
+
+    # NVIDIA streams carry no usage chunk unless asked (tokens showed
+    # IN — / OUT — on every success); OpenRouter included it by default.
+    if body.get("stream"):
+        so = body.get("stream_options")
+        so = dict(so) if isinstance(so, dict) else {}
+        so["include_usage"] = True
+        body["stream_options"] = so
+
     for k in list(body.keys()):
         if k in _NV_NEVER_FORWARD and k != "system":
             body.pop(k, None)

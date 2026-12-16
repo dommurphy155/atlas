@@ -113,6 +113,50 @@ class TestNvidiaCompat:
         assert "reasoning" not in out
         assert out.get("reasoning_effort") in (None, "medium")
 
+    def test_empty_tools_omitted(self):
+        out = tr._apply_nvidia_compat(
+            _nvidia_body(tools=[], tool_choice="auto", parallel_tool_calls=True)
+        )
+        assert "tools" not in out and "tool_choice" not in out
+        assert "parallel_tool_calls" not in out
+
+    def test_nameless_typed_tools_dropped_named_kept(self):
+        out = tr._apply_nvidia_compat(_nvidia_body(tools=[
+            {"type": "web_search_20250305"},
+            {"type": "function", "function": {"name": ""}},
+            {"type": "function", "function": {"name": "Bash", "parameters": {}}},
+            {"name": "Read", "input_schema": {"type": "object"}},
+        ]))
+        names = [t["function"]["name"] for t in out["tools"]]
+        assert names == ["Bash", "Read"]
+
+    def test_tool_choice_for_dropped_tool_becomes_auto(self):
+        out = tr._apply_nvidia_compat(_nvidia_body(
+            tools=[{"type": "function", "function": {"name": "Bash"}}],
+            tool_choice={"type": "function", "function": {"name": "web_search"}},
+        ))
+        assert out["tool_choice"] == "auto"
+
+    def test_history_tool_calls_without_name_dropped(self):
+        out = tr._apply_nvidia_compat(_nvidia_body(messages=[
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "1", "type": "function", "function": {"arguments": "{}"}},
+                {"id": "2", "type": "function",
+                 "function": {"name": "Bash", "arguments": "{}"}},
+            ]},
+        ]))
+        calls = out["messages"][1]["tool_calls"]
+        assert [c["id"] for c in calls] == ["2"]
+
+    def test_stream_requests_usage(self):
+        out = tr._apply_nvidia_compat(_nvidia_body(stream=True))
+        assert out["stream_options"] == {"include_usage": True}
+        out = tr._apply_nvidia_compat(
+            _nvidia_body(stream=True, stream_options={"include_usage": False})
+        )
+        assert out["stream_options"]["include_usage"] is True
+
     def test_openrouter_path_unchanged(self, monkeypatch):
         monkeypatch.setattr(tr, "_is_nvidia", lambda: False)
         tr._apply_nvidia_compat(_nvidia_body(system="keep me"))  # direct call still folds; guard is call-site
@@ -325,8 +369,17 @@ class TestKeyHealth:
 
 
 class Test403Classification:
-    def test_nvidia_authorization_failed_is_permission(self):
+    def test_nvidia_authorization_failed_is_auth_exact(self):
+        # Live 2026-12-16: NVIDIA returns this exact body for dead /
+        # legacy-format keys while current keys succeed on the same
+        # model+endpoint. It must rotate/cool, not park sticky.
         body = b'{"status":403,"title":"Forbidden","detail":"Authorization failed"}'
+        assert px._classify_403(body) == "auth-exact"
+        # Longer entitlement wording still fails closed.
+        body = (
+            b'{"status":403,"title":"Forbidden",'
+            b'"detail":"Authorization failed for this model"}'
+        )
         assert px._classify_403(body) == "permission"
 
     def test_invalid_api_key_is_auth(self):
@@ -777,7 +830,11 @@ def _mock_403_stream_resp(body: bytes):
     async def _aread():
         return body
 
+    async def _gen():
+        yield body
+
     resp.aread = _aread
+    resp.aiter_raw = lambda: _gen()
     resp.aclose = AsyncMock()
     return resp
 
@@ -857,6 +914,150 @@ class TestStream403Cleanup:
             # Fail-closed: key not penalised for an unclassifiable body.
             assert core.pool._keys[0].consecutive_errors == 0
             assert core.pool._keys[0].state == KeyState.HEALTHY
+        asyncio.run(run())
+
+
+class TestForward403AuthRotation:
+    """Classified-auth 403s rotate in-request; permission 403s don't."""
+
+    _AUTH_BODY = (
+        b'{"status":403,"title":"Forbidden",'
+        b'"detail":"Authorization failed"}'
+    )
+
+    def _stream_core(self, monkeypatch, responses):
+        core = px.ProxyCore.__new__(px.ProxyCore)
+        core.pool = _pool(3)
+        core.provider = "nvidia"
+        core._free_sem = asyncio.Semaphore(5)
+        core.client = MagicMock()
+        core.client.build_request = lambda *a, **k: MagicMock()
+        sends = {"n": 0}
+
+        async def _send(req, stream=True):
+            sends["n"] += 1
+            return responses.pop(0)
+
+        core.client.send = _send
+        monkeypatch.setattr(px, "get_force_default_model", lambda: False)
+        return core, sends
+
+    def test_stream_auth_403_cools_dead_key_and_retries_next(self, monkeypatch):
+        async def run():
+            core, sends = self._stream_core(monkeypatch, [
+                _mock_403_stream_resp(self._AUTH_BODY),
+                _mock_stream_resp([GOOD_STREAM]),
+            ])
+            resp = await core.forward(
+                "POST", "https://upstream.test/v1/chat/completions",
+                body=b'{"model":"qwen/qwen4-35b-a3b","messages":[{"role":"user","content":"hi"}],"stream":true}',
+                stream=True, request_id="t-stream-403-auth",
+            )
+            assert resp.status_code == 200
+            body = b"".join([c async for c in resp.body_iterator])
+            assert b'"Hel"' in body and b'"lo"' in body
+            assert sends["n"] == 2
+            assert core.pool._keys[0].state == KeyState.COOLING
+            assert core.pool._keys[0].consecutive_errors == 0
+        asyncio.run(run())
+
+    def test_stream_permission_403_no_retry_no_400_log(
+        self, monkeypatch, caplog,
+    ):
+        async def run():
+            core, sends = self._stream_core(monkeypatch, [
+                _mock_403_stream_resp(
+                    b'{"error":{"code":"permission_denied",'
+                    b'"message":"model not entitled"}}'
+                ),
+            ])
+            with caplog.at_level("WARNING"):
+                resp = await core.forward(
+                    "POST", "https://upstream.test/v1/chat/completions",
+                    body=b'{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true}',
+                    stream=True, request_id="t-stream-403-permission",
+                )
+            assert resp.status_code == 403
+            assert sends["n"] == 1
+            assert core.pool._keys[0].state == KeyState.HEALTHY
+            assert "status=403 class=permission" in caplog.text
+            assert "status=400 validation failure" not in caplog.text
+        asyncio.run(run())
+
+    def test_nonstream_auth_403_cools_dead_key_and_retries_next(
+        self, monkeypatch,
+    ):
+        async def run():
+            core = px.ProxyCore.__new__(px.ProxyCore)
+            core.pool = _pool(3)
+            core.provider = "nvidia"
+            core._free_sem = asyncio.Semaphore(5)
+            core.client = MagicMock()
+            core.client.request = AsyncMock(side_effect=[
+                _mock_resp(403, self._AUTH_BODY),
+                _mock_resp(
+                    200,
+                    b'{"choices":[{"message":{"content":"OK"}}],'
+                    b'"usage":{"prompt_tokens":3,"completion_tokens":1}}',
+                ),
+            ])
+            monkeypatch.setattr(px, "get_force_default_model", lambda: False)
+            resp = await core.forward(
+                "POST", "https://upstream.test/v1/chat/completions",
+                body=b'{"model":"qwen/qwen4-35b-a3b","messages":[{"role":"user","content":"hi"}]}',
+                stream=False, request_id="t-nonstream-403-auth",
+            )
+            assert resp.status_code == 200
+            assert core.client.request.await_count == 2
+            assert core.pool._keys[0].state == KeyState.COOLING
+        asyncio.run(run())
+
+    def test_nonstream_repair_auth_403_retries_repaired_body(
+        self, monkeypatch,
+    ):
+        async def run():
+            core = px.ProxyCore.__new__(px.ProxyCore)
+            core.pool = _pool(3)
+            core.provider = "nvidia"
+            core._free_sem = asyncio.Semaphore(5)
+            key_seq = iter([0, 1, 2])
+            core.pool.next_key = lambda: (  # type: ignore[method-assign]
+                f"sk-test-{i}", i, True,
+            ) if (i := next(key_seq)) is not None else None
+            seen_bodies = []
+
+            async def _request(method, url, headers=None, content=None):
+                seen_bodies.append(content)
+                return [
+                    _mock_resp(
+                        400,
+                        b'{"error":{"message":"Unsupported parameter(s): output_config"}}',
+                    ),
+                    _mock_resp(403, self._AUTH_BODY),
+                    _mock_resp(
+                        200,
+                        b'{"choices":[{"message":{"content":"OK"}}]}',
+                    ),
+                ][len(seen_bodies) - 1]
+
+            core.client = MagicMock()
+            core.client.request = _request
+            monkeypatch.setattr(px, "get_force_default_model", lambda: False)
+            resp = await core.forward(
+                "POST", "https://upstream.test/v1/chat/completions",
+                body=(
+                    b'{"model":"qwen/qwen4-35b-a3b",'
+                    b'"messages":[{"role":"user","content":"hi"}],'
+                    b'"output_config":{"effort":"high"}}'
+                ),
+                stream=False, request_id="t-repair-403-auth",
+            )
+            assert resp.status_code == 200
+            assert len(seen_bodies) == 3
+            assert b"output_config" in seen_bodies[0]
+            assert b"output_config" not in seen_bodies[1]
+            assert seen_bodies[2] == seen_bodies[1]
+            assert core.pool._keys[1].state == KeyState.COOLING
         asyncio.run(run())
 
 

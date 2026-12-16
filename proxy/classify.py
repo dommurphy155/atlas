@@ -90,6 +90,13 @@ _AUTH_EXACT_PHRASES = frozenset({
     "invalid credentials",
     "bad credentials",
     "invalid authorization",
+    # NVIDIA's credential rejection is exactly
+    # {"status":403,"title":"Forbidden","detail":"Authorization failed"}.
+    # Live pool test 2026-12-16: current-format keys returned 200 for
+    # qwen/qwen4-35b-a3b while legacy/short entries returned this body.
+    # Whole-field exact match only; longer entitlement text still fails
+    # closed to permission.
+    "authorization failed",
     "api key revoked",
     "expired api key",
 })
