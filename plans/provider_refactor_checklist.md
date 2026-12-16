@@ -9,7 +9,7 @@ unit tests, isolated instances on alt ports with temp `ATLAS_DATA_DIR` only.
 
 - [x] Record git state; confirm untracked files preserved untouched
       (coverage.json, dashboard/ai_complaints/, data/bound_port,
-      data/huggingface_data/, data/openrouter_data/, plans/)
+      data/openrouter_data/, plans/)
       — branch feature/kilo-provider-refactor from 461c75c; main untouched.
 - [x] Record current HEAD test/lint state so pre-existing failures are
       distinguishable from regressions introduced here

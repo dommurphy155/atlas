@@ -31,7 +31,7 @@ PROXY_ACCEPTED = [
     "nvapi-abc",
 ]
 
-NOT_KEYS = ["", "   ", "hf_abc", "key=abc", "Bearer sk-or-v1-abc", "sk", "nvapi"]
+NOT_KEYS = ["", "   ", "xx_abc", "key=abc", "Bearer sk-or-v1-abc", "sk", "nvapi"]
 
 
 class TestKeyPrefixOk:

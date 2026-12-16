@@ -56,8 +56,7 @@ class KeyPool:
     Selection is partial-sticky: stay on a healthy key while it is under
     the per-key concurrency cap and its sticky-use budget, then rotate to
     the least-loaded healthy key. (The former ``full_sticky``/retire mode
-    served only the abandoned HuggingFace provider and was removed with
-    it — it had no callers.)
+    was removed — it had no callers.)
 
     Keyless mode (``KeyPool.keyless()``) serves providers that need no API
     key at all (Kilo anonymous free tier). There is no pool entry and no

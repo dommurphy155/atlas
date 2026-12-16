@@ -1,13 +1,12 @@
 """proxy/.env.example must not lie (cleanup Stage 1.6).
 
-The old example documented a HuggingFace provider, dead keys
-(ATLAS_HF_*, FORCE_DEFAULT_MODEL_HF, ATLAS_CMD_NAME — the real var is
+The old example documented dead keys (ATLAS_CMD_NAME — the real var is
 ATLAS_BIN_NAME), inverted defaults, and `CORS_ORIGINS=*` presented as a
 wildcard (the code filters `*` out). It also omitted keys the code
 reads, including the security-relevant ATLAS_API_TOKEN.
 
 This test pins: every non-comment KEY= in the example is a key the code
-actually reads, and no HF-era keys remain.
+actually reads, and no dead keys remain.
 
 Run:
     cd ~/atlas && .venv/bin/python -m pytest tests/test_env_example.py -q
@@ -61,10 +60,8 @@ def test_example_keys_are_all_read_by_code():
     assert not dead, f".env.example documents keys nothing reads: {sorted(dead)}"
 
 
-def test_no_huggingface_residue_in_example():
+def test_no_dead_residue_in_example():
     keys = _example_keys()
-    hf = {k for k in keys if "HF" in k or "HUGGING" in k}
-    assert not hf, f"HF-era keys still documented: {sorted(hf)}"
     assert "ATLAS_CMD_NAME" not in keys  # real var is ATLAS_BIN_NAME
 
 

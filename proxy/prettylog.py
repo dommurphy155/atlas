@@ -388,7 +388,7 @@ def short_rid(rid: str) -> str:
 _RE_RID = re.compile(r"\breq=([0-9a-f]{6})[0-9a-f]{6,10}\b")
 _RE_EMPTY_PAYLOAD_PATH = re.compile(r"\s*payload_path=(?=\s|$)")
 # Redact API-key material that legacy call sites may embed (keypool retire logs).
-_RE_KEY = re.compile(r"\b((?:hf|sk|sk-or-v1|github)[-_][A-Za-z0-9]{3})[A-Za-z0-9_-]{3,}\b")
+_RE_KEY = re.compile(r"\b((?:sk|sk-or-v1|github)[-_][A-Za-z0-9]{3})[A-Za-z0-9_-]{3,}\b")
 
 _LEVEL_STYLE = {
     "DEBUG": (C_GREY, "DEBUG"),
