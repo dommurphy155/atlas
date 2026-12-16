@@ -159,7 +159,8 @@ def _final_summary(repo: Path, *, provider: str, model: str,
         f"Dashboard   http://127.0.0.1:{dash_p}",
     ]
     prov_label = {"kilo": "Kilo", "openrouter": "OpenRouter",
-                  "nvidia": "NVIDIA"}.get(provider, provider.title())
+                  "nvidia": "NVIDIA", "opencode": "OpenCode"}.get(
+                      provider, provider.title())
     lines.append(f"Provider    {prov_label}")
     if model:
         lines.append(f"Model       {model}")
@@ -417,8 +418,10 @@ _PROVIDER_CHOICES = [
     ("1", "Kilo — Free models, no API key", "kilo"),
     ("2", "OpenRouter — Free and paid models, API keys", "openrouter"),
     ("3", "NVIDIA — Free models, NVIDIA API keys", "nvidia"),
+    ("4", "OpenCode — opencode.ai Zen free models (anonymous tier)", "opencode"),
 ]
 _KILO_DEFAULT_MODEL = "kilo-auto/free"
+_OPENCODE_DEFAULT_MODEL = "deepseek-v4.1-flash-free"
 
 
 def _pick_provider() -> str:
@@ -435,7 +438,7 @@ def _pick_provider() -> str:
     for num, label, _slug in _PROVIDER_CHOICES:
         CONSOLE.print(f"  [cyan]{num}[/cyan]  {label}")
     try:
-        choice = Prompt.ask("Selection", choices=["1", "2", "3"], default="1")
+        choice = Prompt.ask("Selection", choices=["1", "2", "3", "4"], default="1")
     except (EOFError, KeyboardInterrupt):
         CONSOLE.print("  [dim]No selection (EOF) — defaulting to Kilo "
                       "(no API key).[/dim]")
@@ -503,6 +506,63 @@ def _pick_kilo_model(repo: Path) -> str:
     return _KILO_DEFAULT_MODEL
 
 
+def _opencode_models(repo: Path) -> list:
+    """Dynamic OpenCode Zen free catalogue for the model picker.
+
+    Uses the CLI's own discovery (atlas/bin/models.opencode_models) so
+    the wizard and `atlas switch` show the identical free-only list.
+    Any failure returns [] — the picker falls back to the default.
+    """
+    import asyncio as _asyncio
+    sys.path.insert(0, str(repo / "atlas"))
+    try:
+        from bin.models import opencode_models  # noqa: WPS433
+        return _asyncio.run(opencode_models(repo, free_only=True))
+    except Exception:
+        return []
+    finally:
+        try:
+            sys.path.remove(str(repo / "atlas"))
+        except ValueError:
+            pass
+
+
+def _pick_opencode_model(repo: Path) -> str:
+    """Second screen after OpenCode: pick the model (dynamic, free-only).
+
+    Same numbered-list presentation as `atlas switch`. EOF/failure →
+    the registry default; never blocks installation.
+    """
+    _section("OPENCODE MODEL")
+    models = _opencode_models(repo)
+    if not models:
+        CONSOLE.print("  [dim]Could not fetch the OpenCode catalogue — using "
+                      f"{_OPENCODE_DEFAULT_MODEL}.[/dim]")
+        return _OPENCODE_DEFAULT_MODEL
+    CONSOLE.print(f"  {len(models)} free models available anonymously:")
+    for i, m in enumerate(models, start=1):
+        ctx = f" {m.context_length // 1000}k ctx" if m.context_length >= 1000 else ""
+        CONSOLE.print(f"  [cyan]{i}[/cyan]  {m.id}{ctx}")
+    CONSOLE.print(f"  [cyan]0[/cyan]  {_OPENCODE_DEFAULT_MODEL} (recommended)")
+    try:
+        raw = Prompt.ask("Selection (0 for default)", default="0").strip()
+    except (EOFError, KeyboardInterrupt):
+        return _OPENCODE_DEFAULT_MODEL
+    if raw == "0" or not raw:
+        return _OPENCODE_DEFAULT_MODEL
+    if raw.isdigit():
+        n = int(raw)
+        if 1 <= n <= len(models):
+            return models[n - 1].id
+    low = raw.lower()
+    for m in models:
+        if m.id.lower() == low or low in m.id.lower():
+            return m.id
+    CONSOLE.print(f"  [yellow]Unknown selection {raw!r} — using "
+                  f"{_OPENCODE_DEFAULT_MODEL}.[/yellow]")
+    return _OPENCODE_DEFAULT_MODEL
+
+
 def _collect_nv_keys(repo: Path) -> list[str]:
     """Prompt for NVIDIA API key(s); saved to nvda_data/keys.txt.
 
@@ -567,6 +627,9 @@ def _verify_selected(repo: Path, provider: str, expected_keys: int,
     if provider == "kilo":
         return True, (f"healthy on 127.0.0.1:{port} — Kilo needs no API key "
                       f"(free tier, 200 req/hour/IP)")
+    if provider == "opencode":
+        return True, (f"healthy on 127.0.0.1:{port} — OpenCode Zen anonymous "
+                      f"free tier (per-IP quota, no API key)")
     if key_path is not None:
         actual = core.read_keys(key_path)
         if len(actual) < expected_keys:
@@ -748,6 +811,10 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
         selected_model = _pick_kilo_model(repo)
         CONSOLE.print(f"  [green]✓ Kilo selected[/green] — model "
                       f"[bold]{selected_model}[/bold], no API key needed.")
+    elif provider == "opencode":
+        selected_model = _pick_opencode_model(repo)
+        CONSOLE.print(f"  [green]✓ OpenCode selected[/green] — model "
+                      f"[bold]{selected_model}[/bold], anonymous free tier.")
     elif provider == "nvidia":
         nv_keys = _collect_nv_keys(repo)
         if not nv_keys:
@@ -792,6 +859,9 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
     if provider == "kilo":
         CONSOLE.print("  [green]✓[/green] Kilo free tier active — no API key "
                       "loaded (200 req/hour/IP anonymous allowance)")
+    elif provider == "opencode":
+        CONSOLE.print("  [green]✓[/green] OpenCode Zen free tier active — "
+                      "anonymous key, no API key needed")
     else:
         CONSOLE.print(f"  [green]✓[/green] {expected_keys} API key loaded")
 

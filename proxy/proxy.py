@@ -408,11 +408,18 @@ class ProxyCore(_StreamForwardMixin):
             "X-Title": UPSTREAM_TITLE,
         }
         try:
-            auth_mode = get_provider_config(self.provider).auth_mode
+            _prov = get_provider_config(self.provider)
+            auth_mode = _prov.auth_mode
+            provider_headers = _prov.extra_headers
         except KeyError:
             auth_mode = "bearer"
+            provider_headers = {}
         if auth_mode == "bearer" and key:
             h["Authorization"] = f"Bearer {key}"
+        # Per-provider identity/attribution headers override the global
+        # defaults (e.g. OpenCode's UA + x-opencode-client + own referer).
+        if provider_headers:
+            h.update(provider_headers)
         if extra:
             h.update(extra)
         return h

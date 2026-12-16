@@ -23,12 +23,10 @@ from .config import (
     CORS_ORIGINS,
     FALLBACK_KEY_FILE,
     KEEPALIVE_EXPIRY,
-    KEY_FILE,
     LISTEN_HOST,
     LISTEN_PORT,
     LOG_LEVEL,
     MAX_REQUEST_BYTES,
-    NV_KEY_FILE,
     PROVIDER,
     SYSTEM_PROMPT_OVERRIDE_FILE,
     VERSION,
@@ -105,15 +103,14 @@ _load_active_keys = _load_provider_keys
 
 
 def _reload_keys_for_provider() -> list[str]:
-    """Reload keys for the active provider.
+    """Reload keys for the ACTIVE provider's own key file.
 
-    OpenRouter falls back to FALLBACK_KEY_FILE when the primary is empty.
+    Never reads another provider's file (KEY_FILE is the OpenRouter path
+    — sending those keys to a different upstream would be a credential
+    leak). OpenRouter keeps its historical FALLBACK_KEY_FILE behaviour.
     """
-    if PROVIDER == "nvidia":
-        return load_keys(NV_KEY_FILE)
-    # OpenRouter: use fallback if primary is empty (existing behaviour)
-    keys = load_keys(KEY_FILE)
-    if not keys:
+    keys = load_keys(get_key_file())
+    if not keys and PROVIDER == "openrouter":
         keys = load_keys(FALLBACK_KEY_FILE)
         if keys:
             log.warning(
@@ -132,8 +129,9 @@ async def lifespan(app: FastAPI):
     # Randomises key order so fresh boots don't hammer the same keys in
     # sequence after repeated local testing/restarts.
     # Pure-Python (replaces `shuf`) so it works on macOS too.
-    # Keyless providers have no key file — skip entirely.
-    _key_file = KEY_FILE
+    # Keyless providers have no key file — skip entirely. Always the
+    # ACTIVE provider's file (KEY_FILE is the OpenRouter path).
+    _key_file = get_key_file()
     if not _keyless:
         try:
             import random
@@ -162,6 +160,14 @@ async def lifespan(app: FastAPI):
         log.info("Keyless provider %s — no API keys required (mode=keyless)", PROVIDER)
     else:
         keys = _reload_keys_for_provider()
+
+        # Providers with an anonymous default key (OpenCode: "public")
+        # start on it when no real keys exist yet; dropping real keys
+        # into the key file replaces it via the periodic reloader.
+        _default_key = get_provider_config().default_key
+        if not keys and _default_key:
+            log.info("No %s keys found — using anonymous default key", PROVIDER)
+            keys = [_default_key]
 
         if not keys:
             log.warning(

@@ -76,7 +76,7 @@ def active_provider(repo_root: Path) -> str:
 
         data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
         provider = str(data.get("provider") or "").strip().lower()
-        if provider in ("openrouter", "nvidia", "kilo"):
+        if provider in ("openrouter", "nvidia", "kilo", "opencode"):
             return provider
     except Exception:
         pass

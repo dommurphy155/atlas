@@ -12,6 +12,7 @@ Public surface:
     openrouter_models()  — async, returns list[Model] for OpenRouter
     nvidia_models()      — async, returns list[Model] for NVIDIA
     kilo_models()        — async, returns list[Model] for Kilo (free-only)
+    opencode_models()    — async, returns list[Model] for OpenCode Zen (free-only)
     PROVIDER_MENU  — list of ProviderMenu entries for the picker
 """
 from __future__ import annotations
@@ -661,18 +662,114 @@ def _parse_kilo(item: dict) -> Model:
 
 
 # ---------------------------------------------------------------------------
+# OpenCode (Zen)
+# ---------------------------------------------------------------------------
+
+OPENCODE_URL = "https://opencode.ai/inference/openai/v1"
+
+
+def _opencode_is_free(item: dict) -> bool:
+    """True when input AND output price are literally $0.
+
+    The Zen anonymous free tier serves only zero-cost models, and the
+    catalogue rotates — so the check is the cost block, never the name
+    (big-pickle is free without a '-free' suffix).
+    """
+    cost = (item.get("cost") or {}).get("text") or {}
+    try:
+        return (
+            float(((cost.get("input") or {}).get("price", 1))) == 0.0
+            and float(((cost.get("output") or {}).get("price", 1))) == 0.0
+        )
+    except (TypeError, ValueError):
+        mid = str(item.get("id", ""))
+        return mid.endswith("-free") or mid.endswith(":free")
+
+
+async def _fetch_opencode_raw() -> list[dict]:
+    """Fetch the OpenCode Zen catalogue — public /models, no auth."""
+    async with httpx.AsyncClient(timeout=30.0) as c:
+        r = await c.get(f"{OPENCODE_URL}/models")
+        r.raise_for_status()
+        return r.json().get("data", [])
+
+
+def _parse_opencode(item: dict) -> Model:
+    mid = str(item.get("id", ""))
+    mods = item.get("modalities") or {}
+    modalities = list(mods.get("input") or []) or ["text"]
+    output_modalities = list(mods.get("output") or [])
+    caps = item.get("capabilities") or {}
+    # The catalogue's own type field is the chat-surface signal: Zen rows
+    # are marked type "chat" (filter_relevant requires a conversational
+    # task, a sampling-parameter surface, or an instruct/chat id — Zen
+    # rows have none of the latter two).
+    tasks: list[str] = []
+    if item.get("type") == "chat":
+        tasks.append("conversational")
+    if (caps.get("tools") or {}).get("supported"):
+        tasks.append("coding")
+    limit = item.get("limit") or {}
+    return Model(
+        id=mid,
+        name=str(item.get("name") or mid),
+        provider="opencode",
+        pricing={"prompt": "0", "completion": "0"} if _opencode_is_free(item) else {},
+        context_length=int(limit.get("context") or 0),
+        modalities=modalities,
+        output_modalities=output_modalities,
+        tasks=tasks,
+        architecture="",
+        benchmarks={},
+        score_hint=0.0,
+        raw=item,
+    )
+
+
+async def opencode_models(repo_root: Path, ttl: int = CACHE_TTL_SECONDS,
+                          free_only: bool = True) -> list[Model]:
+    """Fetch OpenCode Zen models, free-tier only by default.
+
+    The anonymous tier authenticates with the literal key "public" and
+    serves only zero-cost models; the free set rotates, so the filter is
+    the cost block, never the name. On outage/failure returns [] (callers
+    fall back to the registry default).
+
+    No cache, by owner decision (2026-12-16): the free set rotates and a
+    stale/empty cache pinned the picker to dead results. *ttl* is kept
+    for interface parity and deliberately ignored.
+    """
+    try:
+        rows = await _fetch_opencode_raw()
+    except httpx.HTTPError:
+        return []
+
+    models = [_parse_opencode(row) for row in rows if row.get("id")]
+    models = filter_relevant(models)
+    models = rank(models)
+    return _finalize_opencode(models, free_only=free_only)
+
+
+def _finalize_opencode(models: list[Model], free_only: bool) -> list[Model]:
+    if free_only:
+        models = [m for m in models if _opencode_is_free(m.raw)]
+    return rank(models)
+
+
+# ---------------------------------------------------------------------------
 # Provider menu
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class ProviderMenu:
-    key: str           # "openrouter" | "nvidia" | "kilo"
+    key: str           # "openrouter" | "nvidia" | "kilo" | "opencode"
     label: str         # "OpenRouter"
     description: str
 
 
 PROVIDER_MENU = [
     ProviderMenu("kilo", "Kilo", "Free models, no API key (anonymous tier)"),
+    ProviderMenu("opencode", "OpenCode", "opencode.ai Zen — free models, anonymous tier"),
     ProviderMenu("openrouter", "OpenRouter", "400+ models, free tier, agentic leaderboard"),
     ProviderMenu("nvidia", "NVIDIA", "NIM inference endpoints, no key required"),
 ]

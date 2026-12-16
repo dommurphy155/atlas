@@ -83,7 +83,7 @@ FALLBACK_KEY_FILE: str = _env(
 # ---------------------------------------------------------------------------
 # Provider registry — defined in providers.py, built here from DATA_DIR
 # ---------------------------------------------------------------------------
-# The registry itself (ProviderConfig rows for openrouter / nvidia / kilo)
+# The registry itself (ProviderConfig rows for openrouter / nvidia / kilo / opencode)
 # lives in proxy/providers.py so adding a provider is one row. config.py
 # builds it once from the canonical DATA_DIR and re-exports the public
 # names below — existing importers keep working unchanged.
@@ -93,6 +93,7 @@ PROVIDERS: dict[str, ProviderConfig] = _PROVIDERS_BUILT
 OPENROUTER_CONFIG: ProviderConfig = PROVIDERS["openrouter"]
 NVIDIA_CONFIG: ProviderConfig = PROVIDERS["nvidia"]
 KILO_CONFIG: ProviderConfig = PROVIDERS["kilo"]
+OPENCODE_CONFIG: ProviderConfig = PROVIDERS["opencode"]
 
 # Back-compat globals (other modules/tests read these directly).
 OPENROUTER_BASE_URL: str = OPENROUTER_CONFIG.base_url
@@ -108,6 +109,8 @@ NV_DEAD_KEYS_FILE: str = _env(
 NV_DEFAULT_MODEL: str = NVIDIA_CONFIG.default_model
 KILO_BASE_URL: str = KILO_CONFIG.base_url
 KILO_DEFAULT_MODEL: str = KILO_CONFIG.default_model
+OPENCODE_BASE_URL: str = OPENCODE_CONFIG.base_url
+OPENCODE_DEFAULT_MODEL: str = OPENCODE_CONFIG.default_model
 
 
 # ---------------------------------------------------------------------------
@@ -119,7 +122,7 @@ KILO_DEFAULT_MODEL: str = KILO_CONFIG.default_model
 def _load_runtime_provider() -> str:
     """Read provider from runtime config file (written by the Atlas CLI).
 
-    Returns ``openrouter``, ``nvidia`` or ``kilo``.
+    Returns ``openrouter``, ``nvidia``, ``kilo`` or ``opencode``.
     Falls back to ``ATLAS_PROVIDER`` env var, then ``openrouter``.
     """
     try:
@@ -135,6 +138,8 @@ def _load_runtime_provider() -> str:
                 return "openrouter"
             if provider in ("kilo",):
                 return "kilo"
+            if provider in ("opencode", "oc"):
+                return "opencode"
             if provider:
                 log.warning(
                     "Unknown provider %r in %s — ignoring, falling back "
@@ -148,6 +153,8 @@ def _load_runtime_provider() -> str:
         return "openrouter"
     if env_provider == "kilo":
         return "kilo"
+    if env_provider in ("opencode", "oc"):
+        return "opencode"
     if env_provider:
         log.warning("Unknown ATLAS_PROVIDER %r — defaulting to openrouter", env_provider)
     return "openrouter"
@@ -172,8 +179,8 @@ def _load_runtime_model_for(provider: str) -> str | None:
         if p.is_file():
             data = _json.loads(p.read_text(encoding="utf-8"))
             file_provider = str(data.get("provider") or "").lower()
-            file_provider = {"nv": "nvidia", "or": "openrouter"}.get(
-                file_provider, file_provider)
+            file_provider = {"nv": "nvidia", "or": "openrouter",
+                             "oc": "opencode"}.get(file_provider, file_provider)
             if file_provider and file_provider != provider:
                 return None
             model = data.get("model", "").strip()
@@ -194,7 +201,7 @@ def _load_runtime_model() -> str | None:
 
 
 PROVIDER: str = _load_runtime_provider()
-"""Active provider: ``openrouter`` (default), ``nvidia`` or ``kilo``.
+"""Active provider: ``openrouter`` (default), ``nvidia``, ``kilo`` or ``opencode``.
 
 Determined at import time from the runtime config file written by the
 Atlas CLI.  ``get_provider()`` / ``get_provider_config()`` are the
@@ -218,6 +225,9 @@ NV_MODEL: str = _resolve_model("nvidia")
 KILO_MODEL: str = _resolve_model("kilo")
 """Resolved Kilo model: runtime config → env → kilo-auto/free alias."""
 
+OPENCODE_MODEL: str = _resolve_model("opencode")
+"""Resolved OpenCode model: runtime config → env → free-tier default."""
+
 
 # ---------------------------------------------------------------------------
 # Model override flags — per-provider, with backwards-compatible global
@@ -238,10 +248,14 @@ Takes precedence over the global flag when this env var is explicitly set."""
 FORCE_DEFAULT_MODEL_KILO: bool = _env_bool("FORCE_DEFAULT_MODEL_KILO", FORCE_DEFAULT_MODEL)
 """When True, override the client-sent model with the resolved Kilo model."""
 
+FORCE_DEFAULT_MODEL_OC: bool = _env_bool("FORCE_DEFAULT_MODEL_OC", FORCE_DEFAULT_MODEL)
+"""When True, override the client-sent model with the resolved OpenCode model."""
+
 _FORCE_BY_PROVIDER: dict[str, bool] = {
     "openrouter": FORCE_DEFAULT_MODEL_OR,
     "nvidia": FORCE_DEFAULT_MODEL_NV,
     "kilo": FORCE_DEFAULT_MODEL_KILO,
+    "opencode": FORCE_DEFAULT_MODEL_OC,
 }
 
 
@@ -256,7 +270,7 @@ def get_force_default_model() -> bool:
 
 
 def get_provider() -> str:
-    """Return the active provider: ``openrouter``, ``nvidia`` or ``kilo``."""
+    """Return the active provider: ``openrouter``, ``nvidia``, ``kilo`` or ``opencode``."""
     return PROVIDER
 
 
@@ -321,6 +335,7 @@ _RESOLVED_MODELS: dict[str, str] = {
     "openrouter": OPENROUTER_MODEL,
     "nvidia": NV_MODEL,
     "kilo": KILO_MODEL,
+    "opencode": OPENCODE_MODEL,
 }
 
 

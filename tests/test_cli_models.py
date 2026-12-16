@@ -166,7 +166,7 @@ def test_nvidia_models_failure_returns_empty(tmp_path, monkeypatch):
 
 def test_provider_menu_shape():
     keys = {p.key for p in m.PROVIDER_MENU}
-    assert keys == {"openrouter", "nvidia", "kilo"}
+    assert keys == {"openrouter", "nvidia", "kilo", "opencode"}
 
 
 # ---------------------------------------------------------------------------

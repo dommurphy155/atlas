@@ -317,6 +317,8 @@ async def _fetch_for_provider(provider_slug: str):
         return await models_mod.nvidia_models(REPO_ROOT)
     if provider_slug == "kilo":
         return await models_mod.kilo_models(REPO_ROOT, free_only=True)
+    if provider_slug == "opencode":
+        return await models_mod.opencode_models(REPO_ROOT, free_only=True)
     return []
 
 
@@ -364,7 +366,7 @@ def _report_selected(label: str, model: str) -> None:
 def cmd_switch(args) -> int:
     """Interactive provider + model switcher.
 
-    Usage: atlas switch [--openrouter|--nvidia|--kilo] [model]
+    Usage: atlas switch [--openrouter|--nvidia|--kilo|--opencode] [model]
     A provider flag skips the provider menu; a positional model picks it
     directly for that provider (no picker). "skip" is meaningless here.
     """
@@ -375,7 +377,7 @@ def cmd_switch(args) -> int:
 
     # Direct pick: atlas switch --nvidia <model> — save + restart,
     # no interactive menu.
-    if provider_arg in ("openrouter", "nvidia", "kilo") and model_arg:
+    if provider_arg in ("openrouter", "nvidia", "kilo", "opencode") and model_arg:
         provider_slug = provider_arg
         label = _label_for_slug(provider_slug)
         _save_selected(provider_slug, model_arg)
@@ -383,7 +385,7 @@ def cmd_switch(args) -> int:
         _restart()
         return 0
 
-    if provider_arg in ("openrouter", "nvidia", "kilo"):
+    if provider_arg in ("openrouter", "nvidia", "kilo", "opencode"):
         label = _label_for_slug(provider_arg)
         provider_slug = provider_arg
     else:

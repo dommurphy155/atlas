@@ -28,11 +28,17 @@ Behaviour flags (data, not code paths):
                       purposes (NVIDIA worker cap; Kilo per-IP quota).
                       OpenRouter decides per-model via the ``:free``
                       suffix instead.
+  default_key         Fallback Bearer key sent when the key file is
+                      empty (OpenCode anonymous tier sends "public").
+                      Real keys in the key file replace it.
+  extra_headers       Per-provider upstream headers merged over the
+                      global defaults in ProxyCore._headers (OpenCode
+                      client-identity + attribution headers).
 """
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -57,6 +63,8 @@ class ProviderConfig:
     native_messages: bool = True
     strict_param_compat: bool = False
     free_tier_always: bool = False
+    default_key: str = ""
+    extra_headers: dict[str, str] = field(default_factory=dict)
 
     @property
     def chat_url(self) -> str:
@@ -132,7 +140,39 @@ def build_providers(data_dir: str) -> dict[str, ProviderConfig]:
         free_tier_always=True,
     )
 
-    return {"openrouter": openrouter, "nvidia": nvidia, "kilo": kilo}
+    # OpenCode Zen (opencode.ai): the official opencode gateway. The
+    # anonymous free tier authenticates with the literal key "public"
+    # and serves only zero-cost models (catalogue rotates; ~11 of 130
+    # verified $0 on 2026-12-16). Real Console keys (oc_sk_…) unlock
+    # paid/Go models when present in the key file — anonymous "public"
+    # is the fallback, never mixed once real keys exist. The gateway's
+    # client check looks for the opencode User-Agent + x-opencode-client
+    # (verified 2026-12-16); free-tier quota is per-IP regardless.
+    opencode = ProviderConfig(
+        name="opencode",
+        base_url=_env(
+            "ATLAS_OPENCODE_BASE_URL",
+            "https://opencode.ai/inference/openai/v1",
+        ),
+        key_prefix="oc_sk_",
+        default_model=_env("ATLAS_OPENCODE_MODEL", "deepseek-v4.1-flash-free"),
+        key_file=str(base / "opencode_data" / "keys.txt"),
+        key_label="OpenCode",
+        native_messages=False,
+        default_key="public",
+        free_tier_always=True,
+        extra_headers={
+            "User-Agent": _env(
+                "ATLAS_OPENCODE_UA", "opencode/1.18.16/stable/cli"
+            ),
+            "x-opencode-client": "cli",
+            "HTTP-Referer": "https://opencode.ai/",
+            "X-Title": "opencode",
+        },
+    )
+
+    return {"openrouter": openrouter, "nvidia": nvidia, "kilo": kilo,
+            "opencode": opencode}
 
 
 __all__ = ["ProviderConfig", "build_providers"]

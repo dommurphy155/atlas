@@ -936,9 +936,11 @@ HELP_TEXT = f"""
   [cyan]atlas[/cyan] restart --openrouter   Switch back to OpenRouter
   [cyan]atlas[/cyan] restart --nvidia --model MODEL
   [cyan]atlas[/cyan] restart --kilo [MODEL]   Kilo free tier (no key); MODEL optional
+  [cyan]atlas[/cyan] restart --opencode [MODEL]   OpenCode Zen free tier (anonymous); MODEL optional
   [cyan]atlas[/cyan] switch               Interactive provider + model picker
   [cyan]atlas[/cyan] switch --nvidia      Pick an NVIDIA model
   [cyan]atlas[/cyan] switch --kilo        Pick a Kilo free model
+  [cyan]atlas[/cyan] switch --opencode    Pick an OpenCode Zen free model
 
 [bold]Insight[/bold]
   [cyan]atlas[/cyan] status               Service + HTTP + key summary
@@ -1019,6 +1021,8 @@ examples:
                          help="Switch to NVIDIA provider")
         sp.add_argument("--kilo", action="store_const", const="kilo", dest="provider",
                          help="Switch to Kilo provider (free models, no API key)")
+        sp.add_argument("--opencode", action="store_const", const="opencode", dest="provider",
+                         help="Switch to OpenCode provider (Zen free models, anonymous tier)")
         sp.add_argument("--skip", action="store_const", const="skip", dest="provider",
                          help="Restart without a provider override")
         sp.add_argument("model", nargs="?", default=None,
