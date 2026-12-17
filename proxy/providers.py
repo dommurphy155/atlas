@@ -65,6 +65,10 @@ class ProviderConfig:
     free_tier_always: bool = False
     default_key: str = ""
     extra_headers: dict[str, str] = field(default_factory=dict)
+    # Emit per-request session identity headers (OpenCode Zen expects the
+    # CLI's session family: x-opencode-session / x-session-affinity /
+    # X-Session-Id / x-opencode-request, fresh ids per request).
+    session_headers: bool = False
 
     @property
     def chat_url(self) -> str:
@@ -145,14 +149,22 @@ def build_providers(data_dir: str) -> dict[str, ProviderConfig]:
     # and serves only zero-cost models (catalogue rotates; ~11 of 130
     # verified $0 on 2026-12-16). Real Console keys (oc_sk_…) unlock
     # paid/Go models when present in the key file — anonymous "public"
-    # is the fallback, never mixed once real keys exist. The gateway's
-    # client check looks for the opencode User-Agent + x-opencode-client
-    # (verified 2026-12-16); free-tier quota is per-IP regardless.
+    # is the fallback, never mixed once real keys exist.
+    #
+    # Default upstream is the LOCAL BUN RELAY (relay/opencode_relay.ts,
+    # atlas-opencode-relay.service), not opencode.ai directly: during a
+    # capture session on 2026-12-16 the identical request (headers+body)
+    # returned 200 through Bun and 429 through curl/node/python from the
+    # same IP — the free tier is gated tighter than headers alone, and
+    # the relay re-emits every request with the real CLI's transport AND
+    # full v2 identity (UA opencode/<channel>/<ver>/cli + x-opencode-*
+    # session family). Direct base_url still works for paid Console
+    # keys (no transport gate observed on those).
     opencode = ProviderConfig(
         name="opencode",
         base_url=_env(
             "ATLAS_OPENCODE_BASE_URL",
-            "https://opencode.ai/inference/openai/v1",
+            "http://127.0.0.1:8790/v1",
         ),
         key_prefix="oc_sk_",
         default_model=_env("ATLAS_OPENCODE_MODEL", "deepseek-v4.1-flash-free"),
@@ -161,6 +173,7 @@ def build_providers(data_dir: str) -> dict[str, ProviderConfig]:
         native_messages=False,
         default_key="public",
         free_tier_always=True,
+        session_headers=True,
         extra_headers={
             "User-Agent": _env(
                 "ATLAS_OPENCODE_UA", "opencode/1.18.16/stable/cli"

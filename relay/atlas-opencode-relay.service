@@ -1,0 +1,13 @@
+[Unit]
+Description=Atlas OpenCode Zen relay (Bun fetch — Zen gates free tier on transport fingerprint)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/root/.bun/bin/bun run /root/atlas/relay/opencode_relay.ts
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

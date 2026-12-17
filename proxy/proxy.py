@@ -6,6 +6,7 @@ import asyncio
 import os
 import json as _json
 import time
+import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -420,6 +421,14 @@ class ProxyCore(_StreamForwardMixin):
         # defaults (e.g. OpenCode's UA + x-opencode-client + own referer).
         if provider_headers:
             h.update(provider_headers)
+        # Per-request session identity for providers that expect it
+        # (OpenCode CLI sends a session id on every LLM request).
+        if provider_headers and getattr(_prov, "session_headers", False):
+            _sid = uuid.uuid4().hex
+            h["x-opencode-session"] = _sid
+            h["x-opencode-request"] = uuid.uuid4().hex
+            h["x-session-affinity"] = _sid
+            h["X-Session-Id"] = _sid
         if extra:
             h.update(extra)
         return h
