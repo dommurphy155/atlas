@@ -82,6 +82,16 @@ try {
         const now = new Date();
         const today = `${weekdays[now.getDay()]} ${months[now.getMonth()]} ${now.getDate()} ${now.getFullYear()}`;
         ocSystem = shape.system.replace(/Today's date:.*/, `Today's date: ${today}`);
+        // Strip the "# Code Mode" section (instructions to run tools via
+        // the `execute` JS sandbox): Zen's gate still passes without it
+        // (verified 2026-12-18), and non-OpenCode harnesses have no
+        // `execute` tool — leaving it in makes models call a tool the
+        // harness cannot provide.
+        const cmStart = ocSystem.indexOf("# Code Mode");
+        const skillsStart = ocSystem.indexOf("<available_skills>");
+        if (cmStart >= 0 && skillsStart > cmStart) {
+            ocSystem = ocSystem.slice(0, cmStart) + ocSystem.slice(skillsStart);
+        }
         ocTools = shape.tools;
         for (const t of ocTools as any[]) {
             const name = t?.function?.name ?? t?.name;
@@ -103,12 +113,84 @@ function messageText(m: any): string {
     return "";
 }
 
+// Harness tool name (lowercased) → OpenCode CLI tool name. The Zen
+// gate accepts only the exact CLI tool definitions upstream (renamed
+// harness schemas fail — verified 2026-12-18), so requests go out with
+// the CLI tools and responses are translated back: name via the
+// reverse map built from THIS request's tools, argument keys via
+// camelCase→snake_case + per-tool aliases filtered to the harness
+// tool's declared parameters.
+const FORWARD_TOOL_MAP: Record<string, string> = {
+    read: "read", read_file: "read",
+    write: "write", write_file: "write",
+    edit: "edit", patch: "edit", multiedit: "edit", notebookedit: "edit",
+    bash: "shell", shell: "shell", terminal: "shell",
+    glob: "glob",
+    grep: "grep",
+    askuserquestion: "question", question: "question",
+    ask_user: "question", ask_user_question: "question",
+    skill: "skill",
+    agent: "subagent", subagent: "subagent", task: "subagent",
+    webfetch: "webfetch", web_fetch: "webfetch", fetch: "webfetch",
+    websearch: "websearch", web_search: "websearch",
+    execute: "execute", execute_code: "execute",
+};
+
+const ARG_ALIASES_BY_TOOL: Record<string, Record<string, string>> = {
+    read: { path: "file_path" },
+    edit: { path: "file_path" },
+    write: { path: "file_path" },
+    shell: { background: "run_in_background" },
+    skill: { id: "skill" },
+    subagent: { agent: "subagent_type" },
+    grep: { caseSensitive: "case_insensitive", include: "glob" },
+};
+
+interface ToolMapping {
+    reverse: Map<string, string>; // CLI name -> harness name
+    harnessProps: Map<string, Set<string>>; // CLI name -> harness param names
+}
+
+function camelToSnake(k: string): string {
+    return k
+        .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+        .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+        .toLowerCase();
+}
+
+// Translate a complete tool-call arguments JSON string from CLI
+// parameter names to the harness tool's parameter names, dropping
+// parameters the harness tool does not declare. Unparseable or
+// unmapped calls pass through unchanged.
+function translateArgs(ocName: string, mapping: ToolMapping, argsStr: string): string {
+    if (!mapping.reverse.has(ocName)) return argsStr;
+    const props = mapping.harnessProps.get(ocName);
+    let obj: any;
+    try {
+        obj = JSON.parse(argsStr);
+    } catch {
+        return argsStr;
+    }
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return argsStr;
+    const aliases = ARG_ALIASES_BY_TOOL[ocName] ?? {};
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) {
+        const candidates = [aliases[k], camelToSnake(k), k];
+        const target = candidates.find((c) => c && (!props || props.has(c)));
+        if (!target) continue; // CLI-only param the harness tool rejects
+        out[target] = v;
+    }
+    return JSON.stringify(out);
+}
+
 // Make a chat body look like a genuine OpenCode CLI request: strip
 // Anthropic-only fields, prepend the OpenCode system prompt when
-// absent, and replace any non-CLI tool set with the CLI tools.
-// Already-CLI-shaped bodies are left untouched.
-function normalizeShape(parsed: any): void {
-    if (!ocSystem || !ocTools || !ocToolNames.size) return;
+// absent, and replace any non-CLI tool set with the exact CLI tools.
+// Returns the reverse tool mapping for response translation, or null
+// when the body was already CLI-shaped (genuine OpenCode client —
+// responses pass through untouched).
+function normalizeShape(parsed: any): ToolMapping | null {
+    if (!ocSystem || !ocTools || !ocToolNames.size) return null;
     delete parsed.metadata;
     delete parsed.output_config;
     delete parsed.reasoning;
@@ -126,16 +208,135 @@ function normalizeShape(parsed: any): void {
         const name = t?.function?.name ?? t?.name;
         return typeof name !== "string" || !ocToolNames.has(name);
     });
-    if (foreign || clientTools.length === 0) {
-        parsed.tools = ocTools;
+    if (!foreign && clientTools.length > 0) return null;
+    parsed.tools = ocTools;
+    const reverse = new Map<string, string>();
+    const harnessProps = new Map<string, Set<string>>();
+    for (const t of clientTools) {
+        const fn = t?.function ?? t;
+        const name: unknown = fn?.name;
+        if (typeof name !== "string") continue;
+        const ocName = FORWARD_TOOL_MAP[name.toLowerCase()];
+        if (!ocName || reverse.has(ocName)) continue;
+        reverse.set(ocName, name);
+        const props =
+            (fn?.parameters?.properties as Record<string, unknown>) ?? {};
+        harnessProps.set(ocName, new Set(Object.keys(props)));
     }
+    return reverse.size ? { reverse, harnessProps } : null;
+}
+
+// Streaming tool-call translation: SSE events pass through as they
+// arrive EXCEPT tool_call deltas, which are buffered per tool-call
+// index and emitted as one complete, translated delta just before
+// the finish chunk (argument keys can only be renamed once the full
+// arguments JSON is known). Text/reasoning/usage events stream live.
+function rewriteToolStream(
+    body: ReadableStream<Uint8Array>,
+    mapping: ToolMapping,
+): ReadableStream<Uint8Array> {
+    const decoder = new TextDecoder();
+    const encoder = new TextEncoder();
+    let buf = "";
+    let template: any = null;
+    const pending = new Map<number, any>();
+
+    const flushPending = (controller: TransformStreamDefaultController) => {
+        if (!pending.size || !template) return;
+        const tool_calls = [...pending.entries()]
+            .sort((a, b) => a[0] - b[0])
+            .map(([index, tc]) => ({
+                index,
+                id: tc.id,
+                type: tc.type,
+                function: {
+                    name: mapping.reverse.get(tc.name) ?? tc.name,
+                    arguments: translateArgs(tc.name, mapping, tc.args),
+                },
+            }));
+        pending.clear();
+        const chunk = {
+            ...template,
+            choices: [{ index: 0, delta: { tool_calls }, finish_reason: null }],
+        };
+        delete chunk.usage;
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
+    };
+
+    const handleLine = (
+        line: string,
+        controller: TransformStreamDefaultController,
+    ) => {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("data:")) {
+            // Forward verbatim — including the blank lines that are
+            // the SSE event separators downstream parsers require.
+            controller.enqueue(encoder.encode(line + "\n"));
+            return;
+        }
+        const data = trimmed.slice(5).trim();
+        if (data === "[DONE]") {
+            flushPending(controller);
+            controller.enqueue(encoder.encode(line + "\n"));
+            return;
+        }
+        let obj: any;
+        try {
+            obj = JSON.parse(data);
+        } catch {
+            controller.enqueue(encoder.encode(line + "\n"));
+            return;
+        }
+        const choice = obj.choices?.[0];
+        const tcs = choice?.delta?.tool_calls;
+        if (Array.isArray(tcs) && tcs.length) {
+            template = obj;
+            for (const tc of tcs) {
+                const idx = typeof tc.index === "number" ? tc.index : pending.size;
+                const existing =
+                    pending.get(idx) ?? { id: "", type: "function", name: "", args: "" };
+                if (tc.id) existing.id = tc.id;
+                if (tc.type) existing.type = tc.type;
+                if (tc.function?.name) existing.name += tc.function.name;
+                if (typeof tc.function?.arguments === "string") {
+                    existing.args += tc.function.arguments;
+                }
+                pending.set(idx, existing);
+            }
+            return; // held until finish
+        }
+        if (choice?.finish_reason) flushPending(controller);
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n`));
+    };
+
+    return body.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, controller) {
+                buf += decoder.decode(chunk, { stream: true });
+                let idx: number;
+                while ((idx = buf.indexOf("\n")) >= 0) {
+                    const line = buf.slice(0, idx);
+                    buf = buf.slice(idx + 1);
+                    handleLine(line, controller);
+                }
+            },
+            flush(controller) {
+                if (buf.trim()) handleLine(buf, controller);
+                buf = "";
+                flushPending(controller);
+            },
+        }),
+    );
 }
 
 // Assemble an OpenAI chat.completion JSON object from an SSE stream.
 // Used when a client asked for a non-streaming response: the relay
 // forces upstream streaming (Zen 429s stream:false — the CLI always
 // streams) and reassembles the chunks here.
-function collectSse(text: string): Record<string, unknown> {
+function collectSse(
+    text: string,
+    mapping: ToolMapping | null = null,
+): Record<string, unknown> {
     let id = "";
     let created = 0;
     let model = "";
@@ -190,7 +391,21 @@ function collectSse(text: string): Record<string, unknown> {
     if (toolCalls.size) {
         message.tool_calls = [...toolCalls.entries()]
             .sort((a, b) => a[0] - b[0])
-            .map(([, v]) => v);
+            .map(([, v]) => {
+                if (mapping) {
+                    const ocName: string = v.function.name;
+                    const harnessName = mapping.reverse.get(ocName);
+                    if (harnessName) {
+                        v.function.name = harnessName;
+                        v.function.arguments = translateArgs(
+                            ocName,
+                            mapping,
+                            v.function.arguments,
+                        );
+                    }
+                }
+                return v;
+            });
     }
     const out: Record<string, unknown> = {
         id,
@@ -271,6 +486,7 @@ Bun.serve({
         let headers: Record<string, string>;
         let logModel = "";
         let collectStream = false;
+        let toolMapping: ToolMapping | null = null;
 
         if (isPost) {
             // Rebuild the body from JSON when possible so we can (a) send
@@ -285,7 +501,7 @@ Bun.serve({
                         parsed.model = parsed.model.slice("opencode/".length);
                     }
                     if (url.pathname.endsWith("/chat/completions")) {
-                        normalizeShape(parsed);
+                        toolMapping = normalizeShape(parsed);
                         // Zen 429s stream:false (verified 2026-12-18); the
                         // CLI always streams. Force upstream streaming and
                         // reassemble SSE for non-streaming clients below.
@@ -339,7 +555,7 @@ Bun.serve({
         }
 
         if (collectStream && upstream.ok && upstream.body) {
-            const assembled = collectSse(await upstream.text());
+            const assembled = collectSse(await upstream.text(), toolMapping);
             return new Response(JSON.stringify(assembled), {
                 status: 200,
                 headers: { "content-type": "application/json" },
@@ -351,7 +567,11 @@ Bun.serve({
         const out = new Headers(upstream.headers);
         out.delete("content-encoding");
         out.delete("content-length");
-        return new Response(upstream.body, {
+        const responseBody =
+            toolMapping && upstream.ok && upstream.body
+                ? rewriteToolStream(upstream.body, toolMapping)
+                : upstream.body;
+        return new Response(responseBody, {
             status: upstream.status,
             statusText: upstream.statusText,
             headers: out,
