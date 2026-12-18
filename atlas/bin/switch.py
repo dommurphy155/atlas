@@ -1,7 +1,7 @@
 """Interactive `atlas switch` command — provider + model picker.
 
 Flow:
-  1. Provider menu (Kilo / OpenRouter / NVIDIA)
+  1. Provider menu (OpenRouter / NVIDIA — API key; Kilo — no key)
   2. Fetch live models for the chosen provider (cached, 6h TTL)
   3. Numbered model list with search-by-substring
   4. Save the selection via the existing runtime_provider.json mechanism
@@ -84,8 +84,6 @@ def _save_favourites(favs: set[str]) -> None:
 
 def _save_selected(provider: str, model: str) -> None:
     """Write the chosen provider + model to the existing runtime_provider.json."""
-    if provider == "opencode" and model.lower().startswith("opencode/"):
-        model = model.split("/", 1)[1].strip()
     RUNTIME_PROVIDER_FILE.parent.mkdir(parents=True, exist_ok=True)
     existing = {}
     if RUNTIME_PROVIDER_FILE.exists():
@@ -286,13 +284,27 @@ def _pick_provider() -> str | None:
     CONSOLE.print()
     CONSOLE.print("[bold]Atlas[/bold] [dim]· switch provider / model[/dim]")
     CONSOLE.print()
-    for i, p in enumerate(PROVIDER_MENU, start=1):
-        CONSOLE.print(f"  [dim]{i}[/dim]  [bold]{p.label:<11}[/bold] [dim]{p.description}[/dim]")
+    groups = (
+        (True, "API KEY REQUIRED", "Free and paid tiers"),
+        (False, "NO API KEY REQUIRED", "Free anonymous access"),
+    )
+    for requires_key, heading, subtitle in groups:
+        entries = [(i, p) for i, p in enumerate(PROVIDER_MENU, start=1)
+                   if p.requires_key is requires_key]
+        if not entries:
+            continue
+        CONSOLE.print(f"[bold]{heading}[/bold]")
+        CONSOLE.print(f"[dim]{subtitle}[/dim]")
+        for i, p in entries:
+            CONSOLE.print(f"{i}. [bold]{p.label}[/bold] — {p.description}")
     CONSOLE.print()
+    # Enter keeps the keyless default (Kilo), as before the regrouping.
+    default = next((str(i) for i, p in enumerate(PROVIDER_MENU, start=1)
+                    if not p.requires_key), "1")
     choice = Prompt.ask(
         "Provider",
         choices=[str(i) for i in range(1, len(PROVIDER_MENU) + 1)],
-        default="1",
+        default=default,
         show_choices=False,
     )
     return PROVIDER_MENU[int(choice) - 1].label
@@ -319,8 +331,6 @@ async def _fetch_for_provider(provider_slug: str):
         return await models_mod.nvidia_models(REPO_ROOT)
     if provider_slug == "kilo":
         return await models_mod.kilo_models(REPO_ROOT, free_only=True)
-    if provider_slug == "opencode":
-        return await models_mod.opencode_models(REPO_ROOT, free_only=True)
     return []
 
 
@@ -368,7 +378,7 @@ def _report_selected(label: str, model: str) -> None:
 def cmd_switch(args) -> int:
     """Interactive provider + model switcher.
 
-    Usage: atlas switch [--openrouter|--nvidia|--kilo|--opencode] [model]
+    Usage: atlas switch [--openrouter|--nvidia|--kilo] [model]
     A provider flag skips the provider menu; a positional model picks it
     directly for that provider (no picker). "skip" is meaningless here.
     """
@@ -379,7 +389,7 @@ def cmd_switch(args) -> int:
 
     # Direct pick: atlas switch --nvidia <model> — save + restart,
     # no interactive menu.
-    if provider_arg in ("openrouter", "nvidia", "kilo", "opencode") and model_arg:
+    if provider_arg in ("openrouter", "nvidia", "kilo") and model_arg:
         provider_slug = provider_arg
         label = _label_for_slug(provider_slug)
         _save_selected(provider_slug, model_arg)
@@ -387,7 +397,7 @@ def cmd_switch(args) -> int:
         _restart()
         return 0
 
-    if provider_arg in ("openrouter", "nvidia", "kilo", "opencode"):
+    if provider_arg in ("openrouter", "nvidia", "kilo"):
         label = _label_for_slug(provider_arg)
         provider_slug = provider_arg
     else:

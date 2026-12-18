@@ -40,7 +40,6 @@ from .config import (
     reload_system_prompt_override,
 )
 from .keypool import KeyPool, load_keys
-from .opencode_sidecar import OpenCodeRelaySidecar
 from .proxy import ProxyCore
 
 # Cross-platform console encoding: configure streams before logging handlers attach.
@@ -162,14 +161,6 @@ async def lifespan(app: FastAPI):
     else:
         keys = _reload_keys_for_provider()
 
-        # Providers with an anonymous default key (OpenCode: "public")
-        # start on it when no real keys exist yet; dropping real keys
-        # into the key file replaces it via the periodic reloader.
-        _default_key = get_provider_config().default_key
-        if not keys and _default_key:
-            log.info("No %s keys found — using anonymous default key", PROVIDER)
-            keys = [_default_key]
-
         if not keys:
             log.warning(
                 "No keys found yet. Expected file: %s (one %s key per line). "
@@ -196,19 +187,6 @@ async def lifespan(app: FastAPI):
 
     core = ProxyCore(pool, provider=PROVIDER)
 
-    # OpenCode Zen free tier needs the Bun relay (Zen rejects Python
-    # httpx transport). Supervise it as a child of this process so
-    # atlas-proxy is the only service to manage; start it before
-    # ProxyCore so the relay is bound before the first prewarm.
-    relay_sidecar: OpenCodeRelaySidecar | None = None
-    if PROVIDER == "opencode":
-        relay_sidecar = OpenCodeRelaySidecar()
-        try:
-            relay_sidecar.start()
-        except Exception as e:  # noqa: BLE001 — never block proxy startup
-            log.warning("opencode relay sidecar start failed (non-fatal): %s", e)
-            relay_sidecar = None
-
     # Start background key reloader (keyless providers have nothing to reload)
     reload_task = (
         None if _keyless else asyncio.create_task(_reload_keys_periodically(pool))
@@ -234,8 +212,6 @@ async def lifespan(app: FastAPI):
     if reload_task is not None:
         reload_task.cancel()
     await core.stop()
-    if relay_sidecar is not None:
-        relay_sidecar.stop()
     app.state.proxy_core = None
     routes.proxy = None
     log.info("Shutdown complete")

@@ -595,8 +595,7 @@ class KeyPool:
         return out
 
 
-_KEY_PREFIXES = ("sk-", "sk-ant-", "sk-proj-", "sk-openai-", NV_KEY_PREFIX,
-                 "oc_sk_")  # oc_sk_: OpenCode Console key (paid/Go models)
+_KEY_PREFIXES = ("sk-", "sk-ant-", "sk-proj-", "sk-openai-", NV_KEY_PREFIX)
 
 
 def load_keys(path: str) -> list[str]:

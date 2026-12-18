@@ -14,7 +14,7 @@ Dark by design. Open source. Yours to run.
 
 ## The problem
 
-**You're spending $20–$200 a month on Claude Code.** Then there's Codex. Then you want to try Hermes, OpenCode or another coding agent, and suddenly you're paying for another subscription, buying more API credits and juggling even more keys.
+**You're spending $20–$200 a month on Claude Code.** Then there's Codex. Then you want to try Hermes or another coding agent, and suddenly you're paying for another subscription, buying more API credits and juggling even more keys.
 
 Before you know it, you're spending **hundreds of dollars a month just to use AI coding tools**. And that's before the headache of moving API keys between agents, editing configuration files and fixing things every time something breaks.
 
@@ -28,7 +28,7 @@ Before you know it, you're spending **hundreds of dollars a month just to use AI
 
 Atlas connects all your AI coding agents through one proxy, giving you access to **free AI models across your entire setup**.
 
-Claude Code, Codex, Hermes, OpenCode — use them all through Atlas. Switch between agents, experiment with different models and run your entire workflow **without paying for multiple subscriptions or buying separate credits**.
+Claude Code, Codex, Hermes — use them all through Atlas. Switch between agents, experiment with different models and run your entire workflow **without paying for multiple subscriptions or buying separate credits**.
 
 Bring your own API keys if you want premium models, or use free model providers when available.
 
@@ -56,7 +56,7 @@ Switch between free and premium models without touching a configuration file. Ad
 
 ### **One setup. Every agent.**
 
-Configure Claude Code, Codex, Hermes, OpenCode or any compatible coding agent once. Atlas handles the routing.
+Configure Claude Code, Codex, Hermes or any compatible coding agent once. Atlas handles the routing.
 
 ### **Free AI. No keys required.**
 
@@ -93,7 +93,7 @@ MIT licensed. Read the code, fork it, modify it and run it yourself. No black bo
 | **Claude Code** | Instant setup with `atlas setup claude` or through the setup wizard. Your settings, permissions and preferences stay untouched. |
 | **Codex** | Instant setup with `atlas setup codex` or through the setup wizard. Your existing config is preserved. |
 | **Hermes** | Instant setup with `atlas setup hermes` or through the setup wizard. Everything else stays as it was. |
-| **Any other agent** | OpenCode, Kilo Code, Pi or any compatible agent. Simply point it at your Atlas proxy and you're connected. |
+| **Any other agent** | Kilo Code, Pi or any compatible agent. Simply point it at your Atlas proxy and you're connected. |
 
 > Every automated configuration change is **backed up first and can be rolled back**.
 

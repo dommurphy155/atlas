@@ -165,8 +165,9 @@ def test_nvidia_models_failure_returns_empty(tmp_path, monkeypatch):
 
 
 def test_provider_menu_shape():
-    keys = {p.key for p in m.PROVIDER_MENU}
-    assert keys == {"openrouter", "nvidia", "kilo", "opencode"}
+    # Grouped order: API-key providers first, then the keyless one.
+    assert [p.key for p in m.PROVIDER_MENU] == ["openrouter", "nvidia", "kilo"]
+    assert [p.requires_key for p in m.PROVIDER_MENU] == [True, True, False]
 
 
 # ---------------------------------------------------------------------------

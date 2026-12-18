@@ -28,17 +28,11 @@ Behaviour flags (data, not code paths):
                       purposes (NVIDIA worker cap; Kilo per-IP quota).
                       OpenRouter decides per-model via the ``:free``
                       suffix instead.
-  default_key         Fallback Bearer key sent when the key file is
-                      empty (OpenCode anonymous tier sends "public").
-                      Real keys in the key file replace it.
-  extra_headers       Per-provider upstream headers merged over the
-                      global defaults in ProxyCore._headers (OpenCode
-                      client-identity + attribution headers).
 """
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -63,12 +57,6 @@ class ProviderConfig:
     native_messages: bool = True
     strict_param_compat: bool = False
     free_tier_always: bool = False
-    default_key: str = ""
-    extra_headers: dict[str, str] = field(default_factory=dict)
-    # Emit per-request session identity headers (OpenCode Zen expects the
-    # CLI's session family: x-opencode-session / x-session-affinity /
-    # X-Session-Id / x-opencode-request, fresh ids per request).
-    session_headers: bool = False
 
     @property
     def chat_url(self) -> str:
@@ -144,49 +132,7 @@ def build_providers(data_dir: str) -> dict[str, ProviderConfig]:
         free_tier_always=True,
     )
 
-    # OpenCode Zen (opencode.ai): the official opencode gateway. The
-    # anonymous free tier authenticates with the literal key "public"
-    # and serves only zero-cost models (catalogue rotates; ~11 of 130
-    # verified $0 on 2026-12-16). Real Console keys (oc_sk_…) unlock
-    # paid/Go models when present in the key file — anonymous "public"
-    # is the fallback, never mixed once real keys exist.
-    #
-    # Default upstream is the LOCAL BUN RELAY (relay/opencode_relay.ts),
-    # supervised by the proxy as a sidecar child (proxy/opencode_sidecar.py
-    # — no separate service to manage; the standalone
-    # atlas-opencode-relay.service unit still works for debugging),
-    # not opencode.ai directly: during a
-    # capture session on 2026-12-16 the identical request (headers+body)
-    # returned 200 through Bun and 429 through curl/node/python from the
-    # same IP — the free tier is gated tighter than headers alone, and
-    # the relay re-emits every request with the real CLI's transport AND
-    # full v2 identity (UA opencode/<channel>/<ver>/cli + x-opencode-*
-    # session family). Direct base_url still works for paid Console
-    # keys (no transport gate observed on those).
-    opencode = ProviderConfig(
-        name="opencode",
-        base_url=_env(
-            "ATLAS_OPENCODE_BASE_URL",
-            "http://127.0.0.1:8790/v1",
-        ),
-        key_prefix="oc_sk_",
-        default_model=_env("ATLAS_OPENCODE_MODEL", "deepseek-v4.1-flash-free"),
-        key_file=str(base / "opencode_data" / "keys.txt"),
-        key_label="OpenCode",
-        native_messages=False,
-        default_key="public",
-        free_tier_always=True,
-        session_headers=True,
-        extra_headers={
-            "User-Agent": _env(
-                "ATLAS_OPENCODE_UA", "opencode/latest/2.5.1/cli"
-            ),
-            "x-opencode-client": "cli",
-        },
-    )
-
-    return {"openrouter": openrouter, "nvidia": nvidia, "kilo": kilo,
-            "opencode": opencode}
+    return {"openrouter": openrouter, "nvidia": nvidia, "kilo": kilo}
 
 
 __all__ = ["ProviderConfig", "build_providers"]
