@@ -103,3 +103,7 @@ dashboard/ai_complaints/shots/
 
 
 data/bound_port
+
+# Bundled Bun binary for the OpenCode relay sidecar — platform-specific,
+# downloaded by install.sh / proxy/opencode_sidecar.py at install/first use.
+relay/bin/

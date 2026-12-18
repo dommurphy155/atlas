@@ -400,6 +400,8 @@ def cmd_stop(args) -> int:
 def _write_runtime_provider(provider: str, model: str = "") -> None:
     """Write data/proxy_data/runtime_provider.json — picked up by proxy on
     next reload / restart."""
+    if provider == "opencode" and model.lower().startswith("opencode/"):
+        model = model.split("/", 1)[1].strip()
     rp_dir = DATA_DIR / "proxy_data"
     rp_dir.mkdir(parents=True, exist_ok=True)
     rp_file = rp_dir / "runtime_provider.json"

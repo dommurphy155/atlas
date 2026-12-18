@@ -136,12 +136,23 @@ def ensure_data_dirs(repo: Path) -> None:
     base = data_dir(repo)
     (base / "openrouter_data").mkdir(parents=True, exist_ok=True)
     (base / "nvda_data").mkdir(parents=True, exist_ok=True)
+    (base / "opencode_data").mkdir(parents=True, exist_ok=True)
     (base / "proxy_data").mkdir(parents=True, exist_ok=True)
 
 
 def nv_key_file(repo: Path) -> Path:
     """NVIDIA key file (nvda_data/keys.txt) under the canonical data dir."""
     return data_dir(repo) / "nvda_data" / "keys.txt"
+
+
+def opencode_key_file(repo: Path) -> Path:
+    """OpenCode Zen key file (opencode_data/keys.txt).
+
+    Optional: real Console keys (oc_sk_…) live here and replace the
+    anonymous "public" default; empty/absent = anonymous free tier.
+    Path mirrors proxy/providers.py's opencode key_file exactly.
+    """
+    return data_dir(repo) / "opencode_data" / "keys.txt"
 
 
 def create_venv(repo: Path, quiet: bool = True) -> bool:
@@ -373,7 +384,13 @@ def write_runtime_provider(repo: Path, provider: str = "openrouter",
     Provider and model are always written together: the proxy resolves the
     runtime model scoped to the recorded provider, so a kilo selection
     carries its kilo model and an openrouter selection carries its model.
+
+    OpenCode models are stored as the bare Zen id: a CLI-style
+    "opencode/<id>" pick is normalized here (the proxy also strips on
+    read, but the file should never carry the prefix).
     """
+    if provider.lower() == "opencode" and model.lower().startswith("opencode/"):
+        model = model.split("/", 1)[1].strip()
     rp = runtime_provider_file(repo)
     rp.parent.mkdir(parents=True, exist_ok=True)
     payload = {"provider": provider, "model": model, "timestamp": int(time.time())}

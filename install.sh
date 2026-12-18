@@ -22,6 +22,22 @@ case "$OS" in
   *) echo "[!] unsupported OS: $OS" >&2; exit 1 ;;
 esac
 
+# Fetch the bundled Bun binary for the OpenCode relay sidecar if no bun
+# is available. The proxy also auto-downloads it on first OpenCode use;
+# fetching at install time makes a fresh install complete and verified.
+# Non-fatal: a failed download is retried lazily by the proxy.
+ensure_relay_bun() {
+  if [ -x "$REPO_ROOT/relay/bin/bun" ] || command -v bun >/dev/null 2>&1 || [ -x "$HOME/.bun/bin/bun" ]; then
+    return 0
+  fi
+  echo "→ fetching bundled Bun for the OpenCode relay (one-time)..."
+  "$REPO_ROOT/.venv/bin/python" -c "
+import sys; sys.path.insert(0, '$REPO_ROOT')
+from proxy.opencode_sidecar import ensure_bun
+sys.exit(0 if ensure_bun() else 1)
+" || echo "[!] bundled Bun download failed — the proxy will retry on first OpenCode use, or install Bun from https://bun.sh" >&2
+}
+
 DRY_RUN=0
 MODE="install"
 while [ $# -gt 0 ]; do
@@ -54,6 +70,7 @@ if [ $DRY_RUN -eq 1 ]; then
   fi
   "$REPO_ROOT/.venv/bin/python" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
   "$REPO_ROOT/.venv/bin/python" -m pip install --quiet -r "$REPO_ROOT/requirements.txt" -r "$REPO_ROOT/requirements-tui.txt" || { echo "[!] pip install failed"; exit 1; }
+  ensure_relay_bun
   exit 0
 fi
 
@@ -105,6 +122,9 @@ fi
 # ---- Install dependencies (quiet)
 "$REPO_ROOT/.venv/bin/python" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
 "$REPO_ROOT/.venv/bin/python" -m pip install --quiet -r "$REPO_ROOT/requirements.txt" -r "$REPO_ROOT/requirements-tui.txt" || { echo "[!] pip install failed"; exit 1; }
+
+# ---- Bundled Bun for the OpenCode relay (skipped if bun already present)
+ensure_relay_bun
 
 # ---- Run the wizard
 cd "$REPO_ROOT"

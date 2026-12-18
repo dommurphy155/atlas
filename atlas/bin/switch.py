@@ -84,6 +84,8 @@ def _save_favourites(favs: set[str]) -> None:
 
 def _save_selected(provider: str, model: str) -> None:
     """Write the chosen provider + model to the existing runtime_provider.json."""
+    if provider == "opencode" and model.lower().startswith("opencode/"):
+        model = model.split("/", 1)[1].strip()
     RUNTIME_PROVIDER_FILE.parent.mkdir(parents=True, exist_ok=True)
     existing = {}
     if RUNTIME_PROVIDER_FILE.exists():

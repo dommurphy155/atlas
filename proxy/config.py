@@ -184,6 +184,10 @@ def _load_runtime_model_for(provider: str) -> str | None:
             if file_provider and file_provider != provider:
                 return None
             model = data.get("model", "").strip()
+            if provider == "opencode" and model.lower().startswith("opencode/"):
+                # Accept CLI display notation ("opencode/<id>") but send the
+                # bare Zen id upstream.
+                model = model.split("/", 1)[1].strip()
             if model:
                 return model
     except Exception as e:

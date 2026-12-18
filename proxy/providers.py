@@ -151,8 +151,11 @@ def build_providers(data_dir: str) -> dict[str, ProviderConfig]:
     # paid/Go models when present in the key file — anonymous "public"
     # is the fallback, never mixed once real keys exist.
     #
-    # Default upstream is the LOCAL BUN RELAY (relay/opencode_relay.ts,
-    # atlas-opencode-relay.service), not opencode.ai directly: during a
+    # Default upstream is the LOCAL BUN RELAY (relay/opencode_relay.ts),
+    # supervised by the proxy as a sidecar child (proxy/opencode_sidecar.py
+    # — no separate service to manage; the standalone
+    # atlas-opencode-relay.service unit still works for debugging),
+    # not opencode.ai directly: during a
     # capture session on 2026-12-16 the identical request (headers+body)
     # returned 200 through Bun and 429 through curl/node/python from the
     # same IP — the free tier is gated tighter than headers alone, and
@@ -176,11 +179,9 @@ def build_providers(data_dir: str) -> dict[str, ProviderConfig]:
         session_headers=True,
         extra_headers={
             "User-Agent": _env(
-                "ATLAS_OPENCODE_UA", "opencode/1.18.16/stable/cli"
+                "ATLAS_OPENCODE_UA", "opencode/latest/2.5.1/cli"
             ),
             "x-opencode-client": "cli",
-            "HTTP-Referer": "https://opencode.ai/",
-            "X-Title": "opencode",
         },
     )
 

@@ -23,7 +23,8 @@ _RUNTIME_PROVIDER = REPO_ROOT / "data" / "proxy_data" / "runtime_provider.json"
 # preserved verbatim on write.
 MANAGED_KEYS = [
     "LISTEN_HOST", "LISTEN_PORT", "ATLAS_OPENROUTER_MODEL",
-    "ATLAS_NV_MODEL", "FORCE_DEFAULT_MODEL", "MAX_RETRIES",
+    "ATLAS_NV_MODEL", "ATLAS_KILO_MODEL", "ATLAS_OPENCODE_MODEL",
+    "FORCE_DEFAULT_MODEL", "FORCE_DEFAULT_MODEL_OC", "MAX_RETRIES",
     "MAX_CONCURRENT_PER_KEY", "COOLDOWN_BASE_SECONDS", "SUSPEND_SECONDS",
     "MODEL_CONTEXT_WINDOW", "MAX_INPUT_TOKENS", "LOG_LEVEL", "LOG_JSON",
 ]
@@ -31,7 +32,7 @@ MANAGED_KEYS = [
 _INT_KEYS = {"LISTEN_PORT", "MAX_RETRIES", "MAX_CONCURRENT_PER_KEY",
              "MODEL_CONTEXT_WINDOW", "MAX_INPUT_TOKENS"}
 _FLOAT_KEYS = {"COOLDOWN_BASE_SECONDS", "SUSPEND_SECONDS"}
-_BOOL_KEYS = {"FORCE_DEFAULT_MODEL", "LOG_JSON"}
+_BOOL_KEYS = {"FORCE_DEFAULT_MODEL", "FORCE_DEFAULT_MODEL_OC", "LOG_JSON"}
 
 # A .env key: letters, digits, underscore; must not start with a digit.
 _KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -84,7 +85,7 @@ def resolved() -> dict[str, Any]:
     runtime = read_runtime_provider()
     provider = runtime.get("provider")
     provider = provider.lower() if isinstance(provider, str) else ""
-    if provider not in ("openrouter", "nvidia", "kilo"):
+    if provider not in ("openrouter", "nvidia", "kilo", "opencode"):
         provider = cfg.PROVIDER
     return {
         "provider": provider,
@@ -104,7 +105,7 @@ def resolved() -> dict[str, Any]:
 
 
 def providers() -> list[str]:
-    return ["kilo", "openrouter", "nvidia"]
+    return ["kilo", "opencode", "openrouter", "nvidia"]
 
 
 def read_runtime_provider() -> dict[str, Any]:
@@ -132,6 +133,9 @@ def write_runtime_provider(provider: str, model: str = "") -> dict[str, Any]:
                 existing = loaded
         except (OSError, ValueError):
             existing = {}
+    if provider.lower() == "opencode" and model.lower().startswith("opencode/"):
+        # Bare Zen id on disk (see setup/core.write_runtime_provider).
+        model = model.split("/", 1)[1].strip()
     existing.update({
         "provider": provider,
         "model": model,
@@ -175,6 +179,9 @@ def read_env() -> dict[str, Any]:
         "LOG_LEVEL": "INFO", "LOG_JSON": "0", "FORCE_DEFAULT_MODEL": "0",
         "ATLAS_OPENROUTER_MODEL": cfg.get_default_model(),
         "ATLAS_NV_MODEL": "",
+        "ATLAS_KILO_MODEL": "",
+        "ATLAS_OPENCODE_MODEL": cfg.get_provider_config("opencode").default_model,
+        "FORCE_DEFAULT_MODEL_OC": "0",
     }
     items = []
     for k in MANAGED_KEYS:

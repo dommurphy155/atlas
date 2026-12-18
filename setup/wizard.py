@@ -2,8 +2,11 @@
 
 Flow (one command):
     1. Bootstrap   — detect OS, check Python >= 3.10, create venv, install deps
-    2. Provider    — pick Kilo (no key) / OpenRouter / NVIDIA; Kilo gets a
-                     free-model picker; keyed providers collect API keys
+    2. Provider    — pick Kilo (no key) / OpenRouter / NVIDIA / OpenCode;
+                     Kilo and OpenCode get free-model pickers (OpenCode
+                     also offers an optional Console key — blank means
+                     the anonymous free tier); keyed providers collect
+                     API keys
                      (EOF/non-interactive defaults to Kilo, no keys needed)
     3. Start proxy — launch with a supervisor so it stays alive after exit
     4. Verify      — confirm /health is up and keys are loaded (Kilo: health only)
@@ -421,7 +424,28 @@ _PROVIDER_CHOICES = [
     ("4", "OpenCode — opencode.ai Zen free models (anonymous tier)", "opencode"),
 ]
 _KILO_DEFAULT_MODEL = "kilo-auto/free"
-_OPENCODE_DEFAULT_MODEL = "deepseek-v4.1-flash-free"
+_OPENCODE_DEFAULT_MODEL = "deepseek-v4.1-flash-free"  # fallback only — see _opencode_default_model()
+
+
+def _opencode_default_model(repo: Path) -> str:
+    """Registry default for OpenCode (single source of truth).
+
+    Reads proxy/providers.py's opencode row (env ATLAS_OPENCODE_MODEL or
+    its compiled default) so the wizard picker, `atlas switch`, and the
+    running proxy can never disagree on the fallback model. Any import
+    failure falls back to the verified constant above.
+    """
+    try:
+        if str(repo) not in sys.path:
+            sys.path.insert(0, str(repo))
+        from proxy.providers import build_providers  # noqa: WPS433
+
+        model = build_providers(str(core.data_dir(repo)))["opencode"].default_model
+        if model.lower().startswith("opencode/"):
+            model = model.split("/", 1)[1].strip()
+        return model or _OPENCODE_DEFAULT_MODEL
+    except Exception:
+        return _OPENCODE_DEFAULT_MODEL
 
 
 def _pick_provider() -> str:
@@ -533,6 +557,7 @@ def _pick_opencode_model(repo: Path) -> str:
     Same numbered-list presentation as `atlas switch`. EOF/failure →
     the registry default; never blocks installation.
     """
+    _OPENCODE_DEFAULT_MODEL = _opencode_default_model(repo)  # local shadow of the fallback constant
     _section("OPENCODE MODEL")
     models = _opencode_models(repo)
     if not models:
@@ -613,6 +638,62 @@ def _save_nv_keys(repo: Path, keys: list[str]) -> tuple[int, int]:
     return added, total
 
 
+def _collect_opencode_keys(repo: Path) -> list[str]:
+    """Prompt for OPTIONAL OpenCode Console API key(s); blank = anonymous.
+
+    Unlike NVIDIA, an empty result is a valid selection: the Zen free
+    tier runs on the anonymous "public" key with no key file at all.
+    A real Console key (oc_sk_…) unlocks paid/Go models and replaces
+    the anonymous default in the proxy key pool. EOF also = anonymous.
+    """
+    target = core.opencode_key_file(repo)
+    existing = core.read_keys(target)
+    _section("OPENCODE KEY (OPTIONAL)")
+    CONSOLE.print("  [dim]Leave blank for the anonymous Zen free tier — no key needed.[/dim]")
+    CONSOLE.print("  [dim]An OpenCode Console key (oc_sk_…) unlocks paid/Go models.[/dim]")
+    if existing:
+        CONSOLE.print(f"  [dim]{len(existing)} key(s) already saved in {target}[/dim]")
+        try:
+            if not Confirm.ask("Add more keys?", default=False):
+                return existing
+        except (EOFError, KeyboardInterrupt):
+            return existing
+    keys = list(existing)
+    while True:
+        try:
+            key = Prompt.ask(
+                "OpenCode Console API key (blank = anonymous free tier)",
+                default="", password=True,
+            ).strip()
+        except (EOFError, KeyboardInterrupt):
+            key = ""
+        if not key:
+            break
+        if key in keys:
+            CONSOLE.print("  [yellow]already saved[/yellow]")
+            continue
+        if not key.startswith("oc_sk_"):
+            CONSOLE.print(
+                "  [yellow]⚠ warning: does not look like an OpenCode Console "
+                "key (expected 'oc_sk_' prefix) — saving anyway[/yellow]"
+            )
+        keys.append(key)
+        CONSOLE.print("  [green]✓ Key saved[/green]")
+        try:
+            if not Confirm.ask("Add another API key?", default=False):
+                break
+        except (EOFError, KeyboardInterrupt):
+            break
+    return keys
+
+
+def _save_opencode_keys(repo: Path, keys: list[str]) -> tuple[int, int]:
+    target = core.opencode_key_file(repo)
+    added = core.append_keys(target, keys)
+    total = len(core.read_keys(target))
+    return added, total
+
+
 def _verify_selected(repo: Path, provider: str, expected_keys: int,
                      key_path: Path | None) -> tuple[bool, str]:
     """Health + (for keyed providers) key-presence verification.
@@ -628,6 +709,13 @@ def _verify_selected(repo: Path, provider: str, expected_keys: int,
         return True, (f"healthy on 127.0.0.1:{port} — Kilo needs no API key "
                       f"(free tier, 200 req/hour/IP)")
     if provider == "opencode":
+        if key_path is not None:
+            actual = core.read_keys(key_path)
+            if len(actual) < expected_keys:
+                return False, (f"expected {expected_keys} key(s) in {key_path}, "
+                               f"found {len(actual)}")
+            return True, (f"healthy on 127.0.0.1:{port} with {len(actual)} "
+                          f"OpenCode Console key(s)")
         return True, (f"healthy on 127.0.0.1:{port} — OpenCode Zen anonymous "
                       f"free tier (per-IP quota, no API key)")
     if key_path is not None:
@@ -813,8 +901,17 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
                       f"[bold]{selected_model}[/bold], no API key needed.")
     elif provider == "opencode":
         selected_model = _pick_opencode_model(repo)
-        CONSOLE.print(f"  [green]✓ OpenCode selected[/green] — model "
-                      f"[bold]{selected_model}[/bold], anonymous free tier.")
+        oc_keys = _collect_opencode_keys(repo)
+        if oc_keys:
+            _added, _total = _save_opencode_keys(repo, oc_keys)
+            CONSOLE.print(f"  [dim]Add more keys anytime: {core.opencode_key_file(repo)}[/dim]")
+            expected_keys = len(oc_keys)
+            key_path = core.opencode_key_file(repo)
+            CONSOLE.print(f"  [green]✓ OpenCode selected[/green] — model "
+                          f"[bold]{selected_model}[/bold], Console key saved.")
+        else:
+            CONSOLE.print(f"  [green]✓ OpenCode selected[/green] — model "
+                          f"[bold]{selected_model}[/bold], anonymous free tier.")
     elif provider == "nvidia":
         nv_keys = _collect_nv_keys(repo)
         if not nv_keys:
@@ -860,8 +957,12 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
         CONSOLE.print("  [green]✓[/green] Kilo free tier active — no API key "
                       "loaded (200 req/hour/IP anonymous allowance)")
     elif provider == "opencode":
-        CONSOLE.print("  [green]✓[/green] OpenCode Zen free tier active — "
-                      "anonymous key, no API key needed")
+        if key_path is not None:
+            CONSOLE.print(f"  [green]✓[/green] OpenCode active — "
+                          f"{expected_keys} Console key(s) loaded")
+        else:
+            CONSOLE.print("  [green]✓[/green] OpenCode Zen free tier active — "
+                          "anonymous key, no API key needed")
     else:
         CONSOLE.print(f"  [green]✓[/green] {expected_keys} API key loaded")
 
@@ -910,7 +1011,7 @@ def main() -> int:
         print()
         print("Usage:  python -m setup.wizard")
         print()
-        print("Flow: bootstrap -> choose provider (Kilo/OpenRouter/NVIDIA) -> "
+        print("Flow: bootstrap -> choose provider (Kilo/OpenRouter/NVIDIA/OpenCode) -> "
               "start proxy -> verify -> exit.")
         print("Run interactively; no arguments required.")
         return 0

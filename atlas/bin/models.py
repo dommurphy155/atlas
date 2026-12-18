@@ -34,7 +34,7 @@ class Model:
     """A single model returned by a provider catalogue."""
     id: str
     name: str
-    provider: str                              # "openrouter" | "nvidia" | "kilo"
+    provider: str                              # "openrouter" | "nvidia" | "kilo" | "opencode"
     pricing: dict = field(default_factory=dict)   # raw pricing dict (strings → float)
     context_length: int = 0
     modalities: list[str] = field(default_factory=list)  # INPUT ["text"], ["text","image"], etc.
