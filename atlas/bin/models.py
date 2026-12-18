@@ -768,8 +768,8 @@ class ProviderMenu:
 
 
 PROVIDER_MENU = [
-    ProviderMenu("kilo", "Kilo", "Free models, no API key (anonymous tier)"),
-    ProviderMenu("opencode", "OpenCode", "opencode.ai Zen — free models, anonymous tier"),
-    ProviderMenu("openrouter", "OpenRouter", "400+ models, free tier, agentic leaderboard"),
-    ProviderMenu("nvidia", "NVIDIA", "NIM inference endpoints, no key required"),
+    ProviderMenu("kilo", "Kilo", "No API key required — free models (anonymous tier)"),
+    ProviderMenu("opencode", "OpenCode", "No API key required — opencode.ai Zen free models (anonymous tier)"),
+    ProviderMenu("openrouter", "OpenRouter", "API key required — 400+ models, free tier, agentic leaderboard"),
+    ProviderMenu("nvidia", "NVIDIA", "API key required — NIM inference endpoints"),
 ]

@@ -12,8 +12,8 @@ sys.path.insert(0, str(REPO / "atlas" / "bin"))
 import deps  # noqa: E402
 
 
-def test_requirement_files_include_tui():
-    assert "requirements-tui.txt" in deps.REQUIREMENT_FILES
+def test_requirement_files_single():
+    assert deps.REQUIREMENT_FILES == ("requirements.txt",)
     assert "textual" in deps.PROBE_MODULES
 
 
@@ -50,9 +50,8 @@ def test_ensure_deps_loud_when_still_broken(tmp_path, monkeypatch):
         deps.ensure_deps(tmp_path)
 
 
-def test_pip_install_uses_dash_r_for_both(tmp_path, monkeypatch):
+def test_pip_install_uses_dash_r(tmp_path, monkeypatch):
     (tmp_path / "requirements.txt").touch()
-    (tmp_path / "requirements-tui.txt").touch()
     seen = {}
 
     class R:
@@ -63,11 +62,14 @@ def test_pip_install_uses_dash_r_for_both(tmp_path, monkeypatch):
                         lambda cmd, **kw: seen.update(cmd=cmd) or R())
     deps.pip_install(tmp_path, Path("/x/python"))
     cmd = seen["cmd"]
-    assert cmd.count("-r") == 2
-    assert any(c.endswith("requirements-tui.txt") for c in cmd)
+    assert cmd.count("-r") == 1
+    assert any(c.endswith("requirements.txt") for c in cmd)
 
 
-def test_installers_install_tui_deps():
+def test_installers_use_single_requirements():
     for rel in ("install.sh", "install.ps1", "setup/core.py",
                 "npm/lib/install.js"):
-        assert "requirements-tui" in (REPO / rel).read_text(), rel
+        text = (REPO / rel).read_text()
+        assert "requirements.txt" in text, rel
+        assert "requirements-tui" not in text, rel
+        assert "requirements-dev" not in text, rel

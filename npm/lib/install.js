@@ -186,10 +186,9 @@ async function bootstrapVenv(installRoot) {
     180000,
   );
   const req = path.join(installRoot, "requirements.txt");
-  const tuiReq = path.join(installRoot, "requirements-tui.txt");
   const pip = await runCapture(
     venvPy,
-    ["-m", "pip", "install", "--quiet", "--no-input", "-r", req, "-r", tuiReq],
+    ["-m", "pip", "install", "--quiet", "--no-input", "-r", req],
     600000,
   );
   if (pip.code !== 0) throw new Error(`pip install failed: ${pip.stderr}`);

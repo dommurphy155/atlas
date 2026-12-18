@@ -2,7 +2,7 @@
 
 Terminal-only Atlas dashboard (Textual), branch `feat/tui`.
 
-    .venv/bin/pip install -r requirements-tui.txt
+    .venv/bin/pip install -r requirements.txt
     atlas tui
 
 **Independent of the web dashboard.** Locally the TUI never talks to

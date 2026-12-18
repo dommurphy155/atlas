@@ -2,7 +2,7 @@
 
 The YogSotho failure: fresh install, `atlas tui` -> "No module named
 textual", user told to pip-install by hand (and a missing `-r` made
-that fail too). Never again: installers install ALL requirement files,
+that fail too). Never again: installers install the single requirements.txt,
 `atlas update` re-ensures them on every run, and `atlas tui`
 auto-installs instead of dead-ending.
 
@@ -16,9 +16,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Every requirements file a full Atlas install needs. TUI deps are NOT
-# optional in practice — `atlas tui` is a headline command.
-REQUIREMENT_FILES = ("requirements.txt", "requirements-tui.txt")
+# The single requirements file a full Atlas install needs (TUI + dev included).
+REQUIREMENT_FILES = ("requirements.txt",)
 
 # Import probe: one representative module per surface. If any fails the
 # install is broken, whatever pip claimed.
@@ -102,7 +101,7 @@ def ensure_deps(repo_root: Path, *, always_install: bool = False,
         steps.append("venv created")
     ok, detail = probe(py)
     if always_install or not ok:
-        log("installing dependencies (requirements.txt + requirements-tui.txt)")
+        log("installing dependencies (requirements.txt)")
         try:
             pip_install(repo_root, py)
             steps.append("python deps installed")

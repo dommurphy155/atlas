@@ -177,9 +177,6 @@ def install_requirements(repo: Path, venv_py: Path, quiet: bool = True) -> bool:
         print(f"[!] requirements.txt not found at {req}", file=sys.stderr)
         return False
     req_args = ["-r", str(req)]
-    tui_req = repo / "requirements-tui.txt"
-    if tui_req.exists():
-        req_args += ["-r", str(tui_req)]
     log = repo / ".installer.log"
     base = ["-q"] if quiet else ["-v"]
     try:

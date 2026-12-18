@@ -5,7 +5,7 @@ Atlas is maintained as a single-operator project, but patches are welcome.
 ## Setup
 
 ```bash
-pip install -r requirements.txt -r requirements-dev.txt
+pip install -r requirements.txt
 cd dashboard/web && npm install
 ```
 

@@ -69,7 +69,7 @@ if [ $DRY_RUN -eq 1 ]; then
     python3 -m venv "$REPO_ROOT/.venv"
   fi
   "$REPO_ROOT/.venv/bin/python" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
-  "$REPO_ROOT/.venv/bin/python" -m pip install --quiet -r "$REPO_ROOT/requirements.txt" -r "$REPO_ROOT/requirements-tui.txt" || { echo "[!] pip install failed"; exit 1; }
+  "$REPO_ROOT/.venv/bin/python" -m pip install --quiet -r "$REPO_ROOT/requirements.txt" || { echo "[!] pip install failed"; exit 1; }
   ensure_relay_bun
   exit 0
 fi
@@ -121,7 +121,7 @@ fi
 
 # ---- Install dependencies (quiet)
 "$REPO_ROOT/.venv/bin/python" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
-"$REPO_ROOT/.venv/bin/python" -m pip install --quiet -r "$REPO_ROOT/requirements.txt" -r "$REPO_ROOT/requirements-tui.txt" || { echo "[!] pip install failed"; exit 1; }
+"$REPO_ROOT/.venv/bin/python" -m pip install --quiet -r "$REPO_ROOT/requirements.txt" || { echo "[!] pip install failed"; exit 1; }
 
 # ---- Bundled Bun for the OpenCode relay (skipped if bun already present)
 ensure_relay_bun

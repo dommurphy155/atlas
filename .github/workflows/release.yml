@@ -31,12 +31,12 @@ jobs:
       - name: Install Python deps
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt
+          pip install -r requirements.txt
       - name: Gates (lint, types, tests, frontend)
         run: |
           ruff check proxy dashboard atlas setup tests
           mypy proxy dashboard/api atlas/bin setup
-          python -m venv .venv && .venv/bin/python -m pip install -q -r requirements.txt -r requirements-dev.txt
+          python -m venv .venv && .venv/bin/python -m pip install -q -r requirements.txt
           .venv/bin/python -m pytest tests/ -q --cov=proxy --cov=dashboard/api --cov=atlas/bin --cov=setup --cov-report=json:coverage.json --cov-fail-under=72 -p no:cacheprovider
           .venv/bin/python scripts/check_coverage_floors.py coverage.json
       - name: Frontend lint + tests + npm installer tests

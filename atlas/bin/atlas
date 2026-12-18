@@ -670,7 +670,7 @@ def cmd_tokens(args) -> int:
 
 
 def cmd_tui(args) -> int:
-    """Terminal-only dashboard (Textual). Optional dep: requirements-tui.txt.
+    """Terminal-only dashboard (Textual). Textual is in requirements.txt.
 
     The CLI shebang is env python3, so an activated foreign venv (or the
     system python) may lack textual even when the Atlas .venv has it.

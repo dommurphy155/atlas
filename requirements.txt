@@ -1,4 +1,4 @@
-# Atlas Translation Proxy + installer dependencies
+# Atlas — ALL dependencies (proxy, dashboard, TUI, dev/test) in one file
 # Install with: python -m pip install -r requirements.txt
 #
 # Every line names its consumer surface. ALL direct deps are pinned to
@@ -22,3 +22,12 @@ argon2-cffi==25.1.0       # admin password hashing
 cryptography==50.0.2      # TOTP secret envelope encryption (AES-GCM)
 # Optional performance optimisation; unsupported on Windows.
 uvloop==0.23.0 ; platform_system != "Windows"
+
+# TUI: terminal-only dashboard
+textual==8.2.8            # atlas tui
+# Dev/test (playwright also needs: python -m playwright install chromium)
+pytest==9.2.0
+pytest-cov==7.1.0
+playwright==1.62.0
+ruff==0.15.20
+mypy==2.3.0
