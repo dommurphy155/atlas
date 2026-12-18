@@ -206,6 +206,16 @@ class OpenCodeRelaySidecar:
             return False
         env = dict(os.environ)
         env["OPENCODE_RELAY_PORT"] = str(self._port)
+        # Point the relay's persisted project-id dir at the proxy's
+        # canonical data dir (unless the operator overrode it), so the
+        # relay never falls back to a machine-specific default path.
+        if not env.get("OPENCODE_RELAY_DATA"):
+            try:
+                from .config import DATA_DIR
+
+                env["OPENCODE_RELAY_DATA"] = str(Path(DATA_DIR) / "opencode_data")
+            except Exception:  # noqa: BLE001 — relay derives <repo>/data itself
+                pass
         try:
             self._proc = subprocess.Popen(
                 [bun, "run", str(script)],

@@ -45,7 +45,15 @@ const UA = process.env.OPENCODE_RELAY_UA || "opencode/latest/2.5.1/cli";
 
 // Stable per-install project id (32 hex), persisted — mirrors opencode's
 // x-opencode-project semantics.
-const DATA_DIR = process.env.OPENCODE_RELAY_DATA ?? "/root/atlas/data/opencode_data";
+// Default location derives from this file's own path (<repo>/data/…),
+// honouring ATLAS_DATA_DIR (the proxy's canonical data dir) when set —
+// never a machine-specific absolute path. The sidecar also passes
+// OPENCODE_RELAY_DATA explicitly (see proxy/opencode_sidecar.py).
+const DATA_DIR =
+    process.env.OPENCODE_RELAY_DATA ??
+    (process.env.ATLAS_DATA_DIR
+        ? `${process.env.ATLAS_DATA_DIR}/opencode_data`
+        : `${import.meta.dir}/../data/opencode_data`);
 mkdirSync(DATA_DIR, { recursive: true });
 const PID_FILE = `${DATA_DIR}/relay_project_id`;
 let projectId = "";
