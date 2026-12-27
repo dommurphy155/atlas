@@ -263,8 +263,6 @@ def _current_runtime():
 def service_action(action: str) -> bool:
     """Dispatch start/stop/restart/status to the active runtime impl."""
     rt = _current_runtime()
-    if action in ("start", "stop", "restart"):
-        CONSOLE.print(dim(f"  runtime: {rt.info.label}" + (f" ({rt.info.session})" if rt.info.session and rt.info.session != rt.info.label else "")))
     if action == "start":
         ok, msg = rt.start()
     elif action == "stop":
@@ -409,10 +407,6 @@ def _write_runtime_provider(provider: str, model: str = "") -> None:
         "timestamp": int(time.time()),
     }
     rp_file.write_text(json.dumps(config, indent=2))
-    if model:
-        CONSOLE.print(dim(f"  runtime_provider.json → {provider} ({model})"))
-    else:
-        CONSOLE.print(dim(f"  runtime_provider.json → {provider}"))
 
 
 def cmd_restart(args) -> int:
@@ -667,6 +661,11 @@ def cmd_tokens(args) -> int:
     return _lazy_dispatch("tokens_cli", args)
 
 
+def cmd_local(args) -> int:
+    """Managed local models: hardware/catalogue/install/list/status."""
+    return _lazy_dispatch("local_cli", args)
+
+
 def cmd_tui(args) -> int:
     """Terminal-only dashboard (Textual). Textual is in requirements.txt.
 
@@ -909,6 +908,7 @@ SUBCOMMANDS = {
     "setup":           cmd_setup,
     "ports":           cmd_ports,
     "tokens":          cmd_tokens,
+    "local":           cmd_local,
     "tui":             cmd_tui,
     "--version":       cmd_version,
     "-v":              cmd_version,
@@ -936,9 +936,37 @@ HELP_TEXT = f"""
   [cyan]atlas[/cyan] restart --openrouter   Switch back to OpenRouter
   [cyan]atlas[/cyan] restart --nvidia --model MODEL
   [cyan]atlas[/cyan] restart --kilo [MODEL]   Kilo free tier (no key); MODEL optional
+  [cyan]atlas[/cyan] restart --dahl [MODEL]   Dahl (API key); MODEL optional
+  [cyan]atlas[/cyan] restart --inferaft [MODEL] Inferaft (API key); MODEL optional
+  [cyan]atlas[/cyan] restart --openai|--anthropic|--google|--xai|--deepseek|--zai|--moonshot|--minimax|--alibaba|--mistral|--cohere [MODEL]
+                                  PAID TIER makers (billed to your account)
+  [cyan]atlas[/cyan] restart --local [MODEL]    Local model server (custom URL); MODEL optional
   [cyan]atlas[/cyan] switch               Interactive provider + model picker
   [cyan]atlas[/cyan] switch --nvidia      Pick an NVIDIA model
   [cyan]atlas[/cyan] switch --kilo        Pick a Kilo free model
+  [cyan]atlas[/cyan] switch --dahl        Pick a Dahl model
+  [cyan]atlas[/cyan] switch --inferaft    Pick an Inferaft model
+  [cyan]atlas[/cyan] switch --<paid>      Pick a PAID model (openai/anthropic/google/xai/deepseek/zai/moonshot/minimax/alibaba/mistral/cohere)
+  [cyan]atlas[/cyan] switch --openrouter  Pick an OpenRouter model
+  [cyan]atlas[/cyan] switch --local       Set local model URL + pick its model
+  [cyan]atlas[/cyan] restart/switch --skip  Restart without a provider override
+  [dim]Paid aliases: --gemini --kimi --qwen --grok --claude --gpt[/dim]
+
+[bold]Local Models[/bold]
+  [cyan]atlas[/cyan] local hardware       Detected host hardware for local models
+  [cyan]atlas[/cyan] local catalogue [--all]  Local models rated for this host
+  [cyan]atlas[/cyan] local install ID [--quant Q] [--context N] [--mmproj]
+                                  Download + register a managed local model
+  [cyan]atlas[/cyan] local list           Installed managed models
+  [cyan]atlas[/cyan] local load PRESET    Load a model in the managed runtime
+  [cyan]atlas[/cyan] local unload [PRESET]  Unload a model (default: current)
+  [cyan]atlas[/cyan] local remove PRESET  Uninstall a managed model
+  [cyan]atlas[/cyan] local select PRESET  Start + load + activate managed model
+  [cyan]atlas[/cyan] local probe PRESET   Tool-call probe suite
+  [cyan]atlas[/cyan] local benchmark PRESET  Measured tok/s vs estimate
+  [cyan]atlas[/cyan] local catalogue-update URL  Fetch verified remote catalogue
+  [cyan]atlas[/cyan] local runtime install|start|stop  Managed runtime lifecycle
+  [cyan]atlas[/cyan] local status         Local sources + managed runtime status
 
 [bold]Insight[/bold]
   [cyan]atlas[/cyan] status               Service + HTTP + key summary
@@ -950,7 +978,7 @@ HELP_TEXT = f"""
   [cyan]atlas[/cyan] check                Diagnostics via install.sh --check on the local install
 
 [bold]Keys[/bold]
-  [cyan]atlas[/cyan] import-key <KEY>      Append a single key to the key file
+  [cyan]atlas[/cyan] import-key <KEY> [--dry-run]  Append a single key to the key file
   [cyan]atlas[/cyan] import-key-file <PATH>  Append keys from a file (one per line)
   [cyan]atlas[/cyan] import-key-file <PATH> --dry-run  Preview without writing
   [dim]Imports are append+dedupe — the existing key file is never overwritten.[/dim]
@@ -977,10 +1005,11 @@ HELP_TEXT = f"""
   [cyan]atlas[/cyan] setup codex          Point Codex CLI at the Atlas proxy
   [cyan]atlas[/cyan] setup claude         Point Claude Code at the Atlas proxy
   [cyan]atlas[/cyan] setup hermes         Point Hermes Agent at the Atlas proxy
+  [cyan]atlas[/cyan] setup <harness> --rollback  Restore harness config from rollback manifest
   [dim]Backs up and surgically edits only the endpoint + key; the rest is untouched.[/dim]
 
 [bold]Misc[/bold]
-  [cyan]atlas[/cyan] version              Print version + paths
+  [cyan]atlas[/cyan] version              Print version + paths (also -v / --version)
   [cyan]atlas[/cyan] update               Update Atlas (incremental; keeps your data)
 
 [dim]Fuzzy-matched: 'atlas srt' → restart, 'atlas satus' → status.
@@ -999,6 +1028,7 @@ examples:
   atlas stop                           Stop the proxy
   atlas restart --openrouter minimax/mimax-m3:free  Restart + switch provider+model
   atlas restart --kilo kilo-auto/free  Restart on Kilo (no key; model optional)
+  atlas restart --dahl deepseek-ai/DeepSeek-V4-Flash-0731  Restart on Dahl
   atlas switch --nvidia                Restart + NVIDIA provider
   atlas install --dry-run              Preview the install without changes
   atlas uninstall --dry-run            Preview the removal without changes
@@ -1019,6 +1049,26 @@ examples:
                          help="Switch to NVIDIA provider")
         sp.add_argument("--kilo", action="store_const", const="kilo", dest="provider",
                          help="Switch to Kilo provider (free models, no API key)")
+        sp.add_argument("--dahl", action="store_const", const="dahl", dest="provider",
+                         help="Switch to Dahl provider (API key required)")
+        sp.add_argument("--inferaft", action="store_const", const="inferaft", dest="provider",
+                         help="Switch to Inferaft provider (API key required)")
+        for _slug, _label in (("openai", "OpenAI"), ("anthropic", "Anthropic"),
+                              ("google", "Google"), ("xai", "xAI"),
+                              ("deepseek", "DeepSeek"), ("zai", "Z.ai"),
+                              ("moonshot", "Moonshot"), ("minimax", "MiniMax"),
+                              ("alibaba", "Alibaba"), ("mistral", "Mistral"),
+                              ("cohere", "Cohere")):
+            sp.add_argument(f"--{_slug}", action="store_const", const=_slug,
+                            dest="provider",
+                            help=f"Switch to {_label} (PAID TIER, billed to your account)")
+        for _alias, _slug in (("gemini", "google"), ("kimi", "moonshot"),
+                              ("qwen", "alibaba"), ("grok", "xai"),
+                              ("claude", "anthropic"), ("gpt", "openai")):
+            sp.add_argument(f"--{_alias}", action="store_const", const=_slug,
+                            dest="provider", help=f"Alias for --{_slug} (PAID TIER)")
+        sp.add_argument("--local", action="store_const", const="local", dest="provider",
+                         help="Switch to a local model server (custom URL)")
         sp.add_argument("--skip", action="store_const", const="skip", dest="provider",
                          help="Restart without a provider override")
         sp.add_argument("model", nargs="?", default=None,
@@ -1041,6 +1091,13 @@ examples:
 
     # tokens — read-only analytics over existing proxy records
     sub.add_parser("tokens", help="Show token usage analytics")
+
+    # local <hardware|catalogue|install|list|load|unload|remove|status|runtime …>
+    # Remainder passed through; local_cli owns its own argument parsing.
+    sp_local = sub.add_parser("local", help="Managed local models")
+    sp_local.add_argument("local_args", nargs=argparse.REMAINDER,
+                          help="local subcommand + args (see `atlas local --help`)")
+    sp_local.set_defaults(_atlas_cmd=cmd_local)
 
     # tui — terminal-only dashboard
     sub.add_parser("tui", help="Terminal-only dashboard (Textual)")
@@ -1095,6 +1152,11 @@ def main() -> int:
     # Special-case --version / -v before argparse so they don't get fuzzed
     if sys.argv[1] in ("--version", "-v"):
         return cmd_version(None)
+
+    # `atlas local --help`: argparse would print a stub for the REMAINDER
+    # passthrough; local_cli owns the real usage text.
+    if sys.argv[1] == "local" and (len(sys.argv) == 2 or sys.argv[2] in ("-h", "--help", "help")):
+        return _lazy_dispatch("local_cli", sys.argv[2:])
 
     # Fuzzy pre-parse: argparse exits 2 on unknown commands before any
     # post-parse suggestion code could run, so resolve typos HERE, before

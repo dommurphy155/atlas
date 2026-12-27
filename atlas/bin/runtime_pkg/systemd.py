@@ -2,7 +2,9 @@
 
 from .base import *
 from .base import (
+    ServiceSpec,
     _run_quiet,
+    proxy_service_spec,
     data_dir_override,
     env_file_path,
 )
@@ -74,13 +76,14 @@ def _system_systemd_allowed(env: RuntimeEnv | None = None) -> bool:
 
 class SystemdRuntime:
     def __init__(self, env: RuntimeEnv, repo_root: Path, service_name: str,
-                 venv_py: Path) -> None:
+                 venv_py: Path, spec: ServiceSpec | None = None) -> None:
         self.env = env
         self.repo_root = repo_root
         # Strip any directory components / traversal sequences: service_name
         # flows into a filesystem path (unit_path) and may originate from the
         # ATLAS_SERVICE_NAME env var. Path(...).name neutralises both.
-        self.service_name = Path(service_name).name
+        self.spec = spec or proxy_service_spec(repo_root, venv_py, service_name)
+        self.service_name = Path(self.spec.unit_name).name
         self.venv_py = venv_py
         self.info = RuntimeInfo(
             mode="systemd",
@@ -111,24 +114,29 @@ class SystemdRuntime:
                 f"system systemd not authorised: set {ALLOW_SYSTEM_SYSTEMD_ENV}=1 "
                 "in the invoking environment to opt in"
             )
-        env_lines = ""
+        env_lines = "".join(
+            f"Environment={_systemd_env_assignment(k, str(v))}\n"
+            for k, v in self.spec.env.items())
         override = data_dir_override()
-        if override:
+        if override and self.spec.env_file is not None:
             # npm: the unit does not inherit the shim's environment, so the
             # canonical data dir must be written into the unit explicitly.
-            env_lines = f"Environment={_systemd_env_assignment('ATLAS_DATA_DIR', override)}\n"
+            env_lines += f"Environment={_systemd_env_assignment('ATLAS_DATA_DIR', override)}\n"
+        env_file_line = (f"EnvironmentFile=-{_systemd_quote(str(self.spec.env_file))}\n"
+                         if self.spec.env_file is not None else "")
+        exec_start = " ".join(_systemd_quote(a) for a in self.spec.argv)
         unit = f"""[Unit]
-Description=Atlas Proxy
+Description={self.spec.description}
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory={_systemd_quote(str(self.repo_root))}
-ExecStart={_systemd_quote(str(self.venv_py))} -m proxy.main
+WorkingDirectory={_systemd_quote(str(self.spec.cwd))}
+ExecStart={exec_start}
 Restart=on-failure
 RestartSec=5
-{env_lines}EnvironmentFile=-{_systemd_quote(str(env_file_path(self.repo_root)))}
+{env_lines}{env_file_line}
 
 [Install]
 WantedBy=multi-user.target
@@ -226,11 +234,12 @@ WantedBy=multi-user.target
 
 class SystemdUserRuntime:
     def __init__(self, env: RuntimeEnv, repo_root: Path, service_name: str,
-                 venv_py: Path) -> None:
+                 venv_py: Path, spec: ServiceSpec | None = None) -> None:
         self.env = env
         self.repo_root = repo_root
         # Strip directory components / traversal (see SystemdRuntime above).
-        self.service_name = Path(service_name).name
+        self.spec = spec or proxy_service_spec(repo_root, venv_py, service_name)
+        self.service_name = Path(self.spec.unit_name).name
         self.venv_py = venv_py
         self.info = RuntimeInfo(
             mode="systemd-user",
@@ -247,22 +256,27 @@ class SystemdUserRuntime:
         unit_dir = Path.home() / ".config" / "systemd" / "user"
         unit_path = unit_dir / self.service_name
 
-        env_lines = ""
+        env_lines = "".join(
+            f"Environment={_systemd_env_assignment(k, str(v))}\n"
+            for k, v in self.spec.env.items())
         override = data_dir_override()
-        if override:
+        if override and self.spec.env_file is not None:
             # npm: keep the unit pointed at the canonical data dir.
-            env_lines = f"Environment={_systemd_env_assignment('ATLAS_DATA_DIR', override)}\n"
+            env_lines += f"Environment={_systemd_env_assignment('ATLAS_DATA_DIR', override)}\n"
+        env_file_line = (f"EnvironmentFile=-{_systemd_quote(str(self.spec.env_file))}\n"
+                         if self.spec.env_file is not None else "")
+        exec_start = " ".join(_systemd_quote(a) for a in self.spec.argv)
         unit = f"""[Unit]
-Description=Atlas Proxy
+Description={self.spec.description}
 After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory={_systemd_quote(str(self.repo_root))}
-ExecStart={_systemd_quote(str(self.venv_py))} -m proxy.main
+WorkingDirectory={_systemd_quote(str(self.spec.cwd))}
+ExecStart={exec_start}
 Restart=on-failure
 RestartSec=5
-{env_lines}EnvironmentFile=-{_systemd_quote(str(env_file_path(self.repo_root)))}
+{env_lines}{env_file_line}
 
 [Install]
 WantedBy=default.target

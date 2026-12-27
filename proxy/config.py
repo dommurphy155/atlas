@@ -21,7 +21,8 @@ import os
 from pathlib import Path
 
 from .logger import get_logger, log
-from .providers import ProviderConfig, build_providers
+from .providers import (PAID_PROVIDER_NAMES, ProviderConfig, build_providers,
+                        normalize_provider)
 
 
 # ---------------------------------------------------------------------------
@@ -83,7 +84,7 @@ FALLBACK_KEY_FILE: str = _env(
 # ---------------------------------------------------------------------------
 # Provider registry — defined in providers.py, built here from DATA_DIR
 # ---------------------------------------------------------------------------
-# The registry itself (ProviderConfig rows for openrouter / nvidia / kilo)
+# The registry itself (ProviderConfig rows for every supported provider)
 # lives in proxy/providers.py so adding a provider is one row. config.py
 # builds it once from the canonical DATA_DIR and re-exports the public
 # names below — existing importers keep working unchanged.
@@ -93,6 +94,9 @@ PROVIDERS: dict[str, ProviderConfig] = _PROVIDERS_BUILT
 OPENROUTER_CONFIG: ProviderConfig = PROVIDERS["openrouter"]
 NVIDIA_CONFIG: ProviderConfig = PROVIDERS["nvidia"]
 KILO_CONFIG: ProviderConfig = PROVIDERS["kilo"]
+DAHL_CONFIG: ProviderConfig = PROVIDERS["dahl"]
+INFERAFT_CONFIG: ProviderConfig = PROVIDERS["inferaft"]
+LOCAL_CONFIG: ProviderConfig = PROVIDERS["local"]
 
 # Back-compat globals (other modules/tests read these directly).
 OPENROUTER_BASE_URL: str = OPENROUTER_CONFIG.base_url
@@ -108,6 +112,29 @@ NV_DEAD_KEYS_FILE: str = _env(
 NV_DEFAULT_MODEL: str = NVIDIA_CONFIG.default_model
 KILO_BASE_URL: str = KILO_CONFIG.base_url
 KILO_DEFAULT_MODEL: str = KILO_CONFIG.default_model
+DAHL_BASE_URL: str = DAHL_CONFIG.base_url
+DAHL_KEY_FILE: str = DAHL_CONFIG.key_file
+DAHL_DEAD_KEYS_FILE: str = _env(
+    "ATLAS_DAHL_DEAD_KEYS_FILE", str(Path(DATA_DIR) / "dahl_data" / "dead_keys.txt")
+)
+DAHL_DEFAULT_MODEL: str = DAHL_CONFIG.default_model
+INFERAFT_BASE_URL: str = INFERAFT_CONFIG.base_url
+INFERAFT_KEY_FILE: str = INFERAFT_CONFIG.key_file
+INFERAFT_DEAD_KEYS_FILE: str = _env(
+    "ATLAS_INFERAFT_DEAD_KEYS_FILE", str(Path(DATA_DIR) / "inferaft_data" / "dead_keys.txt")
+)
+INFERAFT_DEFAULT_MODEL: str = INFERAFT_CONFIG.default_model
+PAID_CONFIGS: dict[str, ProviderConfig] = {
+    name: PROVIDERS[name] for name in PAID_PROVIDER_NAMES}
+DEAD_KEYS_FILES: dict[str, str] = {
+    name: _env(f"ATLAS_{name.upper()}_DEAD_KEYS_FILE",
+               str(Path(DATA_DIR) / f"{name}_data" / "dead_keys.txt"))
+    for name in PROVIDERS}
+DEAD_KEYS_FILES.update({
+    "nvidia": NV_DEAD_KEYS_FILE, "dahl": DAHL_DEAD_KEYS_FILE,
+    "inferaft": INFERAFT_DEAD_KEYS_FILE})
+LOCAL_BASE_URL: str = LOCAL_CONFIG.base_url
+LOCAL_DEFAULT_MODEL: str = LOCAL_CONFIG.default_model
 
 
 # ---------------------------------------------------------------------------
@@ -119,7 +146,7 @@ KILO_DEFAULT_MODEL: str = KILO_CONFIG.default_model
 def _load_runtime_provider() -> str:
     """Read provider from runtime config file (written by the Atlas CLI).
 
-    Returns ``openrouter``, ``nvidia`` or ``kilo``.
+    Returns a registered provider name.
     Falls back to ``ATLAS_PROVIDER`` env var, then ``openrouter``.
     """
     try:
@@ -128,26 +155,18 @@ def _load_runtime_provider() -> str:
         p = _Path(RUNTIME_PROVIDER_FILE)
         if p.is_file():
             data = _json.loads(p.read_text(encoding="utf-8"))
-            provider = data.get("provider", "").lower()
-            if provider in ("nvidia", "nv"):
-                return "nvidia"
-            if provider in ("openrouter", "or"):
-                return "openrouter"
-            if provider in ("kilo",):
-                return "kilo"
+            provider = normalize_provider(str(data.get("provider", "")))
+            if provider in PROVIDERS:
+                return provider
             if provider:
                 log.warning(
                     "Unknown provider %r in %s — ignoring, falling back "
                     "to env/default", provider, RUNTIME_PROVIDER_FILE)
     except Exception as e:
         log.warning("Failed to load runtime provider from %s: %s", RUNTIME_PROVIDER_FILE, e)
-    env_provider = _env("ATLAS_PROVIDER", "openrouter").lower()
-    if env_provider in ("nvidia", "nv"):
-        return "nvidia"
-    if env_provider in ("openrouter", "or"):
-        return "openrouter"
-    if env_provider == "kilo":
-        return "kilo"
+    env_provider = normalize_provider(_env("ATLAS_PROVIDER", "openrouter"))
+    if env_provider in PROVIDERS:
+        return env_provider
     if env_provider:
         log.warning("Unknown ATLAS_PROVIDER %r — defaulting to openrouter", env_provider)
     return "openrouter"
@@ -171,9 +190,7 @@ def _load_runtime_model_for(provider: str) -> str | None:
         p = _Path(RUNTIME_PROVIDER_FILE)
         if p.is_file():
             data = _json.loads(p.read_text(encoding="utf-8"))
-            file_provider = str(data.get("provider") or "").lower()
-            file_provider = {"nv": "nvidia",
-                             "or": "openrouter"}.get(file_provider, file_provider)
+            file_provider = normalize_provider(str(data.get("provider") or ""))
             if file_provider and file_provider != provider:
                 return None
             model = data.get("model", "").strip()
@@ -194,7 +211,7 @@ def _load_runtime_model() -> str | None:
 
 
 PROVIDER: str = _load_runtime_provider()
-"""Active provider: ``openrouter`` (default), ``nvidia`` or ``kilo``.
+"""Active provider name (default ``openrouter``).
 
 Determined at import time from the runtime config file written by the
 Atlas CLI.  ``get_provider()`` / ``get_provider_config()`` are the
@@ -218,6 +235,15 @@ NV_MODEL: str = _resolve_model("nvidia")
 KILO_MODEL: str = _resolve_model("kilo")
 """Resolved Kilo model: runtime config → env → kilo-auto/free alias."""
 
+DAHL_MODEL: str = _resolve_model("dahl")
+INFERAFT_MODEL: str = _resolve_model("inferaft")
+"""Resolved Inferaft model: runtime config → env → DeepSeek V4.1 Flash."""
+
+PAID_MODELS: dict[str, str] = {n: _resolve_model(n) for n in PAID_PROVIDER_NAMES}
+"""Resolved paid-maker models: runtime config → env → registry default."""
+
+LOCAL_MODEL: str = _resolve_model("local")
+"""Resolved local model: runtime config → local config/env → local-model."""
 
 # ---------------------------------------------------------------------------
 # Model override flags — per-provider, with backwards-compatible global
@@ -238,25 +264,37 @@ Takes precedence over the global flag when this env var is explicitly set."""
 FORCE_DEFAULT_MODEL_KILO: bool = _env_bool("FORCE_DEFAULT_MODEL_KILO", FORCE_DEFAULT_MODEL)
 """When True, override the client-sent model with the resolved Kilo model."""
 
+FORCE_DEFAULT_MODEL_DAHL: bool = _env_bool("FORCE_DEFAULT_MODEL_DAHL", FORCE_DEFAULT_MODEL)
+FORCE_DEFAULT_MODEL_INFERAFT: bool = _env_bool("FORCE_DEFAULT_MODEL_INFERAFT", FORCE_DEFAULT_MODEL)
+"""When True, override the client-sent model with the resolved Inferaft model."""
+
+FORCE_DEFAULT_MODEL_LOCAL: bool = _env_bool("FORCE_DEFAULT_MODEL_LOCAL", FORCE_DEFAULT_MODEL)
+"""When True, override the client-sent model with the resolved local model."""
 _FORCE_BY_PROVIDER: dict[str, bool] = {
     "openrouter": FORCE_DEFAULT_MODEL_OR,
     "nvidia": FORCE_DEFAULT_MODEL_NV,
     "kilo": FORCE_DEFAULT_MODEL_KILO,
+    "dahl": FORCE_DEFAULT_MODEL_DAHL,
+    "inferaft": FORCE_DEFAULT_MODEL_INFERAFT,
+    **{n: _env_bool(f"FORCE_DEFAULT_MODEL_{n.upper()}", FORCE_DEFAULT_MODEL)
+       for n in PAID_PROVIDER_NAMES},
+    "local": FORCE_DEFAULT_MODEL_LOCAL,
 }
 
 
-def get_force_default_model() -> bool:
-    """Return the force-override flag for the *active* provider.
+def get_force_default_model(name: str | None = None) -> bool:
+    """Return the force-override flag for *name* (default: active provider).
 
     Single entry point for all override logic — resolves the correct
     per-provider flag while preserving backwards compatibility for
     deployments that only set the global ``FORCE_DEFAULT_MODEL``.
     """
-    return _FORCE_BY_PROVIDER.get(PROVIDER, FORCE_DEFAULT_MODEL_OR)
+    return _FORCE_BY_PROVIDER.get(normalize_provider(name or PROVIDER),
+                                  FORCE_DEFAULT_MODEL)
 
 
 def get_provider() -> str:
-    """Return the active provider: ``openrouter``, ``nvidia`` or ``kilo``."""
+    """Return the active registered provider name."""
     return PROVIDER
 
 
@@ -269,6 +307,7 @@ def get_provider_config(name: str | None = None) -> ProviderConfig:
     """
     if name is None:
         name = PROVIDER
+    name = normalize_provider(name)
     try:
         return PROVIDERS[name]
     except KeyError:
@@ -321,12 +360,26 @@ _RESOLVED_MODELS: dict[str, str] = {
     "openrouter": OPENROUTER_MODEL,
     "nvidia": NV_MODEL,
     "kilo": KILO_MODEL,
+    "dahl": DAHL_MODEL,
+    "inferaft": INFERAFT_MODEL,
+    **PAID_MODELS,
+    "local": LOCAL_MODEL,
 }
 
 
-def get_default_model() -> str:
-    """Default model for the active provider."""
-    return _RESOLVED_MODELS[PROVIDER]
+def get_default_model(name: str | None = None) -> str:
+    """Default model for *name* (default: active provider)."""
+    slug = normalize_provider(name or PROVIDER)
+    return _RESOLVED_MODELS.get(slug, get_provider_config(slug).default_model)
+
+
+def provider_tier(name: str | None = None) -> str:
+    return get_provider_config(name).tier
+
+
+def get_dead_keys_file(name: str | None = None) -> str:
+    slug = normalize_provider(name or PROVIDER)
+    return DEAD_KEYS_FILES.get(slug, DEAD_KEYS_FILES["openrouter"])
 
 
 def get_key_file() -> str:
@@ -424,6 +477,10 @@ context-length or overload condition, so it maps to its own status and
 never gets collapsed into 429.
 """
 STREAM_FIRST_BYTE_TIMEOUT: float = _env_float("STREAM_FIRST_BYTE_TIMEOUT", 30.0)
+# Local models can take minutes to first token on modest hardware
+# (prompt processing); the cloud 30s deadline would kill healthy turns.
+LOCAL_STREAM_FIRST_BYTE_TIMEOUT: float = _env_float(
+    "ATLAS_LOCAL_FIRST_BYTE_TIMEOUT", 300.0)
 PROXY_KEEPALIVE_SECONDS: float = _env_float("ATLAS_PROXY_KEEPALIVE_SECONDS", 15.0)
 
 # Max concurrent streams toward free-tier models (Nvidia worker limit is ~32).

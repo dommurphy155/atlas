@@ -146,7 +146,7 @@ export interface Overview {
   keypool?: { total: number; enabled: number; disabled: number; keyless?: boolean };
   runtime: { running?: boolean; message?: string; mode?: string; session?: string };
   config: {
-    provider?: string; default_model?: string; listen?: string; context_window?: number;
+    provider?: string; tier?: string; category?: string; requires_key?: boolean; default_model?: string; listen?: string; context_window?: number;
     max_concurrent_per_key?: number; cooldown_base_seconds?: number; [k: string]: unknown;
   };
   runtime_provider: { provider?: string; model?: string; [k: string]: unknown };
@@ -204,13 +204,102 @@ export interface ConfigResult {
 export interface EnvItem { key: string; value: string | null; default: string; effective: string; overridden: boolean; kind: "int" | "float" | "bool" | "str" }
 export interface EnvResult { file: string; exists: boolean; items: EnvItem[] }
 export interface ResolvedConfig {
-  provider?: string; default_model?: string; listen?: string; key_file?: string;
+  provider?: string; tier?: string; category?: string; requires_key?: boolean; default_model?: string; listen?: string; key_file?: string;
   runtime_provider_file?: string; context_window?: number; force_default_model?: boolean;
   max_input_tokens?: number; max_retries?: number; max_concurrent_per_key?: number;
   cooldown_base_seconds?: number; suspend_seconds?: number; [k: string]: unknown;
 }
+export interface LocalSettings { base_url: string; model: string; has_api_key?: boolean }
+export interface LocalEnvOverrides { active: boolean; vars: Record<string, string | boolean>; warning: string }
+export interface LocalConfigSlot { base_url: string; model: string; has_api_key?: boolean; runtime_version?: string | null }
+export interface LocalConfig extends LocalSettings {
+  active_source: "custom" | "managed"; custom: LocalConfigSlot; managed: LocalConfigSlot;
+  env_overrides: LocalEnvOverrides;
+}
+export interface LocalHardwareGpu {
+  vendor?: string; name?: string; usable_for_compute?: boolean; notes?: string[];
+  memory?: { kind?: string; total_bytes?: number; free_bytes?: number; usable_bytes?: number };
+  cores?: { value?: number; unit?: string; source?: string } | number;
+  compute_capability?: string; driver_version?: string;
+  bandwidth_gbs?: { value?: number; source?: string; confidence?: string } | number;
+  [k: string]: unknown;
+}
+export interface LocalHardware {
+  detected_at?: string;
+  host?: { os?: string; arch?: string; hostname?: string; container?: boolean };
+  cpu?: { model?: { value?: string; source?: string; confidence?: string } | string;
+          physical_cores?: number; logical_cores?: number; affinity_cores?: number;
+          features?: string[]; perf_cores?: number | null; eff_cores?: number | null };
+  ram?: { total_bytes?: number; available_bytes?: number };
+  gpus?: LocalHardwareGpu[];
+  disk?: { data_dir_free_bytes?: number };
+  existing_runtimes?: Array<{ kind?: string; url?: string; reachable?: boolean }>;
+  [k: string]: unknown;
+}
+export interface LocalHardwareResult {
+  ok: boolean; available: boolean; error?: string;
+  hardware: LocalHardware | null; summary?: string | string[] | Record<string, unknown> | null;
+  env_overrides: LocalEnvOverrides;
+}
+export type LocalRating = "runs_well" | "limitations" | "runs_with_limitations" | "not_recommended" | "too_big";
+export interface LocalEstimate { value?: number; kind?: string; [k: string]: unknown }
+export interface LocalQuant {
+  name: string; size_bytes?: number | null; bpw_effective?: number;
+  rating?: LocalRating; agent_ready?: boolean; recommended_context?: number;
+  est_decode_tok_s?: LocalEstimate | number; est_prefill_tok_s?: LocalEstimate | number;
+  decode_tok_s?: LocalEstimate | number; prefill_tok_s?: LocalEstimate | number;
+  ttft_seconds?: Record<string, number> | number; est_ttft_seconds?: Record<string, number> | number;
+  warnings?: string[]; fit?: Record<string, unknown>; [k: string]: unknown;
+}
+export interface LocalCatalogueEntry {
+  id: string; catalogue_id: string; name: string; family?: string;
+  params_total?: number; params_active?: number;
+  context_native?: number; context_recommended?: number; recommended_context?: number;
+  licence: { name?: string; url?: string; gated?: boolean;
+             commercial_threshold?: { metric?: string; limit?: number; warning_text?: string } | null };
+  gated?: boolean; min_runtime?: { llama_cpp_build?: number } | number;
+  tool_calling?: { level?: string; format?: string; notes?: string; verification?: string } | string;
+  coding_tier?: string; coding?: string;
+  rating?: LocalRating; agent_ready?: boolean; warnings?: string[];
+  quants: LocalQuant[]; [k: string]: unknown;
+}
+export interface LocalCatalogueResult {
+  ok: boolean; available: boolean; error?: string; estimator_error?: string;
+  models: LocalCatalogueEntry[]; count: number; total?: number;
+  context: number; kv_quant: string; show_all: boolean;
+  catalogue_version?: string; generated_at?: string;
+  env_overrides: LocalEnvOverrides;
+}
+export interface LocalInstalledModel {
+  preset_name: string; catalogue_id?: string; quant?: string;
+  size_bytes?: number; context?: number; kv_quant?: string;
+  installed_at?: string; loaded?: boolean; state?: string;
+  measured?: { decode_tok_s?: number | null; [k: string]: unknown };
+  [k: string]: unknown;
+}
+export interface LocalRuntimeStatus {
+  kind?: string; version?: string; backend?: string; port?: number;
+  base_url?: string; running?: boolean; state?: string; message?: string;
+  update_available?: boolean; [k: string]: unknown;
+}
+export interface LocalInstalledResult {
+  ok: boolean; available: boolean; error?: string;
+  models: LocalInstalledModel[]; count: number; disk_total_bytes: number;
+  runtime: LocalRuntimeStatus; config: LocalConfig; env_overrides: LocalEnvOverrides;
+}
+export interface LocalJob {
+  id: string; kind: string; label?: string; state: string;
+  progress: number; message?: string; error?: string;
+  result?: Record<string, unknown> | null; log_excerpt?: string;
+  created_at?: number; updated_at?: number;
+}
+export interface LocalActionResult {
+  ok: boolean; error?: string; warning?: string; log_excerpt?: string;
+  runtime?: LocalRuntimeStatus; env_overrides?: LocalEnvOverrides;
+  [k: string]: unknown;
+}
 export interface ProvidersResult {
-  providers: Array<{ key: string; label: string; description?: string }>;
+  providers: Array<{ key: string; label: string; description?: string; category?: string; tier?: string; requires_key?: boolean; behavior_profile?: string }>;
   active: { provider?: string; model?: string; selected_at?: number; timestamp?: number; [k: string]: unknown };
   resolved: ResolvedConfig;
 }
@@ -415,11 +504,75 @@ export const api = {
     req<ModelCatalogue>(
       `/models/catalogue?provider=${encodeURIComponent(provider)}&refresh=${refresh}&free_only=${freeOnly}`,
     ),
+  localSettings: () => req<{ local: LocalConfig }>("/models/local"),
+  testLocal: (base_url: string, api_key?: string) =>
+    req<{ ok: boolean; error?: string; count?: number; models: Array<{ id: string }> }>("/models/local/test", {
+      method: "POST",
+      body: JSON.stringify({ base_url, api_key: api_key || null }),
+    }),
+  saveLocal: (base_url: string, model: string, api_key: string, password: string) =>
+    req<OkResult & { local?: LocalSettings }>("/models/local", {
+      method: "POST",
+      body: JSON.stringify({ base_url, model, api_key: api_key || null, password }),
+    }),
   switchModel: (provider: string, model: string, password: string) =>
     req<OkResult>("/models/switch", {
       method: "POST",
       body: JSON.stringify({ provider, model, password }),
     }),
+
+  // Local model discovery (managed llama.cpp; plan §6)
+  localHardware: (refresh = false) =>
+    req<LocalHardwareResult>(`/models/local/hardware?refresh=${refresh}`),
+  localCatalogue: (showAll = false, context = 32768, kvQuant = "q8_0") =>
+    req<LocalCatalogueResult>(
+      `/models/local/catalogue?show_all=${showAll}&context=${context}` +
+        `&kv_quant=${encodeURIComponent(kvQuant)}`),
+  localInstalled: () => req<LocalInstalledResult>("/models/local/installed"),
+  localInstallRuntime: (password: string) =>
+    req<LocalJob>("/models/local/runtime/install", {
+      method: "POST", body: JSON.stringify({ password }),
+    }),
+  localInstall: (catalogue_id: string, quant: string, context: number,
+                 kv_quant: string, password: string) =>
+    req<LocalJob>("/models/local/install", {
+      method: "POST",
+      body: JSON.stringify({ catalogue_id, quant, context, kv_quant, password }),
+    }),
+  localJob: (id: string) =>
+    req<{ job: LocalJob }>(`/models/local/jobs/${encodeURIComponent(id)}`),
+  localJobCancel: (id: string) =>
+    req<{ job: LocalJob }>(`/models/local/jobs/${encodeURIComponent(id)}/cancel`,
+      { method: "POST" }),
+  localLoad: (preset_name: string) =>
+    req<LocalActionResult>("/models/local/load", {
+      method: "POST", body: JSON.stringify({ preset_name }),
+    }),
+  localUnload: (preset_name: string) =>
+    req<LocalActionResult>("/models/local/unload", {
+      method: "POST", body: JSON.stringify({ preset_name }),
+    }),
+  localSelect: (preset_name: string, password: string) =>
+    req<LocalActionResult>("/models/local/select", {
+      method: "POST", body: JSON.stringify({ preset_name, password }),
+    }),
+  localDelete: (preset_name: string, password: string) =>
+    req<LocalActionResult>(
+      `/models/local/installed/${encodeURIComponent(preset_name)}`, {
+        method: "DELETE", body: JSON.stringify({ password }),
+      }),
+  localRuntimeAction: (action: "start" | "stop" | "restart") =>
+    req<LocalActionResult>(`/models/local/runtime/${action}`,
+      { method: "POST" }),
+  localBenchmark: (preset_name: string) =>
+    req<LocalJob>("/models/local/benchmark", {
+      method: "POST", body: JSON.stringify({ preset_name }),
+    }),
+  localProbe: (preset_name: string) =>
+    req<LocalActionResult & { passed?: boolean; checks?: unknown[] }>(
+      "/models/local/probe", {
+        method: "POST", body: JSON.stringify({ preset_name }),
+      }),
   setProvider: (provider: string, model: string, password: string) =>
     req<OkResult & { runtime_provider?: unknown; note?: string }>("/config/provider", {
       method: "POST",

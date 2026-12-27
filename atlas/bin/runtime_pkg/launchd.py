@@ -1,7 +1,7 @@
 """Launchd runtime (macOS LaunchAgent)."""
 
 from .base import *
-from .base import TailLogsMixin, _run_quiet, data_dir_override, env_file_path
+from .base import ServiceSpec, TailLogsMixin, _run_quiet, data_dir_override, env_file_path, proxy_service_spec
 
 
 # ---- launchd (macOS) ------------------------------------------------------
@@ -13,13 +13,15 @@ class LaunchdRuntime(TailLogsMixin):
     LABEL = "com.atlas.proxy"
 
     def __init__(self, env: RuntimeEnv, repo_root: Path, service_name: str,
-                 venv_py: Path, log_file: Path) -> None:
+                 venv_py: Path, log_file: Path,
+                 spec: ServiceSpec | None = None) -> None:
         self.env = env
         self.repo_root = repo_root
         self.service_name = service_name
         self.venv_py = venv_py
-        self.log_file = log_file
-        self.label = self.LABEL
+        self.spec = spec or proxy_service_spec(repo_root, venv_py, service_name, log_file=log_file)
+        self.log_file = self.spec.log_file or log_file
+        self.label = self.spec.launchd_label
         self.info = RuntimeInfo(
             mode="launchd", label="launchd (LaunchAgent)",
             session=self.label, pid=None,
@@ -42,20 +44,21 @@ class LaunchdRuntime(TailLogsMixin):
         # produce a malformed plist that launchd silently refused.
         from xml.sax.saxutils import escape as _xml_escape
         esc = lambda v: _xml_escape(str(v))  # noqa: E731
-        env_vars = {
-            "PYTHONDONTWRITEBYTECODE": "1",
-        }
+        env_vars = dict(self.spec.env)
+        if self.spec.env_file is not None:  # proxy spec
+            env_vars = {"PYTHONDONTWRITEBYTECODE": "1", **env_vars}
         override = data_dir_override()
-        if override:
+        if override and self.spec.env_file is not None:
             # npm: launchd does not inherit the shim environment either.
             env_vars["ATLAS_DATA_DIR"] = override
             env_vars["ATLAS_ENV_FILE"] = str(env_file_path(self.repo_root))
         # launchd cannot read EnvironmentFile — inject the selected port
         # explicitly or a custom `atlas ports` choice binds 8788.
-        from .base import env_file_port
-        _lp = env_file_port(self.repo_root, "LISTEN_PORT")
-        if _lp is not None:
-            env_vars["LISTEN_PORT"] = str(_lp)
+        if self.spec.env_file_port_key:
+            from .base import env_file_port
+            _lp = env_file_port(self.repo_root, self.spec.env_file_port_key)
+            if _lp is not None:
+                env_vars[self.spec.env_file_port_key] = str(_lp)
         env_block = "".join(
             f"    <key>{esc(k)}</key>\n    <string>{esc(v)}</string>\n"
             for k, v in env_vars.items()
@@ -67,10 +70,9 @@ class LaunchdRuntime(TailLogsMixin):
             '<plist version="1.0"><dict>\n'
             f'  <key>Label</key>\n  <string>{esc(self.label)}</string>\n'
             f'  <key>ProgramArguments</key>\n  <array>\n'
-            f'    <string>{esc(self.venv_py)}</string>\n'
-            '    <string>-m</string>\n    <string>proxy.main</string>\n'
-            '  </array>\n'
-            f'  <key>WorkingDirectory</key>\n  <string>{esc(self.repo_root)}</string>\n'
+            "".join(f'    <string>{esc(a)}</string>\n' for a in self.spec.argv)
+            + '  </array>\n'
+            f'  <key>WorkingDirectory</key>\n  <string>{esc(self.spec.cwd)}</string>\n'
             '  <key>EnvironmentVariables</key>\n  <dict>\n'
             f'{env_block}'
             '  </dict>\n'

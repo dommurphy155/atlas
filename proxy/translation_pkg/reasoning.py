@@ -18,6 +18,43 @@ def _stringify_args(args: Any) -> str:
         return str(args)
 
 
+def split_leading_think(text: Any) -> tuple[str, str]:
+    """Split a leading inline ``<think>...</think>`` block from content.
+
+    Some OpenAI-compatible upstreams (MiniMax via Dahl) put reasoning in
+    ``message.content`` instead of ``reasoning_content``. Only a leading
+    block is treated as reasoning; later literal tags in an answer/code
+    sample are preserved. An unclosed leading block is all reasoning.
+    Returns ``(thinking, visible_text)``.
+    """
+    if not isinstance(text, str):
+        return "", ""
+    stripped = text.lstrip()
+    if not stripped.startswith("<think>"):
+        return "", text
+    rest = stripped[len("<think>"):]
+    end = rest.find("</think>")
+    if end < 0:
+        return rest, ""
+    return rest[:end], rest[end + len("</think>"):].lstrip("\r\n")
+
+
+def split_unclosed_think_final(thinking: str) -> tuple[str, str]:
+    """Recover a final answer trapped in an unclosed think block.
+
+    MiniMax often writes reasoning, a blank-line break, then the complete
+    final answer, and stops without ``</think>``. Promote the section
+    after the last triple newline to visible text; if there is no such
+    break, promote the whole block rather than returning no output.
+    """
+    idx = thinking.rfind("\n\n\n")
+    if idx >= 0:
+        final = thinking[idx + 3:].strip()
+        if final:
+            return thinking[:idx].rstrip(), final
+    return "", thinking.strip()
+
+
 def _normalize_effort(value: Any) -> Optional[str]:
     """Map any effort-like value to a canonical OpenRouter effort string."""
     if value is None:

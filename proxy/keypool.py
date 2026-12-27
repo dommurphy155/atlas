@@ -15,6 +15,7 @@ from .config import (
     MAX_CONCURRENT_PER_KEY,
     MAX_CONSECUTIVE_ERRORS,
     NV_KEY_PREFIX,
+    PROVIDERS,
     RETRY_STATUSES,
     STICKY_MAX_USES,
     SUSPEND_SECONDS,
@@ -595,10 +596,13 @@ class KeyPool:
         return out
 
 
-_KEY_PREFIXES = ("sk-", "sk-ant-", "sk-proj-", "sk-openai-", NV_KEY_PREFIX)
+_KEY_PREFIXES = (
+    "sk-", "sk-ant-", "sk-proj-", "sk-openai-", NV_KEY_PREFIX,
+    *(cfg.key_prefix for cfg in PROVIDERS.values() if cfg.key_prefix),
+)
 
 
-def load_keys(path: str) -> list[str]:
+def load_keys(path: str, provider: str | None = None) -> list[str]:
     """Load API keys from a text file.
 
     Recognizes lines starting with any known key prefix (sk-, sk-ant-, sk-proj-,
@@ -618,4 +622,10 @@ def load_keys(path: str) -> list[str]:
                 line = line.split("=", 1)[-1].strip()
             if line.startswith(_KEY_PREFIXES):
                 keys.append(line)
+            elif provider and provider in PROVIDERS and not PROVIDERS[provider].key_prefix:
+                # Google/Z.ai/MiniMax/Mistral/Cohere keys have no stable
+                # documented prefix; the provider's own key file is the
+                # scope, so accept a plausible single-token secret.
+                if len(line) >= 8 and not any(c.isspace() for c in line):
+                    keys.append(line)
     return keys

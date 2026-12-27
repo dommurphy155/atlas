@@ -76,7 +76,10 @@ def active_provider(repo_root: Path) -> str:
 
         data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
         provider = str(data.get("provider") or "").strip().lower()
-        if provider in ("openrouter", "nvidia", "kilo"):
+        if provider in ("openrouter", "nvidia", "kilo", "dahl", "inferaft",
+                        "openai", "anthropic", "google", "xai", "deepseek",
+                        "zai", "moonshot", "minimax", "alibaba", "mistral",
+                        "cohere", "local"):
             return provider
     except Exception:
         pass
@@ -249,6 +252,16 @@ def provider_for(model: str, active: str) -> str:
     m = (model or "").strip()
     if (active or "").lower() == "kilo":
         return "KILO"
+    if (active or "").lower() == "dahl":
+        return "DAHL"
+    if (active or "").lower() == "inferaft":
+        return "INFERAFT"
+    if (active or "").lower() in ("openai", "anthropic", "google", "xai",
+                                  "deepseek", "zai", "moonshot", "minimax",
+                                  "alibaba", "mistral", "cohere"):
+        return active.upper()
+    if (active or "").lower() == "local":
+        return "LOCAL"
     if not m:
         return active.upper() if active else "UNKNOWN"
     if "/" in m:

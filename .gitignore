@@ -103,3 +103,8 @@ dashboard/ai_complaints/shots/
 
 
 data/bound_port
+
+# Runtime data — keys, configs, downloads, caches (never commit)
+data/
+coverage.json
+*.bak-*

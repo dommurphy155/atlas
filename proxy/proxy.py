@@ -14,6 +14,7 @@ from fastapi import Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import prettylog as pl
+from .providers import auth_headers
 from .classify import (  # noqa: F401 — re-exported surface (tests/callers)
     _400_REPAIR_FIELDS,
     _400_REPAIR_MAX_ATTEMPTS,
@@ -46,6 +47,7 @@ from .config import (
     PREWARM_INTERVAL,
     READ_TIMEOUT,
     RETRY_STATUSES,
+    LOCAL_STREAM_FIRST_BYTE_TIMEOUT,
     STREAM_FIRST_BYTE_TIMEOUT,
     UPSTREAM_REFERER,
     UPSTREAM_TITLE,
@@ -71,9 +73,10 @@ def _is_free_tier_model(body: bytes | None, provider: str) -> bool:
     """True when the effective upstream model belongs to the free tier.
 
     ``free_tier_always`` providers (NVIDIA's worker-capped catalogue, Kilo's
-    per-IP anonymous quota) are always capped. On OpenRouter a model is
-    free when its slug carries the ``:free`` suffix. Everything else is
-    paid and must not be capped by FREE_MODEL_MAX_CONCURRENT.
+    per-IP anonymous quota) are always capped. OpenRouter-style providers
+    decide per model: OpenRouter via the ``:free`` suffix, Dahl via its
+    explicit free-tier catalogue. Everything else is paid and must not be
+    capped by FREE_MODEL_MAX_CONCURRENT.
     """
     try:
         cfg = get_provider_config(provider)
@@ -90,6 +93,8 @@ def _is_free_tier_model(body: bytes | None, provider: str) -> bool:
     if not isinstance(parsed, dict):
         return False
     model = str(parsed.get("model") or "")
+    if cfg is not None and model in cfg.free_tier_models:
+        return True
     return model.endswith(":free")
 
 
@@ -130,6 +135,69 @@ def _retry_after_of(resp: Any) -> float | None:
         return _retry_after_seconds(getattr(resp, "headers", None))
     except Exception:
         return None
+
+
+def _is_capacity_429(status: int, data: bytes | None) -> bool:
+    """True for model/shared-pool capacity 429s, not credential faults.
+
+    Dahl returns ``model_concurrency`` when its free lane is full and
+    OpenRouter reports ``upstream_provider_shared_pool`` for saturated
+    free models. Cooling the only key for minutes and instantly retrying
+    the same saturated model makes both worse; callers return the 429
+    cleanly and leave the key healthy for the next turn/model.
+    """
+    if status != 429 or not data:
+        return False
+    text = data.decode("utf-8", errors="replace").lower()
+    return (
+        "model_concurrency" in text
+        or "upstream_provider_shared_pool" in text
+        or "at concurrency capacity" in text
+    )
+
+
+_DAHL_FALLBACK_MODELS = (
+    "MiniMaxAI/MiniMax-M2.7",
+    "deepseek-ai/DeepSeek-V4-Flash-0731",
+    "zai-org/GLM-5.3-Flash",
+)
+
+
+def _dahl_available_models(data: bytes | None) -> list[str]:
+    """Models Dahl says are available in a model_concurrency 429 body."""
+    if not data:
+        return []
+    text = data.decode("utf-8", errors="replace")
+    marker = "Other models available now:"
+    idx = text.find(marker)
+    if idx < 0:
+        return []
+    tail = text[idx + len(marker):]
+    found = []
+    for model in _DAHL_FALLBACK_MODELS:
+        pos = tail.find(model)
+        if pos >= 0:
+            found.append((pos, model))
+    return [model for _pos, model in sorted(found)]
+
+
+def _body_model(body: bytes | None) -> str:
+    try:
+        parsed = loads(body) if body else {}
+    except Exception:
+        return ""
+    return str(parsed.get("model") or "") if isinstance(parsed, dict) else ""
+
+
+def _with_body_model(body: bytes | None, model: str) -> bytes | None:
+    try:
+        parsed = loads(body) if body else {}
+    except Exception:
+        return body
+    if not isinstance(parsed, dict):
+        return body
+    parsed["model"] = model
+    return dumps(parsed)
 
 
 def _redact_error_body(data: bytes) -> str:
@@ -363,15 +431,15 @@ class ProxyCore(_StreamForwardMixin):
 
     async def _prewarm(self) -> None:
         if self.pool.keyless_mode:
-            # Keyless providers (Kilo): nothing to authenticate with, but a
-            # credential-free GET still warms TLS/DNS for the gateway.
-            headers: dict[str, str] = {}
+            # Keyless providers (Kilo/local): warm the endpoint; local may
+            # carry an optional single key.
+            headers = self._headers(None)
         elif self.pool.total == 0:
             log.warning("Skipping TLS prewarm - no keys available yet")
             return
         else:
             _k, _, _ = self.pool.next_key()
-            headers = {"Authorization": f"Bearer {_k}"}
+            headers = auth_headers(get_provider_config(self.provider), _k)
         assert self.client is not None
         models_url = get_models_url()
         try:
@@ -408,11 +476,15 @@ class ProxyCore(_StreamForwardMixin):
             "X-Title": UPSTREAM_TITLE,
         }
         try:
-            auth_mode = get_provider_config(self.provider).auth_mode
+            pcfg = get_provider_config(self.provider)
+            # Local (optional_bearer): fall back to the configured single
+            # key; auth_headers handles anthropic/none/bearer modes.
+            effective = key or (pcfg.api_key
+                                if pcfg.auth_mode == "optional_bearer" else "")
+            h.update(auth_headers(pcfg, effective))
         except KeyError:
-            auth_mode = "bearer"
-        if auth_mode == "bearer" and key:
-            h["Authorization"] = f"Bearer {key}"
+            if key:
+                h["Authorization"] = f"Bearer {key}"
         if extra:
             h.update(extra)
         return h
@@ -549,7 +621,9 @@ class ProxyCore(_StreamForwardMixin):
         empty-stream handling (error event + synthesized stop) is
         unchanged (the former duplicate ``iter_upstream_sse`` path was deleted in the cleanup).
         """
-        probe_deadline = time.monotonic() + float(STREAM_FIRST_BYTE_TIMEOUT or 30.0)
+        _fb = (LOCAL_STREAM_FIRST_BYTE_TIMEOUT if self.provider == "local"
+               else STREAM_FIRST_BYTE_TIMEOUT)
+        probe_deadline = time.monotonic() + float(_fb or 30.0)
         buffered: list[bytes] = []
         buffered_bytes = 0
         # Pre-content probe cap: 4MiB is generous for headers/keepalives/
@@ -796,10 +870,11 @@ class ProxyCore(_StreamForwardMixin):
                             status = status_r
                             resp = resp_r
                             break
-                    await self.pool.mark_error(
-                        key_idx_r, status_r,
-                        retry_after=_retry_after_of(resp_r) if status_r == 429 else None,
-                    )
+                    if not _is_capacity_429(status_r, data_r):
+                        await self.pool.mark_error(
+                            key_idx_r, status_r,
+                            retry_after=_retry_after_of(resp_r) if status_r == 429 else None,
+                        )
                     status = status_r
                     resp = resp_r
                 finally:
@@ -908,6 +983,14 @@ class ProxyCore(_StreamForwardMixin):
             if _retry_body is not body:
                 return ("retry", 403, _retry_body, attempt, False)
             return ("retry", 403)
+        if getattr(result, "_atlas_capacity_429", False):
+            log.warning(
+                "req=%s key_idx=%d status=429 capacity — returning 429, "
+                "key not penalised",
+                request_id, key_idx,
+            )
+            result.headers["x-request-id"] = request_id
+            return result
         # Streaming upstream failures normally retry only for
         # RETRY_STATUSES.
         if result.status_code in RETRY_STATUSES and attempt < MAX_RETRIES:
@@ -971,10 +1054,17 @@ class ProxyCore(_StreamForwardMixin):
                         request_id, key_idx, _cls,
                     )
             elif status not in (400, 404, 422):
-                await self.pool.mark_error(
-                    key_idx, status,
-                    retry_after=_retry_after_of(resp) if status == 429 else None,
-                )
+                if _is_capacity_429(status, resp.content):
+                    log.warning(
+                        "req=%s key_idx=%d status=429 capacity — "
+                        "key not penalised",
+                        request_id, key_idx,
+                    )
+                else:
+                    await self.pool.mark_error(
+                        key_idx, status,
+                        retry_after=_retry_after_of(resp) if status == 429 else None,
+                    )
             return None
         # Empty 200 is a failed turn: bounded retry, then loud 502.
         # No mark_error on either path (see docstring).
@@ -1090,6 +1180,16 @@ class ProxyCore(_StreamForwardMixin):
                     )
                     return ("retry", status)
 
+            if _is_capacity_429(status, resp.content):
+                log.warning(
+                    "req=%s key_idx=%d status=429 capacity — returning 429, "
+                    "key not penalised",
+                    request_id, key_idx,
+                )
+                return await self._shape_nonstream_response(
+                    resp, status, key_idx, request_id, latency_ms,
+                )
+
             if status in RETRY_STATUSES and attempt < MAX_RETRIES:
                 await self.pool.mark_error(
                     key_idx, status,
@@ -1168,6 +1268,8 @@ class ProxyCore(_StreamForwardMixin):
         extra_headers: dict[str, str] | None = None,
         stream: bool = False,
         request_id: str = "",
+        _dahl_tried_models: tuple[str, ...] = (),
+        _dahl_cycle: int = 0,
     ) -> Response | StreamingResponse:
         assert self.client is not None
         last_error: Exception | None = None
@@ -1175,7 +1277,7 @@ class ProxyCore(_StreamForwardMixin):
 
         # Single authoritative point that overrides any client-supplied model
         # with the active provider's hardcoded default.
-        body = _enforce_default_model(body)
+        body = _enforce_default_model(body, self.provider)
 
         # Loop far enough to spend the empty-response budget too; the
         # per-path guards (attempt < MAX_RETRIES for status/transport
@@ -1258,10 +1360,70 @@ class ProxyCore(_StreamForwardMixin):
                         if _delay > 0:
                             await asyncio.sleep(_delay)
                     continue
+                # Dahl free-lane capacity is per model. If Dahl names
+                # other models available now, retry this same request
+                # on the next untried one instead of crashing the
+                # harness turn with a 429 after potentially minutes of
+                # thinking/tool work. Bounded by Dahl's three models.
+                if (
+                    self.provider == "dahl"
+                    and getattr(_out, "status_code", None) == 429
+                    and _is_capacity_429(429, bytes(getattr(_out, "body", b"") or b""))
+                ):
+                    _current = _body_model(body)
+                    _tried = tuple(dict.fromkeys((*_dahl_tried_models, _current)))
+                    _available = _dahl_available_models(bytes(getattr(_out, "body", b"") or b""))
+                    _next = next((m for m in _available if m not in _tried), None)
+                    if _next:
+                        log.warning(
+                            "req=%s Dahl model %s at capacity — falling back to %s",
+                            request_id, _current, _next,
+                        )
+                        return await self.forward(
+                            method, url,
+                            body=_with_body_model(body, _next),
+                            extra_headers=extra_headers,
+                            stream=stream,
+                            request_id=request_id,
+                            _dahl_tried_models=_tried,
+                            _dahl_cycle=_dahl_cycle,
+                        )
+                    if _dahl_cycle < 5:
+                        _wait = _retry_after_of(_out) or 10.0
+                        _wait = min(max(_wait, 1.0), 30.0)
+                        _first = _tried[0] if _tried else _current
+                        log.warning(
+                            "req=%s Dahl all models at capacity — waiting %.0fs "
+                            "then retrying %s (cycle %d/6)",
+                            request_id, _wait, _first, _dahl_cycle + 2,
+                        )
+                        await asyncio.sleep(_wait)
+                        return await self.forward(
+                            method, url,
+                            body=_with_body_model(body, _first),
+                            extra_headers=extra_headers,
+                            stream=stream,
+                            request_id=request_id,
+                            _dahl_tried_models=(),
+                            _dahl_cycle=_dahl_cycle + 1,
+                        )
                 return _out
 
 
             except (httpx.TimeoutException, httpx.TransportError) as e:
+                if self.provider == "local":
+                    # One local endpoint: no pool to cool, no key to rotate
+                    # to. Fail once, naming the endpoint the user gave us.
+                    base = get_provider_config("local").base_url
+                    msg = (f"local endpoint unreachable at {base} — is your "
+                           f"local model server running? ({e})")
+                    log.warning("req=%s %s", request_id, msg)
+                    return JSONResponse(
+                        status_code=502,
+                        content={"error": {"message": msg,
+                                           "type": "proxy_error", "code": 502}},
+                        headers={"x-request-id": request_id},
+                    )
                 await self.pool.mark_error(key_idx, 599)
                 last_error = e
                 last_status = (
@@ -1304,6 +1466,15 @@ class ProxyCore(_StreamForwardMixin):
         so forward() can rotate classified-auth failures, else None.
         """
         try:
+            if self.provider == "local":
+                return None  # single endpoint: nothing to cool or rotate
+            if _is_capacity_429(status, data):
+                log.warning(
+                    "req=%s key_idx=%d status=429 capacity — "
+                    "key not penalised",
+                    request_id, key_idx,
+                )
+                return "capacity"
             if status == 403:
                 _cls = _classify_403(data)
                 if _cls in ("auth", "auth-exact"):
@@ -1359,7 +1530,7 @@ class ProxyCore(_StreamForwardMixin):
         """
         assert self.client is not None
         t0 = time.perf_counter()
-        body = _enforce_default_model(body)
+        body = _enforce_default_model(body, self.provider)
         _free_acquired = _is_free_tier_model(body, self.provider)
         if _free_acquired:
             await self._free_sem.acquire()
@@ -1368,7 +1539,8 @@ class ProxyCore(_StreamForwardMixin):
         try:
             upstream = await self.client.send(req, stream=True)
         except (httpx.TimeoutException, httpx.TransportError) as e:
-            await self.pool.mark_error(key_idx, 599)
+            if self.provider != "local":
+                await self.pool.mark_error(key_idx, 599)
             await self.pool.release(key_idx)
             if _free_acquired:
                 self._free_sem.release()
@@ -1379,7 +1551,12 @@ class ProxyCore(_StreamForwardMixin):
             return Response(
                 content=dumps({
                     "error": {
-                        "message": f"upstream connect error: {e}",
+                        "message": (
+                            f"local endpoint unreachable at "
+                            f"{get_provider_config('local').base_url} — is your "
+                            f"local model server running? ({e})"
+                            if self.provider == "local"
+                            else f"upstream connect error: {e}"),
                         "type": "proxy_error",
                     }
                 }),
@@ -1459,6 +1636,8 @@ class ProxyCore(_StreamForwardMixin):
             if status == 403:
                 _rejected._atlas_403_class = _403_cls or "permission"
                 _rejected._atlas_rejected_key_idx = key_idx
+            if _403_cls == "capacity":
+                _rejected._atlas_capacity_429 = True
             return _rejected
         log.info(
             "req=%s key_idx=%d status=%d stream=1",

@@ -25,6 +25,8 @@ from .base import (
     RuntimeEnv,
     RuntimeInfo,
     RuntimeMode,
+    ServiceSpec,
+    proxy_service_spec,
     TailLogsMixin,
     _find_tmux,
     _popen_detached,
@@ -71,7 +73,8 @@ from .windows import WindowsRuntime, run_powershell_local
 
 __all__ = [
     "CREATE_BREAKAWAY_FROM_JOB", "TMUX_BINARIES", "OSFamily", "Runtime",
-    "RuntimeEnv", "RuntimeInfo", "RuntimeMode", "TailLogsMixin",
+    "RuntimeEnv", "RuntimeInfo", "RuntimeMode", "ServiceSpec",
+    "proxy_service_spec", "TailLogsMixin",
     "data_dir", "data_dir_override", "detect_env", "detect_os",
     "env_file_path", "env_file_port", "load_runtime", "proxy_launch_env",
     "shlex_quote",

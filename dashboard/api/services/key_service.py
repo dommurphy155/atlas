@@ -44,7 +44,7 @@ def keyless_active() -> bool:
 def _dead_file() -> Path:
     cfg = _proxy_config()
     try:
-        return Path(cfg.NV_DEAD_KEYS_FILE if cfg.PROVIDER == "nvidia" else cfg.FALLBACK_KEY_FILE)
+        return Path(cfg.get_dead_keys_file())
     except Exception:
         return REPO_ROOT / "data" / "dead_keys.txt"
 
@@ -110,7 +110,7 @@ def list_keys(masked: bool = True) -> list[dict]:
     seen_enabled: set[str] = set()
     for i, ln in enumerate(_read_lines()):
         s = ln.strip()
-        if not s or not s.startswith(prefix):
+        if not s or s.startswith("#") or (prefix and not s.startswith(prefix)):
             continue
         if s in seen_enabled:
             # Proxy dedupes; a duplicate line has no pool slot of its own.
@@ -138,7 +138,7 @@ def list_keys(masked: bool = True) -> list[dict]:
         })
     for j, ln in enumerate(_read_lines()):
         s = ln.strip()
-        if s.startswith("#") and s[1:].strip().startswith(prefix):
+        if s.startswith("#") and s[1:].strip() and (not prefix or s[1:].strip().startswith(prefix)):
             out.append({
                 "index": j, "pool_index": None, "masked": mask(s[1:].strip()),
                 "fingerprint": fingerprint(s[1:].strip()), "enabled": False,
@@ -192,9 +192,9 @@ def configured_counts() -> dict:
     enabled = disabled = 0
     for ln in _read_lines():
         s = ln.strip()
-        if s.startswith(prefix):
+        if s and not s.startswith("#") and (not prefix or s.startswith(prefix)):
             enabled += 1
-        elif s.startswith("#") and s[1:].strip().startswith(prefix):
+        elif s.startswith("#") and s[1:].strip() and (not prefix or s[1:].strip().startswith(prefix)):
             disabled += 1
     return {"total": enabled + disabled, "enabled": enabled,
             "disabled": disabled, "keyless": False}
@@ -291,7 +291,7 @@ def _import_keys_locked(raw_keys: list[str]) -> dict:
             if s and not s.startswith("#") and s not in seen:
                 seen.add(s)
                 candidates.append(s)
-    valid = [k for k in candidates if k.startswith(prefix)]
+    valid = [k for k in candidates if not prefix or k.startswith(prefix)]
     new = [k for k in valid if k not in existing]
 
     if not new:

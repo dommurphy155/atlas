@@ -13,6 +13,8 @@ from .reasoning import (
     _messages_look_anthropic,
     _messages_look_openai_tools,
     _normalize_openai_tool_images,
+    split_leading_think,
+    split_unclosed_think_final,
 )
 from .tools import (
     anthropic_tools_to_openai,
@@ -430,6 +432,11 @@ def openai_response_to_anthropic(data: dict[str, Any], *, rid: str = "") -> dict
         s for s in (msg.get("reasoning_content"), msg.get("reasoning"))
         if isinstance(s, str) and s.strip()
     ]
+    inline_thinking, content_str = split_leading_think(content_str)
+    if inline_thinking and not content_str and not tool_calls:
+        inline_thinking, content_str = split_unclosed_think_final(inline_thinking)
+    if inline_thinking:
+        reasoning_strs.append(inline_thinking)
 
     content_blocks: list[dict[str, Any]] = []
     if reasoning_strs:
@@ -509,45 +516,95 @@ def openai_sse_to_anthropic_sse(
     delta = choice.get("delta") or {}
     finish_reason = choice.get("finish_reason")
 
-    # --- text content ---
-    content = delta.get("content")
-    if isinstance(content, str) and content:
-        out.append(("content_block_delta", {
-            "type": "content_block_delta",
-            "index": 0,
-            "delta": {
-                "type": "text_delta",
-                "text": content,
-            },
-        }))
+    # --- text / inline-think content ---
+    # Some upstreams (MiniMax via Dahl) stream reasoning as a leading
+    # <think>...</think> block inside delta.content instead of using
+    # reasoning_content. Split it into a real Anthropic thinking block,
+    # handling tags fragmented across SSE chunks. Only the leading block
+    # is special; later literal tags remain visible text.
+    def _emit_text(text: str) -> None:
+        if text:
+            state["visible_text_emitted"] = True
+            out.append(("content_block_delta", {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": text},
+            }))
 
-    # --- reasoning / thinking ---
-    reasoning = delta.get("reasoning_content") or delta.get("reasoning")
-    if isinstance(reasoning, str) and reasoning:
-        # Index 0 is reserved for the text block. Thinking and each tool
-        # call get distinct indexes allocated once per stream (the old
-        # code hard-coded index 1 for both thinking and the first tool
-        # call, corrupting both blocks).
-        if not state["thinking_started"]:
+    def _emit_thinking(text: str, *, inline: bool = False) -> None:
+        if not text:
+            return
+        if inline:
+            state["inline_think_text"] = state.get("inline_think_text", "") + text
+        if not state.get("thinking_started"):
             state["thinking_index"] = _alloc()
             out.append(("content_block_start", {
                 "type": "content_block_start",
                 "index": state["thinking_index"],
-                "content_block": {
-                    "type": "thinking",
-                    "thinking": "",
-                },
+                "content_block": {"type": "thinking", "thinking": ""},
             }))
             state["thinking_started"] = True
-
         out.append(("content_block_delta", {
             "type": "content_block_delta",
             "index": state["thinking_index"],
-            "delta": {
-                "type": "thinking_delta",
-                "thinking": reasoning,
-            },
+            "delta": {"type": "thinking_delta", "thinking": text},
         }))
+
+    def _feed_content(content: str) -> None:
+        mode = state.get("inline_think_mode", "undecided")
+        buf = state.get("inline_think_buffer", "") + content
+        if mode == "visible":
+            state["inline_think_buffer"] = ""
+            if state.pop("inline_think_strip_leading_ws", False):
+                buf = buf.lstrip("\r\n")
+                if not buf:
+                    state["inline_think_strip_leading_ws"] = True
+                    return
+            _emit_text(buf)
+            return
+        if mode == "undecided":
+            stripped = buf.lstrip()
+            if stripped.startswith("<think>"):
+                state["inline_think_mode"] = "in_think"
+                buf = stripped[len("<think>"):]
+            elif "<think>".startswith(stripped):
+                # Whitespace or a fragmented opening tag; wait for more.
+                state["inline_think_buffer"] = buf
+                return
+            else:
+                state["inline_think_mode"] = "visible"
+                state["inline_think_buffer"] = ""
+                _emit_text(buf)
+                return
+        # in_think: emit up to </think>, holding a possible fragmented
+        # closing tag suffix for the next chunk.
+        end = buf.find("</think>")
+        if end >= 0:
+            _emit_thinking(buf[:end], inline=True)
+            state["inline_think_mode"] = "visible"
+            state["inline_think_buffer"] = ""
+            visible = buf[end + len("</think>"):].lstrip("\r\n")
+            if visible:
+                _emit_text(visible)
+            else:
+                state["inline_think_strip_leading_ws"] = True
+            return
+        hold = 0
+        for n in range(min(len(buf), len("</think>") - 1), 0, -1):
+            if "</think>".startswith(buf[-n:]):
+                hold = n
+                break
+        _emit_thinking(buf[:-hold] if hold else buf, inline=True)
+        state["inline_think_buffer"] = buf[-hold:] if hold else ""
+
+    content = delta.get("content")
+    if isinstance(content, str) and content:
+        _feed_content(content)
+
+    # --- reasoning / thinking field ---
+    reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+    if isinstance(reasoning, str) and reasoning:
+        _emit_thinking(reasoning)
 
     # --- tool calls ---
     tcs = delta.get("tool_calls") or []
@@ -589,6 +646,7 @@ def openai_sse_to_anthropic_sse(
         if name and not block["started"]:
             block["anthropic_idx"] = _alloc()
             block["started"] = True
+            state["tool_block_started"] = True
             block["name"] = name
 
             out.append(("content_block_start", {
@@ -626,6 +684,22 @@ def openai_sse_to_anthropic_sse(
 
     # --- finish ---
     if finish_reason:
+        held = state.get("inline_think_buffer", "")
+        if held:
+            if state.get("inline_think_mode") == "in_think":
+                _emit_thinking(held, inline=True)
+            else:
+                _emit_text(held)
+            state["inline_think_buffer"] = ""
+        if (
+            state.get("inline_think_mode") == "in_think"
+            and not state.get("visible_text_emitted")
+            and not state.get("tool_block_started")
+            and state.get("inline_think_text")
+        ):
+            _thinking, _final = split_unclosed_think_final(state["inline_think_text"])
+            if _final:
+                _emit_text(_final)
         # Close thinking exactly once.
         if state["thinking_started"]:
             out.append(("content_block_stop", {

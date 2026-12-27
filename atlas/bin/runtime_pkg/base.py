@@ -318,6 +318,77 @@ class RuntimeInfo:
     extra: dict = field(default_factory=dict)
 
 
+@dataclass
+class ServiceSpec:
+    """One supervised service: everything a backend needs, nothing proxy-specific.
+
+    The proxy is one instance (see proxy_service_spec); llama-server is
+    another. Legacy proxy names (tmux session "atlas", launchd label,
+    Windows task) live on the proxy spec explicitly so generalising the
+    backends changes no proxy behaviour.
+    """
+    name: str
+    argv: tuple[str, ...]
+    cwd: Path
+    env: dict = field(default_factory=dict)
+    pid_file: Path | None = None
+    log_file: Path | None = None
+    health_url: str | None = None
+    description: str = ""
+    session_name: str = ""      # tmux session (default: name)
+    unit_name: str = ""         # systemd unit (default: f"{name}.service")
+    launchd_label: str = ""     # default: f"com.atlas.{name}"
+    task_name: str = ""         # Windows scheduled task (default: name)
+    identity_markers: tuple[str, ...] = ()
+    env_file: Path | None = None        # systemd EnvironmentFile= (proxy only)
+    env_file_port_key: str | None = None  # .env key injected at start (proxy LISTEN_PORT)
+    choice_file: Path | None = None     # persisted runtime-choice JSON (default data/runtime.json)
+    manual_hint: str = ""
+
+    def __post_init__(self):
+        self.argv = tuple(str(a) for a in self.argv)
+        self.cwd = Path(self.cwd)
+        if not self.description: self.description = self.name
+        if not self.session_name: self.session_name = self.name
+        if not self.unit_name: self.unit_name = f"{self.name}.service"
+        if not self.launchd_label: self.launchd_label = f"com.atlas.{self.name}"
+        if not self.task_name: self.task_name = self.name
+        if not self.identity_markers and self.argv:
+            self.identity_markers = (Path(self.argv[0]).name,)
+
+    def resolved_env(self) -> dict:
+        """Static env + dynamic .env port injection (proxy LISTEN_PORT)."""
+        env = dict(self.env)
+        if self.env_file_port_key:
+            port = env_file_port(self.cwd, self.env_file_port_key)
+            if port is not None:
+                env[self.env_file_port_key] = str(port)
+        return env
+
+
+def proxy_service_spec(repo_root: Path, venv_py: Path, service_name: str,
+                       pid_file: Path | None = None,
+                       log_file: Path | None = None) -> ServiceSpec:
+    """The proxy as a ServiceSpec — exact legacy names/paths/argv."""
+    base = data_dir(repo_root)
+    return ServiceSpec(
+        name="atlas-proxy",
+        argv=(str(venv_py), "-m", "proxy.main"),
+        cwd=repo_root,
+        pid_file=pid_file or base / "run.pid",
+        log_file=log_file or base / "run.log",
+        description="Atlas Proxy",
+        session_name="atlas",
+        unit_name=Path(service_name).name,
+        launchd_label="com.atlas.proxy",
+        task_name="Atlas Proxy",
+        identity_markers=("proxy.main",),
+        env_file=env_file_path(repo_root),
+        env_file_port_key="LISTEN_PORT",
+        manual_hint="Run the proxy manually:  cd <repo> && .venv/bin/python -m proxy.main",
+    )
+
+
 class Runtime(Protocol):
     """Common interface for all runtime implementations."""
     info: RuntimeInfo
@@ -406,6 +477,16 @@ def _argv_matches_markers(argv: list[str], markers: tuple[str, ...]) -> bool:
     if not argv:
         return False
     exe = Path(argv[0]).name.lower()
+    # Non-python service (llama-server): exe basename is the marker
+    # (allow .exe suffix), optionally with a distinguishing arg token.
+    for m in markers:
+        ml = m.lower()
+        # Generic interpreters/shells are never identity proof on their
+        # own (any python process would match marker "python").
+        if ml in ("python", "python3", "node", "bash", "sh", "zsh", "cmd"):
+            continue
+        if exe == ml or exe == ml + ".exe":
+            return True
     if "python" not in exe:
         return False
     wanted = set()
@@ -520,7 +601,8 @@ def _pid_identity_state(pid: int, markers: tuple[str, ...]) -> bool | None:
     return _argv_matches_markers(argv_ps, markers)
 
 
-def pid_is_ours(pid: int, *, allow_unverifiable: bool = False) -> bool:
+def pid_is_ours(pid: int, *, allow_unverifiable: bool = False,
+                markers: tuple[str, ...] = ("proxy.main", "dashboard.api")) -> bool:
     """Liveness + identity: True only for a live process that is ours.
 
     ``allow_unverifiable=True`` is for STATUS reporting only (a process
@@ -540,7 +622,7 @@ def pid_is_ours(pid: int, *, allow_unverifiable: bool = False) -> bool:
         return allow_unverifiable
     except OSError:
         return False
-    state = _pid_identity_state(pid, ("proxy.main", "dashboard.api"))
+    state = _pid_identity_state(pid, markers)
     if state is None:
         return allow_unverifiable
     return state

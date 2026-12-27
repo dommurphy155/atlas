@@ -4,7 +4,9 @@ import time
 
 from .base import *
 from .base import (
+    ServiceSpec,
     _popen_detached,
+    proxy_service_spec,
     _run_quiet,
     _tail_text,
     data_dir,
@@ -15,17 +17,20 @@ from .base import (
 # ---- Windows Task Scheduler -------------------------------------------------
 # Windows uses a detached process with a repo-scoped PID file.
 # Windows supervisor that starts at login and survives reboot. The task action
-# runs the venv python on `proxy.main`; no admin required (per-user task).
+# runs the spec argv; no admin required (per-user task).
 class WindowsRuntime:
     TASK_NAME = "Atlas Proxy"
 
     def __init__(self, env: RuntimeEnv, repo_root: Path, service_name: str,
-                 venv_py: Path, log_file: Path) -> None:
+                 venv_py: Path, log_file: Path,
+                 spec: ServiceSpec | None = None) -> None:
         self.env = env
         self.repo_root = repo_root
         self.service_name = service_name
         self.venv_py = venv_py
-        self.log_file = log_file
+        self.spec = spec or proxy_service_spec(repo_root, venv_py, service_name, log_file=log_file)
+        self.log_file = self.spec.log_file or log_file
+        self.TASK_NAME = self.spec.task_name
         self.info = RuntimeInfo(
             mode="scheduled-task", label="detached proxy process",
             session="direct-process", pid=None,
@@ -46,6 +51,9 @@ class WindowsRuntime:
             session="direct-process", pid=None,
         )
 
+    def _pidfile(self) -> Path:
+        return self.spec.pid_file or (self._data_dir() / "run.pid")
+
     def _action(self) -> str:
         # Run the proxy in the venv, detached, logging to file.
         return str(self.venv_py)
@@ -54,21 +62,21 @@ class WindowsRuntime:
         """Register a persistent per-user logon task, then start the proxy."""
         import subprocess
 
-        data_dir = self._data_dir()
+        data_dir = self._data_dir() if self.spec.env_file is not None else self._pidfile().parent
         data_dir.mkdir(parents=True, exist_ok=True)
         task_note = "logon task registered"
 
-        wrapper = data_dir / "atlas-start.cmd"
-        cli = self.repo_root / "atlas" / "bin" / "atlas"
-        startup_log = data_dir / "startup.log"
-
-        wrapper.write_text(
-            "@echo off\r\n"
-            f'cd /d "{self.repo_root}"\r\n'
-            f'"{self.venv_py}" "{cli}" start >> "{startup_log}" 2>&1\r\n',
-            encoding="utf-8",
-            newline="",
-        )
+        if self.spec.env_file is not None:  # proxy: legacy wrapper via atlas CLI
+            wrapper = data_dir / "atlas-start.cmd"
+            cli = self.repo_root / "atlas" / "bin" / "atlas"
+            startup_log = data_dir / "startup.log"
+            body = (f'cd /d "{self.repo_root}"\r\n'
+                    f'"{self.venv_py}" "{cli}" start >> "{startup_log}" 2>&1\r\n')
+        else:
+            wrapper = data_dir / f"{self.spec.name}-start.cmd"
+            argv = " ".join(f'"{a}"' for a in self.spec.argv)
+            body = f'cd /d "{self.spec.cwd}"\r\n{argv} >> "{self.log_file}" 2>&1\r\n'
+        wrapper.write_text("@echo off\r\n" + body, encoding="utf-8", newline="")
 
         task_action = f'cmd.exe /d /c ""{wrapper}""'
 
@@ -97,7 +105,7 @@ class WindowsRuntime:
 
         ok, message = self.start()
         if not ok:
-            return False, f"proxy failed to start: {message}"
+            return False, f"{'proxy' if self.spec.env_file is not None else self.spec.name} failed to start: {message}"
 
         return True, f"{task_note}; {message}"  # task_note carries any schtasks failure verbatim
 
@@ -107,7 +115,7 @@ class WindowsRuntime:
     def start(self) -> tuple[bool, str]:
         import subprocess
 
-        pidfile = self._data_dir() / "run.pid"
+        pidfile = self._pidfile()
         if self.status()[0]:
             return True, f"already running (pid={pidfile.read_text().strip()})"
 
@@ -121,15 +129,16 @@ class WindowsRuntime:
                     | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
                 )
                 proc = _popen_detached(
-                    [str(self.venv_py), "-m", "proxy.main"],
+                    list(self.spec.argv),
                     flags,
-                    cwd=str(self.repo_root),
+                    cwd=str(self.spec.cwd),
                     stdin=subprocess.DEVNULL,
                     stdout=log,
                     stderr=subprocess.STDOUT,
                     close_fds=True,
-                    env={**proxy_launch_env(self.repo_root),
-                         "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+                    env={**os.environ, **self.spec.resolved_env(),
+                         **({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+                            if self.spec.env_file is not None else {})},
                 )
             pidfile.write_text(str(proc.pid), encoding="utf-8")
             # Do not report "started" blindly: confirm the process survives startup.
@@ -143,7 +152,7 @@ class WindowsRuntime:
                         f"{_tail_text(self.log_file)}"
                     )
                 from .factory import check_health
-                if check_health(timeout_s=0.5, repo_root=self.repo_root)[0]:
+                if check_health(timeout_s=0.5, url=self.spec.health_url, repo_root=self.repo_root)[0]:
                     return True, f"started and healthy (pid={proc.pid}, log={self.log_file})"
                 time.sleep(0.5)
             return True, f"started, still warming up (pid={proc.pid}, log={self.log_file})"
@@ -153,7 +162,7 @@ class WindowsRuntime:
     def stop(self) -> tuple[bool, str]:
         import subprocess
 
-        pidfile = self._data_dir() / "run.pid"
+        pidfile = self._pidfile()
         try:
             pid = int(pidfile.read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
@@ -165,7 +174,7 @@ class WindowsRuntime:
         # line to name the proxy module (CIM-verified in base.py) —
         # "any python process" is not sufficient.
         from .base import pid_identity_ok
-        if not pid_identity_ok(pid, markers=("proxy.main",)):
+        if not pid_identity_ok(pid, markers=self.spec.identity_markers):
             pidfile.unlink(missing_ok=True)
             return True, (f"pidfile pid {pid} is not a live Atlas proxy "
                           "process (stale/recycled) — cleared without killing")
@@ -204,7 +213,7 @@ class WindowsRuntime:
         import csv
         import io
 
-        pidfile = self._data_dir() / "run.pid"
+        pidfile = self._pidfile()
         try:
             pid = int(pidfile.read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
@@ -242,7 +251,7 @@ class WindowsRuntime:
             # report "running" and block start() forever. Require the
             # CIM command line to name the proxy (fail-closed).
             from .base import pid_identity_ok
-            if not pid_identity_ok(pid, markers=("proxy.main",)):
+            if not pid_identity_ok(pid, markers=self.spec.identity_markers):
                 pidfile.unlink(missing_ok=True)
                 return False, "not running"
             return True, f"running (pid={pid})"
@@ -291,7 +300,7 @@ class WindowsRuntime:
             pass
 
         try:
-            (self._data_dir() / "run.pid").unlink(missing_ok=True)
+            self._pidfile().unlink(missing_ok=True)
         except OSError:
             pass
 

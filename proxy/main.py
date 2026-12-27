@@ -95,7 +95,7 @@ def _load_provider_keys() -> list[str]:
     (Kilo) have no key file to load — callers must check
     ``_provider_requires_key()`` first (lifespan does).
     """
-    return load_keys(get_key_file())
+    return load_keys(get_key_file(), PROVIDER)
 
 
 # Public alias retained for the test-suite / external callers.
@@ -109,7 +109,7 @@ def _reload_keys_for_provider() -> list[str]:
     — sending those keys to a different upstream would be a credential
     leak). OpenRouter keeps its historical FALLBACK_KEY_FILE behaviour.
     """
-    keys = load_keys(get_key_file())
+    keys = load_keys(get_key_file(), PROVIDER)
     if not keys and PROVIDER == "openrouter":
         keys = load_keys(FALLBACK_KEY_FILE)
         if keys:

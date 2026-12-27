@@ -2,9 +2,9 @@
 
 Flow (one command):
     1. Bootstrap   — detect OS, check Python >= 3.10, create venv, install deps
-    2. Provider    — pick OpenRouter / NVIDIA (API key required) or
-                     Kilo (no key); Kilo gets a free-model picker,
-                     keyed providers collect API keys
+    2. Provider    — grouped picker: FREE TIER / NO API KEY REQUIRED /
+                     PAID TIER / LOCAL MODELS; Kilo gets a free-model
+                     picker, keyed providers collect API keys
                      (EOF/non-interactive defaults to Kilo, no keys needed)
     3. Start proxy — launch with a supervisor so it stays alive after exit
     4. Verify      — confirm /health is up and keys are loaded (Kilo: health only)
@@ -42,6 +42,10 @@ def _make_console() -> Console:
     return Console(highlight=False)
 
 
+_PAID_LABELS = {"openai": "OpenAI", "anthropic": "Anthropic", "google": "Google",
+                "xai": "xAI", "deepseek": "DeepSeek", "zai": "Z.ai",
+                "moonshot": "Moonshot", "minimax": "MiniMax",
+                "alibaba": "Alibaba", "mistral": "Mistral", "cohere": "Cohere"}
 CONSOLE = _make_console()
 
 
@@ -160,7 +164,8 @@ def _final_summary(repo: Path, *, provider: str, model: str,
         f"Dashboard   http://127.0.0.1:{dash_p}",
     ]
     prov_label = {"kilo": "Kilo", "openrouter": "OpenRouter",
-                  "nvidia": "NVIDIA"}.get(
+                  "nvidia": "NVIDIA", "dahl": "Dahl", "inferaft": "Inferaft",
+                  "local": "Local model", **_PAID_LABELS}.get(
                       provider, provider.title())
     lines.append(f"Provider    {prov_label}")
     if model:
@@ -415,19 +420,41 @@ def _verify(repo: Path, expected_keys: int) -> tuple[bool, str]:
     return True, f"healthy on 127.0.0.1:{port} with {len(actual_keys)} key(s)"
 
 
-# Grouped exactly as shown: API-key providers first, then keyless.
+# Clean separation: FREE TIER, NO API KEY REQUIRED, PAID TIER, LOCAL MODELS.
 _PROVIDER_GROUPS = [
-    ("API KEY REQUIRED", "Free and paid tiers", [
+    ("FREE TIER", "API key required — free allowances", [
         ("1", "OpenRouter — 50 requests per day, per API key.", "openrouter"),
         ("2", "NVIDIA — Generous free usage and capable models, but "
               "slower response times.", "nvidia"),
+        ("3", "Dahl — DeepSeek, GLM and MiniMax on a signup token grant.", "dahl"),
+        ("4", "Inferaft — DeepSeek V4.1 Flash, 5M free tokens per day.", "inferaft"),
     ]),
     ("NO API KEY REQUIRED", "Free anonymous access", [
-        ("3", "Kilo — 200 requests per hour, per IP.", "kilo"),
+        ("5", "Kilo — 200 requests per hour, per IP.", "kilo"),
+    ]),
+    ("PAID TIER", "WARNING: billed to your provider account", [
+        ("6", "OpenAI — GPT models (PAID).", "openai"),
+        ("7", "Anthropic — Claude models (PAID).", "anthropic"),
+        ("8", "Google — Gemini models (PAID).", "google"),
+        ("9", "xAI — Grok models (PAID).", "xai"),
+        ("10", "DeepSeek — DeepSeek models (PAID).", "deepseek"),
+        ("11", "Z.ai — GLM models (PAID / Coding Plan).", "zai"),
+        ("12", "Moonshot — Kimi models (PAID).", "moonshot"),
+        ("13", "MiniMax — MiniMax models (PAID).", "minimax"),
+        ("14", "Alibaba — Qwen models (PAID).", "alibaba"),
+        ("15", "Mistral — Mistral models (PAID).", "mistral"),
+        ("16", "Cohere — Command models (PAID).", "cohere"),
+    ]),
+    ("LOCAL MODELS", "Your own server — give Atlas its URL", [
+        ("17", "Local model — your own server, give Atlas its URL.", "local"),
     ]),
 ]
-_PROVIDER_CHOICES = [choice for _h, _s, choices in _PROVIDER_GROUPS
-                     for choice in choices]
+_PROVIDER_CHOICES = [
+    (*choice, {"FREE TIER": "free", "NO API KEY REQUIRED": "no_api_key",
+               "PAID TIER": "paid", "LOCAL MODELS": "local"}[heading])
+    for heading, _s, choices in _PROVIDER_GROUPS
+    for choice in choices
+]
 _KILO_DEFAULT_MODEL = "kilo-auto/free"
 
 
@@ -450,14 +477,14 @@ def _pick_provider() -> str:
     try:
         choice = Prompt.ask(
             "Selection",
-            choices=[num for num, _label, _slug in _PROVIDER_CHOICES],
-            default="3",
+            choices=[num for num, _label, _slug, _cat in _PROVIDER_CHOICES],
+            default="5",
         )
     except (EOFError, KeyboardInterrupt):
         CONSOLE.print("  [dim]No selection (EOF) — defaulting to Kilo "
                       "(no API key).[/dim]")
         return "kilo"
-    slug = next((s for n, _l, s in _PROVIDER_CHOICES if n == choice), "kilo")
+    slug = next((s for n, _l, s, _c in _PROVIDER_CHOICES if n == choice), "kilo")
     return slug
 
 
@@ -570,6 +597,348 @@ def _save_nv_keys(repo: Path, keys: list[str]) -> tuple[int, int]:
     return added, total
 
 
+def _collect_dahl_keys(repo: Path) -> list[str]:
+    """Prompt for Dahl API key(s); saved to dahl_data/keys.txt."""
+    target = core.dahl_key_file(repo)
+    existing = core.read_keys(target)
+    _section("DAHL KEYS")
+    if existing:
+        CONSOLE.print(f"  [dim]{len(existing)} key(s) already saved in {target}[/dim]")
+        try:
+            if not Confirm.ask("Add more keys?", default=False):
+                return existing
+        except (EOFError, KeyboardInterrupt):
+            return existing
+    keys = list(existing)
+    while True:
+        try:
+            key = Prompt.ask("Dahl API key", default="", password=True).strip()
+        except (EOFError, KeyboardInterrupt):
+            key = ""
+        if not key:
+            break
+        if key in keys:
+            CONSOLE.print("  [yellow]already saved[/yellow]")
+            continue
+        if not key.startswith("dahl_"):
+            CONSOLE.print(
+                "  [yellow]⚠ warning: does not look like a Dahl key "
+                "(expected 'dahl_' prefix) — saving anyway[/yellow]"
+            )
+        keys.append(key)
+        CONSOLE.print("  [green]✓ Key saved[/green]")
+        try:
+            if not Confirm.ask("Add another API key?", default=False):
+                break
+        except (EOFError, KeyboardInterrupt):
+            break
+    return keys
+
+
+def _save_dahl_keys(repo: Path, keys: list[str]) -> tuple[int, int]:
+    target = core.dahl_key_file(repo)
+    added = core.append_keys(target, keys)
+    total = len(core.read_keys(target))
+    return added, total
+
+
+def _collect_inferaft_keys(repo: Path) -> list[str]:
+    """Prompt for Inferaft API key(s); saved to inferaft_data/keys.txt."""
+    target = core.inferaft_key_file(repo)
+    existing = core.read_keys(target)
+    _section("INFERAFT KEYS")
+    if existing:
+        CONSOLE.print(f"  [dim]{len(existing)} key(s) already saved in {target}[/dim]")
+        try:
+            if not Confirm.ask("Add more keys?", default=False):
+                return existing
+        except (EOFError, KeyboardInterrupt):
+            return existing
+    keys = list(existing)
+    while True:
+        try:
+            key = Prompt.ask("Inferaft API key", default="", password=True).strip()
+        except (EOFError, KeyboardInterrupt):
+            key = ""
+        if not key:
+            break
+        if key in keys:
+            CONSOLE.print("  [yellow]already saved[/yellow]")
+            continue
+        if not key.startswith("rl_"):
+            CONSOLE.print("  [yellow]⚠ warning: does not look like an Inferaft key (expected 'rl_' prefix) — saving anyway[/yellow]")
+        keys.append(key)
+        CONSOLE.print("  [green]✓ Key saved[/green]")
+        try:
+            if not Confirm.ask("Add another API key?", default=False):
+                break
+        except (EOFError, KeyboardInterrupt):
+            break
+    return keys
+
+
+def _save_inferaft_keys(repo: Path, keys: list[str]) -> tuple[int, int]:
+    target = core.inferaft_key_file(repo)
+    added = core.append_keys(target, keys)
+    total = len(core.read_keys(target))
+    return added, total
+
+
+def _collect_paid_keys(repo: Path, provider: str) -> list[str]:
+    label = _PAID_LABELS[provider]
+    target = core.provider_key_file(repo, provider)
+    existing = core.read_keys(target)
+    _section(f"{label.upper()} KEYS — PAID TIER")
+    CONSOLE.print("  [red]PAID TIER[/red] — usage is billed to your "
+                  f"{label} account.")
+    if existing:
+        CONSOLE.print(f"  [dim]{len(existing)} key(s) already saved in {target}[/dim]")
+        try:
+            if not Confirm.ask("Add more keys?", default=False):
+                return existing
+        except (EOFError, KeyboardInterrupt):
+            return existing
+    keys = list(existing)
+    while True:
+        try:
+            key = Prompt.ask(f"{label} API key", default="", password=True).strip()
+        except (EOFError, KeyboardInterrupt):
+            key = ""
+        if not key:
+            break
+        if key in keys:
+            CONSOLE.print("  [yellow]already saved[/yellow]")
+            continue
+        keys.append(key)
+        CONSOLE.print("  [green]✓ Key saved[/green]")
+        try:
+            if not Confirm.ask("Add another API key?", default=False):
+                break
+        except (EOFError, KeyboardInterrupt):
+            break
+    return keys
+def _local_recommendations(repo: Path) -> list[dict]:
+    """Detect host hardware + top rated catalogue models (read-only).
+
+    Best-effort: any failure (localmodels absent, probe error) returns
+    [] and the wizard falls through to the custom-URL path — this step
+    must never block install.
+    """
+    bin_dir = str(repo / "atlas" / "bin")
+    if bin_dir not in sys.path:
+        sys.path.insert(0, bin_dir)
+    try:
+        from localmodels import catalogue as _catalogue
+        from localmodels import estimator as _estimator
+        from localmodels import hardware as _hardware
+    except Exception:  # noqa: BLE001 — optional feature, never block
+        return []
+    try:
+        data_dir = os.environ.get("ATLAS_DATA_DIR") or str(repo / "data")
+        try:
+            profile = _hardware.detect_hardware(data_dir)
+        except TypeError:
+            profile = _hardware.detect_hardware()
+        summarize = getattr(_hardware, "summarize", None)
+        if callable(summarize):
+            for line in summarize(profile) or []:
+                CONSOLE.print(f"  [dim]{line}[/dim]")
+        raw = _catalogue.load_catalogue()
+        entries = (raw.get("entries") or raw.get("models")) \
+            if isinstance(raw, dict) else raw
+        try:
+            rated = _estimator.rate_catalogue(entries or [], profile)
+        except TypeError:
+            rated = _estimator.rate_catalogue(profile, entries or [])
+    except Exception as e:  # noqa: BLE001 — recommend is advisory only
+        CONSOLE.print(f"  [dim]Hardware recommendation unavailable ({e}).[/dim]")
+        return []
+    recs = []
+    for item in rated or []:
+        entry = item.get("entry") if isinstance(item, dict) else None
+        entry = entry or item
+        # Real estimator rows nest the verdict under "estimate".
+        info = item.get("estimate") if isinstance(item, dict) else None
+        info = info if isinstance(info, dict) else item
+        rating = info.get("rating") if isinstance(info, dict) \
+            else getattr(info, "rating", "")
+        if rating in ("too_big", "not_recommended"):
+            continue
+        mid = entry.get("id") if isinstance(entry, dict) \
+            else getattr(entry, "id", "")
+        if not mid:
+            continue
+        decode = info.get("est_decode_tok_s") if isinstance(info, dict) \
+            else getattr(info, "est_decode_tok_s", None)
+        if isinstance(decode, dict):
+            decode = decode.get("value")
+        quant = item.get("quant") if isinstance(item, dict) else None
+        if isinstance(quant, dict):
+            quant = quant.get("name")
+        recs.append({"id": str(mid), "rating": str(rating or ""),
+                     "decode_tok_s": decode, "quant": quant})
+        if len(recs) >= 3:
+            break
+    return recs
+
+
+def _try_managed_install(repo: Path, _models, rec: dict) -> str | None:
+    """Optional managed install from the wizard; None → custom path."""
+    try:
+        if not Confirm.ask(
+                f"Install {rec['id']} as an Atlas-managed model now?",
+                default=False):
+            return None
+    except (EOFError, KeyboardInterrupt):
+        return None
+    bin_dir = str(repo / "atlas" / "bin")
+    if bin_dir not in sys.path:
+        sys.path.insert(0, bin_dir)
+    try:
+        from localmodels import catalogue as _catalogue
+        from localmodels.runtime_manager import RuntimeManager
+        data_dir = os.environ.get("ATLAS_DATA_DIR") or str(repo / "data")
+        entry = _catalogue.get_entry(rec["id"])
+        if entry is None:
+            return None
+        licence = entry.get("licence") or {}
+        threshold = licence.get("commercial_threshold") or {}
+        if threshold.get("warning_text"):
+            CONSOLE.print(f"  [yellow]Licence: "
+                          f"{threshold['warning_text']}[/yellow]")
+        if licence.get("gated"):
+            CONSOLE.print("  [yellow]Gated model: HF token / licence "
+                          "acceptance may be required.[/yellow]")
+        quants = entry.get("quants") or []
+        quant = rec.get("quant") or ""
+        if not quant and quants:
+            first = quants[0]
+            quant = first.get("name") if isinstance(first, dict) else str(first)
+        mgr = RuntimeManager(data_dir)
+        # Runtime first: installing a model alone registers a managed
+        # slot pointing at a port nothing listens on.
+        if not mgr.installed().get("runtime"):
+            CONSOLE.print("  Installing managed llama.cpp runtime…")
+            try:
+                from localmodels import hardware as _hardware
+                profile = _hardware.detect_hardware(data_dir)
+            except Exception:  # noqa: BLE001
+                profile = None
+            mgr.install_runtime(hardware=profile)
+        result = mgr.install_model(entry, quant or "Q4_K_M")
+        preset = ""
+        if isinstance(result, dict):
+            preset = str(result.get("preset_name") or result.get("model")
+                         or result.get("id") or "")
+        chosen = preset or rec["id"]
+        # Explicit user choice: write managed slot + make it active.
+        base_url = ""
+        if isinstance(result, dict):
+            base_url = str(result.get("base_url") or "")
+        if not base_url and callable(getattr(mgr, "base_url", None)):
+            base_url = mgr.base_url()
+        if base_url:
+            _models.save_managed_local_settings(repo, base_url, chosen,
+                                                activate=True)
+        else:
+            _models.set_active_local_source(repo, "managed")
+        # Start the managed service + load the model so the wizard's
+        # health check verifies a real endpoint, not a dead port.
+        try:
+            mgr.start()
+            mgr.load(chosen)
+        except Exception as e:  # noqa: BLE001
+            CONSOLE.print(f"  [yellow]Managed runtime start/load: {e} — "
+                          "start it with `atlas local runtime start`.[/yellow]")
+        CONSOLE.print(f"  [green]✓[/green] Installed {chosen} (managed)")
+        return chosen
+    except Exception as e:  # noqa: BLE001 — never block the wizard
+        CONSOLE.print(f"  [yellow]Managed install failed ({e}) — "
+                      "continuing with your own server URL.[/yellow]")
+        return None
+
+
+def _configure_local(repo: Path) -> str:
+    """LOCAL MODELS step: detect hardware, recommend, optional managed
+    install, else URL + optional key, discover, pick/type model.
+
+    Saves data/local_data/config.json via the shared CLI helpers
+    (custom slot; managed slot preserved). Unreachable endpoint does
+    not block install — a typed model is saved for when the server is
+    running. Env overrides are surfaced, never rewritten.
+    """
+    import asyncio as _asyncio
+    sys.path.insert(0, str(repo / "atlas"))
+    try:
+        from bin import models as _models
+        cfg = _models.local_config(repo)
+        settings = _models.local_source_settings(repo, "custom")
+        _section("LOCAL MODEL")
+        env = cfg.get("env_overrides") or {}
+        if env:
+            parts = [f"{k}={v}" for k, v in sorted(env.items())]
+            CONSOLE.print(f"  [yellow]⚠ env override active: "
+                          f"{', '.join(parts)} (stored config ignored "
+                          "for overridden fields)[/yellow]")
+        recs = _local_recommendations(repo)
+        if recs:
+            CONSOLE.print("  Recommended for this machine (estimated):")
+            for rec in recs:
+                speed = (f" · ~{rec['decode_tok_s']:.0f} tok/s decode"
+                         if isinstance(rec["decode_tok_s"], (int, float))
+                         and rec["decode_tok_s"] else "")
+                CONSOLE.print(f"    {rec['id']}  {rec['rating']}{speed}")
+            installed = _try_managed_install(repo, _models, recs[0])
+            if installed:
+                return installed
+        CONSOLE.print("  Point Atlas at your OpenAI-compatible local server "
+                      "(llama.cpp / Ollama / LM Studio / vLLM).")
+        try:
+            url = Prompt.ask("Local model URL",
+                             default=settings["base_url"]).strip()
+            key = Prompt.ask("API key (blank if none)", default="",
+                             password=True).strip() \
+                or settings.get("api_key", "")
+        except (EOFError, KeyboardInterrupt):
+            url, key = settings["base_url"], settings.get("api_key", "")
+        discovered = []
+        try:
+            discovered = _asyncio.run(_models.local_models(repo, url, key))
+            CONSOLE.print(f"  [green]✓[/green] Connected — "
+                          f"{len(discovered)} model(s) at {url}")
+        except Exception as e:  # noqa: BLE001
+            CONSOLE.print(f"  [yellow]Local endpoint unreachable at {url} "
+                          f"({e})[/yellow]")
+            CONSOLE.print("  [dim]Saving anyway — start your local server, "
+                          "then Atlas will use it.[/dim]")
+        chosen = ""
+        if discovered:
+            for i, m in enumerate(discovered, start=1):
+                CONSOLE.print(f"  [cyan]{i}[/cyan]  {m.id}")
+            try:
+                raw = Prompt.ask("Selection (number or model name)",
+                                 default="1").strip()
+            except (EOFError, KeyboardInterrupt):
+                raw = "1"
+            if raw.isdigit() and 1 <= int(raw) <= len(discovered):
+                chosen = discovered[int(raw) - 1].id
+            elif raw:
+                chosen = raw
+        if not chosen:
+            try:
+                chosen = Prompt.ask("Model name",
+                                    default=settings["model"]).strip()
+            except (EOFError, KeyboardInterrupt):
+                chosen = settings["model"]
+        _models.save_local_settings(repo, url, chosen, key)
+        return chosen
+    finally:
+        try:
+            sys.path.remove(str(repo / "atlas"))
+        except ValueError:
+            pass
+
+
 def _verify_selected(repo: Path, provider: str, expected_keys: int,
                      key_path: Path | None) -> tuple[bool, str]:
     """Health + (for keyed providers) key-presence verification.
@@ -584,6 +953,8 @@ def _verify_selected(repo: Path, provider: str, expected_keys: int,
     if provider == "kilo":
         return True, (f"healthy on 127.0.0.1:{port} — Kilo needs no API key "
                       f"(free tier, 200 req/hour/IP)")
+    if provider == "local":
+        return True, f"healthy on 127.0.0.1:{port} — local model endpoint configured"
     if key_path is not None:
         actual = core.read_keys(key_path)
         if len(actual) < expected_keys:
@@ -756,15 +1127,55 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
     # ---- Step 2: Provider + credentials ----
     # Provider picker FIRST. EOF/non-interactive → Kilo (approved option A)
     # so keyless installs complete without API keys. Interactive users
-    # keep the full choice; OpenRouter/NVIDIA collect keys as before.
+    # keep the full choice; OpenRouter/NVIDIA/Dahl collect keys.
     provider = _pick_provider()
     selected_model = ""
     expected_keys = 0
     key_path: Path | None = None
-    if provider == "kilo":
+    if provider == "local":
+        selected_model = _configure_local(repo)
+        CONSOLE.print(f"  [green]✓ Local model selected[/green] — model "
+                      f"[bold]{selected_model}[/bold].")
+    elif provider == "kilo":
         selected_model = _pick_kilo_model(repo)
         CONSOLE.print(f"  [green]✓ Kilo selected[/green] — model "
                       f"[bold]{selected_model}[/bold], no API key needed.")
+    elif provider == "dahl":
+        # OpenRouter-style: collect keys, use registry default model,
+        # change model later with `atlas switch --dahl`. No Kilo fallback
+        # and no NVIDIA-style special handling.
+        dahl_keys = _collect_dahl_keys(repo)
+        if not dahl_keys:
+            CONSOLE.print("\n[red]✘ No keys provided — cannot start the proxy "
+                          "without Dahl keys.[/red]")
+            CONSOLE.print("  Re-run the installer and enter at least one key.")
+            return 1
+        _added, _total = _save_dahl_keys(repo, dahl_keys)
+        CONSOLE.print(f"  [dim]Add more keys anytime: {core.dahl_key_file(repo)}[/dim]")
+        expected_keys = len(dahl_keys)
+        key_path = core.dahl_key_file(repo)
+    elif provider == "inferaft":
+        inferaft_keys = _collect_inferaft_keys(repo)
+        if not inferaft_keys:
+            CONSOLE.print("\n[red]✘ No keys provided — cannot start the proxy "
+                          "without Inferaft keys.[/red]")
+            CONSOLE.print("  Re-run the installer and enter at least one key.")
+            return 1
+        _added, _total = _save_inferaft_keys(repo, inferaft_keys)
+        CONSOLE.print(f"  [dim]Add more keys anytime: {core.inferaft_key_file(repo)}[/dim]")
+        expected_keys = len(inferaft_keys)
+        key_path = core.inferaft_key_file(repo)
+    elif provider in _PAID_LABELS:
+        paid_keys = _collect_paid_keys(repo, provider)
+        if not paid_keys:
+            CONSOLE.print(f"\n[red]✘ No keys provided — cannot start the proxy "
+                          f"without {_PAID_LABELS[provider]} keys.[/red]")
+            return 1
+        core.append_keys(core.provider_key_file(repo, provider), paid_keys)
+        CONSOLE.print(f"  [dim]Add more keys anytime: "
+                      f"{core.provider_key_file(repo, provider)}[/dim]")
+        expected_keys = len(paid_keys)
+        key_path = core.provider_key_file(repo, provider)
     elif provider == "nvidia":
         nv_keys = _collect_nv_keys(repo)
         if not nv_keys:
@@ -809,6 +1220,9 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
     if provider == "kilo":
         CONSOLE.print("  [green]✓[/green] Kilo free tier active — no API key "
                       "loaded (200 req/hour/IP anonymous allowance)")
+    elif provider == "local":
+        CONSOLE.print("  [green]✓[/green] Local model active — requests go "
+                      "to your own server")
     else:
         CONSOLE.print(f"  [green]✓[/green] {expected_keys} API key loaded")
 
@@ -857,7 +1271,7 @@ def main() -> int:
         print()
         print("Usage:  python -m setup.wizard")
         print()
-        print("Flow: bootstrap -> choose provider (OpenRouter/NVIDIA/Kilo) -> "
+        print("Flow: bootstrap -> choose provider (OpenRouter/NVIDIA/Dahl/Kilo) -> "
               "start proxy -> verify -> exit.")
         print("Run interactively; no arguments required.")
         return 0

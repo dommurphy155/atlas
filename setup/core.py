@@ -136,12 +136,45 @@ def ensure_data_dirs(repo: Path) -> None:
     base = data_dir(repo)
     (base / "openrouter_data").mkdir(parents=True, exist_ok=True)
     (base / "nvda_data").mkdir(parents=True, exist_ok=True)
+    (base / "dahl_data").mkdir(parents=True, exist_ok=True)
+    (base / "inferaft_data").mkdir(parents=True, exist_ok=True)
+    for _slug in PAID_PROVIDERS:
+        (base / f"{_slug}_data").mkdir(parents=True, exist_ok=True)
+    (base / "local_data").mkdir(parents=True, exist_ok=True)
     (base / "proxy_data").mkdir(parents=True, exist_ok=True)
 
 
 def nv_key_file(repo: Path) -> Path:
     """NVIDIA key file (nvda_data/keys.txt) under the canonical data dir."""
     return data_dir(repo) / "nvda_data" / "keys.txt"
+
+
+def dahl_key_file(repo: Path) -> Path:
+    """Dahl key file (dahl_data/keys.txt) under the canonical data dir."""
+    return data_dir(repo) / "dahl_data" / "keys.txt"
+
+
+def inferaft_key_file(repo: Path) -> Path:
+    """Inferaft key file (inferaft_data/keys.txt)."""
+    return data_dir(repo) / "inferaft_data" / "keys.txt"
+
+
+PAID_PROVIDERS = ("openai", "anthropic", "google", "xai", "deepseek", "zai",
+                  "moonshot", "minimax", "alibaba", "mistral", "cohere")
+
+
+def provider_key_file(repo: Path, provider: str) -> Path:
+    """Key file for any provider slug (paid makers: <slug>_data/keys.txt)."""
+    slug = {"gemini": "google", "kimi": "moonshot", "qwen": "alibaba"}.get(
+        provider, provider)
+    if slug == "openrouter":
+        return key_file(repo)
+    if slug == "nvidia":
+        return nv_key_file(repo)
+    return data_dir(repo) / f"{slug}_data" / "keys.txt"
+def local_config_file(repo: Path) -> Path:
+    """Local model settings (local_data/config.json)."""
+    return data_dir(repo) / "local_data" / "config.json"
 
 
 def create_venv(repo: Path, quiet: bool = True) -> bool:
@@ -248,7 +281,7 @@ def append_keys(path: Path, new_keys: list[str]) -> int:
     return len(to_add)
 
 
-KEY_PREFIXES = ("sk-", "sk-ant-", "sk-proj-", "sk-openai-", "nvapi-")
+KEY_PREFIXES = ("sk-", "sk-ant-", "sk-proj-", "sk-openai-", "nvapi-", "dahl_", "rl_", "xai-")
 """Accepted key prefixes, mirroring ``proxy.keypool._KEY_PREFIXES``.
 
 Duplicated rather than imported: ``setup.core`` is stdlib-only and must run
@@ -263,7 +296,7 @@ def key_prefix_ok(key: str) -> bool:
     Mirrors ``proxy.keypool._KEY_PREFIXES`` — the loader that actually decides
     whether a key is usable.  It accepts any ``sk-`` key (OpenRouter's
     ``sk-or-``, plus ``sk-ant-``/``sk-proj-``/``sk-openai-``) and NVIDIA's
-    ``nvapi-``.  Requiring ``sk-or-`` here warned on keys the proxy would
+    ``nvapi-`` and Dahl's ``dahl_``.  Requiring ``sk-or-`` here warned on keys the proxy would
     happily load, so the check was a false negative rather than a safeguard.
     """
     return key.startswith(KEY_PREFIXES)

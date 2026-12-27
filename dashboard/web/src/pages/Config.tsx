@@ -16,6 +16,8 @@ const LABELS: Record<string, { label: string; help: string }> = {
   LISTEN_PORT: { label: "Proxy port", help: "Port coding agents connect to." },
   ATLAS_OPENROUTER_MODEL: { label: "OpenRouter default model", help: "Used when OpenRouter is the provider and no model was picked in Models." },
   ATLAS_NV_MODEL: { label: "NVIDIA default model", help: "Used when NVIDIA is the provider and no model was picked in Models." },
+  ATLAS_DAHL_MODEL: { label: "Dahl default model", help: "Used when Dahl is the provider and no model was picked in Models." },
+  ATLAS_INFERAFT_MODEL: { label: "Inferaft default model", help: "Used when Inferaft is the provider and no model was picked in Models." },
   FORCE_DEFAULT_MODEL: { label: "Always use the default model", help: "On: ignore the model each agent asks for and route everything to the default. Off: honour agent requests. Takes effect on proxy restart — the running proxy may still use the old value." },
   MAX_RETRIES: { label: "Retries per request", help: "How many keys to try before giving up on a request." },
   MAX_CONCURRENT_PER_KEY: { label: "Concurrent requests per key", help: "In-flight cap for each API key before rotating to the next." },

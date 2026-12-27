@@ -1,7 +1,7 @@
 """Tmux runtime."""
 
 from .base import *
-from .base import TailLogsMixin, _run_quiet, env_file_port
+from .base import ServiceSpec, TailLogsMixin, _run_quiet, proxy_service_spec
 
 # ---- tmux ----------------------------------------------------------------
 
@@ -10,13 +10,15 @@ TMUX_SESSION = "atlas"
 
 class TmuxRuntime(TailLogsMixin):
     def __init__(self, env: RuntimeEnv, repo_root: Path, tmux_bin: str,
-                 venv_py: Path, log_file: Path) -> None:
+                 venv_py: Path, log_file: Path,
+                 spec: ServiceSpec | None = None) -> None:
         self.env = env
         self.repo_root = repo_root
         self.tmux_bin = tmux_bin
         self.venv_py = venv_py
-        self.log_file = log_file
-        self.session = TMUX_SESSION
+        self.spec = spec or proxy_service_spec(repo_root, venv_py, "atlas-proxy.service", log_file=log_file)
+        self.log_file = self.spec.log_file or log_file
+        self.session = self.spec.session_name
         self.info = RuntimeInfo(
             mode="tmux",
             label=f"tmux ({Path(tmux_bin).name})",
@@ -40,19 +42,23 @@ class TmuxRuntime(TailLogsMixin):
         # tmux inherits this process's env, not the service .env — inject
         # the selected LISTEN_PORT explicitly or the proxy binds 8788 no
         # matter what `atlas ports` persisted.
-        port = env_file_port(self.repo_root, "LISTEN_PORT")
-        prefix = f"LISTEN_PORT={port} " if port is not None else ""
-        cmd = (
-            f"exec {prefix}{shlex_quote(str(self.venv_py))} -m proxy.main 2>&1 | "
-            f"tee -a {shlex_quote(str(self.log_file))}"
-        )
+        # Generic spec env (incl. LISTEN_PORT via env_file_port_key for
+        # the proxy) + colour for the tmux scrollback.
+        env = dict(self.spec.resolved_env())
+        env.setdefault("FORCE_COLOR", "1")
+        env.setdefault("TERM", "xterm-256color")
+        prefix = "".join(f"{k}={shlex_quote(str(val))} " for k, val in env.items())
+        argv = " ".join(shlex_quote(a) for a in self.spec.argv)
+        # No exec: exec replaces bash, leaving the pipeline with no
+        # process to hold it — the session dies instantly on Linux.
+        cmd = f"{prefix}{argv} 2>&1 | tee -a {shlex_quote(str(self.log_file))}"
         r = self._run(
-            "new-session", "-d", "-s", self.session, "-c", str(self.repo_root),
+            "new-session", "-d", "-s", self.session, "-c", str(self.spec.cwd),
             "bash", "-lc", cmd,
         )
         if r is None or r.returncode != 0:
             return False, (r.stderr.strip() if r else f"{self.tmux_bin} failed")
-        return True, f"started in tmux session '{self.session}'"
+        return True, f"started (tmux)"
 
     def stop(self) -> tuple[bool, str]:
         if not self.status()[0]:
@@ -60,7 +66,7 @@ class TmuxRuntime(TailLogsMixin):
         r = self._run("kill-session", "-t", self.session)
         if r is None or r.returncode != 0:
             return False, (r.stderr.strip() if r else f"{self.tmux_bin} kill failed")
-        return True, f"killed tmux session '{self.session}'"
+        return True, f"stopped (tmux)"
 
     def cleanup(self) -> None:
         """Best-effort: kill the tmux session. Never raises."""

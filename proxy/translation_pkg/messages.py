@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .base import *  # noqa: F401,F403
-from .reasoning import _stringify_args
+from .reasoning import _stringify_args, split_leading_think, split_unclosed_think_final
 
 # ---------------------------------------------------------------------------
 # Message conversion
@@ -344,7 +344,13 @@ def _openai_assistant_to_anthropic(msg: dict, content: Any) -> dict:
 
     if content:
         if isinstance(content, str):
-            blocks.append({"type": "text", "text": content})
+            inline_thinking, visible = split_leading_think(content)
+            if inline_thinking and not visible and not msg.get("tool_calls"):
+                inline_thinking, visible = split_unclosed_think_final(inline_thinking)
+            if inline_thinking:
+                blocks.append({"type": "thinking", "thinking": inline_thinking})
+            if visible:
+                blocks.append({"type": "text", "text": visible})
         elif isinstance(content, list):
             for b in content:
                 if isinstance(b, dict) and b.get("type") == "text":

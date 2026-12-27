@@ -10,7 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .base import *
-from .base import _run_quiet
+from .base import ServiceSpec, _run_quiet, proxy_service_spec
 from .launchd import LaunchdRuntime
 from .manual import ManualRuntime
 from .nohup import NohupRuntime
@@ -29,9 +29,9 @@ def _runtime_path(repo_root: Path) -> Path:
     return data_dir(repo_root) / RUNTIME_FILE_NAME
 
 
-def load_runtime_choice(repo_root: Path) -> dict | None:
+def load_runtime_choice(repo_root: Path, spec: ServiceSpec | None = None) -> dict | None:
     """Read the previously chosen runtime — None if not yet installed."""
-    p = _runtime_path(repo_root)
+    p = spec.choice_file if spec is not None and spec.choice_file else _runtime_path(repo_root)
     if not p.exists():
         return None
     try:
@@ -41,9 +41,9 @@ def load_runtime_choice(repo_root: Path) -> dict | None:
 
 
 def save_runtime_choice(repo_root: Path, env: RuntimeEnv, mode: RuntimeMode,
-                        info: dict) -> None:
+                        info: dict, spec: ServiceSpec | None = None) -> None:
     """Persist the install-time choice for subsequent commands."""
-    p = _runtime_path(repo_root)
+    p = spec.choice_file if spec is not None and spec.choice_file else _runtime_path(repo_root)
     p.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "mode": mode,
@@ -67,8 +67,19 @@ def _runtime_paths(repo_root: Path, venv_py: Path):
     }
 
 
+def _build(mode, env, repo_root, venv_py, service_name, spec):
+    # build_runtime handles spec=None (proxy) and caller specs alike.
+    # (Audit fix: this previously recursed into itself when spec was set,
+    # so every managed-service start/stop/status hit RecursionError.)
+    if spec is None:
+        return build_runtime(mode, env, repo_root, venv_py, service_name)
+    return build_runtime(mode, env, repo_root, venv_py, service_name,
+                         spec=spec)
+
+
 def install_runtime(repo_root: Path, venv_py: Path,
-                   service_name: str) -> tuple[RuntimeMode, bool, str]:
+                   service_name: str,
+                   spec: ServiceSpec | None = None) -> tuple[RuntimeMode, bool, str]:
     """Detect, attempt, verify, fallback. Only persist a runtime after a
     successful health check.
 
@@ -103,7 +114,7 @@ def install_runtime(repo_root: Path, venv_py: Path,
             first = False
         else:
             _emit(f"Falling back: {mode}")
-        runtime = build_runtime(mode, env, repo_root, venv_py, service_name)
+        runtime = _build(mode, env, repo_root, venv_py, service_name, spec)
         installer = getattr(runtime, "install", None)
         try:
             ok, message = installer() if callable(installer) else runtime.start()
@@ -123,6 +134,7 @@ def install_runtime(repo_root: Path, venv_py: Path,
         # Install/start succeeded — now verify the proxy is actually healthy.
         healthy, health_msg = check_health(
             timeout_s=(30.0 if env.os == "windows" else HEALTH_TIMEOUT_S),
+            url=spec.health_url if spec is not None else None,
             repo_root=repo_root,
         )
         if not healthy:
@@ -136,20 +148,20 @@ def install_runtime(repo_root: Path, venv_py: Path,
 
         _emit(f"  ✓ {mode} healthy: {health_msg}")
         save_runtime_choice(
-            repo_root, env, mode, runtime.info.__dict__,
+            repo_root, env, mode, runtime.info.__dict__, spec=spec,
         )
         return mode, True, health_msg or message
 
     # Windows has one direct-process runtime; do not report success if it failed.
     if env.os == "windows":
-        _emit(f"! Windows proxy startup failed: {last_message}")
+        _emit(f"! Windows {spec.name if spec else 'proxy'} startup failed: {last_message}")
         return "scheduled-task", False, last_message
 
     # Everything failed — record manual so the installer still completes.
     _emit("! No automatic runtime manager available")
-    manual_rt = build_runtime("manual", env, repo_root, venv_py, service_name)
+    manual_rt = _build("manual", env, repo_root, venv_py, service_name, spec)
     save_runtime_choice(
-        repo_root, env, "manual", manual_rt.info.__dict__,
+        repo_root, env, "manual", manual_rt.info.__dict__, spec=spec,
     )
     return "manual", True, (
         f"no runtime worked ({last_message}); persisted manual mode"
@@ -279,32 +291,43 @@ def _candidate_modes(env: RuntimeEnv) -> list[RuntimeMode]:
 
 
 def build_runtime(mode: RuntimeMode, env: RuntimeEnv, repo_root: Path,
-                  venv_py: Path, service_name: str) -> Runtime:
-    """Construct the Runtime implementation for the chosen mode."""
+                  venv_py: Path, service_name: str,
+                  spec: ServiceSpec | None = None) -> Runtime:
+    """Construct the Runtime implementation for the chosen mode.
+
+    spec=None builds the proxy spec (legacy behaviour, byte-identical
+    names/paths); a caller-supplied spec supervises another service
+    (e.g. llama-server) through the same backends.
+    """
     paths = _runtime_paths(repo_root, venv_py)
+    if spec is None:
+        spec = proxy_service_spec(repo_root, venv_py, service_name,
+                                  pid_file=paths["pid_file"],
+                                  log_file=paths["log_file"])
     if mode == "systemd":
-        return SystemdRuntime(env, repo_root, service_name, paths["venv_py"])
+        return SystemdRuntime(env, repo_root, service_name, paths["venv_py"], spec=spec)
     if mode == "systemd-user":
-        return SystemdUserRuntime(env, repo_root, service_name, paths["venv_py"])
+        return SystemdUserRuntime(env, repo_root, service_name, paths["venv_py"], spec=spec)
     if mode == "tmux":
         tmux_bin = env.tmux_bin or shutil.which("tmux") or "tmux"
         return TmuxRuntime(env, repo_root, tmux_bin, paths["venv_py"],
-                           paths["log_file"])
+                           paths["log_file"], spec=spec)
     if mode == "nohup":
         return NohupRuntime(env, repo_root, paths["venv_py"],
-                            paths["pid_file"], paths["log_file"])
+                            paths["pid_file"], paths["log_file"], spec=spec)
     if mode == "manual":
-        return ManualRuntime()
+        return ManualRuntime(spec=spec if spec.env_file is None else None)
     if mode == "launchd":
         return LaunchdRuntime(env, repo_root, service_name,
-                              paths["venv_py"], paths["log_file"])
+                              paths["venv_py"], paths["log_file"], spec=spec)
     if mode == "scheduled-task":
         return WindowsRuntime(env, repo_root, service_name,
-                              paths["venv_py"], paths["log_file"])
+                              paths["venv_py"], paths["log_file"], spec=spec)
     raise ValueError(f"unknown runtime mode: {mode!r}")
 
 
-def get_runtime(repo_root: Path, venv_py: Path, service_name: str) -> Runtime:
+def get_runtime(repo_root: Path, venv_py: Path, service_name: str,
+                spec: ServiceSpec | None = None) -> Runtime:
     """Pick the active Runtime for subsequent commands.
 
     Strategy:
@@ -317,31 +340,29 @@ def get_runtime(repo_root: Path, venv_py: Path, service_name: str) -> Runtime:
     systemd-user but lost its user-bus between installs will not get
     stuck trying to use a runtime that no longer exists.
     """
-    persisted = load_runtime_choice(repo_root)
+    persisted = load_runtime_choice(repo_root, spec=spec)
     env = detect_env()
 
     # Windows: the scheduled-task runtime is the only candidate. Honour
     # a persisted choice when present (previously written on install but
     # never read back — install_runtime persists it via save_runtime_choice).
     if env.os == "windows":
-        return build_runtime(
-            "scheduled-task", env, repo_root, venv_py, service_name
-        )
+        return _build("scheduled-task", env, repo_root, venv_py, service_name, spec)
 
     if persisted:
         mode = persisted.get("mode", "nohup")
-        if _mode_usable(mode, env, service_name):
-            return build_runtime(mode, env, repo_root, venv_py, service_name)
+        if _mode_usable(mode, env, spec.unit_name if spec else service_name):
+            return _build(mode, env, repo_root, venv_py, service_name, spec)
 
     # Re-detect from the live environment. System systemd is deliberately
     # absent here: without an explicit persisted opt-in this install keeps
     # the shared default (systemd --user -> tmux -> nohup).
     candidates = _candidate_modes(env)
     for mode in candidates:
-        if _mode_usable(mode, env, service_name):
-            return build_runtime(mode, env, repo_root, venv_py, service_name)
+        if _mode_usable(mode, env, spec.unit_name if spec else service_name):
+            return _build(mode, env, repo_root, venv_py, service_name, spec)
 
-    return build_runtime("manual", env, repo_root, venv_py, service_name)
+    return _build("manual", env, repo_root, venv_py, service_name, spec)
 
 
 def _systemd_system_installed(service_name: str) -> bool:

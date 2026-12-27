@@ -1,0 +1,187 @@
+{
+  "schema_version": 1,
+  "kind": "llama.cpp",
+  "version": "b13120",
+  "min_version": "b12969",
+  "source": "https://github.com/ggml-org/llama.cpp/releases/tag/b13120",
+  "verified_at": "2026-12-26",
+  "notes": [
+    "Pinned exact bNNNNN tag; never resolve releases/latest (semver source-only).",
+    "Asset names/URLs verified 2026-12-26 against the b13120 release listing (Linux/macOS names verbatim; Windows names per b12977/b13120-era listing pattern win-<backend>-x64.zip, cudart sidecars carry no build tag on Windows).",
+    "CUDA 13.x at this pin is 13.5 (13.4 was superseded upstream before b12969); Linux CUDA 12 is 12.8, Windows CUDA 12 is 12.4, ROCm 10.0.",
+    "sha256 null: GitHub asset digest was not retrievable from the verification source; installer verifies checksum when present and records the observed sha256 on first download (verify-on-first-download) instead of inventing one."
+  ],
+  "assets": [
+    {
+      "os": "linux",
+      "arch": "x64",
+      "backend": "cpu",
+      "asset": "llama-b13120-bin-ubuntu-x64.tar.gz",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/llama-b13120-bin-ubuntu-x64.tar.gz",
+      "sha256": null
+    },
+    {
+      "os": "linux",
+      "arch": "x64",
+      "backend": "vulkan",
+      "asset": "llama-b13120-bin-ubuntu-vulkan-x64.tar.gz",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/llama-b13120-bin-ubuntu-vulkan-x64.tar.gz",
+      "sha256": null
+    },
+    {
+      "os": "linux",
+      "arch": "x64",
+      "backend": "cuda12.8",
+      "asset": "llama-b13120-bin-ubuntu-cuda-12.8-x64.tar.gz",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/llama-b13120-bin-ubuntu-cuda-12.8-x64.tar.gz",
+      "sha256": null,
+      "sidecars": [
+        {
+          "asset": "cudart-llama-b13120-bin-ubuntu-cuda-12.8-x64.tar.gz",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/cudart-llama-b13120-bin-ubuntu-cuda-12.8-x64.tar.gz",
+          "sha256": null
+        }
+      ]
+    },
+    {
+      "os": "linux",
+      "arch": "x64",
+      "backend": "cuda13.5",
+      "asset": "llama-b13120-bin-ubuntu-cuda-13.5-x64.tar.gz",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/llama-b13120-bin-ubuntu-cuda-13.5-x64.tar.gz",
+      "sha256": null,
+      "sidecars": [
+        {
+          "asset": "cudart-llama-b13120-bin-ubuntu-cuda-13.5-x64.tar.gz",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/cudart-llama-b13120-bin-ubuntu-cuda-13.5-x64.tar.gz",
+          "sha256": null
+        }
+      ]
+    },
+    {
+      "os": "linux",
+      "arch": "x64",
+      "backend": "rocm10.0",
+      "asset": "llama-b13120-bin-ubuntu-rocm-10.0-x64.tar.gz",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/llama-b13120-bin-ubuntu-rocm-10.0-x64.tar.gz",
+      "sha256": null
+    },
+    {
+      "os": "linux",
+      "arch": "arm64",
+      "backend": "cpu",
+      "asset": "llama-b13120-bin-ubuntu-arm64.tar.gz",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/llama-b13120-bin-ubuntu-arm64.tar.gz",
+      "sha256": null
+    },
+    {
+      "os": "linux",
+      "arch": "arm64",
+      "backend": "vulkan",
+      "asset": "llama-b13120-bin-ubuntu-vulkan-arm64.tar.gz",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/llama-b13120-bin-ubuntu-vulkan-arm64.tar.gz",
+      "sha256": null
+    },
+    {
+      "os": "linux",
+      "arch": "arm64",
+      "backend": "cuda13.5",
+      "asset": "llama-b13120-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/llama-b13120-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+      "sha256": null,
+      "sidecars": [
+        {
+          "asset": "cudart-llama-b13120-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/cudart-llama-b13120-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+          "sha256": null
+        }
+      ]
+    },
+    {
+      "os": "macos",
+      "arch": "arm64",
+      "backend": "metal",
+      "asset": "llama-b13120-bin-macos-arm64.tar.gz",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/llama-b13120-bin-macos-arm64.tar.gz",
+      "sha256": null
+    },
+    {
+      "os": "macos",
+      "arch": "x64",
+      "backend": "metal",
+      "asset": "llama-b13120-bin-macos-x64.tar.gz",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/llama-b13120-bin-macos-x64.tar.gz",
+      "sha256": null
+    },
+    {
+      "os": "windows",
+      "arch": "x64",
+      "backend": "cpu",
+      "asset": "llama-b13120-bin-win-cpu-x64.zip",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/llama-b13120-bin-win-cpu-x64.zip",
+      "sha256": null
+    },
+    {
+      "os": "windows",
+      "arch": "x64",
+      "backend": "vulkan",
+      "asset": "llama-b13120-bin-win-vulkan-x64.zip",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/llama-b13120-bin-win-vulkan-x64.zip",
+      "sha256": null
+    },
+    {
+      "os": "windows",
+      "arch": "x64",
+      "backend": "cuda12.4",
+      "asset": "llama-b13120-bin-win-cuda-12.4-x64.zip",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/llama-b13120-bin-win-cuda-12.4-x64.zip",
+      "sha256": null,
+      "sidecars": [
+        {
+          "asset": "cudart-llama-bin-win-cuda-12.4-x64.zip",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/cudart-llama-bin-win-cuda-12.4-x64.zip",
+          "sha256": null
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "arch": "x64",
+      "backend": "cuda13.5",
+      "asset": "llama-b13120-bin-win-cuda-13.5-x64.zip",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/llama-b13120-bin-win-cuda-13.5-x64.zip",
+      "sha256": null,
+      "sidecars": [
+        {
+          "asset": "cudart-llama-bin-win-cuda-13.5-x64.zip",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/cudart-llama-bin-win-cuda-13.5-x64.zip",
+          "sha256": null
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "arch": "x64",
+      "backend": "rocm10.0",
+      "asset": "llama-b13120-bin-win-rocm-10.0-x64.zip",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/llama-b13120-bin-win-rocm-10.0-x64.zip",
+      "sha256": null
+    },
+    {
+      "os": "windows",
+      "arch": "arm64",
+      "backend": "cpu",
+      "asset": "llama-b13120-bin-win-cpu-arm64.zip",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/llama-b13120-bin-win-cpu-arm64.zip",
+      "sha256": null
+    },
+    {
+      "os": "windows",
+      "arch": "arm64",
+      "backend": "vulkan",
+      "asset": "llama-b13120-bin-win-vulkan-arm64.zip",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13120/llama-b13120-bin-win-vulkan-arm64.zip",
+      "sha256": null
+    }
+  ]
+}

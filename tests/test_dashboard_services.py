@@ -22,6 +22,7 @@ def key_file(tmp_path, monkeypatch):
     import proxy.config as cfg
     p = tmp_path / "keys.txt"
     p.write_text("sk-or-v1-aaaaaaaaaaaaaaaaaaaaaaaa\n# a comment\n\nsk-or-v1-bbbbbbbbbbbbbbbbbbbbbbbb\n")
+    monkeypatch.setattr(cfg, "PROVIDER", "openrouter")
     monkeypatch.setattr(cfg, "KEY_FILE", str(p))
     monkeypatch.setattr(cfg, "FALLBACK_KEY_FILE", str(p))
     return p
@@ -56,6 +57,7 @@ def test_list_keys_disabled_and_duplicate_lines(tmp_path, monkeypatch):
     p.write_text("sk-or-v1-aaaaaaaaaaaaaaaaaaaaaaaa\n"
                  "#sk-or-v1-bbbbbbbbbbbbbbbbbbbbbbbb\n"
                  "sk-or-v1-aaaaaaaaaaaaaaaaaaaaaaaa\n")
+    monkeypatch.setattr(cfg, "PROVIDER", "openrouter")
     monkeypatch.setattr(cfg, "KEY_FILE", str(p))
     monkeypatch.setattr(cfg, "FALLBACK_KEY_FILE", str(p))
     monkeypatch.setattr(ks, "_live_by_index", lambda: {})

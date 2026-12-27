@@ -1,7 +1,7 @@
 """Atlas model discovery, ranking and caching layer.
 
-Reusable abstraction over the upstream model catalogues:
-OpenRouter, NVIDIA and Kilo.  All are PUBLIC APIs — no auth required.
+Reusable abstraction over the upstream model catalogues: free providers,
+keyless Kilo, the paid model makers, and local model servers.
 Each provider has a parser, a discovery entry point, and ranking is
 shared via `rank()` + `filter_relevant()`.
 
@@ -12,11 +12,13 @@ Public surface:
     openrouter_models()  — async, returns list[Model] for OpenRouter
     nvidia_models()      — async, returns list[Model] for NVIDIA
     kilo_models()        — async, returns list[Model] for Kilo (free-only)
+    dahl_models()        — async, returns list[Model] for Dahl (free-only)
     PROVIDER_MENU  — list of ProviderMenu entries for the picker
 """
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -33,7 +35,7 @@ class Model:
     """A single model returned by a provider catalogue."""
     id: str
     name: str
-    provider: str                              # "openrouter" | "nvidia" | "kilo"
+    provider: str                              # registered provider slug
     pricing: dict = field(default_factory=dict)   # raw pricing dict (strings → float)
     context_length: int = 0
     modalities: list[str] = field(default_factory=list)  # INPUT ["text"], ["text","image"], etc.
@@ -55,6 +57,8 @@ class Model:
     @property
     def is_free(self) -> bool:
         """Verifies both input AND output price are literally $0 (not just ':free' slug)."""
+        if isinstance(self.raw, dict) and self.raw.get("paid"):
+            return False
         return self.prompt_price == 0.0 and self.completion_price == 0.0
 
     @property
@@ -661,24 +665,399 @@ def _parse_kilo(item: dict) -> Model:
 
 
 # ---------------------------------------------------------------------------
+# Dahl
+# ---------------------------------------------------------------------------
+
+DAHL_URL = "https://inference.dahl.global/v1"
+_DAHL_CONTEXT = {
+    "deepseek-ai/DeepSeek-V4-Flash-0731": 380_000,
+    "zai-org/GLM-5.3-Flash": 390_000,
+    "MiniMaxAI/MiniMax-M2.7": 180_000,
+}
+
+
+async def _fetch_dahl_raw() -> list[dict]:
+    """Fetch Dahl models — public catalogue, no auth required."""
+    async with httpx.AsyncClient(timeout=30.0) as c:
+        r = await c.get(f"{DAHL_URL}/models")
+        r.raise_for_status()
+        return r.json().get("data", [])
+
+
+async def dahl_models(repo_root: Path, ttl: int = CACHE_TTL_SECONDS,
+                      free_only: bool = True) -> list[Model]:
+    """Fetch Dahl's catalogue, OpenRouter-style free-only by default."""
+    cached = load_cached(repo_root, "dahl", ttl,
+                         require_full=not free_only)
+    if cached is not None:
+        return _finalize_dahl(cached, free_only=free_only)
+    try:
+        rows = await _fetch_dahl_raw()
+    except httpx.HTTPError:
+        return []
+    models = [_parse_dahl(row) for row in rows if row.get("id")]
+    # Dahl's catalogue is only its three chat models; do not run the
+    # generic relevance filter, which drops DeepSeek as reasoning-only.
+    models = rank(models)
+    save_cache(repo_root, "dahl", models)  # full list; filter on read
+    return _finalize_dahl(models, free_only=free_only)
+
+
+def _finalize_dahl(models: list[Model], free_only: bool) -> list[Model]:
+    if free_only:
+        models = [m for m in models if m.is_free]
+    return rank(models)
+
+
+def _parse_dahl(item: dict) -> Model:
+    mid = str(item.get("id", ""))
+    return Model(
+        id=mid,
+        name=mid.split("/", 1)[-1],
+        provider="dahl",
+        # Dahl spends the account token balance rather than publishing a
+        # per-model catalogue price; zero keeps switch/dashboard labelling
+        # aligned with the signup-grant route.
+        pricing={"prompt": "0", "completion": "0"},
+        context_length=int(item.get("context_length") or _DAHL_CONTEXT.get(mid, 0)),
+        modalities=["text"],
+        output_modalities=["text"],
+        tasks=sorted(set(_infer_or_tasks(item)) |
+                     {"coding", "conversational", "reasoning"}),
+        architecture="",
+        benchmarks={},
+        score_hint=0.0,
+        raw=item,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Inferaft
+# ---------------------------------------------------------------------------
+
+async def inferaft_models(repo_root: Path, ttl: int = CACHE_TTL_SECONDS,
+                          free_only: bool = True) -> list[Model]:
+    """Inferaft catalogue for Atlas switching.
+
+    The catalogue endpoint requires a key and includes paid models.
+    Atlas's free-only switch surface exposes the one verified free-lane
+    model; paid catalogue models are not silently offered as free.
+    """
+    return [Model(
+        id="deepseek-v4.1-flash",
+        name="DeepSeek V4.1 Flash",
+        provider="inferaft",
+        pricing={"prompt": "0", "completion": "0"},
+        context_length=1_000_000,
+        modalities=["text"],
+        output_modalities=["text"],
+        tasks=["coding", "conversational", "reasoning"],
+        architecture="",
+        benchmarks={},
+        score_hint=0.0,
+        raw={"id": "deepseek-v4.1-flash", "free_daily_tokens": 5_000_000},
+    )]
+
+
+# ---------------------------------------------------------------------------
+# Paid model makers (generic OpenAI-style /models discovery)
+# ---------------------------------------------------------------------------
+
+def _paid_registry(repo_root: Path):
+    import sys
+    root = str(repo_root)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from proxy.providers import PAID_PROVIDER_NAMES, auth_headers, build_providers
+    data_dir = os.environ.get("ATLAS_DATA_DIR") or str(repo_root / "data")
+    return build_providers(data_dir), PAID_PROVIDER_NAMES, auth_headers
+
+
+def _first_key(path: str) -> str:
+    try:
+        for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                return line.split("=", 1)[-1].strip() if "=" in line and not line.startswith(("sk-", "xai-")) else line
+    except OSError:
+        pass
+    return ""
+
+
+_NON_CHAT_MARKERS = ("embedding", "embed-", "whisper", "tts", "audio", "image",
+                     "video", "moderation", "rerank", "transcribe", "speech")
+
+
+def _parse_paid(item: dict, slug: str) -> Model | None:
+    mid = str(item.get("id") or item.get("name") or "").strip()
+    if mid.startswith("models/"):
+        mid = mid.split("/", 1)[1]
+    if not mid or any(x in mid.lower() for x in _NON_CHAT_MARKERS):
+        return None
+    ctx = 0
+    for field in ("context_length", "context_window", "max_input_tokens",
+                  "input_token_limit", "max_context_length"):
+        try:
+            ctx = int(item.get(field) or 0)
+        except (TypeError, ValueError):
+            ctx = 0
+        if ctx:
+            break
+    pricing = item.get("pricing") if isinstance(item.get("pricing"), dict) else {}
+    raw = dict(item)
+    raw["paid"] = True
+    return Model(
+        id=mid, name=str(item.get("display_name") or item.get("name") or mid),
+        provider=slug, pricing=pricing, context_length=ctx,
+        modalities=["text", "image"] if slug in ("openai", "anthropic", "google", "xai", "moonshot", "alibaba") else ["text"],
+        output_modalities=["text"],
+        tasks=["coding", "conversational", "reasoning"],
+        raw=raw)
+
+
+async def paid_models(repo_root: Path, slug: str,
+                      ttl: int = CACHE_TTL_SECONDS) -> list[Model]:
+    """Paid catalogue via the maker's /models endpoint.
+
+    Uses the first configured key for that provider only. With no key or
+    on any fetch failure, returns the registry default as a single PAID
+    entry so switching still works and never looks free.
+    """
+    providers, paid_names, auth_headers = _paid_registry(repo_root)
+    if slug not in paid_names:
+        return []
+    cfg = providers[slug]
+    cached = load_cached(repo_root, slug, ttl, require_full=True)
+    if cached is not None:
+        return rank(cached)
+    models: list[Model] = []
+    key = _first_key(cfg.key_file)
+    if key:
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as c:
+                r = await c.get(cfg.models_url, headers=auth_headers(cfg, key))
+                r.raise_for_status()
+                payload = r.json()
+            rows = payload.get("data") or payload.get("models") or []
+            models = [m for row in rows if isinstance(row, dict)
+                      for m in [_parse_paid(row, slug)] if m]
+        except Exception:
+            models = []
+    if not models:
+        models = [Model(id=cfg.default_model, name=cfg.default_model,
+                        provider=slug, pricing={}, context_length=0,
+                        modalities=["text"], output_modalities=["text"],
+                        tasks=["coding", "conversational", "reasoning"],
+                        raw={"id": cfg.default_model, "paid": True,
+                             "fallback_default": True})]
+    models = rank(models)
+    save_cache(repo_root, slug, models)
+    return models
+
+
+# ---------------------------------------------------------------------------
+# Local models — two sources (custom URL / Atlas-managed), plan §5.4
+# ---------------------------------------------------------------------------
+
+def _local_providers(repo_root: Path):
+    """Import proxy.providers (single source of truth for local config)."""
+    import sys
+    root = str(repo_root)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from proxy import providers
+    return providers
+
+
+def _local_data_dir(repo_root: Path) -> str:
+    import os
+    return os.environ.get("ATLAS_DATA_DIR") or str(repo_root / "data")
+
+
+def _warn_env_overrides(env_overrides: dict) -> None:
+    """Save-time warning: env beats stored config, never rewritten."""
+    if env_overrides:
+        import sys
+        names = ", ".join(sorted(env_overrides))
+        print(f"warning: env override active ({names}) — saved local "
+              "config will not take effect until the env var(s) are unset",
+              file=sys.stderr)
+
+
+def local_config(repo_root: Path) -> dict:
+    """Full two-source config {active_source, custom, managed, resolved,
+    env_overrides, ...} (plan §5.4)."""
+    providers = _local_providers(repo_root)
+    return providers.load_local_config(_local_data_dir(repo_root))
+
+
+def local_settings(repo_root: Path) -> dict:
+    """Resolved local settings {base_url, model, api_key} for the active
+    source (env applied), plus active_source + env_overrides."""
+    cfg = local_config(repo_root)
+    return {**cfg["resolved"], "active_source": cfg["active_source"],
+            "env_overrides": cfg["env_overrides"]}
+
+
+def local_source_settings(repo_root: Path, source: str) -> dict:
+    """Stored {base_url, model, api_key} for one slot, no env applied.
+    Managed key is read from its api_key_ref file."""
+    providers = _local_providers(repo_root)
+    return providers.resolve_local_source(_local_data_dir(repo_root), source)
+
+
+def save_local_settings(repo_root: Path, base_url: str, model: str,
+                        api_key: str = "") -> dict:
+    """Persist + activate the custom slot; managed slot preserved.
+    Returns the flat saved custom dict."""
+    providers = _local_providers(repo_root)
+    saved = providers.save_local_config(_local_data_dir(repo_root),
+                                        base_url, model, api_key)
+    _warn_env_overrides(providers.local_env_overrides())
+    return saved
+
+
+def save_managed_local_settings(repo_root: Path, base_url: str, model: str,
+                                api_key_ref: str = "api_keys.txt",
+                                runtime_version: str = "", *,
+                                activate: bool = False) -> dict:
+    """Persist the managed slot; custom slot preserved. Activates only
+    on explicit select (activate=True). Returns the full config."""
+    providers = _local_providers(repo_root)
+    cfg = providers.save_managed_local_config(
+        _local_data_dir(repo_root), base_url, model, api_key_ref,
+        runtime_version, activate=activate)
+    _warn_env_overrides(cfg["env_overrides"])
+    return cfg
+
+
+def set_active_local_source(repo_root: Path, source: str) -> dict:
+    """Switch active local source without touching either slot."""
+    providers = _local_providers(repo_root)
+    cfg = providers.set_active_local_source(_local_data_dir(repo_root), source)
+    _warn_env_overrides(cfg["env_overrides"])
+    return cfg
+
+
+def _is_phantom_local_model(item: dict) -> bool:
+    """llama-server router phantom entries (plan §4.5): the extra
+    ``default`` preset with no model path. Only filter on positive
+    evidence — plain OpenAI servers (Ollama etc.) list no path at all
+    and must pass through."""
+    if str(item.get("id") or "") == "default":
+        return True
+    for key in ("path", "model_path", "preset_path"):
+        if key in item and not str(item.get(key) or "").strip():
+            return True
+    status = item.get("status")
+    if isinstance(status, dict) and isinstance(status.get("args"), list):
+        args = [str(a) for a in status["args"]]
+        if args and not any(a in ("-m", "--model", "--model-url", "-mu")
+                            or a.startswith("--model=") for a in args):
+            return True
+    return False
+
+
+async def local_models(repo_root: Path, base_url: str | None = None,
+                       api_key: str | None = None) -> list[Model]:
+    """Discover models from the user's local server (GET {url}/v1/models).
+
+    Raises on unreachable/error so callers can show "local endpoint
+    unreachable at <url>" instead of a generic empty catalogue.
+    """
+    settings = local_settings(repo_root)
+    normalize = _local_providers(repo_root).normalize_local_base_url
+    base = normalize(base_url or settings["base_url"])
+    key = settings["api_key"] if api_key is None else api_key
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    # trust_env=False: a local endpoint must never route via HTTP_PROXY
+    async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
+        resp = await client.get(f"{base}/models", headers=headers)
+        resp.raise_for_status()
+        payload = resp.json()
+    items = payload.get("data") if isinstance(payload, dict) else []
+    models = []
+    for item in items or []:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        if _is_phantom_local_model(item):
+            continue
+        mid = str(item["id"])
+        ctx = 0
+        for k in ("context_length", "max_model_len", "context_window"):
+            try:
+                ctx = int(item.get(k) or 0)
+            except (TypeError, ValueError):
+                ctx = 0
+            if ctx:
+                break
+        models.append(Model(
+            id=mid, name=mid.split("/")[-1], provider="local",
+            pricing={"prompt": "0", "completion": "0"},
+            context_length=ctx, modalities=["text"],
+            output_modalities=["text"],
+            tasks=["coding", "conversational", "reasoning"],
+            raw=item))
+    return models
+
+
+# ---------------------------------------------------------------------------
 # Provider menu
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class ProviderMenu:
-    key: str           # "openrouter" | "nvidia" | "kilo"
+    key: str           # registered provider slug
     label: str         # "OpenRouter"
     description: str
     requires_key: bool = True
+    category: str = "free"             # free | no_api_key | paid | local
+    behavior_profile: str = "openrouter"
+    tier: str = "free"                 # free | no_api_key | paid | local
 
 
-# Grouped for the pickers: API-key providers first, then the keyless one.
+# Grouped for the pickers: FREE TIER, NO API KEY REQUIRED, PAID TIER
+# (appended from registry specs), then LOCAL MODELS. Dahl follows the
+# OpenRouter behavior profile, not NVIDIA's strict compat path.
 PROVIDER_MENU = [
     ProviderMenu("openrouter", "OpenRouter",
-                 "50 requests per day, per API key.", requires_key=True),
+                 "50 requests per day, per API key.", requires_key=True,
+                 category="free", tier="free"),
     ProviderMenu("nvidia", "NVIDIA",
                  "Generous free usage and capable models, but slower "
-                 "response times.", requires_key=True),
+                 "response times.", requires_key=True,
+                 category="free", tier="free", behavior_profile="nvidia"),
+    ProviderMenu("dahl", "Dahl",
+                 "DeepSeek, GLM and MiniMax on a signup token grant.",
+                 requires_key=True, category="free", tier="free",
+                 behavior_profile="openrouter"),
+    ProviderMenu("inferaft", "Inferaft",
+                 "DeepSeek V4.1 Flash, 5M free tokens per day.",
+                 requires_key=True, category="free", tier="free",
+                 behavior_profile="openrouter"),
     ProviderMenu("kilo", "Kilo",
-                 "200 requests per hour, per IP.", requires_key=False),
+                 "200 requests per hour, per IP.", requires_key=False,
+                 category="no_api_key", tier="no_api_key",
+                 behavior_profile="kilo"),
 ]
+
+# Paid makers are generated from the registry specs so menu, wizard and
+# dashboard can never drift from the proxy's provider table.
+try:
+    from proxy.providers import PAID_PROVIDER_SPECS as _PAID_SPECS
+except Exception:  # models.py imported without repo root on sys.path
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from proxy.providers import PAID_PROVIDER_SPECS as _PAID_SPECS
+
+PROVIDER_MENU.extend(
+    ProviderMenu(spec["name"], spec["display_name"], spec["description"],
+                 requires_key=True, category="paid", tier="paid",
+                 behavior_profile="paid")
+    for spec in _PAID_SPECS)
+PAID_PROVIDER_KEYS = tuple(spec["name"] for spec in _PAID_SPECS)
+PROVIDER_MENU.append(
+    ProviderMenu("local", "Local model",
+                 "Your own server (llama.cpp/Ollama/LM Studio/vLLM) — give Atlas its URL",
+                 requires_key=False, category="local", tier="local",
+                 behavior_profile="openrouter"))

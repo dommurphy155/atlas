@@ -20,6 +20,8 @@ from .config import (
     get_default_model,
     get_force_default_model,
     get_logger,
+    get_provider,
+    get_provider_config,
     provider_is_openai_compatible,
 )
 from .utils import dumps, loads
@@ -412,7 +414,8 @@ async def _quiet_cleanup(fn, *args, what: str = "cleanup", rid: str = "") -> Non
         log.debug("req=%s %s failed: %s", rid, what, e)
 
 
-def _enforce_default_model(body: bytes | None) -> bytes | None:
+def _enforce_default_model(body: bytes | None,
+                           provider: str | None = None) -> bytes | None:
     """Authoritative provider/model override.
 
     Every outgoing upstream payload passes through here. When
@@ -423,7 +426,13 @@ def _enforce_default_model(body: bytes | None) -> bytes | None:
     regardless of endpoint, streaming mode, or provider. Returns the body
     unchanged if it is None or not JSON.
     """
-    if not get_force_default_model() or body is None:
+    active = get_provider()
+    provider = provider or active
+    # Zero-arg call on the active-provider path preserves the historical
+    # seam (tests monkeypatch get_force_default_model/get_default_model).
+    force = (get_force_default_model() if provider == active
+             else get_force_default_model(provider))
+    if not force or body is None:
         return body
     try:
         parsed = loads(body)
@@ -433,7 +442,13 @@ def _enforce_default_model(body: bytes | None) -> bytes | None:
         return body
     if "model" not in parsed:
         return body
-    parsed["model"] = get_default_model()
+    # Dahl capacity fallback rewrites the model to another Dahl model
+    # Dahl itself reported available. Preserve only that explicit
+    # whitelist; client model names still never reach upstream.
+    if provider == "dahl" and parsed.get("model") in get_provider_config("dahl").free_tier_models:
+        return body
+    parsed["model"] = (get_default_model() if provider == active
+                       else get_default_model(provider))
     return dumps(parsed)
 
 

@@ -29,7 +29,10 @@ def _models_mod():
 
 def providers() -> list[dict[str, str]]:
     m = _models_mod()
-    return [{"key": p.key, "label": p.label, "description": p.description}
+    return [{"key": p.key, "label": p.label, "description": p.description,
+             "category": p.category, "tier": p.tier,
+             "behavior_profile": p.behavior_profile,
+             "requires_key": p.requires_key}
             for p in m.PROVIDER_MENU]
 
 
@@ -82,6 +85,25 @@ def catalogue(provider: str, refresh: bool = False,
         elif slug == "kilo":
             models = asyncio.run(m.kilo_models(ATLAS_ROOT, ttl=ttl,
                                                free_only=free_only))
+        elif slug == "inferaft":
+            models = asyncio.run(m.inferaft_models(ATLAS_ROOT, ttl=ttl,
+                                                   free_only=free_only))
+        elif slug in m.PAID_PROVIDER_KEYS:
+            # Paid catalogues are never free-filtered.
+            models = asyncio.run(m.paid_models(ATLAS_ROOT, slug, ttl=ttl))
+        elif slug == "dahl":
+            models = asyncio.run(m.dahl_models(ATLAS_ROOT, ttl=ttl,
+                                               free_only=free_only))
+        elif slug == "local":
+            try:
+                models = asyncio.run(m.local_models(ATLAS_ROOT))
+            except Exception as exc:  # noqa: BLE001
+                s = m.local_settings(ATLAS_ROOT)
+                return {"ok": False,
+                        "error": (f"Local endpoint unreachable at "
+                                  f"{s['base_url']} — is your local model "
+                                  f"server running? ({exc})"),
+                        "models": [], "provider": slug}
         else:
             models = []
     except Exception as exc:  # noqa: BLE001 — surface, never crash
@@ -94,15 +116,39 @@ def catalogue(provider: str, refresh: bool = False,
     except Exception:  # noqa: BLE001
         pass
 
+    if slug == "local":
+        # Phantom router `default` preset (llama.cpp --models-preset,
+        # plan §4.5): no model path behind it, never offer in selector.
+        models = [x for x in models if x.id != "default"]
     items = [_serialise(x) for x in models]
+    menu = next((p for p in m.PROVIDER_MENU if p.key == slug), None)
     return {
         "ok": True,
         "provider": slug,
+        "tier": getattr(menu, "tier", "") if menu else "",
+        "category": getattr(menu, "category", "") if menu else "",
         "count": len(items),
         "models": items,
         "free_only": free_only,
         "source": "cache" if ttl else "live",
     }
+
+
+def test_local(base_url: str, api_key: str | None = None) -> dict[str, Any]:
+    """Probe a local endpoint (GET /v1/models) without saving anything."""
+    m = _models_mod()
+    # Never send the stored key to a caller-supplied URL: omitting
+    # api_key must mean "no key", not "use the saved one" (that would
+    # let a session holder exfiltrate a key the UI never displays).
+    key = api_key or ""
+    try:
+        models = asyncio.run(m.local_models(ATLAS_ROOT, base_url, key))
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False,
+                "error": f"Local endpoint unreachable at {base_url} ({exc})",
+                "models": []}
+    return {"ok": True, "models": [_serialise(x) for x in models],
+            "count": len(models)}
 
 
 def switch(provider: str, model: str) -> dict[str, Any]:
@@ -123,7 +169,10 @@ def switch(provider: str, model: str) -> dict[str, Any]:
         "model": model,
         "written": payload,
         "restart": restart.get("message", ""),
-        "note": "runtime_provider.json written; proxy restarted",
+        "note": ("PAID TIER: usage billed to your provider account; "
+                 "runtime_provider.json written; proxy restarted"
+                 if provider in _models_mod().PAID_PROVIDER_KEYS else
+                 "runtime_provider.json written; proxy restarted"),
     }
 
 

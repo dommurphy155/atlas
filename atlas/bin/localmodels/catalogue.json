@@ -1,0 +1,4007 @@
+{
+  "schema_version": 1,
+  "catalogue_version": "2026.12.26.1",
+  "generated_at": "2026-12-26T23:47:55Z",
+  "entries": [
+    {
+      "id": "lfm3-1.7b",
+      "display_name": "LFM3 1.7B",
+      "family": "LFM3",
+      "params_total": 1728801536,
+      "params_active": 1728801536,
+      "architecture": {
+        "layers": 24,
+        "kv_heads": 4,
+        "head_dim": 128,
+        "attn_type": "hybrid",
+        "swa_window": 256,
+        "kv_layers": 11,
+        "full_layers": 6,
+        "swa_layers": 5
+      },
+      "context": {
+        "native": 262144,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "LFM Open License v1.0",
+        "url": "https://huggingface.co/LiquidAI/LFM3-1.7B/blob/main/LICENSE",
+        "gated": false,
+        "commercial_threshold": {
+          "metric": "annual_revenue_usd",
+          "limit": 10000000,
+          "warning_text": "LFM Open License v1.0: commercial use only below US$10M annual revenue; at or above that a commercial licence from Liquid AI is required."
+        }
+      },
+      "min_runtime": {
+        "llama_cpp_build": 11960
+      },
+      "tool_calling": {
+        "level": "native",
+        "format": null,
+        "notes": "Tool/agent use claimed on model card; not yet probed by Atlas.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "good",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 5.089,
+          "files": [
+            {
+              "repo": "LiquidAI/LFM3-1.7B-GGUF",
+              "revision": "cd0c74c575b5c416f3011b5b4c298077f26ca8c2",
+              "filename": "LFM3-1.7B-Q4_K_M.gguf",
+              "size_bytes": 1099627808,
+              "sha256": "3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.824,
+          "files": [
+            {
+              "repo": "LiquidAI/LFM3-1.7B-GGUF",
+              "revision": "cd0c74c575b5c416f3011b5b4c298077f26ca8c2",
+              "filename": "LFM3-1.7B-Q5_K_M.gguf",
+              "size_bytes": 1258663200,
+              "sha256": "41e51fb0be5f472d323055f2734d986d5a2429570973508fa6322f3f07f6d7f3"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/LiquidAI/LFM3-1.7B",
+        "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "card_claim",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "LFM Open License v1.0: commercial use only below US$10M annual revenue; at or above that a commercial licence from Liquid AI is required."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "gemma-4-e2b",
+      "display_name": "Gemma 4 E2B (QAT)",
+      "family": "Gemma 4",
+      "params_total": 5123178051,
+      "params_active": 2300000000,
+      "architecture": {
+        "layers": 35,
+        "kv_heads": 1,
+        "head_dim": 256,
+        "attn_type": "hybrid",
+        "swa_window": 512,
+        "kv_layers": 35,
+        "full_layers": 7,
+        "swa_layers": 28
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "gemma4 function calling",
+        "notes": "Function calling claimed on model card; not yet probed.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "good",
+      "quants": [
+        {
+          "name": "Q4_0",
+          "bpw_effective": 5.23,
+          "files": [
+            {
+              "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+              "revision": "675cff42a74c774d6cb76f76d8eacb49b48c9b93",
+              "filename": "gemma-4-E2B_q4_0-it.gguf",
+              "size_bytes": 3349516256,
+              "sha256": "fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634"
+            }
+          ],
+          "mmproj": {
+            "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+            "revision": "675cff42a74c774d6cb76f76d8eacb49b48c9b93",
+            "filename": "gemma-4-E2B-it-mmproj.gguf",
+            "size_bytes": 986833664,
+            "sha256": "021059cce659fe7f9170d5599761d7bbaf644b798dab9503aca30dc43e6beb14"
+          }
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/google/gemma-4-E2B-it",
+        "https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "card_claim",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "Effective ~2.3B text params; total includes embeddings/vision/audio. mmproj is a separate optional download for vision."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "gemma-4-e4b",
+      "display_name": "Gemma 4 E4B (QAT)",
+      "family": "Gemma 4",
+      "params_total": 7996156490,
+      "params_active": 4500000000,
+      "architecture": {
+        "layers": 42,
+        "kv_heads": 2,
+        "head_dim": 256,
+        "attn_type": "hybrid",
+        "swa_window": 512,
+        "kv_layers": 42,
+        "full_layers": 7,
+        "swa_layers": 35
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "gemma4 function calling",
+        "notes": "Function calling claimed on model card; not yet probed.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "good",
+      "quants": [
+        {
+          "name": "Q4_0",
+          "bpw_effective": 5.157,
+          "files": [
+            {
+              "repo": "google/gemma-4-E4B-it-qat-q4_0-gguf",
+              "revision": "4b4a2c1d584be7264f87aac328a1bc739ce81b6c",
+              "filename": "gemma-4-E4B_q4_0-it.gguf",
+              "size_bytes": 5154941280,
+              "sha256": "676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee"
+            }
+          ],
+          "mmproj": {
+            "repo": "google/gemma-4-E4B-it-qat-q4_0-gguf",
+            "revision": "4b4a2c1d584be7264f87aac328a1bc739ce81b6c",
+            "filename": "gemma-4-E4B-it-mmproj.gguf",
+            "size_bytes": 991552256,
+            "sha256": "7498a37cb619e55f2fcf87eb931f56e99389ed6d432e4c5c66110694c0d65578"
+          }
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/google/gemma-4-E4B-it",
+        "https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "card_claim",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "Effective ~4.5B text params; total includes embeddings/vision/audio. mmproj is a separate optional download for vision."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "gemma-4-12b",
+      "display_name": "Gemma 4 12B (QAT)",
+      "family": "Gemma 4",
+      "params_total": 11959730224,
+      "params_active": 11959730224,
+      "architecture": {
+        "layers": 48,
+        "kv_heads": 8,
+        "head_dim": 256,
+        "attn_type": "hybrid",
+        "swa_window": 1024,
+        "kv_layers": 48,
+        "full_layers": 8,
+        "swa_layers": 40
+      },
+      "context": {
+        "native": 262144,
+        "recommended": 65536
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "gemma4 function calling",
+        "notes": "Function calling claimed on model card; not yet probed.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "high",
+      "quants": [
+        {
+          "name": "Q4_0",
+          "bpw_effective": 4.666,
+          "files": [
+            {
+              "repo": "google/gemma-4-12B-it-qat-q4_0-gguf",
+              "revision": "29d097773436b69ff9feafd636ab4cf873786537",
+              "filename": "gemma-4-12b-it-qat-q4_0.gguf",
+              "size_bytes": 6975879296,
+              "sha256": "93567e57a8fe10b23569b9d9ec38cd005deedf71e29477c421a4b83f418a538b"
+            }
+          ],
+          "mmproj": {
+            "repo": "google/gemma-4-12B-it-qat-q4_0-gguf",
+            "revision": "29d097773436b69ff9feafd636ab4cf873786537",
+            "filename": "mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+            "size_bytes": 175115616,
+            "sha256": "cb018338a7538a9814d994bfe54644c71eb7ed54e31eae2f721e45fd3c260da7"
+          }
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/google/gemma-4-12B-it",
+        "https://huggingface.co/google/gemma-4-12B-it-qat-q4_0-gguf"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "mmproj is a separate optional download for vision."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "gemma-4-26b-a4b",
+      "display_name": "Gemma 4 26B-A4B (QAT)",
+      "family": "Gemma 4",
+      "params_total": 25805936206,
+      "params_active": 3800000000,
+      "architecture": {
+        "layers": 30,
+        "kv_heads": 8,
+        "head_dim": 256,
+        "attn_type": "hybrid",
+        "swa_window": 1024,
+        "kv_layers": 30,
+        "full_layers": 5,
+        "swa_layers": 25
+      },
+      "context": {
+        "native": 262144,
+        "recommended": 65536
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "gemma4 function calling",
+        "notes": "Function calling claimed on model card; not yet probed.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "high",
+      "quants": [
+        {
+          "name": "Q4_0",
+          "bpw_effective": 4.476,
+          "files": [
+            {
+              "repo": "google/gemma-4-26B-A4B-it-qat-q4_0-gguf",
+              "revision": "d1c082be9cf3c8a514acf63b8761f4b41935842e",
+              "filename": "gemma-4-26B_q4_0-it.gguf",
+              "size_bytes": 14439363584,
+              "sha256": "3eca3b8f6d7baf218a7dd6bba5fb59a56ee25fe2d567b6f5f589b4f697eca51d"
+            }
+          ],
+          "mmproj": {
+            "repo": "google/gemma-4-26B-A4B-it-qat-q4_0-gguf",
+            "revision": "d1c082be9cf3c8a514acf63b8761f4b41935842e",
+            "filename": "gemma-4-26B-it-mmproj.gguf",
+            "size_bytes": 1194828160,
+            "sha256": "a359953a076b877db30c31dbbb4c6d93b4a6e017ee5db5784247e4d4c0dd4f3b"
+          }
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/google/gemma-4-26B-A4B-it",
+        "https://huggingface.co/google/gemma-4-26B-A4B-it-qat-q4_0-gguf"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "card_claim",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "MoE: ~25B total / ~3.8B active. mmproj separate optional download."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "gemma-4-31b",
+      "display_name": "Gemma 4 31B (QAT)",
+      "family": "Gemma 4",
+      "params_total": 31273088876,
+      "params_active": 31273088876,
+      "architecture": {
+        "layers": 60,
+        "kv_heads": 16,
+        "head_dim": 256,
+        "attn_type": "hybrid",
+        "swa_window": 1024,
+        "kv_layers": 60,
+        "full_layers": 10,
+        "swa_layers": 50
+      },
+      "context": {
+        "native": 262144,
+        "recommended": 65536
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "gemma4 function calling",
+        "notes": "Function calling claimed on model card; not yet probed.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "excellent",
+      "quants": [
+        {
+          "name": "Q4_0",
+          "bpw_effective": 4.515,
+          "files": [
+            {
+              "repo": "google/gemma-4-31B-it-qat-q4_0-gguf",
+              "revision": "59dde24573e7e61570dba08b18a2e1fe246955ed",
+              "filename": "gemma-4-31B_q4_0-it.gguf",
+              "size_bytes": 17651001568,
+              "sha256": "179cfb99212709597eae5929112cfca677e1bbf566178b479ae1da0c4772874b"
+            }
+          ],
+          "mmproj": {
+            "repo": "google/gemma-4-31B-it-qat-q4_0-gguf",
+            "revision": "59dde24573e7e61570dba08b18a2e1fe246955ed",
+            "filename": "gemma-4-31B-it-mmproj.gguf",
+            "size_bytes": 1200726368,
+            "sha256": "6bd60bdb958548b4093196d38744b0f2290c12503a3fddd7486bffa9c5eb07a4"
+          }
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/google/gemma-4-31B-it",
+        "https://huggingface.co/google/gemma-4-31B-it-qat-q4_0-gguf"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "mmproj is a separate optional download for vision."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "qwen3.8-27b",
+      "display_name": "Qwen3.8 27B",
+      "family": "Qwen3.8",
+      "params_total": 27781427952,
+      "params_active": 27781427952,
+      "architecture": {
+        "layers": 64,
+        "kv_heads": 4,
+        "head_dim": 256,
+        "attn_type": "hybrid",
+        "swa_window": null,
+        "kv_layers": 16,
+        "full_layers": 16,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 262144,
+        "recommended": 65536
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "qwen tool calling",
+        "notes": "Agentic/tool claims are card_claim until Atlas probes them.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "excellent",
+      "quants": [
+        {
+          "name": "UD-Q4_K_M",
+          "bpw_effective": 4.77,
+          "files": [
+            {
+              "repo": "unsloth/Qwen3.8-27B-GGUF",
+              "revision": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+              "filename": "Qwen3.8-27B-UD-Q4_K_M.gguf",
+              "size_bytes": 16564259744,
+              "sha256": "1bce504dfecd84153666928a41d8a66706f0158d3a317bc5196b72819d7dc529"
+            }
+          ],
+          "mmproj": {
+            "repo": "unsloth/Qwen3.8-27B-GGUF",
+            "revision": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+            "filename": "mmproj-F16.gguf",
+            "size_bytes": 927607488,
+            "sha256": "cbb841a9ee0636b2ec172f5bb8df2ea8dfeb01e90fe7c6126581d662a0b4e43e"
+          }
+        },
+        {
+          "name": "UD-Q5_K_M",
+          "bpw_effective": 5.722,
+          "files": [
+            {
+              "repo": "unsloth/Qwen3.8-27B-GGUF",
+              "revision": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+              "filename": "Qwen3.8-27B-UD-Q5_K_M.gguf",
+              "size_bytes": 19870878624,
+              "sha256": "e2771d4c10c6b77141552ea7a21631067271f17baf918f46a3cba78495f92e1e"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/Qwen/Qwen3.8-27B",
+        "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "qwen4-35b-a3b",
+      "display_name": "Qwen4 35B-A3B",
+      "family": "Qwen4",
+      "params_total": 56823261843,
+      "params_active": 3000000000,
+      "architecture": {
+        "layers": 40,
+        "kv_heads": 2,
+        "head_dim": 256,
+        "attn_type": "hybrid",
+        "swa_window": null,
+        "kv_layers": 10,
+        "full_layers": 10,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 1048576,
+        "recommended": 65536
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": {
+        "llama_cpp_build": 12969
+      },
+      "tool_calling": {
+        "level": "native",
+        "format": "qwen tool calling",
+        "notes": "Agentic benchmark claims are card_claim until Atlas probes them.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "excellent",
+      "quants": [
+        {
+          "name": "UD-Q4_K_M",
+          "bpw_effective": 4.954,
+          "files": [
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+              "filename": "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+              "size_bytes": 23664328800,
+              "sha256": "d37d19099ff3c2eebc58c0bea9e0919fb4a1a4697d61e6081660762489b5f433"
+            },
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+              "filename": "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+              "size_bytes": 11520258240,
+              "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+            }
+          ],
+          "mmproj": {
+            "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+            "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+            "filename": "mmproj-F32.gguf",
+            "size_bytes": 1786304768,
+            "sha256": "15a5c0d161a770948e7abfc0388d77f9af93bb7b66b9507bbdc7fed592befd4a"
+          }
+        },
+        {
+          "name": "UD-Q5_K_M",
+          "bpw_effective": 5.966,
+          "files": [
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+              "filename": "UD-Q5_K_M/Qwen4-35B-A3B-UD-Q5_K_M-00001-of-00002.gguf",
+              "size_bytes": 27017822816,
+              "sha256": "c771c1adb2327a9948a272853e727b2e416a2e8f05b1f2dd4dfc73a9cb05db5d"
+            },
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+              "filename": "UD-Q5_K_M/Qwen4-35B-A3B-UD-Q5_K_M-00002-of-00002.gguf",
+              "size_bytes": 15360344256,
+              "sha256": "936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "card_claim",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "Does NOT fit 24GB at Q4 (file ~35GB incl. n-gram table): needs 32GB+ VRAM/unified memory or a 2-3bit quant. Do not recommend for 24GB cards despite headline speed."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "qwen2.5-coder-1.5b",
+      "display_name": "Qwen2.5-Coder 1.5B Instruct",
+      "family": "Qwen2.5-Coder",
+      "params_total": 1543714304,
+      "params_active": 1543714304,
+      "architecture": {
+        "layers": 28,
+        "kv_heads": 2,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 28,
+        "full_layers": 28,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 32768,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "weak",
+        "format": "hermes-style template",
+        "notes": "Autocomplete/FIM class model, not an agent model.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "low",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 5.79,
+          "files": [
+            {
+              "repo": "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+              "revision": "f86cb2c1fa58255f8052cc32aeede1b7482d4361",
+              "filename": "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+              "size_bytes": 1117320768,
+              "sha256": "cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 6.662,
+          "files": [
+            {
+              "repo": "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+              "revision": "f86cb2c1fa58255f8052cc32aeede1b7482d4361",
+              "filename": "qwen2.5-coder-1.5b-instruct-q5_k_m.gguf",
+              "size_bytes": 1285494336,
+              "sha256": "f15d02e8e51a5c6f9448b972819acfa66aee4d8bb7d881a8b8ba3d90da08ef09"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct",
+        "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "FIM/autocomplete tier; not agent-ready."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "qwen2.5-coder-7b",
+      "display_name": "Qwen2.5-Coder 7B Instruct",
+      "family": "Qwen2.5-Coder",
+      "params_total": 7615616512,
+      "params_active": 7615616512,
+      "architecture": {
+        "layers": 28,
+        "kv_heads": 4,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 28,
+        "full_layers": 28,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 32768,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "template",
+        "format": "hermes-style template",
+        "notes": "Tool use via chat template; reliability unverified by Atlas.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "high",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.919,
+          "files": [
+            {
+              "repo": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+              "revision": "13fb94bfda8c8cf22497dc57b78f391a9acb426a",
+              "filename": "qwen2.5-coder-7b-instruct-q4_k_m.gguf",
+              "size_bytes": 4683073536,
+              "sha256": "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.72,
+          "files": [
+            {
+              "repo": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+              "revision": "13fb94bfda8c8cf22497dc57b78f391a9acb426a",
+              "filename": "qwen2.5-coder-7b-instruct-q5_k_m.gguf",
+              "size_bytes": 5444831232,
+              "sha256": "586844eac4d6d6321689f0192c8aa8e69cd8625974a5cc2d925b1a03366e4d16"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct",
+        "https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "qwen2.5-coder-14b",
+      "display_name": "Qwen2.5-Coder 14B Instruct",
+      "family": "Qwen2.5-Coder",
+      "params_total": 14770033664,
+      "params_active": 14770033664,
+      "architecture": {
+        "layers": 48,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 48,
+        "full_layers": 48,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 32768,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "template",
+        "format": "hermes-style template",
+        "notes": "Tool use via chat template; reliability unverified by Atlas.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "high",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.868,
+          "files": [
+            {
+              "repo": "Qwen/Qwen2.5-Coder-14B-Instruct-GGUF",
+              "revision": "d0a692ef765eefbf2fabb130b3cb2e8917e3d225",
+              "filename": "qwen2.5-coder-14b-instruct-q4_k_m.gguf",
+              "size_bytes": 8988110272,
+              "sha256": "c1e659736d89ac1065fb495330fb824d94001974a4bfa78e7270e43476a8d940"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.692,
+          "files": [
+            {
+              "repo": "Qwen/Qwen2.5-Coder-14B-Instruct-GGUF",
+              "revision": "d0a692ef765eefbf2fabb130b3cb2e8917e3d225",
+              "filename": "qwen2.5-coder-14b-instruct-q5_k_m.gguf",
+              "size_bytes": 10508873152,
+              "sha256": "98ab25e0132e3f1e6d3554e1b64de2b5021908819b740d9c208430117e49a775"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/Qwen/Qwen2.5-Coder-14B-Instruct",
+        "https://huggingface.co/Qwen/Qwen2.5-Coder-14B-Instruct-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "qwen3-8b",
+      "display_name": "Qwen3 8B",
+      "family": "Qwen3",
+      "params_total": 8190735360,
+      "params_active": 8190735360,
+      "architecture": {
+        "layers": 36,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 36,
+        "full_layers": 36,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 40960,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "qwen tool calling",
+        "notes": "Native tool calling claimed; not yet probed by Atlas.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "high",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.911,
+          "files": [
+            {
+              "repo": "Qwen/Qwen3-8B-GGUF",
+              "revision": "7c41481f57cb95916b40956ab2f0b139b296d974",
+              "filename": "Qwen3-8B-Q4_K_M.gguf",
+              "size_bytes": 5027783488,
+              "sha256": "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.715,
+          "files": [
+            {
+              "repo": "Qwen/Qwen3-8B-GGUF",
+              "revision": "7c41481f57cb95916b40956ab2f0b139b296d974",
+              "filename": "Qwen3-8B-Q5_K_M.gguf",
+              "size_bytes": 5851112224,
+              "sha256": "068bae163faa96ad48032daf4e071a6a28fe67d8dcc95367609c2ff165e52738"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/Qwen/Qwen3-8B",
+        "https://huggingface.co/Qwen/Qwen3-8B-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "qwen3-14b",
+      "display_name": "Qwen3 14B",
+      "family": "Qwen3",
+      "params_total": 14768307200,
+      "params_active": 14768307200,
+      "architecture": {
+        "layers": 40,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 40,
+        "full_layers": 40,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 40960,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "qwen tool calling",
+        "notes": "Native tool calling claimed; not yet probed by Atlas.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "high",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.876,
+          "files": [
+            {
+              "repo": "Qwen/Qwen3-14B-GGUF",
+              "revision": "530227a7d994db8eca5ab5ced2fb692b614357fd",
+              "filename": "Qwen3-14B-Q4_K_M.gguf",
+              "size_bytes": 9001752960,
+              "sha256": "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.696,
+          "files": [
+            {
+              "repo": "Qwen/Qwen3-14B-GGUF",
+              "revision": "530227a7d994db8eca5ab5ced2fb692b614357fd",
+              "filename": "Qwen3-14B-Q5_K_M.gguf",
+              "size_bytes": 10514569568,
+              "sha256": "e7c9aba1129ca2936be9eca01419d9f86af40e08caa01230d5574b34d08e3e31"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/Qwen/Qwen3-14B",
+        "https://huggingface.co/Qwen/Qwen3-14B-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "qwen3-coder-30b-a3b",
+      "display_name": "Qwen3-Coder 30B-A3B Instruct",
+      "family": "Qwen3-Coder",
+      "params_total": 30532122624,
+      "params_active": 3300000000,
+      "architecture": {
+        "layers": 48,
+        "kv_heads": 4,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 48,
+        "full_layers": 48,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 262144,
+        "recommended": 65536
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "qwen tool calling",
+        "notes": "Agentic coding model; tool claims card_claim until probed.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "excellent",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.862,
+          "files": [
+            {
+              "repo": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+              "revision": "b17cb02dd882d5b6ab62fc777ad2995f19668350",
+              "filename": "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf",
+              "size_bytes": 18556689568,
+              "sha256": "fadc3e5f8d42bf7e894a785b05082e47daee4df26680389817e2093056f088ad"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.693,
+          "files": [
+            {
+              "repo": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+              "revision": "b17cb02dd882d5b6ab62fc777ad2995f19668350",
+              "filename": "Qwen3-Coder-30B-A3B-Instruct-Q5_K_M.gguf",
+              "size_bytes": 21725584544,
+              "sha256": "4b78837bbec5ee248e4a5642bf608b6793721af41b92589e40c8da0bce58b907"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/Qwen/Qwen3-Coder-30B-A3B-Instruct",
+        "https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "card_claim",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "MoE: ~30B total / ~3.3B active."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "phi-4-mini",
+      "display_name": "Phi-4-mini Instruct",
+      "family": "Phi-4",
+      "params_total": 3836021760,
+      "params_active": 3836021760,
+      "architecture": {
+        "layers": 32,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 32,
+        "full_layers": 32,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "MIT",
+        "url": "https://opensource.org/license/mit",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "phi function calling",
+        "notes": "Native function calling claimed; not yet probed by Atlas.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "good",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 5.197,
+          "files": [
+            {
+              "repo": "unsloth/Phi-4-mini-instruct-GGUF",
+              "revision": "78eb92a46fc37e6b524df991ed9aca9bc6aa7b80",
+              "filename": "Phi-4-mini-instruct-Q4_K_M.gguf",
+              "size_bytes": 2491874272,
+              "sha256": "88c00229914083cd112853aab84ed51b87bdf6b9ce42f532d8c85c7c63b1730a"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.94,
+          "files": [
+            {
+              "repo": "unsloth/Phi-4-mini-instruct-GGUF",
+              "revision": "78eb92a46fc37e6b524df991ed9aca9bc6aa7b80",
+              "filename": "Phi-4-mini-instruct-Q5_K_M.gguf",
+              "size_bytes": 2848127968,
+              "sha256": "b5a981febb25f218762d52411f5a4af6aad8b3a203bb1004a576545350ad08e3"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/microsoft/Phi-4-mini-instruct",
+        "https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "devstral-small-24b",
+      "display_name": "Devstral Small 24B (2505)",
+      "family": "Devstral",
+      "params_total": 23572403200,
+      "params_active": 23572403200,
+      "architecture": {
+        "layers": 40,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 40,
+        "full_layers": 40,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "mistral tool calling",
+        "notes": "Agentic coding model; tool claims card_claim until probed.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "excellent",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.865,
+          "files": [
+            {
+              "repo": "mistralai/Devstral-Small-2505_gguf",
+              "revision": "def988cdf156b21442504f149ec0296ddbbe1e07",
+              "filename": "devstralQ4_K_M.gguf",
+              "size_bytes": 14333908960,
+              "sha256": "4a9ec4e1b7fa7b8d3b26e56a54efe251349bb67d8a623bae662353a9d84e4b9b"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.689,
+          "files": [
+            {
+              "repo": "mistralai/Devstral-Small-2505_gguf",
+              "revision": "def988cdf156b21442504f149ec0296ddbbe1e07",
+              "filename": "devstralQ5_K_M.gguf",
+              "size_bytes": 16763983840,
+              "sha256": "b1c6722c376a795a5a1d85838d3c9d2af183d4dba5cb85270f29ab676944fb12"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/mistralai/Devstral-Small-2505",
+        "https://huggingface.co/mistralai/Devstral-Small-2505_gguf"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "mistral-small-24b",
+      "display_name": "Mistral Small 3.2 24B Instruct",
+      "family": "Mistral Small",
+      "params_total": 24011361280,
+      "params_active": 24011361280,
+      "architecture": {
+        "layers": 40,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 40,
+        "full_layers": 40,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "mistral tool calling",
+        "notes": "Native tool calling claimed; not yet probed by Atlas.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "high",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.776,
+          "files": [
+            {
+              "repo": "unsloth/Mistral-Small-3.2-24B-Instruct-2506-GGUF",
+              "revision": "b750ec2299225e492f1bd27cab88a0a595fa848f",
+              "filename": "Mistral-Small-3.2-24B-Instruct-2506-Q4_K_M.gguf",
+              "size_bytes": 14333922848,
+              "sha256": "a3cc56310807ed0d145eaf9f018ccda9ae7ad8edb41ec870aa2454b0d4700b3c"
+            }
+          ],
+          "mmproj": {
+            "repo": "unsloth/Mistral-Small-3.2-24B-Instruct-2506-GGUF",
+            "revision": "b750ec2299225e492f1bd27cab88a0a595fa848f",
+            "filename": "mmproj-F32.gguf",
+            "size_bytes": 1755867328,
+            "sha256": "02c8e1a274a44de00c97354d50539e14bf73256491ad5bf4812d1b5719bce09f"
+          }
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.585,
+          "files": [
+            {
+              "repo": "unsloth/Mistral-Small-3.2-24B-Instruct-2506-GGUF",
+              "revision": "b750ec2299225e492f1bd27cab88a0a595fa848f",
+              "filename": "Mistral-Small-3.2-24B-Instruct-2506-Q5_K_M.gguf",
+              "size_bytes": 16763997728,
+              "sha256": "423446013d1d9a63eb09d84f9d4fe0a1a81b57b6530260afd07a070b4e74845a"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/mistralai/Mistral-Small-3.2-24B-Instruct-2506",
+        "https://huggingface.co/unsloth/Mistral-Small-3.2-24B-Instruct-2506-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "Vision-capable upstream; text GGUF only here, mmproj not included."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "llama-3.2-1b",
+      "display_name": "Llama 3.2 1B Instruct",
+      "family": "Llama 3.2",
+      "params_total": 1235814400,
+      "params_active": 1235814400,
+      "architecture": {
+        "layers": 16,
+        "kv_heads": 8,
+        "head_dim": 64,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 16,
+        "full_layers": 16,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Llama 3.2 Community License",
+        "url": "https://huggingface.co/meta-llama/Llama-3.2-1B-Instruct/blob/main/LICENSE.txt",
+        "gated": true,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "weak",
+        "format": "llama pythonic/json",
+        "notes": "1B class: tool calling unreliable.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "low",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 5.229,
+          "files": [
+            {
+              "repo": "bartowski/Llama-3.2-1B-Instruct-GGUF",
+              "revision": "067b946cf014b7c697f3654f621d577a3e3afd1c",
+              "filename": "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+              "size_bytes": 807694464,
+              "sha256": "6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.901,
+          "files": [
+            {
+              "repo": "bartowski/Llama-3.2-1B-Instruct-GGUF",
+              "revision": "067b946cf014b7c697f3654f621d577a3e3afd1c",
+              "filename": "Llama-3.2-1B-Instruct-Q5_K_M.gguf",
+              "size_bytes": 911503488,
+              "sha256": "4f22f95fb1679ef8e2fd6f1659d23f06cd1dbedb79ff291db7413a7ae509e2a9"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/meta-llama/Llama-3.2-1B-Instruct",
+        "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "unverified",
+        "context": "unverified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "card_claim",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "Gated upstream licence: HF token + licence acceptance required for the original weights; GGUF repo is ungated."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "llama-3.2-3b",
+      "display_name": "Llama 3.2 3B Instruct",
+      "family": "Llama 3.2",
+      "params_total": 3212749824,
+      "params_active": 3212749824,
+      "architecture": {
+        "layers": 28,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 28,
+        "full_layers": 28,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Llama 3.2 Community License",
+        "url": "https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct/blob/main/LICENSE.txt",
+        "gated": true,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "template",
+        "format": "llama pythonic/json",
+        "notes": "Tool use via chat template; reliability unverified.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "low",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 5.028,
+          "files": [
+            {
+              "repo": "bartowski/Llama-3.2-3B-Instruct-GGUF",
+              "revision": "5ab33fa94d1d04e903623ae72c95d1696f09f9e8",
+              "filename": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+              "size_bytes": 2019377696,
+              "sha256": "6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.782,
+          "files": [
+            {
+              "repo": "bartowski/Llama-3.2-3B-Instruct-GGUF",
+              "revision": "5ab33fa94d1d04e903623ae72c95d1696f09f9e8",
+              "filename": "Llama-3.2-3B-Instruct-Q5_K_M.gguf",
+              "size_bytes": 2322154016,
+              "sha256": "0b94ccd04d908304cec5246a3d942b64417a423bc5c6d47c73bc557e590b5194"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct",
+        "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "unverified",
+        "context": "unverified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "card_claim",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "Gated upstream licence: HF token + licence acceptance required for the original weights; GGUF repo is ungated."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "llama-3.1-8b",
+      "display_name": "Llama 3.1 8B Instruct",
+      "family": "Llama 3.1",
+      "params_total": 8030261248,
+      "params_active": 8030261248,
+      "architecture": {
+        "layers": 32,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 32,
+        "full_layers": 32,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Llama 3.1 Community License",
+        "url": "https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct/blob/main/LICENSE.txt",
+        "gated": true,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "template",
+        "format": "llama pythonic/json",
+        "notes": "Tool use via chat template; reliability unverified.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "good",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.902,
+          "files": [
+            {
+              "repo": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF",
+              "revision": "bf5b95e96dac0462e2a09145ec66cae9a3f12067",
+              "filename": "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
+              "size_bytes": 4920739232,
+              "sha256": "7b064f5842bf9532c91456deda288a1b672397a54fa729aa665952863033557c"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.711,
+          "files": [
+            {
+              "repo": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF",
+              "revision": "bf5b95e96dac0462e2a09145ec66cae9a3f12067",
+              "filename": "Meta-Llama-3.1-8B-Instruct-Q5_K_M.gguf",
+              "size_bytes": 5732992416,
+              "sha256": "14e10feba0c82a55da198dcd69d137206ad22d116a809926d27fa5f2398c69c7"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct",
+        "https://huggingface.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "unverified",
+        "context": "unverified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "card_claim",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "Gated upstream licence: HF token + licence acceptance required for the original weights; GGUF repo is ungated."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "deepseek-r1-distill-qwen-7b",
+      "display_name": "DeepSeek-R1-Distill-Qwen 7B",
+      "family": "DeepSeek R1 Distill",
+      "params_total": 7615616512,
+      "params_active": 7615616512,
+      "architecture": {
+        "layers": 28,
+        "kv_heads": 4,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 28,
+        "full_layers": 28,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "MIT",
+        "url": "https://opensource.org/license/mit",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "weak",
+        "format": null,
+        "notes": "Reasoning distill; tool calling weak/unreliable.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "good",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.919,
+          "files": [
+            {
+              "repo": "bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF",
+              "revision": "361004151d4f4f6b446dc5e6d46fbf4422a80d5f",
+              "filename": "DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf",
+              "size_bytes": 4683073504,
+              "sha256": "731ece8d06dc7eda6f6572997feb9ee1258db0784827e642909d9b565641937b"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.72,
+          "files": [
+            {
+              "repo": "bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF",
+              "revision": "361004151d4f4f6b446dc5e6d46fbf4422a80d5f",
+              "filename": "DeepSeek-R1-Distill-Qwen-7B-Q5_K_M.gguf",
+              "size_bytes": 5444831200,
+              "sha256": "7b736fc4913dce4c7fbcebe5cb965a2fa7314a14b59e25fb53d415f9d18d7aa1"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/deepseek-ai/DeepSeek-R1-Distill-Qwen-7B",
+        "https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "Reasoning model; not recommended as a tool-calling agent."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "deepseek-r1-distill-llama-8b",
+      "display_name": "DeepSeek-R1-Distill-Llama 8B",
+      "family": "DeepSeek R1 Distill",
+      "params_total": 8030261248,
+      "params_active": 8030261248,
+      "architecture": {
+        "layers": 32,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 32,
+        "full_layers": 32,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "MIT",
+        "url": "https://opensource.org/license/mit",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "weak",
+        "format": null,
+        "notes": "Reasoning distill; tool calling weak/unreliable.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "good",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.902,
+          "files": [
+            {
+              "repo": "bartowski/DeepSeek-R1-Distill-Llama-8B-GGUF",
+              "revision": "935d400c2ed1a29cc2a1045df25ec7998fb4dfe4",
+              "filename": "DeepSeek-R1-Distill-Llama-8B-Q4_K_M.gguf",
+              "size_bytes": 4920736608,
+              "sha256": "87bcba20b4846d8dadf753d3ff48f9285d131fc95e3e0e7e934d4f20bc896f5d"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.711,
+          "files": [
+            {
+              "repo": "bartowski/DeepSeek-R1-Distill-Llama-8B-GGUF",
+              "revision": "935d400c2ed1a29cc2a1045df25ec7998fb4dfe4",
+              "filename": "DeepSeek-R1-Distill-Llama-8B-Q5_K_M.gguf",
+              "size_bytes": 5732989792,
+              "sha256": "645ceebaea72fddbc8941a9e1377e2b19f90513e53e7237d95d0b6069cb8add0"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
+        "https://huggingface.co/bartowski/DeepSeek-R1-Distill-Llama-8B-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "Reasoning model; not recommended as a tool-calling agent."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "lfm2.5-1.2b",
+      "display_name": "LFM2.5 1.2B Instruct",
+      "family": "LFM2.5",
+      "params_total": 1170340608,
+      "params_active": 1170340608,
+      "architecture": {
+        "layers": 16,
+        "kv_heads": 8,
+        "head_dim": 64,
+        "attn_type": "hybrid",
+        "swa_window": null,
+        "kv_layers": 6,
+        "full_layers": 6,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 128000,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "LFM Open License v1.0",
+        "url": "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct/blob/main/LICENSE",
+        "gated": false,
+        "commercial_threshold": {
+          "metric": "annual_revenue_usd",
+          "limit": 10000000,
+          "warning_text": "LFM Open License v1.0: commercial use only below US$10M annual revenue; at or above that a commercial licence from Liquid AI is required."
+        }
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "template",
+        "format": null,
+        "notes": "Tool use claimed on card; not yet probed by Atlas.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "low",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.996,
+          "files": [
+            {
+              "repo": "LiquidAI/LFM2.5-1.2B-Instruct-GGUF",
+              "revision": "8ed288026e23958ad9dfa92d53ed773a8eee7125",
+              "filename": "LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
+              "size_bytes": 730895168,
+              "sha256": "b1b3de114215d9507409a662a501a631095a479a419584e8a2ded6304b19b4f5"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.765,
+          "files": [
+            {
+              "repo": "LiquidAI/LFM2.5-1.2B-Instruct-GGUF",
+              "revision": "8ed288026e23958ad9dfa92d53ed773a8eee7125",
+              "filename": "LFM2.5-1.2B-Instruct-Q5_K_M.gguf",
+              "size_bytes": 843354944,
+              "sha256": "fa03f3ac4da941a53a0cd4450aacf6a80804c6a1ff885d2fdcbe9406c03215c4"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct",
+        "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "card_claim",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "LFM Open License v1.0: commercial use only below US$10M annual revenue; at or above that a commercial licence from Liquid AI is required."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "lfm2.5-2.6b",
+      "display_name": "LFM2.5 2.6B",
+      "family": "LFM2.5",
+      "params_total": 2697198592,
+      "params_active": 2697198592,
+      "architecture": {
+        "layers": 30,
+        "kv_heads": 8,
+        "head_dim": 64,
+        "attn_type": "hybrid",
+        "swa_window": null,
+        "kv_layers": 8,
+        "full_layers": 8,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "LFM Open License v1.0",
+        "url": "https://huggingface.co/LiquidAI/LFM2.5-2.6B/blob/main/LICENSE",
+        "gated": false,
+        "commercial_threshold": {
+          "metric": "annual_revenue_usd",
+          "limit": 10000000,
+          "warning_text": "LFM Open License v1.0: commercial use only below US$10M annual revenue; at or above that a commercial licence from Liquid AI is required."
+        }
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "template",
+        "format": null,
+        "notes": "Tool use claimed on card; not yet probed by Atlas.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "good",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.967,
+          "files": [
+            {
+              "repo": "LiquidAI/LFM2.5-2.6B-GGUF",
+              "revision": "e7caca5d835a3901a8e0d63e94009429bafafdfc",
+              "filename": "LFM2.5-2.6B-Q4_K_M.gguf",
+              "size_bytes": 1674455040,
+              "sha256": "02a8b7e17487d326e46d68ce0ba24211e1b80a14c4cd0597fa73c1cd697f52ed"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.753,
+          "files": [
+            {
+              "repo": "LiquidAI/LFM2.5-2.6B-GGUF",
+              "revision": "e7caca5d835a3901a8e0d63e94009429bafafdfc",
+              "filename": "LFM2.5-2.6B-Q5_K_M.gguf",
+              "size_bytes": 1939744768,
+              "sha256": "17ce54cc676e15e572adebfeeed8da6abd12b0f68d595be19b59e662476c21b3"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/LiquidAI/LFM2.5-2.6B",
+        "https://huggingface.co/LiquidAI/LFM2.5-2.6B-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "card_claim",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "LFM Open License v1.0: commercial use only below US$10M annual revenue; at or above that a commercial licence from Liquid AI is required."
+      ],
+      "deprecated": false,
+      "successor": null
+    }
+  ],
+  "models": [
+    {
+      "id": "lfm3-1.7b",
+      "display_name": "LFM3 1.7B",
+      "family": "LFM3",
+      "params_total": 1728801536,
+      "params_active": 1728801536,
+      "architecture": {
+        "layers": 24,
+        "kv_heads": 4,
+        "head_dim": 128,
+        "attn_type": "hybrid",
+        "swa_window": 256,
+        "kv_layers": 11,
+        "full_layers": 6,
+        "swa_layers": 5
+      },
+      "context": {
+        "native": 262144,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "LFM Open License v1.0",
+        "url": "https://huggingface.co/LiquidAI/LFM3-1.7B/blob/main/LICENSE",
+        "gated": false,
+        "commercial_threshold": {
+          "metric": "annual_revenue_usd",
+          "limit": 10000000,
+          "warning_text": "LFM Open License v1.0: commercial use only below US$10M annual revenue; at or above that a commercial licence from Liquid AI is required."
+        }
+      },
+      "min_runtime": {
+        "llama_cpp_build": 11960
+      },
+      "tool_calling": {
+        "level": "native",
+        "format": null,
+        "notes": "Tool/agent use claimed on model card; not yet probed by Atlas.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "good",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 5.089,
+          "files": [
+            {
+              "repo": "LiquidAI/LFM3-1.7B-GGUF",
+              "revision": "cd0c74c575b5c416f3011b5b4c298077f26ca8c2",
+              "filename": "LFM3-1.7B-Q4_K_M.gguf",
+              "size_bytes": 1099627808,
+              "sha256": "3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.824,
+          "files": [
+            {
+              "repo": "LiquidAI/LFM3-1.7B-GGUF",
+              "revision": "cd0c74c575b5c416f3011b5b4c298077f26ca8c2",
+              "filename": "LFM3-1.7B-Q5_K_M.gguf",
+              "size_bytes": 1258663200,
+              "sha256": "41e51fb0be5f472d323055f2734d986d5a2429570973508fa6322f3f07f6d7f3"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/LiquidAI/LFM3-1.7B",
+        "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "card_claim",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "LFM Open License v1.0: commercial use only below US$10M annual revenue; at or above that a commercial licence from Liquid AI is required."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "gemma-4-e2b",
+      "display_name": "Gemma 4 E2B (QAT)",
+      "family": "Gemma 4",
+      "params_total": 5123178051,
+      "params_active": 2300000000,
+      "architecture": {
+        "layers": 35,
+        "kv_heads": 1,
+        "head_dim": 256,
+        "attn_type": "hybrid",
+        "swa_window": 512,
+        "kv_layers": 35,
+        "full_layers": 7,
+        "swa_layers": 28
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "gemma4 function calling",
+        "notes": "Function calling claimed on model card; not yet probed.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "good",
+      "quants": [
+        {
+          "name": "Q4_0",
+          "bpw_effective": 5.23,
+          "files": [
+            {
+              "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+              "revision": "675cff42a74c774d6cb76f76d8eacb49b48c9b93",
+              "filename": "gemma-4-E2B_q4_0-it.gguf",
+              "size_bytes": 3349516256,
+              "sha256": "fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634"
+            }
+          ],
+          "mmproj": {
+            "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+            "revision": "675cff42a74c774d6cb76f76d8eacb49b48c9b93",
+            "filename": "gemma-4-E2B-it-mmproj.gguf",
+            "size_bytes": 986833664,
+            "sha256": "021059cce659fe7f9170d5599761d7bbaf644b798dab9503aca30dc43e6beb14"
+          }
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/google/gemma-4-E2B-it",
+        "https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "card_claim",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "Effective ~2.3B text params; total includes embeddings/vision/audio. mmproj is a separate optional download for vision."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "gemma-4-e4b",
+      "display_name": "Gemma 4 E4B (QAT)",
+      "family": "Gemma 4",
+      "params_total": 7996156490,
+      "params_active": 4500000000,
+      "architecture": {
+        "layers": 42,
+        "kv_heads": 2,
+        "head_dim": 256,
+        "attn_type": "hybrid",
+        "swa_window": 512,
+        "kv_layers": 42,
+        "full_layers": 7,
+        "swa_layers": 35
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "gemma4 function calling",
+        "notes": "Function calling claimed on model card; not yet probed.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "good",
+      "quants": [
+        {
+          "name": "Q4_0",
+          "bpw_effective": 5.157,
+          "files": [
+            {
+              "repo": "google/gemma-4-E4B-it-qat-q4_0-gguf",
+              "revision": "4b4a2c1d584be7264f87aac328a1bc739ce81b6c",
+              "filename": "gemma-4-E4B_q4_0-it.gguf",
+              "size_bytes": 5154941280,
+              "sha256": "676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee"
+            }
+          ],
+          "mmproj": {
+            "repo": "google/gemma-4-E4B-it-qat-q4_0-gguf",
+            "revision": "4b4a2c1d584be7264f87aac328a1bc739ce81b6c",
+            "filename": "gemma-4-E4B-it-mmproj.gguf",
+            "size_bytes": 991552256,
+            "sha256": "7498a37cb619e55f2fcf87eb931f56e99389ed6d432e4c5c66110694c0d65578"
+          }
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/google/gemma-4-E4B-it",
+        "https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "card_claim",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "Effective ~4.5B text params; total includes embeddings/vision/audio. mmproj is a separate optional download for vision."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "gemma-4-12b",
+      "display_name": "Gemma 4 12B (QAT)",
+      "family": "Gemma 4",
+      "params_total": 11959730224,
+      "params_active": 11959730224,
+      "architecture": {
+        "layers": 48,
+        "kv_heads": 8,
+        "head_dim": 256,
+        "attn_type": "hybrid",
+        "swa_window": 1024,
+        "kv_layers": 48,
+        "full_layers": 8,
+        "swa_layers": 40
+      },
+      "context": {
+        "native": 262144,
+        "recommended": 65536
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "gemma4 function calling",
+        "notes": "Function calling claimed on model card; not yet probed.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "high",
+      "quants": [
+        {
+          "name": "Q4_0",
+          "bpw_effective": 4.666,
+          "files": [
+            {
+              "repo": "google/gemma-4-12B-it-qat-q4_0-gguf",
+              "revision": "29d097773436b69ff9feafd636ab4cf873786537",
+              "filename": "gemma-4-12b-it-qat-q4_0.gguf",
+              "size_bytes": 6975879296,
+              "sha256": "93567e57a8fe10b23569b9d9ec38cd005deedf71e29477c421a4b83f418a538b"
+            }
+          ],
+          "mmproj": {
+            "repo": "google/gemma-4-12B-it-qat-q4_0-gguf",
+            "revision": "29d097773436b69ff9feafd636ab4cf873786537",
+            "filename": "mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+            "size_bytes": 175115616,
+            "sha256": "cb018338a7538a9814d994bfe54644c71eb7ed54e31eae2f721e45fd3c260da7"
+          }
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/google/gemma-4-12B-it",
+        "https://huggingface.co/google/gemma-4-12B-it-qat-q4_0-gguf"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "mmproj is a separate optional download for vision."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "gemma-4-26b-a4b",
+      "display_name": "Gemma 4 26B-A4B (QAT)",
+      "family": "Gemma 4",
+      "params_total": 25805936206,
+      "params_active": 3800000000,
+      "architecture": {
+        "layers": 30,
+        "kv_heads": 8,
+        "head_dim": 256,
+        "attn_type": "hybrid",
+        "swa_window": 1024,
+        "kv_layers": 30,
+        "full_layers": 5,
+        "swa_layers": 25
+      },
+      "context": {
+        "native": 262144,
+        "recommended": 65536
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "gemma4 function calling",
+        "notes": "Function calling claimed on model card; not yet probed.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "high",
+      "quants": [
+        {
+          "name": "Q4_0",
+          "bpw_effective": 4.476,
+          "files": [
+            {
+              "repo": "google/gemma-4-26B-A4B-it-qat-q4_0-gguf",
+              "revision": "d1c082be9cf3c8a514acf63b8761f4b41935842e",
+              "filename": "gemma-4-26B_q4_0-it.gguf",
+              "size_bytes": 14439363584,
+              "sha256": "3eca3b8f6d7baf218a7dd6bba5fb59a56ee25fe2d567b6f5f589b4f697eca51d"
+            }
+          ],
+          "mmproj": {
+            "repo": "google/gemma-4-26B-A4B-it-qat-q4_0-gguf",
+            "revision": "d1c082be9cf3c8a514acf63b8761f4b41935842e",
+            "filename": "gemma-4-26B-it-mmproj.gguf",
+            "size_bytes": 1194828160,
+            "sha256": "a359953a076b877db30c31dbbb4c6d93b4a6e017ee5db5784247e4d4c0dd4f3b"
+          }
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/google/gemma-4-26B-A4B-it",
+        "https://huggingface.co/google/gemma-4-26B-A4B-it-qat-q4_0-gguf"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "card_claim",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "MoE: ~25B total / ~3.8B active. mmproj separate optional download."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "gemma-4-31b",
+      "display_name": "Gemma 4 31B (QAT)",
+      "family": "Gemma 4",
+      "params_total": 31273088876,
+      "params_active": 31273088876,
+      "architecture": {
+        "layers": 60,
+        "kv_heads": 16,
+        "head_dim": 256,
+        "attn_type": "hybrid",
+        "swa_window": 1024,
+        "kv_layers": 60,
+        "full_layers": 10,
+        "swa_layers": 50
+      },
+      "context": {
+        "native": 262144,
+        "recommended": 65536
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "gemma4 function calling",
+        "notes": "Function calling claimed on model card; not yet probed.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "excellent",
+      "quants": [
+        {
+          "name": "Q4_0",
+          "bpw_effective": 4.515,
+          "files": [
+            {
+              "repo": "google/gemma-4-31B-it-qat-q4_0-gguf",
+              "revision": "59dde24573e7e61570dba08b18a2e1fe246955ed",
+              "filename": "gemma-4-31B_q4_0-it.gguf",
+              "size_bytes": 17651001568,
+              "sha256": "179cfb99212709597eae5929112cfca677e1bbf566178b479ae1da0c4772874b"
+            }
+          ],
+          "mmproj": {
+            "repo": "google/gemma-4-31B-it-qat-q4_0-gguf",
+            "revision": "59dde24573e7e61570dba08b18a2e1fe246955ed",
+            "filename": "gemma-4-31B-it-mmproj.gguf",
+            "size_bytes": 1200726368,
+            "sha256": "6bd60bdb958548b4093196d38744b0f2290c12503a3fddd7486bffa9c5eb07a4"
+          }
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/google/gemma-4-31B-it",
+        "https://huggingface.co/google/gemma-4-31B-it-qat-q4_0-gguf"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "mmproj is a separate optional download for vision."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "qwen3.8-27b",
+      "display_name": "Qwen3.8 27B",
+      "family": "Qwen3.8",
+      "params_total": 27781427952,
+      "params_active": 27781427952,
+      "architecture": {
+        "layers": 64,
+        "kv_heads": 4,
+        "head_dim": 256,
+        "attn_type": "hybrid",
+        "swa_window": null,
+        "kv_layers": 16,
+        "full_layers": 16,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 262144,
+        "recommended": 65536
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "qwen tool calling",
+        "notes": "Agentic/tool claims are card_claim until Atlas probes them.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "excellent",
+      "quants": [
+        {
+          "name": "UD-Q4_K_M",
+          "bpw_effective": 4.77,
+          "files": [
+            {
+              "repo": "unsloth/Qwen3.8-27B-GGUF",
+              "revision": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+              "filename": "Qwen3.8-27B-UD-Q4_K_M.gguf",
+              "size_bytes": 16564259744,
+              "sha256": "1bce504dfecd84153666928a41d8a66706f0158d3a317bc5196b72819d7dc529"
+            }
+          ],
+          "mmproj": {
+            "repo": "unsloth/Qwen3.8-27B-GGUF",
+            "revision": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+            "filename": "mmproj-F16.gguf",
+            "size_bytes": 927607488,
+            "sha256": "cbb841a9ee0636b2ec172f5bb8df2ea8dfeb01e90fe7c6126581d662a0b4e43e"
+          }
+        },
+        {
+          "name": "UD-Q5_K_M",
+          "bpw_effective": 5.722,
+          "files": [
+            {
+              "repo": "unsloth/Qwen3.8-27B-GGUF",
+              "revision": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+              "filename": "Qwen3.8-27B-UD-Q5_K_M.gguf",
+              "size_bytes": 19870878624,
+              "sha256": "e2771d4c10c6b77141552ea7a21631067271f17baf918f46a3cba78495f92e1e"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/Qwen/Qwen3.8-27B",
+        "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "qwen4-35b-a3b",
+      "display_name": "Qwen4 35B-A3B",
+      "family": "Qwen4",
+      "params_total": 56823261843,
+      "params_active": 3000000000,
+      "architecture": {
+        "layers": 40,
+        "kv_heads": 2,
+        "head_dim": 256,
+        "attn_type": "hybrid",
+        "swa_window": null,
+        "kv_layers": 10,
+        "full_layers": 10,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 1048576,
+        "recommended": 65536
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": {
+        "llama_cpp_build": 12969
+      },
+      "tool_calling": {
+        "level": "native",
+        "format": "qwen tool calling",
+        "notes": "Agentic benchmark claims are card_claim until Atlas probes them.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "excellent",
+      "quants": [
+        {
+          "name": "UD-Q4_K_M",
+          "bpw_effective": 4.954,
+          "files": [
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+              "filename": "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+              "size_bytes": 23664328800,
+              "sha256": "d37d19099ff3c2eebc58c0bea9e0919fb4a1a4697d61e6081660762489b5f433"
+            },
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+              "filename": "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+              "size_bytes": 11520258240,
+              "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+            }
+          ],
+          "mmproj": {
+            "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+            "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+            "filename": "mmproj-F32.gguf",
+            "size_bytes": 1786304768,
+            "sha256": "15a5c0d161a770948e7abfc0388d77f9af93bb7b66b9507bbdc7fed592befd4a"
+          }
+        },
+        {
+          "name": "UD-Q5_K_M",
+          "bpw_effective": 5.966,
+          "files": [
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+              "filename": "UD-Q5_K_M/Qwen4-35B-A3B-UD-Q5_K_M-00001-of-00002.gguf",
+              "size_bytes": 27017822816,
+              "sha256": "c771c1adb2327a9948a272853e727b2e416a2e8f05b1f2dd4dfc73a9cb05db5d"
+            },
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+              "filename": "UD-Q5_K_M/Qwen4-35B-A3B-UD-Q5_K_M-00002-of-00002.gguf",
+              "size_bytes": 15360344256,
+              "sha256": "936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "card_claim",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "Does NOT fit 24GB at Q4 (file ~35GB incl. n-gram table): needs 32GB+ VRAM/unified memory or a 2-3bit quant. Do not recommend for 24GB cards despite headline speed."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "qwen2.5-coder-1.5b",
+      "display_name": "Qwen2.5-Coder 1.5B Instruct",
+      "family": "Qwen2.5-Coder",
+      "params_total": 1543714304,
+      "params_active": 1543714304,
+      "architecture": {
+        "layers": 28,
+        "kv_heads": 2,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 28,
+        "full_layers": 28,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 32768,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "weak",
+        "format": "hermes-style template",
+        "notes": "Autocomplete/FIM class model, not an agent model.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "low",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 5.79,
+          "files": [
+            {
+              "repo": "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+              "revision": "f86cb2c1fa58255f8052cc32aeede1b7482d4361",
+              "filename": "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+              "size_bytes": 1117320768,
+              "sha256": "cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 6.662,
+          "files": [
+            {
+              "repo": "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+              "revision": "f86cb2c1fa58255f8052cc32aeede1b7482d4361",
+              "filename": "qwen2.5-coder-1.5b-instruct-q5_k_m.gguf",
+              "size_bytes": 1285494336,
+              "sha256": "f15d02e8e51a5c6f9448b972819acfa66aee4d8bb7d881a8b8ba3d90da08ef09"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct",
+        "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "FIM/autocomplete tier; not agent-ready."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "qwen2.5-coder-7b",
+      "display_name": "Qwen2.5-Coder 7B Instruct",
+      "family": "Qwen2.5-Coder",
+      "params_total": 7615616512,
+      "params_active": 7615616512,
+      "architecture": {
+        "layers": 28,
+        "kv_heads": 4,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 28,
+        "full_layers": 28,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 32768,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "template",
+        "format": "hermes-style template",
+        "notes": "Tool use via chat template; reliability unverified by Atlas.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "high",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.919,
+          "files": [
+            {
+              "repo": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+              "revision": "13fb94bfda8c8cf22497dc57b78f391a9acb426a",
+              "filename": "qwen2.5-coder-7b-instruct-q4_k_m.gguf",
+              "size_bytes": 4683073536,
+              "sha256": "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.72,
+          "files": [
+            {
+              "repo": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+              "revision": "13fb94bfda8c8cf22497dc57b78f391a9acb426a",
+              "filename": "qwen2.5-coder-7b-instruct-q5_k_m.gguf",
+              "size_bytes": 5444831232,
+              "sha256": "586844eac4d6d6321689f0192c8aa8e69cd8625974a5cc2d925b1a03366e4d16"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct",
+        "https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "qwen2.5-coder-14b",
+      "display_name": "Qwen2.5-Coder 14B Instruct",
+      "family": "Qwen2.5-Coder",
+      "params_total": 14770033664,
+      "params_active": 14770033664,
+      "architecture": {
+        "layers": 48,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 48,
+        "full_layers": 48,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 32768,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "template",
+        "format": "hermes-style template",
+        "notes": "Tool use via chat template; reliability unverified by Atlas.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "high",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.868,
+          "files": [
+            {
+              "repo": "Qwen/Qwen2.5-Coder-14B-Instruct-GGUF",
+              "revision": "d0a692ef765eefbf2fabb130b3cb2e8917e3d225",
+              "filename": "qwen2.5-coder-14b-instruct-q4_k_m.gguf",
+              "size_bytes": 8988110272,
+              "sha256": "c1e659736d89ac1065fb495330fb824d94001974a4bfa78e7270e43476a8d940"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.692,
+          "files": [
+            {
+              "repo": "Qwen/Qwen2.5-Coder-14B-Instruct-GGUF",
+              "revision": "d0a692ef765eefbf2fabb130b3cb2e8917e3d225",
+              "filename": "qwen2.5-coder-14b-instruct-q5_k_m.gguf",
+              "size_bytes": 10508873152,
+              "sha256": "98ab25e0132e3f1e6d3554e1b64de2b5021908819b740d9c208430117e49a775"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/Qwen/Qwen2.5-Coder-14B-Instruct",
+        "https://huggingface.co/Qwen/Qwen2.5-Coder-14B-Instruct-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "qwen3-8b",
+      "display_name": "Qwen3 8B",
+      "family": "Qwen3",
+      "params_total": 8190735360,
+      "params_active": 8190735360,
+      "architecture": {
+        "layers": 36,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 36,
+        "full_layers": 36,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 40960,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "qwen tool calling",
+        "notes": "Native tool calling claimed; not yet probed by Atlas.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "high",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.911,
+          "files": [
+            {
+              "repo": "Qwen/Qwen3-8B-GGUF",
+              "revision": "7c41481f57cb95916b40956ab2f0b139b296d974",
+              "filename": "Qwen3-8B-Q4_K_M.gguf",
+              "size_bytes": 5027783488,
+              "sha256": "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.715,
+          "files": [
+            {
+              "repo": "Qwen/Qwen3-8B-GGUF",
+              "revision": "7c41481f57cb95916b40956ab2f0b139b296d974",
+              "filename": "Qwen3-8B-Q5_K_M.gguf",
+              "size_bytes": 5851112224,
+              "sha256": "068bae163faa96ad48032daf4e071a6a28fe67d8dcc95367609c2ff165e52738"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/Qwen/Qwen3-8B",
+        "https://huggingface.co/Qwen/Qwen3-8B-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "qwen3-14b",
+      "display_name": "Qwen3 14B",
+      "family": "Qwen3",
+      "params_total": 14768307200,
+      "params_active": 14768307200,
+      "architecture": {
+        "layers": 40,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 40,
+        "full_layers": 40,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 40960,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "qwen tool calling",
+        "notes": "Native tool calling claimed; not yet probed by Atlas.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "high",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.876,
+          "files": [
+            {
+              "repo": "Qwen/Qwen3-14B-GGUF",
+              "revision": "530227a7d994db8eca5ab5ced2fb692b614357fd",
+              "filename": "Qwen3-14B-Q4_K_M.gguf",
+              "size_bytes": 9001752960,
+              "sha256": "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.696,
+          "files": [
+            {
+              "repo": "Qwen/Qwen3-14B-GGUF",
+              "revision": "530227a7d994db8eca5ab5ced2fb692b614357fd",
+              "filename": "Qwen3-14B-Q5_K_M.gguf",
+              "size_bytes": 10514569568,
+              "sha256": "e7c9aba1129ca2936be9eca01419d9f86af40e08caa01230d5574b34d08e3e31"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/Qwen/Qwen3-14B",
+        "https://huggingface.co/Qwen/Qwen3-14B-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "qwen3-coder-30b-a3b",
+      "display_name": "Qwen3-Coder 30B-A3B Instruct",
+      "family": "Qwen3-Coder",
+      "params_total": 30532122624,
+      "params_active": 3300000000,
+      "architecture": {
+        "layers": 48,
+        "kv_heads": 4,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 48,
+        "full_layers": 48,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 262144,
+        "recommended": 65536
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "qwen tool calling",
+        "notes": "Agentic coding model; tool claims card_claim until probed.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "excellent",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.862,
+          "files": [
+            {
+              "repo": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+              "revision": "b17cb02dd882d5b6ab62fc777ad2995f19668350",
+              "filename": "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf",
+              "size_bytes": 18556689568,
+              "sha256": "fadc3e5f8d42bf7e894a785b05082e47daee4df26680389817e2093056f088ad"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.693,
+          "files": [
+            {
+              "repo": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+              "revision": "b17cb02dd882d5b6ab62fc777ad2995f19668350",
+              "filename": "Qwen3-Coder-30B-A3B-Instruct-Q5_K_M.gguf",
+              "size_bytes": 21725584544,
+              "sha256": "4b78837bbec5ee248e4a5642bf608b6793721af41b92589e40c8da0bce58b907"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/Qwen/Qwen3-Coder-30B-A3B-Instruct",
+        "https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "card_claim",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "MoE: ~30B total / ~3.3B active."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "phi-4-mini",
+      "display_name": "Phi-4-mini Instruct",
+      "family": "Phi-4",
+      "params_total": 3836021760,
+      "params_active": 3836021760,
+      "architecture": {
+        "layers": 32,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 32,
+        "full_layers": 32,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "MIT",
+        "url": "https://opensource.org/license/mit",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "phi function calling",
+        "notes": "Native function calling claimed; not yet probed by Atlas.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "good",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 5.197,
+          "files": [
+            {
+              "repo": "unsloth/Phi-4-mini-instruct-GGUF",
+              "revision": "78eb92a46fc37e6b524df991ed9aca9bc6aa7b80",
+              "filename": "Phi-4-mini-instruct-Q4_K_M.gguf",
+              "size_bytes": 2491874272,
+              "sha256": "88c00229914083cd112853aab84ed51b87bdf6b9ce42f532d8c85c7c63b1730a"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.94,
+          "files": [
+            {
+              "repo": "unsloth/Phi-4-mini-instruct-GGUF",
+              "revision": "78eb92a46fc37e6b524df991ed9aca9bc6aa7b80",
+              "filename": "Phi-4-mini-instruct-Q5_K_M.gguf",
+              "size_bytes": 2848127968,
+              "sha256": "b5a981febb25f218762d52411f5a4af6aad8b3a203bb1004a576545350ad08e3"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/microsoft/Phi-4-mini-instruct",
+        "https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "devstral-small-24b",
+      "display_name": "Devstral Small 24B (2505)",
+      "family": "Devstral",
+      "params_total": 23572403200,
+      "params_active": 23572403200,
+      "architecture": {
+        "layers": 40,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 40,
+        "full_layers": 40,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "mistral tool calling",
+        "notes": "Agentic coding model; tool claims card_claim until probed.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "excellent",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.865,
+          "files": [
+            {
+              "repo": "mistralai/Devstral-Small-2505_gguf",
+              "revision": "def988cdf156b21442504f149ec0296ddbbe1e07",
+              "filename": "devstralQ4_K_M.gguf",
+              "size_bytes": 14333908960,
+              "sha256": "4a9ec4e1b7fa7b8d3b26e56a54efe251349bb67d8a623bae662353a9d84e4b9b"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.689,
+          "files": [
+            {
+              "repo": "mistralai/Devstral-Small-2505_gguf",
+              "revision": "def988cdf156b21442504f149ec0296ddbbe1e07",
+              "filename": "devstralQ5_K_M.gguf",
+              "size_bytes": 16763983840,
+              "sha256": "b1c6722c376a795a5a1d85838d3c9d2af183d4dba5cb85270f29ab676944fb12"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/mistralai/Devstral-Small-2505",
+        "https://huggingface.co/mistralai/Devstral-Small-2505_gguf"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "mistral-small-24b",
+      "display_name": "Mistral Small 3.2 24B Instruct",
+      "family": "Mistral Small",
+      "params_total": 24011361280,
+      "params_active": 24011361280,
+      "architecture": {
+        "layers": 40,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 40,
+        "full_layers": 40,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "native",
+        "format": "mistral tool calling",
+        "notes": "Native tool calling claimed; not yet probed by Atlas.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "high",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.776,
+          "files": [
+            {
+              "repo": "unsloth/Mistral-Small-3.2-24B-Instruct-2506-GGUF",
+              "revision": "b750ec2299225e492f1bd27cab88a0a595fa848f",
+              "filename": "Mistral-Small-3.2-24B-Instruct-2506-Q4_K_M.gguf",
+              "size_bytes": 14333922848,
+              "sha256": "a3cc56310807ed0d145eaf9f018ccda9ae7ad8edb41ec870aa2454b0d4700b3c"
+            }
+          ],
+          "mmproj": {
+            "repo": "unsloth/Mistral-Small-3.2-24B-Instruct-2506-GGUF",
+            "revision": "b750ec2299225e492f1bd27cab88a0a595fa848f",
+            "filename": "mmproj-F32.gguf",
+            "size_bytes": 1755867328,
+            "sha256": "02c8e1a274a44de00c97354d50539e14bf73256491ad5bf4812d1b5719bce09f"
+          }
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.585,
+          "files": [
+            {
+              "repo": "unsloth/Mistral-Small-3.2-24B-Instruct-2506-GGUF",
+              "revision": "b750ec2299225e492f1bd27cab88a0a595fa848f",
+              "filename": "Mistral-Small-3.2-24B-Instruct-2506-Q5_K_M.gguf",
+              "size_bytes": 16763997728,
+              "sha256": "423446013d1d9a63eb09d84f9d4fe0a1a81b57b6530260afd07a070b4e74845a"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/mistralai/Mistral-Small-3.2-24B-Instruct-2506",
+        "https://huggingface.co/unsloth/Mistral-Small-3.2-24B-Instruct-2506-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "Vision-capable upstream; text GGUF only here, mmproj not included."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "llama-3.2-1b",
+      "display_name": "Llama 3.2 1B Instruct",
+      "family": "Llama 3.2",
+      "params_total": 1235814400,
+      "params_active": 1235814400,
+      "architecture": {
+        "layers": 16,
+        "kv_heads": 8,
+        "head_dim": 64,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 16,
+        "full_layers": 16,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Llama 3.2 Community License",
+        "url": "https://huggingface.co/meta-llama/Llama-3.2-1B-Instruct/blob/main/LICENSE.txt",
+        "gated": true,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "weak",
+        "format": "llama pythonic/json",
+        "notes": "1B class: tool calling unreliable.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "low",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 5.229,
+          "files": [
+            {
+              "repo": "bartowski/Llama-3.2-1B-Instruct-GGUF",
+              "revision": "067b946cf014b7c697f3654f621d577a3e3afd1c",
+              "filename": "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+              "size_bytes": 807694464,
+              "sha256": "6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.901,
+          "files": [
+            {
+              "repo": "bartowski/Llama-3.2-1B-Instruct-GGUF",
+              "revision": "067b946cf014b7c697f3654f621d577a3e3afd1c",
+              "filename": "Llama-3.2-1B-Instruct-Q5_K_M.gguf",
+              "size_bytes": 911503488,
+              "sha256": "4f22f95fb1679ef8e2fd6f1659d23f06cd1dbedb79ff291db7413a7ae509e2a9"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/meta-llama/Llama-3.2-1B-Instruct",
+        "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "unverified",
+        "context": "unverified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "card_claim",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "Gated upstream licence: HF token + licence acceptance required for the original weights; GGUF repo is ungated."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "llama-3.2-3b",
+      "display_name": "Llama 3.2 3B Instruct",
+      "family": "Llama 3.2",
+      "params_total": 3212749824,
+      "params_active": 3212749824,
+      "architecture": {
+        "layers": 28,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 28,
+        "full_layers": 28,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Llama 3.2 Community License",
+        "url": "https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct/blob/main/LICENSE.txt",
+        "gated": true,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "template",
+        "format": "llama pythonic/json",
+        "notes": "Tool use via chat template; reliability unverified.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "low",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 5.028,
+          "files": [
+            {
+              "repo": "bartowski/Llama-3.2-3B-Instruct-GGUF",
+              "revision": "5ab33fa94d1d04e903623ae72c95d1696f09f9e8",
+              "filename": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+              "size_bytes": 2019377696,
+              "sha256": "6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.782,
+          "files": [
+            {
+              "repo": "bartowski/Llama-3.2-3B-Instruct-GGUF",
+              "revision": "5ab33fa94d1d04e903623ae72c95d1696f09f9e8",
+              "filename": "Llama-3.2-3B-Instruct-Q5_K_M.gguf",
+              "size_bytes": 2322154016,
+              "sha256": "0b94ccd04d908304cec5246a3d942b64417a423bc5c6d47c73bc557e590b5194"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct",
+        "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "unverified",
+        "context": "unverified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "card_claim",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "Gated upstream licence: HF token + licence acceptance required for the original weights; GGUF repo is ungated."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "llama-3.1-8b",
+      "display_name": "Llama 3.1 8B Instruct",
+      "family": "Llama 3.1",
+      "params_total": 8030261248,
+      "params_active": 8030261248,
+      "architecture": {
+        "layers": 32,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 32,
+        "full_layers": 32,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "Llama 3.1 Community License",
+        "url": "https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct/blob/main/LICENSE.txt",
+        "gated": true,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "template",
+        "format": "llama pythonic/json",
+        "notes": "Tool use via chat template; reliability unverified.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "good",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.902,
+          "files": [
+            {
+              "repo": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF",
+              "revision": "bf5b95e96dac0462e2a09145ec66cae9a3f12067",
+              "filename": "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
+              "size_bytes": 4920739232,
+              "sha256": "7b064f5842bf9532c91456deda288a1b672397a54fa729aa665952863033557c"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.711,
+          "files": [
+            {
+              "repo": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF",
+              "revision": "bf5b95e96dac0462e2a09145ec66cae9a3f12067",
+              "filename": "Meta-Llama-3.1-8B-Instruct-Q5_K_M.gguf",
+              "size_bytes": 5732992416,
+              "sha256": "14e10feba0c82a55da198dcd69d137206ad22d116a809926d27fa5f2398c69c7"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct",
+        "https://huggingface.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "unverified",
+        "context": "unverified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "card_claim",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "Gated upstream licence: HF token + licence acceptance required for the original weights; GGUF repo is ungated."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "deepseek-r1-distill-qwen-7b",
+      "display_name": "DeepSeek-R1-Distill-Qwen 7B",
+      "family": "DeepSeek R1 Distill",
+      "params_total": 7615616512,
+      "params_active": 7615616512,
+      "architecture": {
+        "layers": 28,
+        "kv_heads": 4,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 28,
+        "full_layers": 28,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "MIT",
+        "url": "https://opensource.org/license/mit",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "weak",
+        "format": null,
+        "notes": "Reasoning distill; tool calling weak/unreliable.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "good",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.919,
+          "files": [
+            {
+              "repo": "bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF",
+              "revision": "361004151d4f4f6b446dc5e6d46fbf4422a80d5f",
+              "filename": "DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf",
+              "size_bytes": 4683073504,
+              "sha256": "731ece8d06dc7eda6f6572997feb9ee1258db0784827e642909d9b565641937b"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.72,
+          "files": [
+            {
+              "repo": "bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF",
+              "revision": "361004151d4f4f6b446dc5e6d46fbf4422a80d5f",
+              "filename": "DeepSeek-R1-Distill-Qwen-7B-Q5_K_M.gguf",
+              "size_bytes": 5444831200,
+              "sha256": "7b736fc4913dce4c7fbcebe5cb965a2fa7314a14b59e25fb53d415f9d18d7aa1"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/deepseek-ai/DeepSeek-R1-Distill-Qwen-7B",
+        "https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "Reasoning model; not recommended as a tool-calling agent."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "deepseek-r1-distill-llama-8b",
+      "display_name": "DeepSeek-R1-Distill-Llama 8B",
+      "family": "DeepSeek R1 Distill",
+      "params_total": 8030261248,
+      "params_active": 8030261248,
+      "architecture": {
+        "layers": 32,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "attn_type": "full",
+        "swa_window": null,
+        "kv_layers": 32,
+        "full_layers": 32,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "MIT",
+        "url": "https://opensource.org/license/mit",
+        "gated": false,
+        "commercial_threshold": null
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "weak",
+        "format": null,
+        "notes": "Reasoning distill; tool calling weak/unreliable.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "good",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.902,
+          "files": [
+            {
+              "repo": "bartowski/DeepSeek-R1-Distill-Llama-8B-GGUF",
+              "revision": "935d400c2ed1a29cc2a1045df25ec7998fb4dfe4",
+              "filename": "DeepSeek-R1-Distill-Llama-8B-Q4_K_M.gguf",
+              "size_bytes": 4920736608,
+              "sha256": "87bcba20b4846d8dadf753d3ff48f9285d131fc95e3e0e7e934d4f20bc896f5d"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.711,
+          "files": [
+            {
+              "repo": "bartowski/DeepSeek-R1-Distill-Llama-8B-GGUF",
+              "revision": "935d400c2ed1a29cc2a1045df25ec7998fb4dfe4",
+              "filename": "DeepSeek-R1-Distill-Llama-8B-Q5_K_M.gguf",
+              "size_bytes": 5732989792,
+              "sha256": "645ceebaea72fddbc8941a9e1377e2b19f90513e53e7237d95d0b6069cb8add0"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
+        "https://huggingface.co/bartowski/DeepSeek-R1-Distill-Llama-8B-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "verified",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "Reasoning model; not recommended as a tool-calling agent."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "lfm2.5-1.2b",
+      "display_name": "LFM2.5 1.2B Instruct",
+      "family": "LFM2.5",
+      "params_total": 1170340608,
+      "params_active": 1170340608,
+      "architecture": {
+        "layers": 16,
+        "kv_heads": 8,
+        "head_dim": 64,
+        "attn_type": "hybrid",
+        "swa_window": null,
+        "kv_layers": 6,
+        "full_layers": 6,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 128000,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "LFM Open License v1.0",
+        "url": "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct/blob/main/LICENSE",
+        "gated": false,
+        "commercial_threshold": {
+          "metric": "annual_revenue_usd",
+          "limit": 10000000,
+          "warning_text": "LFM Open License v1.0: commercial use only below US$10M annual revenue; at or above that a commercial licence from Liquid AI is required."
+        }
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "template",
+        "format": null,
+        "notes": "Tool use claimed on card; not yet probed by Atlas.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "low",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.996,
+          "files": [
+            {
+              "repo": "LiquidAI/LFM2.5-1.2B-Instruct-GGUF",
+              "revision": "8ed288026e23958ad9dfa92d53ed773a8eee7125",
+              "filename": "LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
+              "size_bytes": 730895168,
+              "sha256": "b1b3de114215d9507409a662a501a631095a479a419584e8a2ded6304b19b4f5"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.765,
+          "files": [
+            {
+              "repo": "LiquidAI/LFM2.5-1.2B-Instruct-GGUF",
+              "revision": "8ed288026e23958ad9dfa92d53ed773a8eee7125",
+              "filename": "LFM2.5-1.2B-Instruct-Q5_K_M.gguf",
+              "size_bytes": 843354944,
+              "sha256": "fa03f3ac4da941a53a0cd4450aacf6a80804c6a1ff885d2fdcbe9406c03215c4"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct",
+        "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "card_claim",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "LFM Open License v1.0: commercial use only below US$10M annual revenue; at or above that a commercial licence from Liquid AI is required."
+      ],
+      "deprecated": false,
+      "successor": null
+    },
+    {
+      "id": "lfm2.5-2.6b",
+      "display_name": "LFM2.5 2.6B",
+      "family": "LFM2.5",
+      "params_total": 2697198592,
+      "params_active": 2697198592,
+      "architecture": {
+        "layers": 30,
+        "kv_heads": 8,
+        "head_dim": 64,
+        "attn_type": "hybrid",
+        "swa_window": null,
+        "kv_layers": 8,
+        "full_layers": 8,
+        "swa_layers": 0
+      },
+      "context": {
+        "native": 131072,
+        "recommended": 32768
+      },
+      "licence": {
+        "name": "LFM Open License v1.0",
+        "url": "https://huggingface.co/LiquidAI/LFM2.5-2.6B/blob/main/LICENSE",
+        "gated": false,
+        "commercial_threshold": {
+          "metric": "annual_revenue_usd",
+          "limit": 10000000,
+          "warning_text": "LFM Open License v1.0: commercial use only below US$10M annual revenue; at or above that a commercial licence from Liquid AI is required."
+        }
+      },
+      "min_runtime": null,
+      "tool_calling": {
+        "level": "template",
+        "format": null,
+        "notes": "Tool use claimed on card; not yet probed by Atlas.",
+        "verification": "card_claim"
+      },
+      "coding_tier": "good",
+      "quants": [
+        {
+          "name": "Q4_K_M",
+          "bpw_effective": 4.967,
+          "files": [
+            {
+              "repo": "LiquidAI/LFM2.5-2.6B-GGUF",
+              "revision": "e7caca5d835a3901a8e0d63e94009429bafafdfc",
+              "filename": "LFM2.5-2.6B-Q4_K_M.gguf",
+              "size_bytes": 1674455040,
+              "sha256": "02a8b7e17487d326e46d68ce0ba24211e1b80a14c4cd0597fa73c1cd697f52ed"
+            }
+          ]
+        },
+        {
+          "name": "Q5_K_M",
+          "bpw_effective": 5.753,
+          "files": [
+            {
+              "repo": "LiquidAI/LFM2.5-2.6B-GGUF",
+              "revision": "e7caca5d835a3901a8e0d63e94009429bafafdfc",
+              "filename": "LFM2.5-2.6B-Q5_K_M.gguf",
+              "size_bytes": 1939744768,
+              "sha256": "17ce54cc676e15e572adebfeeed8da6abd12b0f68d595be19b59e662476c21b3"
+            }
+          ]
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/LiquidAI/LFM2.5-2.6B",
+        "https://huggingface.co/LiquidAI/LFM2.5-2.6B-GGUF"
+      ],
+      "verified_at": "2026-12-26",
+      "verification": {
+        "files": "verified",
+        "architecture": "verified",
+        "context": "verified",
+        "params_total": "verified",
+        "params_active": "verified",
+        "licence": "card_claim",
+        "tool_calling": "card_claim",
+        "coding_tier": "card_claim"
+      },
+      "warnings": [
+        "LFM Open License v1.0: commercial use only below US$10M annual revenue; at or above that a commercial licence from Liquid AI is required."
+      ],
+      "deprecated": false,
+      "successor": null
+    }
+  ]
+}

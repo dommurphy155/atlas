@@ -23,7 +23,8 @@ _RUNTIME_PROVIDER = REPO_ROOT / "data" / "proxy_data" / "runtime_provider.json"
 # preserved verbatim on write.
 MANAGED_KEYS = [
     "LISTEN_HOST", "LISTEN_PORT", "ATLAS_OPENROUTER_MODEL",
-    "ATLAS_NV_MODEL", "ATLAS_KILO_MODEL",
+    "ATLAS_NV_MODEL", "ATLAS_KILO_MODEL", "ATLAS_DAHL_MODEL", "ATLAS_INFERAFT_MODEL",
+    "ATLAS_OPENAI_MODEL", "ATLAS_ANTHROPIC_MODEL", "ATLAS_GOOGLE_MODEL", "ATLAS_XAI_MODEL", "ATLAS_DEEPSEEK_MODEL", "ATLAS_ZAI_MODEL", "ATLAS_MOONSHOT_MODEL", "ATLAS_MINIMAX_MODEL", "ATLAS_ALIBABA_MODEL", "ATLAS_MISTRAL_MODEL", "ATLAS_COHERE_MODEL",
     "FORCE_DEFAULT_MODEL", "MAX_RETRIES",
     "MAX_CONCURRENT_PER_KEY", "COOLDOWN_BASE_SECONDS", "SUSPEND_SECONDS",
     "MODEL_CONTEXT_WINDOW", "MAX_INPUT_TOKENS", "LOG_LEVEL", "LOG_JSON",
@@ -85,7 +86,7 @@ def resolved() -> dict[str, Any]:
     runtime = read_runtime_provider()
     provider = runtime.get("provider")
     provider = provider.lower() if isinstance(provider, str) else ""
-    if provider not in ("openrouter", "nvidia", "kilo"):
+    if provider not in cfg.PROVIDERS:
         provider = cfg.PROVIDER
     return {
         "provider": provider,
@@ -93,6 +94,9 @@ def resolved() -> dict[str, Any]:
         "listen": f"{cfg.LISTEN_HOST}:{cfg.LISTEN_PORT}",
         "key_file": str(cfg.get_key_file()),
         "requires_key": bool(cfg.provider_requires_key(provider)),
+        "tier": cfg.provider_tier(provider),
+        "category": cfg.get_provider_config(provider).category,
+        "local": local_settings(),
         "runtime_provider_file": str(cfg.RUNTIME_PROVIDER_FILE),
         "context_window": cfg.MODEL_CONTEXT_WINDOW,
         "force_default_model": cfg.get_force_default_model(),
@@ -105,7 +109,12 @@ def resolved() -> dict[str, Any]:
 
 
 def providers() -> list[str]:
-    return ["openrouter", "nvidia", "kilo"]
+    # FREE TIER, then NO API KEY REQUIRED, then PAID TIER, then LOCAL.
+    cfg = _proxy_config()
+    order = {"free": 0, "no_api_key": 1, "paid": 2, "local": 3}
+    return sorted(cfg.PROVIDERS,
+                  key=lambda n: (order.get(cfg.PROVIDERS[n].tier, 4),
+                                 list(cfg.PROVIDERS).index(n)))
 
 
 def read_runtime_provider() -> dict[str, Any]:
@@ -143,6 +152,48 @@ def write_runtime_provider(provider: str, model: str = "") -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Local model settings (data/local_data/config.json via proxy.providers)
+# Two sources, no clobbering (plan §5.4): "custom" (your server URL) and
+# "managed" (Atlas-installed llama.cpp), plus active_source. The flat
+# base_url/model/has_api_key keys mirror the ACTIVE slot for existing
+# callers. Hardware/catalogue/estimates live in local_discovery_service.
+# ---------------------------------------------------------------------------
+def local_settings() -> dict[str, Any]:
+    from . import local_discovery_service
+    # Never echo a key back to the browser; report presence only.
+    return local_discovery_service.local_config()
+
+
+def save_local_settings(base_url: str, model: str,
+                        api_key: str | None = None) -> dict[str, Any]:
+    """Save the CUSTOM slot and make it active (explicit Save & switch).
+
+    The managed slot is untouched. Falls back to the legacy flat save
+    until the §5.4 split lands in proxy.providers.
+    """
+    from . import local_discovery_service as lds
+    if api_key is None:  # blank field in UI = keep existing custom key
+        cfg = _proxy_config()
+        from proxy.providers import load_local_config
+        raw = load_local_config(cfg.DATA_DIR)
+        if isinstance(raw, dict) and isinstance(raw.get("custom"), dict):
+            api_key = raw["custom"].get("api_key", "")
+        elif isinstance(raw, dict):
+            api_key = raw.get("api_key", "")
+        else:
+            api_key = ""
+    saved = lds.save_custom(base_url, model, api_key)
+    try:
+        lds.set_active("custom")
+    except lds.LocalDiscoveryError:
+        pass  # pre-§5.4 providers: flat config is already the active one
+    out = local_settings()
+    out.update({"base_url": saved["base_url"], "model": saved["model"],
+                "has_api_key": saved["has_api_key"]})
+    return out
+
+
+# ---------------------------------------------------------------------------
 # .env surface
 # ---------------------------------------------------------------------------
 _LINE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
@@ -176,7 +227,8 @@ def read_env() -> dict[str, Any]:
         "LOG_LEVEL": "INFO", "LOG_JSON": "0", "FORCE_DEFAULT_MODEL": "0",
         "ATLAS_OPENROUTER_MODEL": cfg.get_default_model(),
         "ATLAS_NV_MODEL": "",
-        "ATLAS_KILO_MODEL": "",
+        "ATLAS_KILO_MODEL": "", "ATLAS_DAHL_MODEL": "", "ATLAS_INFERAFT_MODEL": "",
+        **{f"ATLAS_{n.upper()}_MODEL": "" for n in cfg.PAID_PROVIDER_NAMES},
     }
     items = []
     for k in MANAGED_KEYS:

@@ -259,7 +259,9 @@ def _render_model_table_paginated(page_items, favs, start_offset=0) -> tuple[Tab
         is_fav = m.id in favs
         tasks_str = ", ".join(t for t in m.tasks if t != "conversational") or "chat"
         ctx = _ctx_str(m)
-        if m.is_free:
+        if isinstance(m.raw, dict) and m.raw.get("paid"):
+            price = "[red]PAID[/red]"
+        elif m.is_free:
             price = "[green]free[/green]"
         elif m.prompt_price or m.completion_price:
             price = f"${m.prompt_price:g}/${m.completion_price:g}"
@@ -279,25 +281,35 @@ def _cache_slug_for_provider(provider_label: str) -> str:
 # Provider menu
 # ---------------------------------------------------------------------------
 
+_TIER_HEADINGS = [
+    ("free", "FREE TIER"),
+    ("no_api_key", "NO API KEY REQUIRED"),
+    ("paid", "PAID TIER"),
+    ("local", "LOCAL MODELS"),
+]
+
+
 def _pick_provider() -> str | None:
     from bin.models import PROVIDER_MENU
     CONSOLE.print()
     CONSOLE.print("[bold]Atlas[/bold] [dim]· switch provider / model[/dim]")
     CONSOLE.print()
     groups = (
-        (True, "API KEY REQUIRED", "Free and paid tiers"),
-        (False, "NO API KEY REQUIRED", "Free anonymous access"),
+        ("free", "FREE TIER", "API key required — free allowances"),
+        ("no_api_key", "NO API KEY REQUIRED", "Free anonymous access"),
+        ("paid", "PAID TIER", "WARNING: billed to your provider account"),
+        ("local", "LOCAL MODELS", "Your own server — give Atlas its URL"),
     )
-    for requires_key, heading, subtitle in groups:
+    for tier, heading, subtitle in groups:
         entries = [(i, p) for i, p in enumerate(PROVIDER_MENU, start=1)
-                   if p.requires_key is requires_key]
+                   if p.tier == tier]
         if not entries:
             continue
         CONSOLE.print(f"[bold]{heading}[/bold]")
         CONSOLE.print(f"[dim]{subtitle}[/dim]")
         for i, p in entries:
             CONSOLE.print(f"{i}. [bold]{p.label}[/bold] — {p.description}")
-    CONSOLE.print()
+        CONSOLE.print()
     # Enter keeps the keyless default (Kilo), as before the regrouping.
     default = next((str(i) for i, p in enumerate(PROVIDER_MENU, start=1)
                     if not p.requires_key), "1")
@@ -331,6 +343,14 @@ async def _fetch_for_provider(provider_slug: str):
         return await models_mod.nvidia_models(REPO_ROOT)
     if provider_slug == "kilo":
         return await models_mod.kilo_models(REPO_ROOT, free_only=True)
+    if provider_slug == "dahl":
+        return await models_mod.dahl_models(REPO_ROOT, free_only=True)
+    if provider_slug == "inferaft":
+        return await models_mod.inferaft_models(REPO_ROOT, free_only=True)
+    if provider_slug in models_mod.PAID_PROVIDER_KEYS:
+        return await models_mod.paid_models(REPO_ROOT, provider_slug)
+    if provider_slug == "local":
+        return await models_mod.local_models(REPO_ROOT)
     return []
 
 
@@ -370,15 +390,129 @@ def _restart() -> None:
         CONSOLE.print("[green]✓[/green] Proxy restarted")
 
 
-def _report_selected(label: str, model: str) -> None:
+def _report_selected(label: str, model: str, provider_slug: str = "") -> None:
     CONSOLE.print()
     CONSOLE.print(f"[green]✓[/green] [bold]{model}[/bold] [dim]· {label}[/dim]")
+    from bin.models import PAID_PROVIDER_KEYS
+    if provider_slug in PAID_PROVIDER_KEYS:
+        CONSOLE.print("[red]PAID TIER[/red] [dim]— usage is billed to your "
+                      f"{label} account.[/dim]")
+
+
+def _print_local_sources(cfg: dict) -> None:
+    """Both local sources + env-override warning (plan §5.4)."""
+    env = cfg.get("env_overrides") or {}
+    if env:
+        parts = [f"{k}={v}" for k, v in sorted(env.items())]
+        CONSOLE.print(f"  [yellow]⚠ env override active: {', '.join(parts)} "
+                      "(stored config ignored for overridden fields)[/yellow]")
+    for source, label in (("custom", "Your server (URL)"),
+                          ("managed", "Managed by Atlas")):
+        slot = cfg[source]
+        active = " [green](active)[/green]" if cfg["active_source"] == source else ""
+        if source == "managed" and not slot["base_url"]:
+            CONSOLE.print(f"  [dim]{label}: not configured "
+                          "(`atlas local catalogue` to install)[/dim]")
+        else:
+            extra = ""
+            if source == "managed" and slot.get("runtime_version"):
+                extra = f" · runtime {slot['runtime_version']}"
+            CONSOLE.print(f"  {label}: {slot['base_url']} · "
+                          f"{slot['model'] or '-'}{extra}{active}")
+
+
+def _pick_local_model(models_mod, url: str, key: str,
+                      model_arg: str | None, default_model: str) -> str | None:
+    """Discover at url, pick/type a model. Shared by both sources."""
+    models = []
+    try:
+        models = asyncio.run(models_mod.local_models(REPO_ROOT, url, key))
+        CONSOLE.print(f"  [green]✓[/green] Connected — {len(models)} model(s) at {url}")
+    except Exception as e:  # noqa: BLE001 — show, then allow typed model
+        CONSOLE.print(f"  [yellow]Local endpoint unreachable at {url} ({e})[/yellow]")
+        CONSOLE.print("  [dim]You can still save a model name for when it is running.[/dim]")
+    chosen = model_arg
+    if not chosen and models:
+        chosen = _pick_model_interactive(models, "Local model")
+        if isinstance(chosen, tuple):
+            chosen = models[0].id
+    if not chosen:
+        try:
+            chosen = Prompt.ask("Model name", default=default_model).strip()
+        except (EOFError, KeyboardInterrupt):
+            return None
+    return chosen or None
+
+
+def _configure_local_managed(models_mod, cfg: dict,
+                             model_arg: str | None) -> str | None:
+    """Select the Atlas-managed source; custom slot untouched."""
+    slot = cfg["managed"]
+    settings = models_mod.local_source_settings(REPO_ROOT, "managed")
+    chosen = _pick_local_model(models_mod, settings["base_url"],
+                               settings["api_key"], model_arg,
+                               slot["model"] or settings["model"])
+    if not chosen:
+        return None
+    models_mod.save_managed_local_settings(
+        REPO_ROOT, slot["base_url"], chosen,
+        api_key_ref=slot.get("api_key_ref") or "api_keys.txt",
+        runtime_version=slot.get("runtime_version") or "", activate=True)
+    return chosen
+
+
+def _configure_local_custom(models_mod, cfg: dict,
+                            model_arg: str | None) -> str | None:
+    """Custom URL flow (unchanged prompts); managed slot untouched.
+    Defaults come from the custom slot, never the resolved/env values."""
+    settings = models_mod.local_source_settings(REPO_ROOT, "custom")
+    try:
+        url = Prompt.ask("Local model URL", default=settings["base_url"]).strip()
+        key = Prompt.ask("API key (blank if none)", default="",
+                         password=True).strip() or settings.get("api_key", "")
+    except (EOFError, KeyboardInterrupt):
+        return None
+    chosen = _pick_local_model(models_mod, url, key, model_arg,
+                               settings["model"])
+    if not chosen:
+        return None
+    models_mod.save_local_settings(REPO_ROOT, url, chosen, key)
+    return chosen
+
+
+def _configure_local(model_arg: str | None = None) -> str | None:
+    """Show both local sources, pick one, configure/select its model.
+
+    Returns chosen model id, or None if cancelled. Saving one source
+    never clobbers the other (plan §5.4); env overrides are surfaced.
+    """
+    from bin import models as models_mod
+    cfg = models_mod.local_config(REPO_ROOT)
+    CONSOLE.print()
+    CONSOLE.print("[bold]LOCAL MODELS[/bold] [dim]· your own server or "
+                  "Atlas-managed llama.cpp[/dim]")
+    _print_local_sources(cfg)
+    managed_ready = bool(cfg["managed"]["base_url"])
+    if managed_ready and model_arg and model_arg == cfg["managed"]["model"]:
+        return _configure_local_managed(models_mod, cfg, model_arg)
+    if managed_ready and not model_arg:
+        default = "1" if cfg["active_source"] == "managed" else "2"
+        try:
+            raw = Prompt.ask("Source (1=Managed by Atlas, 2=Your server URL)",
+                             default=default).strip()
+        except (EOFError, KeyboardInterrupt):
+            return None
+        if raw == "1":
+            return _configure_local_managed(models_mod, cfg, model_arg)
+        if raw != "2":
+            return None
+    return _configure_local_custom(models_mod, cfg, model_arg)
 
 
 def cmd_switch(args) -> int:
     """Interactive provider + model switcher.
 
-    Usage: atlas switch [--openrouter|--nvidia|--kilo] [model]
+    Usage: atlas switch [--<provider>] [model]  (free, Kilo, paid makers, or local)
     A provider flag skips the provider menu; a positional model picks it
     directly for that provider (no picker). "skip" is meaningless here.
     """
@@ -389,15 +523,26 @@ def cmd_switch(args) -> int:
 
     # Direct pick: atlas switch --nvidia <model> — save + restart,
     # no interactive menu.
-    if provider_arg in ("openrouter", "nvidia", "kilo") and model_arg:
-        provider_slug = provider_arg
-        label = _label_for_slug(provider_slug)
-        _save_selected(provider_slug, model_arg)
-        _report_selected(label, model_arg)
+    if provider_arg == "local" and model_arg:
+        chosen_local = _configure_local(model_arg)
+        if not chosen_local:
+            return 1
+        _save_selected("local", chosen_local)
+        _report_selected("Local model", chosen_local)
         _restart()
         return 0
 
-    if provider_arg in ("openrouter", "nvidia", "kilo"):
+    from bin.models import PROVIDER_MENU as _MENU
+    _known = {p.key for p in _MENU}
+    if provider_arg in _known and model_arg:
+        provider_slug = provider_arg
+        label = _label_for_slug(provider_slug)
+        _save_selected(provider_slug, model_arg)
+        _report_selected(label, model_arg, provider_slug)
+        _restart()
+        return 0
+
+    if provider_arg in _known:
         label = _label_for_slug(provider_arg)
         provider_slug = provider_arg
     else:
@@ -405,6 +550,15 @@ def cmd_switch(args) -> int:
         if not label:
             return 0
         provider_slug = _slug(label)
+
+    if provider_slug == "local":
+        chosen_local = _configure_local(model_arg)
+        if not chosen_local:
+            return 1
+        _save_selected("local", chosen_local)
+        _report_selected("Local model", chosen_local)
+        _restart()
+        return 0
 
     # Fetch + show progress
     with Progress(
@@ -452,7 +606,7 @@ def cmd_switch(args) -> int:
         return 0
     # Save selection + restart
     _save_selected(provider_slug, chosen)
-    _report_selected(label, chosen)
+    _report_selected(label, chosen, provider_slug)
     _restart()
 
     return 0

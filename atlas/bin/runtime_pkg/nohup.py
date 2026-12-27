@@ -3,7 +3,7 @@
 import time
 
 from .base import *
-from .base import TailLogsMixin, pid_is_ours, proxy_launch_env
+from .base import ServiceSpec, TailLogsMixin, pid_is_ours, proxy_service_spec
 
 # ---- nohup (POSIX fallback) ----------------------------------------------
 
@@ -11,16 +11,18 @@ class NohupRuntime(TailLogsMixin):
     """Last mechanical fallback: nohup + pidfile. Foreground mode for manual."""
 
     def __init__(self, env: RuntimeEnv, repo_root: Path, venv_py: Path,
-                 pid_file: Path, log_file: Path) -> None:
+                 pid_file: Path, log_file: Path,
+                 spec: ServiceSpec | None = None) -> None:
         self.env = env
         self.repo_root = repo_root
         self.venv_py = venv_py
-        self.pid_file = pid_file
-        self.log_file = log_file
+        self.spec = spec or proxy_service_spec(repo_root, venv_py, "atlas-proxy.service", pid_file=pid_file, log_file=log_file)
+        self.pid_file = self.spec.pid_file or pid_file
+        self.log_file = self.spec.log_file or log_file
         self.info = RuntimeInfo(
             mode="nohup",
             label="nohup (user process)",
-            session="atlas-proxy",
+            session=self.spec.name,
             pid=None,
         )
 
@@ -30,11 +32,11 @@ class NohupRuntime(TailLogsMixin):
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
         with self.log_file.open("ab") as fh:
             proc = subprocess.Popen(
-                [str(self.venv_py), "-m", "proxy.main"],
+                list(self.spec.argv),
                 stdout=fh, stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
-                cwd=str(self.repo_root),
-                env=proxy_launch_env(self.repo_root),
+                cwd=str(self.spec.cwd),
+                env={**os.environ, **self.spec.resolved_env()},
                 start_new_session=True,
             )
         self.pid_file.parent.mkdir(parents=True, exist_ok=True)
@@ -48,7 +50,7 @@ class NohupRuntime(TailLogsMixin):
             return True, "not running"
         # PID-reuse guard: a stale pidfile can name a stranger's process.
         # Never signal a PID whose identity we cannot confirm is ours.
-        if not pid_is_ours(pid):
+        if not self._is_ours(pid):
             self.pid_file.unlink(missing_ok=True)
             return True, (f"pidfile pid {pid} is not a live Atlas process "
                           "(stale/recycled) — cleared without signalling")
@@ -76,12 +78,18 @@ class NohupRuntime(TailLogsMixin):
         pid = self._pid()
         if pid is None:
             return False, "not running"
-        if not pid_is_ours(pid, allow_unverifiable=True):
+        if not self._is_ours(pid, allow_unverifiable=True):
             self.pid_file.unlink(missing_ok=True)
             return False, "not running"
         return True, f"running (pid={pid})"
 
     # logs(): TailLogsMixin (plain log-file tail)
+
+    def _is_ours(self, pid: int, allow_unverifiable: bool = False) -> bool:
+        if self.spec.identity_markers == ("proxy.main",):
+            return pid_is_ours(pid, allow_unverifiable=allow_unverifiable)
+        return pid_is_ours(pid, allow_unverifiable=allow_unverifiable,
+                           markers=self.spec.identity_markers)
 
     def _pid(self) -> int | None:
         if not self.pid_file.exists():

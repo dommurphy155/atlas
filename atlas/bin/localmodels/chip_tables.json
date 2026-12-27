@@ -1,0 +1,523 @@
+{
+ "amd": [
+  {
+   "bandwidth_gbs": 640,
+   "flops_tflops": 97,
+   "match": "RX 9070 XT"
+  },
+  {
+   "bandwidth_gbs": 640,
+   "flops_tflops": 72,
+   "match": "RX 9070"
+  },
+  {
+   "bandwidth_gbs": 960,
+   "flops_tflops": 123,
+   "match": "RX 7900 XTX"
+  },
+  {
+   "bandwidth_gbs": 800,
+   "flops_tflops": 103,
+   "match": "RX 7900 XT"
+  },
+  {
+   "bandwidth_gbs": 576,
+   "flops_tflops": 92,
+   "match": "RX 7900 GRE"
+  },
+  {
+   "bandwidth_gbs": 624,
+   "flops_tflops": 74,
+   "match": "RX 7800 XT"
+  },
+  {
+   "bandwidth_gbs": 432,
+   "flops_tflops": 70,
+   "match": "RX 7700 XT"
+  },
+  {
+   "bandwidth_gbs": 288,
+   "flops_tflops": 45,
+   "match": "RX 7600 XT"
+  },
+  {
+   "bandwidth_gbs": 288,
+   "flops_tflops": 43,
+   "match": "RX 7600"
+  },
+  {
+   "bandwidth_gbs": 576,
+   "flops_tflops": 47,
+   "match": "RX 6950 XT"
+  },
+  {
+   "bandwidth_gbs": 512,
+   "flops_tflops": 46,
+   "match": "RX 6900 XT"
+  },
+  {
+   "bandwidth_gbs": 512,
+   "flops_tflops": 41,
+   "match": "RX 6800 XT"
+  },
+  {
+   "bandwidth_gbs": 512,
+   "flops_tflops": 33,
+   "match": "RX 6800"
+  },
+  {
+   "bandwidth_gbs": 384,
+   "flops_tflops": 26,
+   "match": "RX 6700 XT"
+  },
+  {
+   "bandwidth_gbs": 256,
+   "flops_tflops": 21,
+   "match": "RX 6650 XT"
+  },
+  {
+   "bandwidth_gbs": 256,
+   "flops_tflops": 21,
+   "match": "RX 6600 XT"
+  },
+  {
+   "bandwidth_gbs": 224,
+   "flops_tflops": 18,
+   "match": "RX 6600"
+  },
+  {
+   "bandwidth_gbs": 120,
+   "flops_tflops": 12,
+   "match": "Radeon 890M"
+  },
+  {
+   "bandwidth_gbs": 120,
+   "flops_tflops": 9,
+   "match": "Radeon 880M"
+  },
+  {
+   "bandwidth_gbs": 90,
+   "flops_tflops": 8.6,
+   "match": "Radeon 780M"
+  },
+  {
+   "bandwidth_gbs": 90,
+   "flops_tflops": 4.3,
+   "match": "Radeon 760M"
+  },
+  {
+   "bandwidth_gbs": 5300,
+   "flops_tflops": 653,
+   "match": "MI300X"
+  },
+  {
+   "bandwidth_gbs": 3277,
+   "flops_tflops": 362,
+   "match": "MI250"
+  },
+  {
+   "bandwidth_gbs": 1638,
+   "flops_tflops": 181,
+   "match": "MI210"
+  }
+ ],
+ "apple": [
+  {
+   "bandwidth_gbs": 800,
+   "chip": "M1 Ultra",
+   "flops_tflops": 42,
+   "gpu_cores": null
+  },
+  {
+   "bandwidth_gbs": 400,
+   "chip": "M1 Max",
+   "flops_tflops": 20.8,
+   "gpu_cores": null
+  },
+  {
+   "bandwidth_gbs": 200,
+   "chip": "M1 Pro",
+   "flops_tflops": 10.4,
+   "gpu_cores": null
+  },
+  {
+   "bandwidth_gbs": 68.25,
+   "chip": "M1",
+   "flops_tflops": 5.2,
+   "gpu_cores": null
+  },
+  {
+   "bandwidth_gbs": 800,
+   "chip": "M2 Ultra",
+   "flops_tflops": 54.4,
+   "gpu_cores": null
+  },
+  {
+   "bandwidth_gbs": 400,
+   "chip": "M2 Max",
+   "flops_tflops": 27.2,
+   "gpu_cores": null
+  },
+  {
+   "bandwidth_gbs": 200,
+   "chip": "M2 Pro",
+   "flops_tflops": 13.6,
+   "gpu_cores": null
+  },
+  {
+   "bandwidth_gbs": 100,
+   "chip": "M2",
+   "flops_tflops": 7.2,
+   "gpu_cores": null
+  },
+  {
+   "bandwidth_gbs": 800,
+   "chip": "M3 Ultra",
+   "flops_tflops": 56,
+   "gpu_cores": null
+  },
+  {
+   "bandwidth_gbs": 400,
+   "chip": "M3 Max",
+   "flops_tflops": 28.4,
+   "gpu_cores": 40
+  },
+  {
+   "bandwidth_gbs": 300,
+   "chip": "M3 Max",
+   "flops_tflops": 21.2,
+   "gpu_cores": 30
+  },
+  {
+   "bandwidth_gbs": 300,
+   "chip": "M3 Max",
+   "flops_tflops": 21.2,
+   "gpu_cores": null
+  },
+  {
+   "bandwidth_gbs": 150,
+   "chip": "M3 Pro",
+   "flops_tflops": 10.6,
+   "gpu_cores": null
+  },
+  {
+   "bandwidth_gbs": 100,
+   "chip": "M3",
+   "flops_tflops": 7.0,
+   "gpu_cores": null
+  },
+  {
+   "bandwidth_gbs": 546,
+   "chip": "M4 Max",
+   "flops_tflops": 36,
+   "gpu_cores": 40
+  },
+  {
+   "bandwidth_gbs": 410,
+   "chip": "M4 Max",
+   "flops_tflops": 28.8,
+   "gpu_cores": 32
+  },
+  {
+   "bandwidth_gbs": 410,
+   "chip": "M4 Max",
+   "flops_tflops": 28.8,
+   "gpu_cores": null
+  },
+  {
+   "bandwidth_gbs": 273,
+   "chip": "M4 Pro",
+   "flops_tflops": 18,
+   "gpu_cores": null
+  },
+  {
+   "bandwidth_gbs": 120,
+   "chip": "M4",
+   "flops_tflops": 8.6,
+   "gpu_cores": null
+  }
+ ],
+ "class_estimates": {
+  "amd_unknown_discrete": {
+   "bandwidth_gbs": 300,
+   "flops_tflops": 25
+  },
+  "apple_unknown": {
+   "bandwidth_gbs": 100,
+   "flops_tflops": 4
+  },
+  "integrated_shared": {
+   "bandwidth_gbs": 60,
+   "flops_tflops": 4
+  },
+  "intel_unknown_discrete": {
+   "bandwidth_gbs": 300,
+   "flops_tflops": 20
+  },
+  "nvidia_unknown_discrete": {
+   "bandwidth_gbs": 300,
+   "flops_tflops": 25
+  },
+  "unknown_discrete": {
+   "bandwidth_gbs": 200,
+   "flops_tflops": 15
+  }
+ },
+ "intel": [
+  {
+   "bandwidth_gbs": 456,
+   "flops_tflops": 47,
+   "match": "Arc B580"
+  },
+  {
+   "bandwidth_gbs": 380,
+   "flops_tflops": 37,
+   "match": "Arc B570"
+  },
+  {
+   "bandwidth_gbs": 560,
+   "flops_tflops": 39,
+   "match": "Arc A770"
+  },
+  {
+   "bandwidth_gbs": 512,
+   "flops_tflops": 35,
+   "match": "Arc A750"
+  },
+  {
+   "bandwidth_gbs": 512,
+   "flops_tflops": 24,
+   "match": "Arc A580"
+  },
+  {
+   "bandwidth_gbs": 186,
+   "flops_tflops": 9,
+   "match": "Arc A380"
+  },
+  {
+   "bandwidth_gbs": 186,
+   "flops_tflops": 7,
+   "match": "Arc A310"
+  }
+ ],
+ "notes": "Memory bandwidth (GB/s, decimal) and approximate FP16 tensor/dense TFLOPS by chip. Bandwidth is lookup-only: no OS reports it. Values are vendor-spec figures cross-checked against public spec tables; binned variants are keyed by GPU core count where the chip name alone is ambiguous (Apple Max). Unknown chips get a low-confidence class estimate in hardware.py, never a fabricated exact figure. flops_tflops is an approximate dense FP16 tensor figure used only for labelled prefill estimates (MFU applied separately in estimator.py).",
+ "nvidia": [
+  {
+   "bandwidth_gbs": 1792,
+   "flops_tflops": 420,
+   "match": "RTX 5090"
+  },
+  {
+   "bandwidth_gbs": 960,
+   "flops_tflops": 224,
+   "match": "RTX 5080"
+  },
+  {
+   "bandwidth_gbs": 896,
+   "flops_tflops": 176,
+   "match": "RTX 5070 Ti"
+  },
+  {
+   "bandwidth_gbs": 672,
+   "flops_tflops": 124,
+   "match": "RTX 5070"
+  },
+  {
+   "bandwidth_gbs": 448,
+   "flops_tflops": 96,
+   "match": "RTX 5060 Ti"
+  },
+  {
+   "bandwidth_gbs": 448,
+   "flops_tflops": 76,
+   "match": "RTX 5060"
+  },
+  {
+   "bandwidth_gbs": 1008,
+   "flops_tflops": 330,
+   "match": "RTX 4090"
+  },
+  {
+   "bandwidth_gbs": 736,
+   "flops_tflops": 208,
+   "match": "RTX 4080 SUPER"
+  },
+  {
+   "bandwidth_gbs": 716.8,
+   "flops_tflops": 194,
+   "match": "RTX 4080"
+  },
+  {
+   "bandwidth_gbs": 672,
+   "flops_tflops": 176,
+   "match": "RTX 4070 Ti SUPER"
+  },
+  {
+   "bandwidth_gbs": 504,
+   "flops_tflops": 160,
+   "match": "RTX 4070 Ti"
+  },
+  {
+   "bandwidth_gbs": 504,
+   "flops_tflops": 142,
+   "match": "RTX 4070 SUPER"
+  },
+  {
+   "bandwidth_gbs": 504,
+   "flops_tflops": 118,
+   "match": "RTX 4070"
+  },
+  {
+   "bandwidth_gbs": 288,
+   "flops_tflops": 88,
+   "match": "RTX 4060 Ti"
+  },
+  {
+   "bandwidth_gbs": 272,
+   "flops_tflops": 60,
+   "match": "RTX 4060"
+  },
+  {
+   "bandwidth_gbs": 1008,
+   "flops_tflops": 160,
+   "match": "RTX 3090 Ti"
+  },
+  {
+   "bandwidth_gbs": 936,
+   "flops_tflops": 142,
+   "match": "RTX 3090"
+  },
+  {
+   "bandwidth_gbs": 912,
+   "flops_tflops": 136,
+   "match": "RTX 3080 Ti"
+  },
+  {
+   "bandwidth_gbs": 760,
+   "flops_tflops": 118,
+   "match": "RTX 3080"
+  },
+  {
+   "bandwidth_gbs": 608,
+   "flops_tflops": 88,
+   "match": "RTX 3070 Ti"
+  },
+  {
+   "bandwidth_gbs": 448,
+   "flops_tflops": 82,
+   "match": "RTX 3070"
+  },
+  {
+   "bandwidth_gbs": 448,
+   "flops_tflops": 66,
+   "match": "RTX 3060 Ti"
+  },
+  {
+   "bandwidth_gbs": 360,
+   "flops_tflops": 50,
+   "match": "RTX 3060"
+  },
+  {
+   "bandwidth_gbs": 224,
+   "flops_tflops": 36,
+   "match": "RTX 3050"
+  },
+  {
+   "bandwidth_gbs": 336,
+   "flops_tflops": 20,
+   "match": "GTX 1660 SUPER"
+  },
+  {
+   "bandwidth_gbs": 192,
+   "flops_tflops": 18,
+   "match": "GTX 1660"
+  },
+  {
+   "bandwidth_gbs": 128,
+   "flops_tflops": 12,
+   "match": "GTX 1650"
+  },
+  {
+   "bandwidth_gbs": 2000,
+   "flops_tflops": 500,
+   "match": "H100"
+  },
+  {
+   "bandwidth_gbs": 4800,
+   "flops_tflops": 500,
+   "match": "H200"
+  },
+  {
+   "bandwidth_gbs": 1555,
+   "flops_tflops": 312,
+   "match": "A100"
+  },
+  {
+   "bandwidth_gbs": 864,
+   "flops_tflops": 366,
+   "match": "L40S"
+  },
+  {
+   "bandwidth_gbs": 300,
+   "flops_tflops": 120,
+   "match": "L4"
+  },
+  {
+   "bandwidth_gbs": 696,
+   "flops_tflops": 150,
+   "match": "A40"
+  },
+  {
+   "bandwidth_gbs": 600,
+   "flops_tflops": 124,
+   "match": "A10"
+  },
+  {
+   "bandwidth_gbs": 320,
+   "flops_tflops": 65,
+   "match": "T4"
+  },
+  {
+   "bandwidth_gbs": 900,
+   "flops_tflops": 125,
+   "match": "V100"
+  },
+  {
+   "bandwidth_gbs": 346,
+   "flops_tflops": 48,
+   "match": "P40"
+  },
+  {
+   "bandwidth_gbs": 960,
+   "flops_tflops": 364,
+   "match": "RTX 6000 Ada"
+  },
+  {
+   "bandwidth_gbs": 576,
+   "flops_tflops": 260,
+   "match": "RTX 5000 Ada"
+  },
+  {
+   "bandwidth_gbs": 360,
+   "flops_tflops": 104,
+   "match": "RTX 4000 Ada"
+  },
+  {
+   "bandwidth_gbs": 768,
+   "flops_tflops": 154,
+   "match": "RTX A6000"
+  },
+  {
+   "bandwidth_gbs": 768,
+   "flops_tflops": 110,
+   "match": "RTX A5000"
+  },
+  {
+   "bandwidth_gbs": 448,
+   "flops_tflops": 76,
+   "match": "RTX A4000"
+  }
+ ],
+ "ram_bandwidth_assumed_gbs": 50,
+ "schema_version": 1
+}
