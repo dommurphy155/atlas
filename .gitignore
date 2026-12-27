@@ -108,3 +108,11 @@ data/bound_port
 data/
 coverage.json
 *.bak-*
+
+# Internal planning / audit material (local only)
+plans/
+tools/critic-swarm/
+dashboard/chat-workspace/plan/
+dashboard/ai_complaints/
+.freebuff/
+.ruff_cache/
