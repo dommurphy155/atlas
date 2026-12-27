@@ -191,8 +191,10 @@ def test_tty_frames_update_in_place_no_repeated_lines():
         "[✓] Verify checksum",
         "[✓] Register model — m-q4",
         screen[4],
+        screen[5],
     ]
     assert "100%" in screen[4] and "m.gguf" in screen[4]
+    assert "overall" in screen[5] and "100%" in screen[5]
     # Each stage appears once on the final screen (no scrollback spam).
     for label in ("Install llama.cpp runtime", "Download model",
                   "Verify checksum", "Register model"):
@@ -266,7 +268,8 @@ def test_multi_file_individual_and_overall_lines():
               "eta_seconds": 5, "elapsed_seconds": 15})
     lines = renderer.render_lines()
     assert "(2/2)" in lines[-2] and "50%" in lines[-2]
-    assert "overall" in lines[-1] and "75%" in lines[-1]
+    # overall aggregates all 4 stages: runtime skipped(1)+download .75 /4 = 44%
+    assert "overall" in lines[-1] and "44%" in lines[-1]
 
 
 # ---------------------------------------------------------------------------
@@ -294,7 +297,7 @@ def test_non_tty_periodic_no_spam_no_ansi():
     assert "\x1b" not in out
     lines = [line for line in out.splitlines() if line.strip()]
     # Stage transitions (<= 2 per stage) + periodic progress only.
-    assert len(lines) <= 25, lines
+    assert len(lines) <= 35, lines
     assert lines[0].startswith("[✓] Install llama.cpp runtime")
     assert any(line.startswith("[▶] Download model") for line in lines)
     assert any("100%" in line for line in lines)
@@ -313,7 +316,9 @@ def test_non_tty_unknown_size_periodic_only():
                   "eta_seconds": None, "elapsed_seconds": i * 0.1})
     renderer.finish()
     out = stream.getvalue()
-    assert "%" not in out and "ETA" not in out
+    # No fabricated download %/ETA; overall stage % is allowed.
+    assert "ETA" not in out
+    assert all("%" not in l for l in out.splitlines() if "m.gguf" in l)
     progress_lines = [line for line in out.splitlines()
                       if "m.gguf" in line]
     assert 1 <= len(progress_lines) <= 4  # ~one per 5s + final
@@ -509,3 +514,30 @@ def test_install_runtime_progress_events(tmp_path):
     assert any("smoke-testing" in str(d) for d in details)
     assert events[-1]["state"] == "stage_done"
     assert events[-1]["stage"] == "runtime"
+
+
+def test_overall_aggregates_all_stages_not_phase_bytes():
+    import io, sys
+    sys.path.insert(0, "atlas/bin")
+    from localmodels.progress import InstallProgress
+    p = InstallProgress(stream=io.StringIO(), tty=False)
+    # Runtime download completes its bytes: overall must NOT be 100%
+    p({"state": "downloading", "stage": "runtime", "file": "rt.zip",
+       "file_index": 1, "file_count": 1, "done_bytes": 100,
+       "total_bytes": 100, "file_done_bytes": 100,
+       "file_total_bytes": 100})
+    assert p.overall_fraction() < 0.30
+    lines = p.render_lines(80)
+    assert any("overall" in l and "100%" not in l for l in lines)
+    # Model download resets byte counter: overall monotonic, <100
+    before = p.overall_fraction()
+    p({"state": "stage_done", "stage": "runtime"})
+    p({"state": "downloading", "stage": "download", "file": "m.gguf",
+       "file_index": 1, "file_count": 2, "done_bytes": 786_900_000,
+       "total_bytes": 786_900_000, "file_done_bytes": 786_900_000,
+       "file_total_bytes": 786_900_000})
+    assert before <= p.overall_fraction() < 0.60
+    p({"state": "verifying", "stage": "verify"})
+    assert p.overall_fraction() < 1.0
+    p.finish()
+    assert p.overall_fraction() == 1.0

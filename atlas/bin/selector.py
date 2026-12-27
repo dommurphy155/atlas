@@ -427,23 +427,48 @@ def render(state: SelectorState, *, title: str = "Provider",
                 prefix = "❯ " if row.identity == cursor_identity else "  "
             if suffix and width - len(prefix) - 6 < len(suffix):
                 suffix = "  ●"  # narrow: marker only, never overflow
-            # Per-row label column: shrink it (never the line) when a
-            # narrow terminal + "● current" would overflow the width.
+            # Label column ALWAYS carries a 2-space gap before desc:
+            # sizing it to the longest label exactly concatenated
+            # heading+description ("...machinebest catalogue...").
+            gap = 2 if desc else 0
             row_label_w = min(label_w, max(
-                6, width - len(prefix) - len(suffix)))
-            budget = width - len(prefix) - row_label_w - len(suffix)
-            desc = _truncate(desc, budget)
-            label = _truncate(label, row_label_w)
-            plain = f"{prefix}{label:<{row_label_w}}{desc}{suffix}".rstrip()
-            if not ansi:
-                lines.append(_truncate(plain, width))
+                6, width - len(prefix) - len(suffix) - gap - 8))
+            shown_label = _truncate(label, row_label_w)
+            budget = width - len(prefix) - row_label_w - gap \
+                - len(suffix)
+            if desc and len(desc) <= budget:
+                first_desc, rest_desc = desc, ""
+            elif desc and budget >= 16:
+                # Wrap, never truncate with …: fill first line at a
+                # word boundary, remainder on dim continuation lines.
+                cut = desc.rfind(" ", 0, budget + 1)
+                if cut < budget // 2:
+                    first_desc, rest_desc = "", desc
+                else:
+                    first_desc, rest_desc = desc[:cut], desc[cut + 1:]
             else:
-                style = f"{bold}{cyan}" if row.identity == cursor_identity else ""
-                cur = (f"  {green}{suffix.strip()}{reset}"
-                       if current else "")
+                first_desc, rest_desc = "", desc
+            style = f"{bold}{cyan}" \
+                if ansi and row.identity == cursor_identity else ""
+            cur = (f"  {green}{suffix.strip()}{reset}"
+                   if ansi and current else suffix)
+            if ansi:
                 lines.append(
-                    f"{style}{prefix}{label:<{row_label_w}}{reset}"
-                    f"{dim}{desc}{reset}{cur}".rstrip())
+                    f"{style}{prefix}{shown_label:<{row_label_w}}{reset}"
+                    f"{' ' * gap if first_desc else ''}"
+                    f"{dim}{first_desc}{reset}{cur}".rstrip())
+            else:
+                lines.append(
+                    f"{prefix}{shown_label:<{row_label_w}}"
+                    f"{' ' * gap if first_desc else ''}"
+                    f"{first_desc}{suffix}".rstrip())
+            if rest_desc:
+                indent = " " * (len(prefix) + row_label_w + gap) \
+                    if width >= 48 else " " * (len(prefix) + 2)
+                for wrapped in textwrap.wrap(
+                        rest_desc, width=max(16, width - len(indent))):
+                    line = indent + wrapped
+                    lines.append(f"{dim}{line}{reset}" if ansi else line)
     return "\n".join(lines)
 
 

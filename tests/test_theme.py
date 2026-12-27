@@ -245,3 +245,22 @@ def test_arrow_prompt_pty_down_then_enter():
         fh.close()
     os.close(master)
     os.close(slave)
+
+
+def test_selector_label_detail_gap_and_wrap():
+    import sys
+    sys.path.insert(0, "atlas/bin")
+    import selector
+    opts = [selector.ProviderOption("a", "Recommended for this machine",
+                                    "best catalogue picks for your hardware"),
+            selector.ProviderOption(
+                "b", "Phi-4-mini Instruct Q5_K_M",
+                "2.7 GB · runs well · full GPU · ~57 tok/s decode "
+                "(est.) · 32K context agent-ready")]
+    state = selector.SelectorState(opts, default_key="a")
+    text = selector.render(state, title="Choose", width=80)
+    assert "machinebest" not in text
+    assert "Q5_K_M2.7" not in text
+    assert "…" not in text
+    assert "best catalogue" in text and "agent-ready" in text
+    assert all(len(l) <= 80 for l in text.splitlines())

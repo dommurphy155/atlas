@@ -202,6 +202,12 @@ class InstallProgress:
         self.colour = bool(colour) and self.tty
         self._stages = [{"key": k, "label": label, "status": "pending",
                          "detail": None} for k, label in stages]
+        # Per-stage completion 0..1 for the TRUE overall bar: every
+        # stage (runtime/download/verify/register) weights equally,
+        # download stages fill from real bytes. Monotonic — a later
+        # phase resetting its byte counter can never drag overall
+        # backwards, and 100% only when every stage is done.
+        self._stage_fraction: dict[str, float] = {}
         self._event: dict | None = None     # latest download event
         self._drawn = 0                     # lines in the live block
         self._last_render = None
@@ -236,6 +242,8 @@ class InstallProgress:
                 stage["status"] = "active"
         else:
             stage["status"] = status
+        if stage["status"] in ("done", "skipped"):
+            self._stage_fraction[key] = 1.0
         if detail is not None:
             stage["detail"] = detail
         self._render(force=True)
@@ -244,6 +252,7 @@ class InstallProgress:
         for stage in self._stages:
             if stage["status"] in ("pending", "active"):
                 stage["status"] = "done"
+                self._stage_fraction[stage["key"]] = 1.0
             if stage["key"] == key:
                 break
 
@@ -264,6 +273,13 @@ class InstallProgress:
             stage_key = stage_key or (
                 "runtime" if event.get("backend") else "download")
             self._event = event
+            done_b, total_b = event.get("done_bytes"), event.get("total_bytes")
+            if total_b and done_b is not None:
+                frac = max(0.0, min(1.0, done_b / total_b))
+                # Cap below 1: bytes done != stage done (verify etc).
+                frac = min(frac, 0.99)
+                prev = self._stage_fraction.get(stage_key, 0.0)
+                self._stage_fraction[stage_key] = max(prev, frac)
             stage = self._stage(stage_key)
             if stage is not None and stage["status"] != "active":
                 self.set_stage(stage_key, "active", event.get("detail"))
@@ -318,8 +334,10 @@ class InstallProgress:
         for stage in self._stages:
             if stage["status"] == "active":
                 stage["status"] = "done"
+                self._stage_fraction[stage["key"]] = 1.0
             elif stage["status"] == "pending":
                 stage["status"] = "skipped"
+                self._stage_fraction[stage["key"]] = 1.0
                 stage["detail"] = stage["detail"] or "not needed"
         self._close_block(message)
 
@@ -401,6 +419,24 @@ class InstallProgress:
         lines.extend(self._bar_lines(width - 1))
         return lines
 
+    def overall_fraction(self) -> float:
+        """Aggregate across ALL stages, monotonic, 1.0 only at true
+        completion (every stage done/skipped)."""
+        if not self._stages:
+            return 1.0
+        total = 0.0
+        for stage in self._stages:
+            if stage["status"] in ("done", "skipped"):
+                total += 1.0
+            else:
+                total += self._stage_fraction.get(stage["key"], 0.0)
+        frac = total / len(self._stages)
+        if frac >= 1.0 and not all(
+                s["status"] in ("done", "skipped")
+                for s in self._stages):
+            frac = 0.99
+        return max(0.0, min(1.0, frac))
+
     def _bar_lines(self, width: int) -> list[str]:
         event = self._event
         if not event:
@@ -414,19 +450,25 @@ class InstallProgress:
         speed, eta = event.get("speed_bps"), event.get("eta_seconds")
         elapsed = event.get("elapsed_seconds")
         lines = []
-        if count and int(count) > 1:
-            # Individual file first (its own real %), overall second.
-            lines.append("  " + progress_line(
-                f"{name} ({index}/{count})", file_done, file_total,
-                speed, None, elapsed, width - 2, self._tick))
-            lines.append("  " + progress_line(
-                "overall", done, total, speed, eta, elapsed,
-                width - 2, self._tick))
-        else:
-            lines.append("  " + progress_line(
-                name, done if done is not None else file_done,
-                total if total is not None else file_total,
-                speed, eta, elapsed, width - 2, self._tick))
+        # Per-file bar: real bytes/speed/ETA for the current file.
+        label = f"{name} ({index}/{count})" \
+            if count and int(count) > 1 else name
+        lines.append("  " + progress_line(
+            label,
+            file_done if file_done is not None else done,
+            file_total if file_total is not None else total,
+            speed, eta, elapsed, width - 2, self._tick))
+        # Overall bar: aggregate across every install stage
+        # (runtime+download+verify+register), NOT this phase's bytes
+        # — phase byte counters reset and previously showed a fake
+        # 100% mid-install. % only; bytes belong to the file bar.
+        if len(self._stages) > 1:
+            frac = self.overall_fraction()
+            pct = f"{100 * frac:.0f}%"
+            bar_w = max(8, min(32, width - 2 - len("overall") - 1
+                               - len(pct) - 2))
+            lines.append(f"  overall {bar(frac, bar_w, self._tick)}"
+                         f"  {pct}")
         return lines
 
     def _colourise(self, line: str) -> str:
