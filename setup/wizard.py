@@ -52,16 +52,19 @@ _PAID_LABELS = {"openai": "OpenAI", "anthropic": "Anthropic", "google": "Google"
 CONSOLE = _make_console()
 
 
-def _panel(body: str) -> None:
-    """Print a bordered panel sized to its content, text centred inside.
+def _panel(body: str, *, justify: str = "center",
+           padding: tuple[int, int] = (1, 4)) -> None:
+    """Print a bordered panel sized to its content.
 
     ``expand=False`` makes the box hug the widest line (plus padding) instead
-    of filling the terminal width. Text.justify centres shorter lines within
-    that content width; rich handles Unicode width and narrow terminals.
+    of filling the terminal width; rich caps it at the console width and
+    wraps inside, so a narrow/resized terminal never overflows. The brand
+    panel centres its text; the final summary left-aligns so its label
+    columns stay aligned when a long model/test-command line wraps.
     """
     text = Text.from_markup(body)
-    text.justify = "center"
-    CONSOLE.print(Panel(text, border_style="cyan", padding=(1, 4),
+    text.justify = justify
+    CONSOLE.print(Panel(text, border_style="cyan", padding=padding,
                         expand=False))
 
 
@@ -80,8 +83,14 @@ def _intro() -> None:
 
 
 def _section(title: str) -> None:
+    """Section heading, same style as atlas/bin/theme.section (the
+    local-setup screens): blank line, bold-cyan title, dim rule.
+    The rule follows the actual console width (capped at 80 like the
+    theme) instead of a fixed 60, so it never wraps on a narrow or
+    resized terminal. Body/status lines under a section are indented
+    two spaces; prompts stay at column 0."""
     CONSOLE.print(f"\n[bold cyan]{title}[/bold cyan]")
-    CONSOLE.print("[dim]" + "─" * 60 + "[/dim]")
+    CONSOLE.print("[dim]" + "─" * min(80, CONSOLE.width) + "[/dim]")
 
 
 # Harness ids the picker offers, in display order. The value is the argument
@@ -190,8 +199,10 @@ def _final_summary(repo: Path, *, provider: str, model: str,
         "atlas switch       Change provider or model",
         "atlas setup        Configure a coding agent",
     ]
+    # Last thing printed on success: nothing after this clears or
+    # overwrites it, so the summary stays in the scrollback.
     CONSOLE.print()
-    _panel("\n".join(lines))
+    _panel("\n".join(lines), justify="left", padding=(1, 2))
 
 
 def _cli_picker_section(repo: Path, venv_py: Path) -> list[str]:
@@ -206,9 +217,9 @@ def _cli_picker_section(repo: Path, venv_py: Path) -> list[str]:
     so the final summary can list exactly those agents and their test
     commands — never agents the user did not configure.
     """
-    _section("CLI PICKER")
-    CONSOLE.print("Atlas can automatically configure your preferred coding agent.")
-    CONSOLE.print("[dim]Choose one to set up now, or skip and configure it later "
+    _section("CODING AGENT")
+    CONSOLE.print("  Atlas can automatically configure your preferred coding agent.")
+    CONSOLE.print("  [dim]Choose one to set up now, or skip and configure it later "
                   "using atlas setup {harness}.[/dim]")
     for num, label, _slug in _CLI_PICKER:
         CONSOLE.print(f"  [cyan]{num}[/cyan]  {label}")
@@ -255,10 +266,10 @@ def _cli_picker_section(repo: Path, venv_py: Path) -> list[str]:
             if rc == 0:
                 configured.append(targets[0])
             else:
-                CONSOLE.print(f"[yellow]⚠ {targets[0]} setup did not complete cleanly "
+                CONSOLE.print(f"  [yellow]⚠ {targets[0]} setup did not complete cleanly "
                               f"(exit {rc}); continuing.[/yellow]")
     except Exception as e:  # never fail the install on a harness problem
-        CONSOLE.print(f"[yellow]⚠ harness setup skipped: {e}[/yellow]")
+        CONSOLE.print(f"  [yellow]⚠ harness setup skipped: {e}[/yellow]")
     finally:
         try:
             sys.path.remove(str(repo / "atlas" / "bin"))
@@ -354,7 +365,7 @@ def _ports_section(repo: Path) -> tuple[int, int]:
     selection (8000/9000…) is never silently reverted to 8788/8080.
     """
     _section("NETWORK CONFIG")
-    CONSOLE.print("Press Enter to keep the current value.")
+    CONSOLE.print("  Press Enter to keep the current value.")
     current_proxy = core._env_port(repo, "LISTEN_PORT") or core.PROXY_DEFAULT_PORT
     current_dash = core._env_port(repo, "DASHBOARD_PORT") or core.DASHBOARD_DEFAULT_PORT
     proxy_p = _prompt_port("Proxy", current_proxy, core.PROXY_DEFAULT_PORT,
@@ -504,11 +515,12 @@ def _pick_provider(repo: Path | None = None) -> str:
         name, _, desc = label.partition(" — ")
         options.append(sel.ProviderOption(
             slug, name, desc, cat, number=int(num)))
-    CONSOLE.print("\n[dim]Choose how Atlas connects to AI models — change "
-                  "anytime with [bold]atlas switch[/bold].[/dim]")
+    CONSOLE.print()   # section spacing; heading/rule are the selector's
     key = sel.select_provider(
         options, current_key=current, default_key="kilo",
-        title="Provider", back_label="keep default",
+        title="PROVIDER", back_label="keep default",
+        subtitle="Choose how Atlas connects to AI models — change "
+                 "anytime with atlas switch.",
         env_var="ATLAS_PROVIDER")
     if key is None:
         key = current if current in {s for _n, _l, s, _c in _PROVIDER_CHOICES} \
@@ -1040,7 +1052,7 @@ def _show_exit(repo: Path, started_ok: bool,
     summary block instead, so there is no second completion panel.)
     """
     if not started_ok:
-        CONSOLE.print("\n[red]✗ Setup failed.[/red]")
+        CONSOLE.print("\n  [red]✗ Setup failed.[/red]")
         log = core.log_file(repo)
         if log.exists():
             CONSOLE.print(f"  Check the proxy log: {log}")
@@ -1073,7 +1085,7 @@ def _dashboard_section(repo: Path, venv_py: Path) -> dict:
     result: dict = {"wanted": False, "ok": False, "detail": "skipped"}
 
     try:
-        if not Confirm.ask("\nConfigure the dashboard now?", default=True):
+        if not Confirm.ask("Configure the dashboard now?", default=True):
             result["detail"] = "declined"
             return result
     except (EOFError, KeyboardInterrupt):
@@ -1094,14 +1106,14 @@ def _dashboard_section(repo: Path, venv_py: Path) -> dict:
             return result
         except Exception as e:  # never let dashboard setup break the install
             result["detail"] = f"admin setup failed: {e}"
-            CONSOLE.print(f"[red]✘ {result['detail']}[/red]")
+            CONSOLE.print(f"  [red]✘ {result['detail']}[/red]")
             return result
         if ok:
             break
         if msg == "passwords did not match":
-            CONSOLE.print("[red]✘ Passwords don't match.[/red]")
+            CONSOLE.print("  [red]✘ Passwords don't match.[/red]")
         else:
-            CONSOLE.print(f"[red]✘ {msg}[/red]")
+            CONSOLE.print(f"  [red]✘ {msg}[/red]")
         try:
             if not Confirm.ask("Try again? (No = skip dashboard admin setup)",
                                default=True):
@@ -1111,16 +1123,16 @@ def _dashboard_section(repo: Path, venv_py: Path) -> dict:
             result["detail"] = "skipped by user"
             return result
     if msg == "already exists":
-        CONSOLE.print("[yellow]A dashboard admin already exists — keeping it.[/yellow]")
+        CONSOLE.print("  [yellow]A dashboard admin already exists — keeping it.[/yellow]")
     else:
-        CONSOLE.print("[green]✓[/green] Admin account created")
+        CONSOLE.print("  [green]✓[/green] Admin account created")
 
     # ---- Start now? ----
     try:
         if not Confirm.ask("Start the dashboard now?", default=True):
             cfg = dash.dashboard_config(repo, venv_py)
             result["detail"] = "configured, not started"
-            CONSOLE.print(f"[dim]Start it anytime with: atlas dashboard start "
+            CONSOLE.print(f"  [dim]Start it anytime with: atlas dashboard start "
                           f"(http://{cfg['host']}:{cfg['port']})[/dim]")
             return result
     except (EOFError, KeyboardInterrupt):
@@ -1131,11 +1143,11 @@ def _dashboard_section(repo: Path, venv_py: Path) -> dict:
         ok, msg, pid = dash.start_detached(repo, venv_py)
     except Exception as e:
         result["detail"] = f"start failed: {e}"
-        CONSOLE.print(f"[red]✘ {result['detail']}[/red]")
+        CONSOLE.print(f"  [red]✘ {result['detail']}[/red]")
         return result
     if not ok:
         result["detail"] = msg
-        CONSOLE.print(f"[red]✘ {msg}[/red]")
+        CONSOLE.print(f"  [red]✘ {msg}[/red]")
         return result
 
     healthy, hmsg = dash.health_check(repo, timeout=25.0)
@@ -1143,12 +1155,12 @@ def _dashboard_section(repo: Path, venv_py: Path) -> dict:
     result["detail"] = hmsg
     if healthy:
         cfg = dash.dashboard_config(repo, venv_py)
-        CONSOLE.print(f"[green]✓[/green] Dashboard up — http://{cfg['host']}:{cfg['port']}")
+        CONSOLE.print(f"  [green]✓[/green] Dashboard up — http://{cfg['host']}:{cfg['port']}")
     else:
-        CONSOLE.print(f"[red]✘ Dashboard did not become healthy: {hmsg}[/red]")
+        CONSOLE.print(f"  [red]✘ Dashboard did not become healthy: {hmsg}[/red]")
         log = dash.dashboard_log_file(repo)
         if log.exists():
-            CONSOLE.print(f"[dim]  log: {log}[/dim]")
+            CONSOLE.print(f"  [dim]log: {log}[/dim]")
     return result
 
 
@@ -1289,9 +1301,9 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
         shim_style = "[green]✓[/green]" if shim_ok else "[red]✘[/red]"
         CONSOLE.print(f"  {shim_style} {shim_msg}" if shim_ok else f"  {shim_style} {shim_msg}")
         if not shim_ok:
-            CONSOLE.print("[yellow]The Atlas proxy is running; only the 'atlas' "
+            CONSOLE.print("  [yellow]The Atlas proxy is running; only the 'atlas' "
                           "convenience command is unavailable.[/yellow]")
-            CONSOLE.print(f"[dim]  Invoke the CLI directly: "
+            CONSOLE.print(f"  [dim]Invoke the CLI directly: "
                           f"{core.venv_python(repo)} {repo / 'atlas' / 'bin' / 'atlas'}[/dim]")
 
     # ---- Step 5: Optional dashboard (onboarding lives entirely here) ----

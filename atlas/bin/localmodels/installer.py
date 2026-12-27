@@ -297,7 +297,9 @@ class ProgressTracker:
         if total:
             self.total = total
         now = self._clock()
-        if self._last_done is not None and done > self._last_done \
+        if self._last_done is not None and done < self._last_done:
+            self._speed = None  # restarted (Range ignored): stale speed
+        elif self._last_done is not None and done > self._last_done \
                 and now > self._last_t:
             inst = (done - self._last_done) / (now - self._last_t)
             self._speed = inst if self._speed is None \
@@ -306,8 +308,14 @@ class ProgressTracker:
         eta = None
         if self.total and self._speed:
             eta = max(0.0, (self.total - done) / self._speed)
+        # Unknown total: fraction stays 0.0 for float-expecting
+        # consumers (dashboard job progress), but total_bytes=None +
+        # fraction_known=False tell renderers not to show a %/ETA —
+        # those would be fabricated.
         return {"state": "downloading",
-                "fraction": (done / self.total) if self.total else 0.0,
+                "fraction": min(1.0, done / self.total) if self.total
+                else 0.0,
+                "fraction_known": bool(self.total),
                 "done_bytes": done, "total_bytes": self.total,
                 "speed_bps": self._speed, "eta_seconds": eta,
                 "elapsed_seconds": now - self._start}
@@ -354,9 +362,14 @@ def download_file(url: str, dest: Path, *, expected_sha256: str | None = None,
     part = dest.with_name(dest.name + ".part")
     if dest.exists() and expected_sha256 \
             and sha256_file(dest) == expected_sha256.lower():
+        if progress_cb:
+            size = dest.stat().st_size
+            progress_cb(1.0, size, size)
         return dest
     if dest.exists() and not expected_sha256 and expected_size \
             and dest.stat().st_size == expected_size:
+        if progress_cb:
+            progress_cb(1.0, expected_size, expected_size)
         return dest  # already complete at the known size (reinstall)
     existing = part.stat().st_size if part.exists() else 0
     if expected_size and existing > expected_size:
@@ -393,6 +406,10 @@ def download_file(url: str, dest: Path, *, expected_sha256: str | None = None,
     if total is None and length:
         total = int(length) + (existing if append else 0)
     done = existing if append else 0
+    if progress_cb:
+        # First frame immediately: resumed bytes + the real total from
+        # Content-Length/expected size (None = unknown, honestly).
+        progress_cb(done / total if total else 0.0, done, total)
     with open(part, "ab" if append else "wb") as fh:
         while True:
             if cancel_event is not None and cancel_event.is_set():
@@ -413,6 +430,11 @@ def download_file(url: str, dest: Path, *, expected_sha256: str | None = None,
             fh.write(chunk)
             if progress_cb:
                 progress_cb(done / total if total else 0.0, done, total)
+    if progress_cb:
+        # Stream ended: unknown total is now known (= done), so the
+        # final frame is an honest 100%, not a fabricated one.
+        progress_cb(done / total if total else (1.0 if done else 0.0),
+                    done, total or done)
     if expected_size is not None and done != expected_size:
         part.unlink(missing_ok=True)
         raise InstallError(
@@ -626,19 +648,60 @@ def install_runtime(data_dir: Path, hardware: dict | None = None,
                 job.update("downloading", 0.0, backend=backend)
                 archives = [asset, *(asset.get("sidecars") or [])]
                 observed: dict[str, str] = {}
+                # Real bytes/speed/ETA from the stream (manifest has
+                # no sizes): per-archive totals are learned from
+                # Content-Length; the overall total is claimed only
+                # once every archive's total is known.
+                tracker = ProgressTracker()
+                archive_totals: list[int | None] = \
+                    [item.get("size") or item.get("size_bytes")
+                     for item in archives]
+                done_base = 0
                 for i, item in enumerate(archives):
                     dl = dest.parent / "downloads" / item["asset"]
+
+                    def _cb(frac, done, tot, i=i, item=item,
+                            base=done_base, backend=backend,
+                            archives=archives, tracker=tracker,
+                            archive_totals=archive_totals):
+                        if tot:
+                            archive_totals[i] = tot
+                        job.update(progress=(i + frac) / len(archives))
+                        if progress_cb:
+                            overall = sum(archive_totals) \
+                                if all(archive_totals) else None
+                            event = tracker.update(base + done, overall)
+                            event.update(
+                                stage="runtime", backend=backend,
+                                file=item["asset"], file_index=i + 1,
+                                file_count=len(archives),
+                                file_done_bytes=done,
+                                file_total_bytes=archive_totals[i],
+                                file_fraction=(done / archive_totals[i]
+                                               if archive_totals[i]
+                                               else None))
+                            if not event["fraction_known"]:
+                                # Dashboard/job fraction only; renderers
+                                # key % off total_bytes, still None.
+                                event["fraction"] = \
+                                    (i + frac) / len(archives)
+                            progress_cb(event)
+
                     download_file(
                         item["url"], dl,
                         expected_sha256=item.get("sha256"),
-                        progress_cb=(lambda f, d, t, i=i: (
-                            job.update(progress=(i + f) / len(archives)),
-                            progress_cb and progress_cb(
-                                {"state": "downloading", "backend": backend,
-                                 "fraction": (i + f) / len(archives)}))),
+                        progress_cb=_cb,
                         cancel_event=cancel_event, opener=opener)
+                    # Actual size is the truth once on disk (a
+                    # catalogue/manifest size may have been wrong).
+                    archive_totals[i] = dl.stat().st_size
+                    done_base += dl.stat().st_size
                     observed[item["asset"]] = sha256_file(dl)
                 job.update("installing", 0.9)
+                if progress_cb:
+                    progress_cb({"state": "installing", "stage": "runtime",
+                                 "backend": backend,
+                                 "detail": "extracting"})
                 if dest.exists():
                     shutil.rmtree(dest)
                 dest.mkdir(parents=True)
@@ -650,6 +713,10 @@ def install_runtime(data_dir: Path, hardware: dict | None = None,
                 if os.name != "nt":
                     binary.chmod(binary.stat().st_mode | 0o111)
                 job.update("verifying", 0.95)
+                if progress_cb:
+                    progress_cb({"state": "verifying", "stage": "runtime",
+                                 "backend": backend,
+                                 "detail": "smoke-testing llama-server"})
                 smoke = smoke_test(binary, expect_gpu=backend != "cpu",
                                    runner=runner)
                 record = {"kind": "llama.cpp", "version": manifest["version"],
@@ -662,6 +729,12 @@ def install_runtime(data_dir: Path, hardware: dict | None = None,
                 reg["runtime"] = record
                 save_registry(data_dir, reg)
                 job.update("ready", 1.0)
+                if progress_cb:
+                    progress_cb({"state": "stage_done", "stage": "runtime",
+                                 "backend": backend,
+                                 "detail": f"llama.cpp "
+                                           f"{manifest['version']} "
+                                           f"({backend})"})
                 return record
             except Cancelled:
                 job.update("cancelled")
@@ -851,14 +924,31 @@ def download_descriptor_files(files: list[dict], dest_dir: Path, *,
     pre_existing = {(dest_dir / f["local_name"]) for f in norm
                     if (dest_dir / f["local_name"]).exists()}
     done_base = 0
+    # Per-file totals as learned (catalogue size, else Content-Length
+    # from the stream): the overall total is only claimed once every
+    # file's total is known — before that it stays None (no fake %),
+    # while the current file's own bar is already real.
+    file_totals: list[int | None] = [f["size_bytes"] for f in norm]
+
+    def overall_total() -> int | None:
+        return sum(file_totals) if all(file_totals) else None  # type: ignore[arg-type]
+
     try:
-        for f in norm:
+        for index, f in enumerate(norm):
             dest = dest_dir / f["local_name"]
 
-            def cb(frac, done, tot, base=done_base, f=f):
+            def cb(frac, done, tot, base=done_base, f=f, index=index):
+                if tot:
+                    file_totals[index] = tot
                 if progress_cb:
-                    event = tracker.update(base + done, known_total)
-                    event["file"] = f["local_name"]
+                    event = tracker.update(base + done, overall_total())
+                    event.update(
+                        stage="download", file=f["local_name"],
+                        file_index=index + 1, file_count=len(norm),
+                        file_done_bytes=done,
+                        file_total_bytes=file_totals[index],
+                        file_fraction=(done / file_totals[index]
+                                       if file_totals[index] else None))
                     progress_cb(event)
 
             # HF token only ever goes to huggingface.co, never to a
@@ -873,10 +963,16 @@ def download_descriptor_files(files: list[dict], dest_dir: Path, *,
                 max_bytes=(f["size_bytes"] if f["size_bytes"]
                            else free_cap))
             fetched.append(dest)
-            done_base += f["size_bytes"] or dest.stat().st_size
+            done_base += dest.stat().st_size
+            file_totals[index] = dest.stat().st_size
             if progress_cb:
-                event = tracker.update(done_base, known_total)
-                event["file"] = f["local_name"]
+                event = tracker.update(done_base, overall_total())
+                event.update(
+                    stage="download", file=f["local_name"],
+                    file_index=index + 1, file_count=len(norm),
+                    file_done_bytes=dest.stat().st_size,
+                    file_total_bytes=file_totals[index],
+                    file_fraction=1.0)
                 progress_cb(event)
     except Cancelled:
         raise  # partials + finished shards stay for resume

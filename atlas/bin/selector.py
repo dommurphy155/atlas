@@ -3,7 +3,8 @@
 Pure stdlib on purpose: the wizard and switch may run without the project
 venv, so this must not depend on textual/rich. On a real TTY it is a small
 raw-terminal menu (arrows / j / k, Enter, Esc back) redrawn in place and
-erased on exit, so it never leaves a wall of text in the scrollback. On a
+collapsed to a one-line summary on exit, so the choice stays visible in
+the scrollback without leaving a wall of text. On a
 pipe / non-TTY it falls back to a compact numbered list with the SAME
 stable numbering (1-17) the old menus used, so piped input and scripts
 keep working; an env var (wizard: ``ATLAS_PROVIDER``) can drive it
@@ -33,10 +34,31 @@ from __future__ import annotations
 
 import os
 import sys
+import textwrap
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
+
+
+def _load_theme():
+    """Shared theme (theme.py beside this file), however this module
+    was imported; loaded by path if a foreign ``theme`` shadows it."""
+    try:
+        import theme as _t
+        if hasattr(_t, "section"):
+            return _t
+    except ImportError:
+        pass
+    import importlib.util
+    path = Path(__file__).resolve().parent / "theme.py"
+    spec = importlib.util.spec_from_file_location("atlas_theme", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_theme = _load_theme()
 
 # Category order + headings (Dominic's grouping). Keys match the tier /
 # category values already used by PROVIDER_MENU and the wizard groups.
@@ -309,23 +331,43 @@ def _more_description(state: SelectorState) -> str:
 
 def render(state: SelectorState, *, title: str = "Provider",
            width: int = 80, numbered: bool = False, ansi: bool = False,
-           back_label: str = "back") -> str:
-    """Render the selector as plain (or ANSI-styled) text, <= width cols."""
-    width = max(40, width)
+           back_label: str = "back", subtitle: str = "") -> str:
+    """Render the selector as plain (or ANSI-styled) text, <= 80 cols
+    however wide the terminal claims to be, and <= the actual width
+    when the terminal is narrower than the theme's 40-col floor (so a
+    resize can never make a drawn line wrap and break redraw maths).
+
+    Heading matches theme.section (bold-cyan title, dim rule) with the
+    key hint riding on the title line; category groups use
+    theme.section_inline. The caller owns the blank line before the
+    heading (theme.section spacing)."""
+    width = max(24, min(_theme.MAX_WIDTH, width))
+    th = _theme.Theme(ansi)
     bold = "\033[1m" if ansi else ""
     dim = "\033[2m" if ansi else ""
     cyan = "\033[36m" if ansi else ""
     green = "\033[32m" if ansi else ""
     reset = "\033[0m" if ansi else ""
 
+    shown_title = title.rstrip(":")
     if numbered:
-        lines = [f"{bold}{title}{reset}"]
+        lines = [th.heading(_truncate(shown_title, width))]
     else:
         hint = f"↑↓ move · Enter select · Esc {back_label}"
-        lines = [_truncate(f"{title}  {hint}", width)]
-        if ansi:
-            shown_title = _truncate(title, max(10, width - len(hint) - 2))
-            lines = [f"{bold}{shown_title}{reset}  {dim}{hint}{reset}"]
+        room = width - len(hint) - 2
+        if room >= 8:
+            lines = [f"{th.heading(_truncate(shown_title, room))}"
+                     f"  {th.dim(hint)}"]
+        else:   # too narrow for title + hint: title wins, hint drops
+            lines = [th.heading(_truncate(shown_title, width))]
+    lines.append(th.dim("─" * width))
+    if subtitle:
+        if width >= _theme.MIN_WIDTH:
+            lines += _theme.note(subtitle, width, th)
+        else:
+            lines += [th.dim(line) for line in textwrap.wrap(
+                subtitle, width=width, initial_indent="  ",
+                subsequent_indent="  ")]
 
     rows = state.rows()
     cursor_identity = state.cursor_row.identity if rows else None
@@ -354,7 +396,16 @@ def render(state: SelectorState, *, title: str = "Provider",
 
     for heading, cat_rows in grouped:
         if heading:
-            lines.append(f"{bold}{heading}{reset}" if ansi else heading)
+            # Inline rule: section separation without extra lines, so
+            # the collapsed menu still fits a small SSH screen. Below
+            # the theme's 40-col floor, build it at the real width.
+            if width >= _theme.MIN_WIDTH:
+                lines.append(_theme.section_inline(heading, width, th))
+            else:
+                name = _truncate(heading, width)
+                fill = width - len(name) - 1
+                lines.append(f"{th.heading(name)} {th.dim('─' * fill)}"
+                             if fill >= 3 else th.heading(name))
         for row in cat_rows:
             if row.kind == "more":
                 label, desc = "More providers…", _more_description(state)
@@ -374,17 +425,24 @@ def render(state: SelectorState, *, title: str = "Provider",
                 prefix = f"{num:>6}  "
             else:
                 prefix = "❯ " if row.identity == cursor_identity else "  "
-            budget = width - len(prefix) - label_w - len(suffix)
+            if suffix and width - len(prefix) - 6 < len(suffix):
+                suffix = "  ●"  # narrow: marker only, never overflow
+            # Per-row label column: shrink it (never the line) when a
+            # narrow terminal + "● current" would overflow the width.
+            row_label_w = min(label_w, max(
+                6, width - len(prefix) - len(suffix)))
+            budget = width - len(prefix) - row_label_w - len(suffix)
             desc = _truncate(desc, budget)
-            label = _truncate(label, label_w)
-            plain = f"{prefix}{label:<{label_w}}{desc}{suffix}".rstrip()
+            label = _truncate(label, row_label_w)
+            plain = f"{prefix}{label:<{row_label_w}}{desc}{suffix}".rstrip()
             if not ansi:
-                lines.append(plain)
+                lines.append(_truncate(plain, width))
             else:
                 style = f"{bold}{cyan}" if row.identity == cursor_identity else ""
-                cur = f"  {green}● current{reset}" if current else ""
+                cur = (f"  {green}{suffix.strip()}{reset}"
+                       if current else "")
                 lines.append(
-                    f"{style}{prefix}{label:<{label_w}}{reset}"
+                    f"{style}{prefix}{label:<{row_label_w}}{reset}"
                     f"{dim}{desc}{reset}{cur}".rstrip())
     return "\n".join(lines)
 
@@ -400,6 +458,37 @@ def _fallback_prompt(state: SelectorState, *, title: str,
         parts.append("m = fewer" if state.expanded else "m = more")
     parts.append(f"q = {back_label}")
     return f"{title} [{', '.join(parts)}]: "
+
+
+def _summary_line(state: SelectorState, *, title: str, back_label: str,
+                  width: int = 80, ansi: bool = False) -> str:
+    """The one line that remains after the menu goes away.
+
+    Chosen: ``✓ Title: Label``. Backed out: ``↩ Title: <back_label>``.
+    Either way the outcome stays in the scrollback — a summary the
+    user can scroll back to, never erased with the menu."""
+    width = max(24, min(_theme.MAX_WIDTH, width))
+    th = _theme.Theme(ansi)
+    opt = state.by_key(state.result) if state.result else None
+    if opt is not None:
+        text = _truncate(f"✓ {title.rstrip(':')}: {opt.label}", width)
+        return th.success(text[:1]) + text[1:] if ansi else text
+    text = _truncate(f"↩ {title.rstrip(':')}: {back_label}", width)
+    return th.dim(text)
+
+
+def _term_size(stream=None) -> tuple[int, int]:
+    """(columns, rows) for *stream*; degenerate sizes assume 80x24."""
+    try:
+        size = os.get_terminal_size(stream.fileno())
+        cols, rows = size.columns, size.lines
+    except Exception:
+        try:
+            size = os.get_terminal_size()
+            cols, rows = size.columns, size.lines
+        except Exception:
+            cols, rows = 80, 24
+    return (cols if cols >= 24 else 80, rows if rows >= 6 else 24)
 
 
 # ---------------------------------------------------------------------------
@@ -473,24 +562,51 @@ def _read_key_windows() -> str:  # pragma: no cover - exercised on Windows
 
 
 def _run_tty(state: SelectorState, *, title: str, back_label: str,
-             stdin, stdout) -> str | None:
-    """Raw-terminal menu: redraw in place, erase on exit."""
-    try:
-        width = os.get_terminal_size(stdout.fileno()).columns
-    except Exception:
-        width = 80
-    if width < 40:      # degenerate PTY size (0 cols) -> assume 80
-        width = 80
-    ansi = not os.environ.get("NO_COLOR")
-    use_color = ansi and os.environ.get("TERM", "") != "dumb"
+             stdin, stdout, subtitle: str = "") -> str | None:
+    """Raw-terminal menu: redraw in place, collapse to a summary line.
+
+    Disappearing-output rules: the menu is transient navigation, but
+    the outcome is not — exit replaces the menu with one summary line
+    (``✓ Title: Label`` / ``↩ Title: back``) that stays in the
+    scrollback. Nothing above the menu is ever cleared.
+
+    Resize rules: terminal size is re-read on every draw. If the
+    width changed (drawn lines may have reflowed) or the previous
+    menu no longer fits the height, in-place redraw is abandoned —
+    the old menu is left in the scrollback and a fresh one drawn
+    below it — rather than cursoring up over reflowed lines and
+    clearing information above the menu. A menu taller than the
+    screen is windowed around the cursor so it never scrolls.
+    """
+    use_color = _theme.color_enabled(stdout)
     prev_lines = 0
+    prev_width = None
 
     def draw() -> None:
-        nonlocal prev_lines
+        nonlocal prev_lines, prev_width
+        cols, rows = _term_size(stdout)
+        width = min(_theme.MAX_WIDTH, cols)
         text = render(state, title=title, width=width, ansi=use_color,
-                      back_label=back_label)
+                      back_label=back_label, subtitle=subtitle)
         lines = text.split("\n")
+        # Window around the cursor when the menu is taller than the
+        # screen (expanded provider list on a 24-row SSH session):
+        # heading + rule stay pinned, rows scroll under them.
+        max_lines = max(6, rows - 1)
+        if len(lines) > max_lines:
+            head, body = lines[:2], lines[2:]
+            cursor = next((i for i, line in enumerate(body)
+                           if "❯" in line), 0)
+            room = max_lines - len(head)
+            start = min(max(0, cursor - room + 1),
+                        max(0, len(body) - room))
+            lines = head + body[start:start + room]
         out = []
+        if prev_lines and (width != prev_width or prev_lines > rows - 1):
+            # Resized under us: leave the old menu in the scrollback,
+            # start fresh below it. Never cursor up over reflow.
+            out.append("\n")
+            prev_lines = 0
         if prev_lines:
             out.append(f"\033[{prev_lines - 1}A")   # back to first line
         for i, line in enumerate(lines):
@@ -505,16 +621,30 @@ def _run_tty(state: SelectorState, *, title: str, back_label: str,
         stdout.write("".join(out))
         stdout.flush()
         prev_lines = len(lines)
+        prev_width = width
 
-    def erase() -> None:
-        if prev_lines:
-            stdout.write(f"\r\033[{prev_lines - 1}A")
+    def finish() -> None:
+        """Collapse the menu to its summary line; clear nothing else."""
+        cols, rows = _term_size(stdout)
+        width = min(_theme.MAX_WIDTH, cols)
+        summary = _summary_line(state, title=title,
+                                back_label=back_label, width=width,
+                                ansi=use_color)
+        out = []
+        if prev_lines and width == prev_width and prev_lines <= rows - 1:
+            out.append(f"\r\033[{prev_lines - 1}A")
             for i in range(prev_lines):
-                stdout.write("\r\033[2K")
+                out.append("\r\033[2K")
                 if i < prev_lines - 1:
-                    stdout.write("\n")
-            stdout.write(f"\r\033[{prev_lines - 1}A")
-        stdout.write("\033[?25h")   # show cursor
+                    out.append("\n")
+            out.append(f"\r\033[{prev_lines - 1}A")
+            out.append("\r\033[2K" + summary + "\n")
+        else:
+            # Resized / scrolled: the menu stays in the scrollback,
+            # the summary is appended below it. Still visible.
+            out.append("\n" + summary + "\n")
+        out.append("\033[?25h")   # show cursor
+        stdout.write("".join(out))
         stdout.flush()
 
     stdout.write("\033[?25l")       # hide cursor while navigating
@@ -537,37 +667,54 @@ def _run_tty(state: SelectorState, *, title: str, back_label: str,
                 termios.tcsetattr(fd, termios.TCSADRAIN, old)
     except (KeyboardInterrupt, EOFError):
         state.cancelled = True
-    finally:
-        erase()
+        state.result = None
+    except BaseException:
+        # Raw-terminal failure: caller falls back to the numbered
+        # list, so leave no summary behind — just show the cursor.
+        stdout.write("\033[?25h")
+        stdout.flush()
+        raise
+    finish()
     return None if state.cancelled else state.result
 
 
 def _run_fallback(state: SelectorState, *, title: str, back_label: str,
-                  input_fn: Callable, output: Callable) -> str | None:
-    """Compact numbered list for pipes / non-TTY / dumb terminals."""
-    try:
-        width = os.get_terminal_size().columns
-    except Exception:
-        width = 80
-    if width < 40:
-        width = 80
-    output(render(state, title=title, width=min(width, 100),
-                  numbered=True, back_label=back_label))
+                  input_fn: Callable, output: Callable,
+                  subtitle: str = "") -> str | None:
+    """Compact numbered list for pipes / non-TTY / dumb terminals.
+
+    The list, any error line, and the closing summary all stay in
+    the output — nothing is cleared or overwritten."""
+    cols, _rows = _term_size()
+    width = min(_theme.MAX_WIDTH, cols)
+    output(render(state, title=title, width=width,
+                  numbered=True, back_label=back_label,
+                  subtitle=subtitle))
     while True:
         try:
             raw = input_fn(_fallback_prompt(state, title=title,
                                             back_label=back_label))
         except (EOFError, KeyboardInterrupt, OSError):
+            state.cancelled, state.result = True, None
+            output(_summary_line(state, title=title,
+                                 back_label=back_label, width=width))
             return None
         action = state.parse_input(raw)
         if action[0] in ("select", "default"):
+            state.result = action[1]
+            output(_summary_line(state, title=title,
+                                 back_label=back_label, width=width))
             return action[1]
         if action[0] == "back":
+            state.cancelled, state.result = True, None
+            output(_summary_line(state, title=title,
+                                 back_label=back_label, width=width))
             return None
         if action[0] in ("expand", "collapse"):
             state.expanded = action[0] == "expand"
-            output(render(state, title=title, width=min(width, 100),
-                          numbered=True, back_label=back_label))
+            output(render(state, title=title, width=width,
+                          numbered=True, back_label=back_label,
+                          subtitle=subtitle))
             continue
         output(f"  {action[1]} — number, name, m, or q")
 
@@ -576,6 +723,7 @@ def select_provider(options: Iterable[ProviderOption], *,
                     current_key: str | None = None,
                     default_key: str | None = None,
                     title: str = "Provider",
+                    subtitle: str = "",
                     back_label: str = "back",
                     env_var: str | None = None,
                     environ: dict | None = None,
@@ -602,7 +750,7 @@ def select_provider(options: Iterable[ProviderOption], *,
         action = state.parse_input(env[env_var])
         if action[0] == "select":
             opt = state.by_key(action[1])
-            output(f"{title}: {opt.label} (from {env_var})")
+            output(f"✓ {title.rstrip(':')}: {opt.label} (from {env_var})")
             return action[1]
         output(f"  ignoring invalid {env_var}={env[env_var]!r}")
 
@@ -616,17 +764,19 @@ def select_provider(options: Iterable[ProviderOption], *,
     if is_tty and env.get("TERM") != "dumb" and not env.get("ATLAS_NO_TTY"):
         try:
             return _run_tty(state, title=title, back_label=back_label,
-                            stdin=stdin, stdout=stdout)
+                            stdin=stdin, stdout=stdout,
+                            subtitle=subtitle)
         except Exception:
             # Raw-terminal setup failed (odd SSH client, no termios):
             # the numbered fallback always works.
             state.result, state.cancelled = None, False
     return _run_fallback(state, title=title, back_label=back_label,
-                         input_fn=input_fn, output=output)
+                         input_fn=input_fn, output=output,
+                         subtitle=subtitle)
 
 
 def choose(title: str, options, *, default_index: int = 0,
-           back_label: str = "back", input_fn: Callable | None = None,
+           subtitle: str = "", back_label: str = "back", input_fn: Callable | None = None,
            output: Callable | None = None,
            stdin=None, stdout=None, environ: dict | None = None,
            ) -> int | None:
@@ -666,14 +816,17 @@ def choose(title: str, options, *, default_index: int = 0,
     if is_tty and env.get("TERM") != "dumb" and not env.get("ATLAS_NO_TTY"):
         try:
             key = _run_tty(state, title=title, back_label=back_label,
-                           stdin=stdin, stdout=stdout)
+                           stdin=stdin, stdout=stdout,
+                           subtitle=subtitle)
         except Exception:
             state.result, state.cancelled = None, False
             key = _run_fallback(state, title=title, back_label=back_label,
-                                input_fn=input_fn, output=output)
+                                input_fn=input_fn, output=output,
+                                subtitle=subtitle)
     else:
         key = _run_fallback(state, title=title, back_label=back_label,
-                            input_fn=input_fn, output=output)
+                            input_fn=input_fn, output=output,
+                            subtitle=subtitle)
     return int(key) if key is not None else None
 
 

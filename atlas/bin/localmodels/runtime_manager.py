@@ -454,6 +454,10 @@ class RuntimeManager:
                     progress_cb=_progress, cancel_event=ev,
                     hf_token=hf_token, opener=opener)
             job.update("verifying", 0.97)
+            if progress_cb:
+                # Checksums were verified per file during download;
+                # this stage is the final registry/preset gate.
+                progress_cb({"state": "verifying", "stage": "verify"})
             rel = [str(p.relative_to(self.local_dir)) for p in files]
             mmproj_rel = rel[-1] if len(rel) > 1 and \
                 "mmproj" in Path(rel[-1]).name.lower() else None
@@ -487,8 +491,14 @@ class RuntimeManager:
                              if m.get("preset_name") != preset] + [record]
             _installer.save_registry(self.data_dir, reg)
             job.update("installing", 0.99)
+            if progress_cb:
+                progress_cb({"state": "registering", "stage": "install",
+                             "detail": preset})
             self._write_preset()
             job.update("ready", 1.0)
+            if progress_cb:
+                progress_cb({"state": "stage_done", "stage": "install",
+                             "detail": preset})
             return record
         except _installer.Cancelled:
             job.update("cancelled")

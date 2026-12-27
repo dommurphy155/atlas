@@ -10,7 +10,7 @@ from .hardware import detect_hardware, summarize
 
 _LAZY = ("catalogue", "installer", "runtime_manager", "probes",
          "benchmark", "catalogue_update", "descriptor", "hf", "sources",
-         "browser", "deployment")
+         "browser", "deployment", "progress")
 
 __all__ = ["detect_hardware", "summarize", "estimate", "rate_catalogue",
            "compare_fit_params", *_LAZY]

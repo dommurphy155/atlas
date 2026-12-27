@@ -26,13 +26,35 @@ ArrowPrompt (TTY, ↑/↓+Enter) or NumberedPrompt (non-TTY) is used.
 """
 from __future__ import annotations
 
+import os
 import sys
+from pathlib import Path
 
 from . import descriptor as descriptor_mod
 from . import estimator
 from . import hardware as hardware_mod
 from .hf import HFClient, HFError, parse_hf_url
 from .sources import probe_existing_server, validate_gguf_url, validate_local_path
+
+
+def _load_theme():
+    """Shared theme (atlas/bin/theme.py), however this module was
+    imported; loaded by path if a foreign ``theme`` shadows it."""
+    try:
+        import theme as _t
+        if hasattr(_t, "section"):
+            return _t
+    except ImportError:
+        pass
+    import importlib.util
+    path = Path(__file__).resolve().parent.parent / "theme.py"
+    spec = importlib.util.spec_from_file_location("atlas_theme", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_theme = _load_theme()
 
 GIB = 1024 ** 3
 AGENT_MIN_CONTEXT = estimator.AGENT_MIN_CONTEXT
@@ -221,22 +243,29 @@ class NumberedPrompt:
     def choose(self, title, options, allow_back=True):
         opts = list(options)
         while True:
-            self.output_fn(title)
-            for i, opt in enumerate(opts, 1):
-                detail = f" — {opt['detail']}" if opt.get("detail") else ""
-                self.output_fn(f"  {i}. {opt['label']}{detail}")
+            width = _theme.terminal_width()  # re-read: resize-safe
+            for line in _theme.wrap(title, width, indent="",
+                                    hanging="  "):
+                self.output_fn(line)
+            for line in _theme.option_rows(opts, width):
+                self.output_fn(line)
             if allow_back:
-                self.output_fn("  b. Back")
+                num_w = len(str(len(opts)))
+                self.output_fn(f"  {'b':>{num_w}}. Back")
             try:
                 raw = self.input_fn("> ").strip().lower()
             except (EOFError, KeyboardInterrupt) as e:
                 raise BrowserCancelled from e
             if allow_back and raw in ("b", "back", "q", ""):
+                self.output_fn(_menu_summary(title, None, width))
                 return BACK
             if raw.isdigit() and 1 <= int(raw) <= len(opts):
-                return opts[int(raw) - 1]["value"]
-            self.output_fn("Type a number" + (" or b for back." if allow_back
-                                              else "."))
+                chosen = opts[int(raw) - 1]
+                self.output_fn(_menu_summary(title, chosen["label"],
+                                             width))
+                return chosen["value"]
+            self.output_fn("  Type a number"
+                           + (" or b for back." if allow_back else "."))
 
     def text(self, prompt, default=None):
         suffix = f" [{default}]" if default else ""
@@ -257,16 +286,32 @@ class NumberedPrompt:
         return raw in ("y", "yes")
 
 
-def render_menu(title, options, selected: int, allow_back=True) -> list[str]:
-    lines = [title]
-    for i, opt in enumerate(options):
-        marker = ">" if i == selected else " "
-        detail = f" — {opt['detail']}" if opt.get("detail") else ""
-        lines.append(f"{marker} {opt['label']}{detail}")
+def _menu_summary(title, label, width, ansi=False) -> str:
+    """One line that remains after a menu: ``✓ Title: Label`` (or
+    ``↩ Title: back``), matching selector._summary_line."""
+    th = _theme.Theme(ansi)
+    if label is not None:
+        text = _theme.truncate(f"✓ {title.rstrip(':')}: {label}", width)
+        return th.success(text[:1]) + text[1:] if ansi else text
+    return th.dim(_theme.truncate(f"↩ {title.rstrip(':')}: back", width))
+
+
+def render_menu(title, options, selected: int, allow_back=True,
+                width: int | None = None, ansi: bool = False) -> list[str]:
+    """Arrow menu lines: title, rows (detail wraps under its label
+    rather than overflowing), Back, dim key hint.  <= 80 cols."""
+    th = _theme.Theme(ansi)
+    width = _theme.terminal_width() if width is None else width
+    lines = [th.bold(_theme.truncate(title, width))]
+    lines += _theme.option_rows(options, width, th, numbered=False,
+                                 selected=selected)
     if allow_back:
         marker = ">" if selected == len(options) else " "
-        lines.append(f"{marker} Back")
-    lines.append("(↑/↓ + Enter, Esc = back)")
+        back = f"{marker} Back"
+        lines.append(f"\033[1;36m{back}\033[0m"
+                     if ansi and selected == len(options) else back)
+    lines.append(th.dim(_theme.truncate(
+        "(↑/↓ + Enter, Esc = back)", width)))
     return lines
 
 
@@ -310,37 +355,135 @@ class ArrowPrompt(NumberedPrompt):
         selected = 0
         fd = self.stdin.fileno()
         old = termios.tcgetattr(fd)
+        prev_lines = 0
+        prev_width = None
+        result = BACK
+        cancelled = False
+
+        def term_size():
+            try:
+                size = os.get_terminal_size(self.stdout.fileno())
+                cols, rows = size.columns, size.lines
+            except Exception:
+                cols, rows = 80, 24
+            return (cols if cols >= 24 else 80,
+                    rows if rows >= 6 else 24)
+
+        def draw():
+            # Redraw in place, clearing each line (no stale trailing
+            # text). Size is re-read every draw; on a width change the
+            # old menu is left in the scrollback and a fresh one drawn
+            # below it, rather than cursoring up over reflowed lines
+            # and clearing information above the menu. A menu taller
+            # than the screen is windowed around the cursor row.
+            nonlocal prev_lines, prev_width
+            cols, rows = term_size()
+            width = min(_theme.MAX_WIDTH, cols)
+            ansi = _theme.color_enabled(self.stdout)
+            lines = render_menu(title, opts, selected, allow_back,
+                                width=width, ansi=ansi)
+            max_lines = max(6, rows - 1)
+            if len(lines) > max_lines:
+                head, body = lines[:1], lines[1:]
+                cursor = next((i for i, line in enumerate(body)
+                               if _theme.strip_ansi(line)
+                               .startswith(">")), 0)
+                room = max_lines - len(head)
+                start = min(max(0, cursor - room + 1),
+                            max(0, len(body) - room))
+                lines = head + body[start:start + room]
+            out = []
+            if prev_lines and (width != prev_width
+                               or prev_lines > rows - 1):
+                out.append("\r\n")
+                prev_lines = 0
+            if prev_lines:
+                out.append(f"\x1b[{prev_lines - 1}A")
+            for i, line in enumerate(lines):
+                out.append("\r\x1b[2K" + line)
+                if i < len(lines) - 1:
+                    out.append("\r\n")
+            for _ in range(prev_lines - len(lines)):
+                out.append("\r\n\r\x1b[2K")
+            if prev_lines > len(lines):
+                out.append(f"\x1b[{prev_lines - len(lines)}A")
+            self.stdout.write("".join(out))
+            self.stdout.flush()
+            prev_lines = len(lines)
+            prev_width = width
+
+        def finish(label):
+            # Collapse the menu to its summary line; clear nothing
+            # above it. After a resize the menu stays in scrollback
+            # and the summary is appended below it.
+            cols, rows = term_size()
+            width = min(_theme.MAX_WIDTH, cols)
+            summary = _menu_summary(
+                title, label, width,
+                ansi=_theme.color_enabled(self.stdout))
+            out = []
+            if prev_lines and width == prev_width \
+                    and prev_lines <= rows - 1:
+                out.append(f"\r\x1b[{prev_lines - 1}A")
+                for i in range(prev_lines):
+                    out.append("\r\x1b[2K")
+                    if i < prev_lines - 1:
+                        out.append("\r\n")
+                out.append(f"\r\x1b[{prev_lines - 1}A")
+                out.append("\r\x1b[2K" + summary + "\r\n")
+            else:
+                out.append("\r\n" + summary + "\r\n")
+            out.append("\x1b[?25h")
+            self.stdout.write("".join(out))
+            self.stdout.flush()
+
         try:
             tty.setraw(fd)
+            self.stdout.write("\x1b[?25l")
+            draw()
             while True:
-                lines = render_menu(title, opts, selected, allow_back)
-                self.stdout.write("\r\n".join(lines) + "\r\n")
-                self.stdout.flush()
-                data = self.stdin.buffer.read(1)
+                # os.read, not stdin.buffer: the buffered reader would
+                # swallow the "[B" of an arrow key, leaving select()
+                # nothing to peek at and Esc-as-Back misfiring.
+                data = os.read(fd, 1)
+                if not data:            # EOF: cancel, never spin
+                    cancelled = True
+                    break
                 if data == b"\x1b":
                     # Peek for an escape sequence without blocking long.
                     import select
                     if select.select([fd], [], [], 0.05)[0]:
-                        data += self.stdin.buffer.read(2)
+                        data += os.read(fd, 2)
                 action = parse_key(data)
-                # Move cursor back up over the menu for redraw.
-                self.stdout.write(f"\x1b[{len(lines)}A")
                 if action == "up":
                     selected = (selected - 1) % total
                 elif action == "down":
                     selected = (selected + 1) % total
                 elif action == "back":
-                    self.stdout.write("\r\n" * len(lines))
-                    return BACK
+                    break
                 elif action == "enter":
-                    self.stdout.write("\r\n" * len(lines))
-                    if allow_back and selected == len(opts):
-                        return BACK
-                    return opts[selected]["value"]
+                    if not (allow_back and selected == len(opts)):
+                        result = opts[selected]["value"]
+                    break
+                else:
+                    continue
+                draw()
         except (EOFError, KeyboardInterrupt) as e:
+            cancelled = True
+            finish(None)
             raise BrowserCancelled from e
         finally:
             termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        label = None
+        if result is not BACK:
+            # By index, not value: duplicate values must not borrow
+            # another row's label for the summary line.
+            label = opts[selected]["label"]
+        finish(label)
+        if cancelled:
+            raise BrowserCancelled
+        return result
+
 
 
 class _SelectorAdapter(NumberedPrompt):
@@ -431,11 +574,17 @@ class LocalModelBrowser:
     def run(self):
         """Main menu loop.  Returns a descriptor dict, or None on Back
         from the top menu.  Raises BrowserCancelled on EOF/Ctrl-C."""
-        self._show(["Local models — this machine:"]
-                   + [f"  {line}" for line in
-                      hardware_mod.summarize(self.profile)]
-                   + [f"  Agent models need ≥{AGENT_MIN_CONTEXT // 1024}K "
-                      "context; estimates are labelled (est.)."])
+        width = _theme.terminal_width()
+        th = _theme.Theme.for_stream()
+        self._show(_theme.title("Local models — this machine", width, th)
+                   + _theme.section("Hardware", width, th)[1:]
+                   + _theme.align_free_lines(
+                       hardware_mod.summarize(self.profile), width, th)
+                   + _theme.note(
+                       f"Agent models need ≥{AGENT_MIN_CONTEXT // 1024}K "
+                       "context; estimates are labelled (est.).",
+                       width, th)
+                   + [""])
         flows = [
             ("recommended", "Recommended for this machine",
              "best catalogue picks for your hardware"),
@@ -462,31 +611,43 @@ class LocalModelBrowser:
                 return descriptor
 
     def _confirm_descriptor(self, d: dict) -> bool:
-        lines = ["", f"Selected: {d['display_name']}"
-                 + (f" {d['quant']}" if d.get("quant") else "")
-                 + f"  [{d['source']}]"]
+        width = _theme.terminal_width()
+        th = _theme.Theme.for_stream()
+        model_pairs = [("Selected", f"{d['display_name']}"
+                        + (f" {d['quant']}" if d.get("quant") else "")
+                        + f"  [{d['source']}]")]
         if d.get("repo_id"):
-            lines.append(f"  Repo: {d['repo_id']}")
+            model_pairs.append(("Repo", d["repo_id"]))
         if d.get("filename"):
             extra = (f" (+{len(d['filenames']) - 1} shards)"
                      if len(d.get("filenames") or []) > 1 else "")
-            lines.append(f"  File: {d['filename']}{extra}")
-        if d.get("size_bytes"):
-            lines.append(f"  Download size: {fmt_bytes(d['size_bytes'])}")
+            model_pairs.append(("File", f"{d['filename']}{extra}"))
         if d.get("local_path"):
-            lines.append(f"  Path: {d['local_path']}")
+            model_pairs.append(("Path", d["local_path"]))
         if d.get("base_url"):
-            lines.append(f"  Server: {d['base_url']}  model: {d['model_id']}")
+            model_pairs.append(
+                ("Server", f"{d['base_url']}  model: {d['model_id']}"))
         if d.get("context_max"):
-            lines.append(f"  Native context: {d['context_max']:,}")
-        if d.get("estimate"):
-            lines.append(f"  Fit: {estimate_line(d['estimate'])}")
+            model_pairs.append(("Native context",
+                                f"{d['context_max']:,}"))
         licence = d.get("licence") or {}
         if licence.get("name"):
-            lines.append(f"  Licence: {licence['name']}"
-                         + (" (gated)" if d.get("gated") else ""))
+            model_pairs.append(
+                ("Licence", licence["name"]
+                 + (" (gated)" if d.get("gated") else "")))
+        lines = _theme.section("Model", width, th)
+        lines += _theme.kv_lines(model_pairs, width, th)
+        estimate = []
+        if d.get("size_bytes"):
+            estimate.append(("Download size",
+                             fmt_bytes(d["size_bytes"])))
+        if d.get("estimate"):
+            estimate.append(("Fit", estimate_line(d["estimate"])))
+        if estimate:
+            lines += _theme.section("Resource estimate", width, th)
+            lines += _theme.kv_lines(estimate, width, th)
         for warning in d.get("warnings") or []:
-            lines.append(f"  warning: {warning}")
+            lines += _theme.warning(f"warning: {warning}", width, th)
         self._show(lines)
         errors = descriptor_mod.validate_descriptor(d)
         if errors:
@@ -535,8 +696,13 @@ class LocalModelBrowser:
         if not picks:
             self._error("No catalogue models to recommend.")
             return BACK
-        self._show([f"Recommended for this machine "
-                    f"(context {self.context // 1024}K, speeds estimated):"])
+        width = _theme.terminal_width()
+        th = _theme.Theme.for_stream()
+        self._show(_theme.section("Model", width, th)
+                   + _theme.note(
+                       f"Recommended for this machine "
+                       f"(context {self.context // 1024}K, "
+                       "speeds estimated):", width, th))
         choice = self.prompt.choose(
             "Recommended:",
             [self._catalogue_option(row) for row in picks])
@@ -641,20 +807,28 @@ class LocalModelBrowser:
             return BACK
         groups = [g for g in grouped["groups"] if not g["mmproj"]]
         mmproj = [g for g in grouped["groups"] if g["mmproj"]]
-        lines = [f"{repo_id}", f"  {self._hf_detail(model)}"]
+        width = _theme.terminal_width()
+        th = _theme.Theme.for_stream()
+        pairs = [("Repo", repo_id)]
         if model.get("architecture"):
-            lines.append(f"  Architecture: {model['architecture']}")
+            pairs.append(("Architecture", model["architecture"]))
         if model.get("context_max"):
-            lines.append(f"  Native context: {model['context_max']:,}"
-                         + (" (agent-ready)" if model["context_max"]
-                            >= AGENT_MIN_CONTEXT else
-                            " — below 32K, not agent-ready"))
-        if model.get("gated"):
-            lines.append("  warning: gated repo — needs HF token + "
-                         "licence acceptance to download.")
+            pairs.append(
+                ("Native context", f"{model['context_max']:,}"
+                 + (" (agent-ready)" if model["context_max"]
+                    >= AGENT_MIN_CONTEXT else
+                    " — below 32K, not agent-ready")))
         if mmproj:
-            lines.append(f"  Vision projector available separately "
-                         f"({fmt_bytes(mmproj[0]['size_bytes'])}).")
+            pairs.append(
+                ("Vision", "projector available separately "
+                           f"({fmt_bytes(mmproj[0]['size_bytes'])})"))
+        lines = _theme.section("Model", width, th)
+        lines += _theme.kv_lines(pairs, width, th)
+        lines += _theme.note(self._hf_detail(model), width, th)
+        if model.get("gated"):
+            lines += _theme.warning(
+                "warning: gated repo — needs HF token + "
+                "licence acceptance to download.", width, th)
         self._show(lines)
         if not groups:
             self._error("No GGUF files in this repo.")
@@ -837,13 +1011,28 @@ def run_local_discovery(repo_root=None, current_provider=None, prompt=None,
         if config is None:
             return None
 
-        def _progress(event):
-            if isinstance(event, dict) and event.get("state"):
-                print(f"  {event['state']}…")
-
-        result = deployment.deploy(
-            model, config, data_dir, hardware=profile,
-            progress_cb=_progress, start_runtime=True, activate=True)
+        # In-place stages + download bar (pure-stdlib ANSI; the
+        # selector path is pre-venv, so no rich here).
+        try:
+            from . import progress as _progress_mod
+        except ImportError:
+            import progress as _progress_mod  # type: ignore
+        stages = (("install", "Connect to existing server"),) \
+            if model.get("source") == "existing" \
+            else _progress_mod.DEFAULT_STAGES
+        renderer = _progress_mod.InstallProgress(stages)
+        try:
+            result = deployment.deploy(
+                model, config, data_dir, hardware=profile,
+                progress_cb=renderer, start_runtime=True, activate=True)
+        except BaseException as e:
+            if type(e).__name__ == "Cancelled" or \
+                    isinstance(e, KeyboardInterrupt):
+                renderer.cancelled()
+            else:
+                renderer.fail(str(e))
+            raise
+        renderer.finish()
     except Exception as e:  # noqa: BLE001 — report, don't crash switch
         print(f"error: local model deployment failed: {e}")
         return None

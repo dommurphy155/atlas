@@ -320,7 +320,7 @@ def _pick_provider() -> str | None:
     CONSOLE.print()
     key = sel.select_provider(
         options, current_key=_current_provider_key(), default_key="kilo",
-        title="Provider", back_label="back")
+        title="PROVIDER", back_label="back")
     if key is None:
         return None
     return _label_for_slug(key)

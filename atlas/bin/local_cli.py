@@ -26,7 +26,6 @@ import os
 import signal
 import sys
 import threading
-import time
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +78,26 @@ usage: atlas models <command> [args]
 
 `atlas switch` remains the central provider/model picker.
 """
+
+
+def _load_theme():
+    """Shared theme (theme.py beside this file), however this module
+    was imported; loaded by path if a foreign ``theme`` shadows it."""
+    try:
+        import theme as _t
+        if hasattr(_t, "section"):
+            return _t
+    except ImportError:
+        pass
+    import importlib.util
+    path = Path(__file__).resolve().parent / "theme.py"
+    spec = importlib.util.spec_from_file_location("atlas_theme", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_theme = _load_theme()
 
 
 class LocalModelsUnavailable(RuntimeError):
@@ -147,35 +166,14 @@ def _hardware() -> dict:
         return {}
 
 
-class _ProgressRenderer:
-    """Throttled one-line download progress (size/speed/ETA)."""
+def _ProgressRenderer(stages=None):
+    """In-place stage list + download bar (localmodels.progress).
 
-    def __init__(self):
-        self._last = 0.0
-        self._tty = sys.stdout.isatty()
-
-    def __call__(self, event):
-        if not isinstance(event, dict):
-            return
-        state = event.get("state")
-        if state == "installing_runtime":
-            print("installing managed llama.cpp runtime…")
-            return
-        if state != "downloading":
-            return
-        now = time.monotonic()
-        frac = event.get("fraction") or 0
-        if now - self._last < 0.25 and frac < 1.0:
-            return
-        self._last = now
-        installer = _import_localmodels("installer")
-        line = installer.format_progress(event, event.get("file") or "")
-        if self._tty:
-            print(f"\r{line:<100}", end="", flush=True)
-            if frac >= 1.0:
-                print()
-        else:
-            print(line)
+    Pure-stdlib ANSI: TTY redraws one block, non-TTY prints stage
+    transitions + periodic progress only.  ``stages=None`` = full
+    install (runtime/download/verify/register)."""
+    progress = _import_localmodels("progress")
+    return progress.InstallProgress(stages or progress.DEFAULT_STAGES)
 
 
 _ADVANCED_FLAGS = {
@@ -296,13 +294,24 @@ def _print_config_sources() -> dict:
 def cmd_hardware() -> int:
     hardware = _import_localmodels("hardware")
     profile = _call(hardware.detect_hardware, (str(_data_dir()),), ())
+    width = _theme.terminal_width()
+    th = _theme.Theme.for_stream()
+    for line in _theme.title("Local models — this machine", width, th):
+        print(line)
+    for line in _theme.section("Hardware", width, th)[1:]:
+        print(line)
     summarize = getattr(hardware, "summarize", None)
     if callable(summarize):
         summary = _call(summarize, (profile,))
         if summary:
-            _print_kv(summary)
+            if isinstance(summary, (list, tuple)):
+                for line in _theme.align_free_lines(
+                        list(summary), width, th):
+                    print(line)
+            else:
+                _print_kv(summary, "  ")
             return 0
-    _print_kv(profile)
+    _print_kv(profile, "  ")
     return 0
 
 
@@ -364,6 +373,14 @@ def cmd_catalogue(show_all: bool = False) -> int:
         return 1
     profile = _call(hardware.detect_hardware, (str(_data_dir()),), ())
     rated = _rate(entries, profile)
+    width = _theme.terminal_width()
+    th = _theme.Theme.for_stream()
+    for line in _theme.title("Local models rated for this machine",
+                             width, th):
+        print(line)
+    for line in _theme.note(
+            "Speeds are estimates (est.) for this hardware.", width, th):
+        print(line)
     hidden = 0
     for item in rated:
         entry, info = _rated_parts(item)
@@ -389,11 +406,18 @@ def cmd_catalogue(show_all: bool = False) -> int:
             bits.append("not agent-ready")
         if name and str(name) != str(mid):
             bits.append(str(name))
-        print("  ".join(bits))
+        for line in _theme.wrap("  ".join(bits), width,
+                                hanging="      "):
+            print(line)
         for warning in _get(info, "warnings", default=[]) or []:
-            print(f"  warning: {warning}")
+            for line in _theme.warning(f"warning: {warning}",
+                                       width, th):
+                print(line)
     if hidden:
-        print(f"({hidden} model(s) hidden — `atlas local catalogue --all` to show)")
+        for line in _theme.note(
+                f"({hidden} model(s) hidden — "
+                "`atlas local catalogue --all` to show)", width, th):
+            print(line)
     return 0
 
 
@@ -437,29 +461,54 @@ def _cmd_install_legacy(model_id: str, quant: str | None = None,
     # One-click means runtime too: without it the managed slot would be
     # registered against a port nothing will ever listen on.
     _reg = mgr.installed() if callable(getattr(mgr, "installed", None)) else {}
-    if not (isinstance(_reg, dict) and _reg.get("runtime")):
-        print("installing managed llama.cpp runtime…")
-        hardware = _import_localmodels("hardware")
-        profile = _call(hardware.detect_hardware, (str(_data_dir()),), ())
-        _print_kv(_call(mgr.install_runtime, (), hardware=profile))
-    kwargs: dict[str, Any] = {}
-    if context:
-        kwargs["context"] = context
-    if include_mmproj:
-        kwargs["include_mmproj"] = True
-    # Real interface: install_model(entry, quant, context=...).
-    # Tolerate an id-based variant if the manager ever changes.
+    renderer = _ProgressRenderer()
+    runtime_result = None
     try:
-        params = list(inspect.signature(mgr.install_model).parameters)
-    except (TypeError, ValueError):
-        params = []
-    if params and params[0] in ("entry", "catalogue_entry", "model_entry"):
-        result = _call(mgr.install_model, (entry, quant or _default_quant(entry)),
-                       **kwargs)
-    else:
-        if quant:
-            kwargs["quant"] = quant
-        result = _call(mgr.install_model, (model_id,), **kwargs)
+        if not (isinstance(_reg, dict) and _reg.get("runtime")):
+            hardware = _import_localmodels("hardware")
+            profile = _call(hardware.detect_hardware,
+                            (str(_data_dir()),), ())
+            runtime_result = _call(mgr.install_runtime, (),
+                                   hardware=profile,
+                                   progress_cb=renderer)
+        else:
+            renderer({"state": "skipped", "stage": "runtime",
+                      "detail": "already installed"})
+        kwargs: dict[str, Any] = {}
+        if context:
+            kwargs["context"] = context
+        if include_mmproj:
+            kwargs["include_mmproj"] = True
+        # Real interface: install_model(entry, quant, context=...).
+        # Tolerate an id-based variant if the manager ever changes.
+        try:
+            sig_params = inspect.signature(mgr.install_model).parameters
+            params = list(sig_params)
+        except (TypeError, ValueError):
+            sig_params, params = {}, []
+        if "progress_cb" in sig_params or any(
+                p.kind is inspect.Parameter.VAR_KEYWORD
+                for p in sig_params.values()):
+            kwargs["progress_cb"] = renderer
+        if params and params[0] in ("entry", "catalogue_entry",
+                                    "model_entry"):
+            result = _call(mgr.install_model,
+                           (entry, quant or _default_quant(entry)),
+                           **kwargs)
+        else:
+            if quant:
+                kwargs["quant"] = quant
+            result = _call(mgr.install_model, (model_id,), **kwargs)
+    except BaseException as e:
+        if type(e).__name__ == "Cancelled" or \
+                isinstance(e, KeyboardInterrupt):
+            renderer.cancelled()
+        else:
+            renderer.fail(str(e))
+        raise
+    renderer.finish()
+    if runtime_result is not None:
+        _print_kv(runtime_result)
     _print_kv(result)
     # Write the managed slot (not active — select via `atlas switch
     # --local`) so the installed model is selectable.
@@ -585,14 +634,17 @@ def cmd_install(opts: dict) -> int:
                   "nothing downloaded", file=sys.stderr)
             return 2
     cancel_event = threading.Event()
+    stages = (("install", "Connect to existing server"),) \
+        if model.get("source") == "existing" else None
+    renderer = _ProgressRenderer(stages)
     previous_handler = None
     if threading.current_thread() is threading.main_thread():
         def _sigint(_signum, _frame):
             if cancel_event.is_set():
                 raise KeyboardInterrupt
             cancel_event.set()
-            print("\ncancelling… (partial download kept for resume; "
-                  "Ctrl-C again to force)")
+            renderer.note("cancelling… (partial download kept for "
+                          "resume; Ctrl-C again to force)")
         try:
             previous_handler = signal.signal(signal.SIGINT, _sigint)
         except (ValueError, OSError):
@@ -600,17 +652,20 @@ def cmd_install(opts: dict) -> int:
     try:
         result = deployment.deploy(
             model, config, str(_data_dir()), manager=mgr,
-            hardware=hardware, progress_cb=_ProgressRenderer(),
+            hardware=hardware, progress_cb=renderer,
             cancel_event=cancel_event, start_runtime=True,
             activate=bool(opts.get("activate")))
     except KeyboardInterrupt:
+        renderer.cancelled()
         print("cancelled — partial download kept; re-run install to resume",
               file=sys.stderr)
         return 130
     except Exception as e:  # noqa: BLE001 — meaningful installer errors
         if type(e).__name__ == "Cancelled":
+            renderer.cancelled()
             print(f"cancelled: {e}", file=sys.stderr)
             return 130
+        renderer.fail(str(e))
         if os.environ.get("ATLAS_DEBUG"):
             raise
         print(f"error: {e}", file=sys.stderr)
@@ -618,6 +673,7 @@ def cmd_install(opts: dict) -> int:
     finally:
         if previous_handler is not None:
             signal.signal(signal.SIGINT, previous_handler)
+    renderer.finish()
     for warning in result.get("warnings") or []:
         print(f"warning: {warning}", file=sys.stderr)
     preset = result.get("preset_name")
@@ -833,7 +889,19 @@ def cmd_runtime(action: str) -> int:
             print("error: runtime manager has no runtime install method",
                   file=sys.stderr)
             return 1
-        _print_kv(_call(fn, ()))
+        progress = _import_localmodels("progress")
+        renderer = _ProgressRenderer(progress.RUNTIME_STAGES)
+        try:
+            result = _call(fn, (), progress_cb=renderer)
+        except BaseException as e:
+            if type(e).__name__ == "Cancelled" or \
+                    isinstance(e, KeyboardInterrupt):
+                renderer.cancelled()
+            else:
+                renderer.fail(str(e))
+            raise
+        renderer.finish()
+        _print_kv(result)
         print("✓ managed runtime installed")
     elif action == "start":
         _print_kv(_call(mgr.start, ()))

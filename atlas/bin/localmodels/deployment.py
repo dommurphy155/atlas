@@ -40,6 +40,25 @@ except ImportError:  # loaded by file path
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import installer as _installer  # type: ignore
 
+def _load_theme():
+    """Shared theme (atlas/bin/theme.py), however this module was
+    imported; loaded by path if a foreign ``theme`` shadows it."""
+    try:
+        import theme as _t
+        if hasattr(_t, "section"):
+            return _t
+    except ImportError:
+        pass
+    import importlib.util
+    path = Path(__file__).resolve().parent.parent / "theme.py"
+    spec = importlib.util.spec_from_file_location("atlas_theme", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_theme = _load_theme()
+
 AGENT_READY_CONTEXT = 32768
 MIN_CONTEXT = 512
 MAX_CONTEXT = 1048576
@@ -685,44 +704,42 @@ def _offload_label(adv: dict, hardware) -> str:
 
 
 def render_summary(model: dict, config: dict, hardware: dict | None = None,
-                   runtime: dict | None = None) -> str:
-    """The pre-install summary. Rendering it downloads nothing."""
+                   runtime: dict | None = None, width: int | None = None,
+                   ansi: bool | None = None) -> str:
+    """The pre-install summary. Rendering it downloads nothing.
+
+    Sectioned HARDWARE / MODEL / CONTEXT / RESOURCE ESTIMATE with the
+    actions last; colour only on a TTY (never under NO_COLOR), and
+    no line exceeds 80 columns."""
     result = validate_config(model, config, hardware)
     cfg, adv = result["config"], result["config"]["advanced"]
     option = quant_option(model, cfg["quant"])
     mem = result["memory"] or {}
     gpu = _gpu_pool(hardware)
-    lines = ["", "Deployment summary", "------------------",
-             f"Model:    {model.get('display_name')} "
-             f"({model.get('source')}"
-             + (f", {model['repo_id']}" if model.get("repo_id") else "")
-             + ")"]
+    th = _theme.Theme(_theme.color_enabled() if ansi is None else ansi)
+    width = _theme.terminal_width() if width is None else width
+    model_value = (f"{model.get('display_name')} ({model.get('source')}"
+                   + (f", {model['repo_id']}" if model.get("repo_id")
+                      else "") + ")")
+    lines = _theme.title("Deployment summary", width, th)
     if model.get("source") == "existing":
-        lines += [f"Server:   {model.get('base_url')} "
-                  f"(model {model.get('model_id')})",
-                  "Download: none — connecting to the existing server"]
+        lines += _theme.section("Model", width, th)
+        lines += _theme.kv_lines([
+            ("Model", model_value),
+            ("Server", f"{model.get('base_url')} "
+                       f"(model {model.get('model_id')})"),
+        ], width, th)
+        lines += _theme.section("Resource estimate", width, th)
+        lines += _theme.kv_lines([
+            ("Download", "none — connecting to the existing server"),
+        ], width, th)
     else:
         shards = len([f for f in (option or {}).get("files") or []
                       if not f["mmproj"]])
-        lines.append(f"Quant:    {cfg['quant']}"
-                     + (f" ({shards} shard files)" if shards > 1 else ""))
-        lines.append(f"Context:  {cfg['context']} tokens "
-                     f"({format_context(cfg['context'])})"
-                     + (" — agent-ready" if cfg["context"]
-                        >= AGENT_READY_CONTEXT else " — below agent-ready "
-                        f"{format_context(AGENT_READY_CONTEXT)} guidance"))
-        if runtime:
-            lines.append(f"Runtime:  llama.cpp {runtime.get('version')} "
-                         f"({runtime.get('backend')}) — already installed")
-        else:
-            lines.append("Runtime:  managed llama.cpp (pinned build, "
-                         f"backend {adv['backend']}) — will install")
         gpu_label = (f"{gpu['name']} {format_bytes(gpu['usable_bytes'])} usable"
                      if gpu and gpu.get("usable_bytes")
                      else gpu["name"] if gpu
                      else "none detected (CPU)" if hardware else "unknown")
-        lines.append(f"GPU:      {gpu_label}")
-        lines.append(f"Offload:  {_offload_label(adv, hardware)}")
         extra = []
         if adv["cpu_threads"]:
             extra.append(f"threads {adv['cpu_threads']}")
@@ -733,26 +750,54 @@ def render_summary(model: dict, config: dict, hardware: dict | None = None,
         extra.append(f"KV cache {adv['kv_quant']}")
         if adv["backend"] != "auto":
             extra.append(f"backend {adv['backend']}")
-        lines.append(f"Advanced: {', '.join(extra)}")
+        lines += _theme.section("Hardware", width, th)
+        lines += _theme.kv_lines([
+            ("GPU", gpu_label),
+            ("Offload", _offload_label(adv, hardware)),
+            ("Runtime", f"llama.cpp {runtime.get('version')} "
+                        f"({runtime.get('backend')}) — already installed"
+                        if runtime else
+                        "managed llama.cpp (pinned build, "
+                        f"backend {adv['backend']}) — will install"),
+            ("Advanced", ", ".join(extra)),
+        ], width, th)
+        lines += _theme.section("Model", width, th)
+        lines += _theme.kv_lines([
+            ("Model", model_value),
+            ("Quant", cfg["quant"]
+             + (f" ({shards} shard files)" if shards > 1 else "")),
+        ], width, th)
+        lines += _theme.section("Context", width, th)
+        lines += _theme.kv_lines([
+            ("Context", f"{cfg['context']} tokens "
+                        f"({format_context(cfg['context'])})"
+                        + (" — agent-ready" if cfg["context"]
+                           >= AGENT_READY_CONTEXT else
+                           " — below agent-ready "
+                           f"{format_context(AGENT_READY_CONTEXT)} guidance")),
+        ], width, th)
         size = result["download_size_bytes"]
-        lines.append(f"Download: {format_bytes(size)}"
-                     if size else "Download: size unknown until transfer")
+        estimate = [("Download", format_bytes(size) if size
+                     else "size unknown until transfer")]
         if mem.get("total_bytes"):
             kv = format_bytes(mem["kv_bytes"]) if mem.get("kv_bytes") \
                 else "unknown"
-            lines.append(f"Memory:   ~{format_bytes(mem['total_bytes'])} "
-                         f"(weights {format_bytes(mem['weights_bytes'])}"
-                         f" + KV {kv} + overhead "
-                         f"{format_bytes(mem['overhead_bytes'])})"
-                         f" — fits: {mem['fits']}")
+            estimate.append(
+                ("Memory", f"~{format_bytes(mem['total_bytes'])} "
+                           f"(weights {format_bytes(mem['weights_bytes'])}"
+                           f" + KV {kv} + overhead "
+                           f"{format_bytes(mem['overhead_bytes'])})"
+                           f" — fits: {mem['fits']}"))
+        lines += _theme.section("Resource estimate", width, th)
+        lines += _theme.kv_lines(estimate, width, th)
     for w in result["warnings"]:
-        lines.append(f"warning: {w}")
+        lines += _theme.warning(f"warning: {w}", width, th)
     for e in result["errors"]:
-        lines.append(f"error: {e}")
-    lines += ["", "[I]nstall   [B]ack   [Q]uit — nothing downloads "
-              "until you choose Install"]
+        lines += _theme.error(f"error: {e}", width, th)
+    lines += _theme.actions(
+        ["[I]nstall", "[B]ack", "[Q]uit"], width, th,
+        hint="Nothing downloads until you choose Install.")
     return "\n".join(lines)
-
 
 # --------------------------------------------------------------------------
 # Interactive configuration (quant -> context -> advanced -> summary)
@@ -784,6 +829,18 @@ def configure_interactively(model: dict, hardware: dict | None = None,
                                "y", "yes"):
                 return config
             output_fn("  choose I (connect) or Q (quit)")
+    th = _theme.Theme.for_stream()
+    width = _theme.terminal_width()
+
+    def show(lines):
+        for line in lines:
+            output_fn(line)
+
+    def refresh():
+        # Re-read size/colour per screen so a resize between prompts
+        # is honoured instead of rendering at the stale width.
+        return _theme.Theme.for_stream(), _theme.terminal_width()
+
     base = defaults or {}
     quant = base.get("quant")
     context = base.get("context")
@@ -794,16 +851,21 @@ def configure_interactively(model: dict, hardware: dict | None = None,
                                 parse_context(context)
                                 if context else AGENT_READY_CONTEXT)
         if len(options) > 1:
-            output_fn(f"\nQuant for {model.get('display_name')} "
-                      "(available GGUF files only):")
+            th, width = refresh()
+            show(_theme.section("Model", width, th))
+            show(_theme.kv_lines(
+                [("Model", model.get("display_name"))], width, th))
+            show(_theme.note(
+                "Choose a quant — only GGUF files that actually exist "
+                "are listed; sizes are estimates.", width, th))
             default_name = (quant_option(model, quant) or {}).get("name")
-            for i, o in enumerate(options, 1):
-                mem = o["memory"]
-                mark = " (default)" if o["name"] == default_name else ""
-                output_fn(f"  {i}. {o['name']:<10} download "
-                          f"{format_bytes(o['size_bytes']):>10}  memory "
-                          f"~{format_bytes(mem['total_bytes'])}"
-                          f"  [{mem['fits']}]{mark}")
+            show(_theme.option_rows([
+                {"label": o["name"]
+                 + (" (default)" if o["name"] == default_name else ""),
+                 "detail": f"download {format_bytes(o['size_bytes'])} · "
+                           f"memory ~{format_bytes(o['memory']['total_bytes'])}"
+                           f" · [{o['memory']['fits']}]"}
+                for o in options], width, th))
             while True:
                 ans = _ask(input_fn, output_fn,
                            "Quant [number/name, Enter=default, q=quit]: ")
@@ -823,26 +885,36 @@ def configure_interactively(model: dict, hardware: dict | None = None,
                 output_fn(f"  not an available quant: {ans}")
         elif options:
             quant = options[0]["name"]
-            output_fn(f"\nQuant: {quant} "
-                      f"({format_bytes(options[0]['size_bytes'])} download)")
+            th, width = refresh()
+            show(_theme.section("Model", width, th))
+            show(_theme.kv_lines([
+                ("Model", model.get("display_name")),
+                ("Quant", f"{quant} "
+                          f"({format_bytes(options[0]['size_bytes'])} "
+                          "download)"),
+            ], width, th))
         # --- context ---
         ctx_opts = context_options(model)
         default_ctx = parse_context(context) if context else \
             AGENT_READY_CONTEXT
         if model.get("context_max"):
             default_ctx = min(default_ctx, model["context_max"])
-        output_fn("\nContext (agent-ready guidance: >= "
-                  f"{format_context(AGENT_READY_CONTEXT)} for Claude "
-                  "Code-class agents; smaller is allowed):")
-        for i, o in enumerate(ctx_opts, 1):
-            mem = memory_estimate(model, quant, o["value"], hardware,
-                                  advanced.get("kv_quant", "q8_0"))
-            mark = " (default)" if o["value"] == default_ctx else ""
-            ready = "agent-ready" if o["agent_ready"] else "chat/short"
-            output_fn(f"  {i}. {o['label']:<5} {o['value']:>6} tokens  "
-                      f"memory ~{format_bytes(mem['total_bytes'])}  "
-                      f"[{ready}]{mark}")
-        output_fn("  or type a custom token count (e.g. 12288, 48k)")
+        th, width = refresh()
+        show(_theme.section("Context", width, th))
+        show(_theme.note(
+            f"Agent-ready guidance: >= "
+            f"{format_context(AGENT_READY_CONTEXT)} for Claude "
+            "Code-class agents; smaller is allowed.", width, th))
+        show(_theme.option_rows([
+            {"label": o["label"]
+             + (" (default)" if o["value"] == default_ctx else ""),
+             "detail": f"{o['value']} tokens · memory "
+                       f"~{format_bytes(memory_estimate(model, quant, o['value'], hardware, advanced.get('kv_quant', 'q8_0'))['total_bytes'])}"
+                       f" · [{'agent-ready' if o['agent_ready'] else 'chat/short'}]"}
+            for o in ctx_opts], width, th))
+        show(_theme.note(
+            "Or type a custom token count (e.g. 12288, 48k).",
+            width, th))
         while True:
             ans = _ask(input_fn, output_fn,
                        "Context [number/tokens, Enter=default, q=quit]: ")
@@ -871,9 +943,14 @@ def configure_interactively(model: dict, hardware: dict | None = None,
                 if "agent-ready" in w or "VRAM" in w or "OOM" in w:
                     output_fn(f"  warning: {w}")
             break
-        # --- advanced (skippable) ---
+        # --- advanced (skippable; progressive disclosure) ---
+        th, width = refresh()
+        show(_theme.section("Advanced", width, th))
+        show(_theme.note(
+            "Optional — auto defaults suit most machines; edit only "
+            "if you know why.", width, th))
         ans = _ask(input_fn, output_fn,
-                   "\nAdvanced options? [Enter=skip (auto defaults), "
+                   "Advanced options? [Enter=skip (auto defaults), "
                    "a=edit, q=quit]: ")
         if ans is None or ans.lower() in ("q", "quit"):
             return None
@@ -944,8 +1021,14 @@ def deploy(model: dict, config: dict, data_dir, manager=None,
         manager = RuntimeManager(str(data_dir))
 
     if model.get("source") == "existing":
+        if progress_cb:
+            progress_cb({"state": "registering", "stage": "install",
+                         "detail": model["base_url"]})
         connected = manager.connect_external(
             model["base_url"], model["model_id"], activate=activate)
+        if progress_cb:
+            progress_cb({"state": "stage_done", "stage": "install",
+                         "detail": model["model_id"]})
         return {"source": "existing", "preset_name": model["model_id"],
                 "base_url": model["base_url"], "connected": connected,
                 "warnings": warnings, "config": cfg}
@@ -964,12 +1047,22 @@ def deploy(model: dict, config: dict, data_dir, manager=None,
                             .startswith(backend))
     if ensure_runtime and (not runtime or backend_mismatch):
         if progress_cb:
-            progress_cb({"state": "installing_runtime",
+            progress_cb({"state": "installing_runtime", "stage": "runtime",
                          "backend": backend})
         runtime = manager.install_runtime(
             hardware=hardware, progress_cb=progress_cb,
             cancel_event=cancel_event,
             backend=None if backend == "auto" else backend)
+    elif progress_cb:
+        progress_cb({"state": "skipped", "stage": "runtime",
+                     "detail": "already installed" if runtime
+                     else "not needed"})
+    if progress_cb and model.get("source") == "path":
+        for stage in ("download", "verify"):
+            progress_cb({"state": "skipped", "stage": stage,
+                         "detail": "local file, no download"})
+        progress_cb({"state": "registering", "stage": "install",
+                     "detail": "registering local GGUF in place"})
 
     try:
         record = manager.install_configured(
