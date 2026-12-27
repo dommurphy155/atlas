@@ -1,12 +1,12 @@
 """Interactive `atlas switch` command — provider + model picker.
 
 Flow:
-  1. Provider menu (OpenRouter / NVIDIA — API key; Kilo — no key)
+  1. Provider selector (arrow keys on a TTY; compact numbered list with
+     the same stable numbering when piped). Paid providers collapse
+     behind "More providers…"; the default is the current provider.
   2. Fetch live models for the chosen provider (cached, 6h TTL)
   3. Numbered model list with search-by-substring
   4. Save the selection via the existing runtime_provider.json mechanism
-
-Works in any TTY (including piped stdin) — no special keypress handling.
 """
 from __future__ import annotations
 
@@ -281,45 +281,49 @@ def _cache_slug_for_provider(provider_label: str) -> str:
 # Provider menu
 # ---------------------------------------------------------------------------
 
-_TIER_HEADINGS = [
-    ("free", "FREE TIER"),
-    ("no_api_key", "NO API KEY REQUIRED"),
-    ("paid", "PAID TIER"),
-    ("local", "LOCAL MODELS"),
-]
+def _selector():
+    """The shared provider selector (atlas/bin/selector.py, stdlib only)."""
+    try:
+        import selector
+    except ImportError:  # imported as bin.switch without bin/ on sys.path
+        from bin import selector
+    return selector
+
+
+_TIER_HEADINGS = list(_selector().CATEGORIES)
+
+
+def _current_provider_key() -> str | None:
+    """Configured provider slug from runtime_provider.json, if any."""
+    try:
+        data = json.loads(RUNTIME_PROVIDER_FILE.read_text(
+            encoding="utf-8", errors="replace"))
+        key = str(data.get("provider") or "").strip().lower()
+        return key or None
+    except Exception:
+        return None
 
 
 def _pick_provider() -> str | None:
+    """Provider selector; returns the display label, or None on back/EOF.
+
+    Default = the current provider (fresh installs: Kilo). The old menu
+    hardcoded Kilo as the prompt default, so a Local user saw 17 in the
+    list but "(5)" in the prompt.
+    """
     from bin.models import PROVIDER_MENU
+    sel = _selector()
+    options = [
+        sel.ProviderOption(p.key, p.label, p.description, p.tier, number=i)
+        for i, p in enumerate(PROVIDER_MENU, start=1)
+    ]
     CONSOLE.print()
-    CONSOLE.print("[bold]Atlas[/bold] [dim]· switch provider / model[/dim]")
-    CONSOLE.print()
-    groups = (
-        ("free", "FREE TIER", "API key required — free allowances"),
-        ("no_api_key", "NO API KEY REQUIRED", "Free anonymous access"),
-        ("paid", "PAID TIER", "WARNING: billed to your provider account"),
-        ("local", "LOCAL MODELS", "Your own server — give Atlas its URL"),
-    )
-    for tier, heading, subtitle in groups:
-        entries = [(i, p) for i, p in enumerate(PROVIDER_MENU, start=1)
-                   if p.tier == tier]
-        if not entries:
-            continue
-        CONSOLE.print(f"[bold]{heading}[/bold]")
-        CONSOLE.print(f"[dim]{subtitle}[/dim]")
-        for i, p in entries:
-            CONSOLE.print(f"{i}. [bold]{p.label}[/bold] — {p.description}")
-        CONSOLE.print()
-    # Enter keeps the keyless default (Kilo), as before the regrouping.
-    default = next((str(i) for i, p in enumerate(PROVIDER_MENU, start=1)
-                    if not p.requires_key), "1")
-    choice = Prompt.ask(
-        "Provider",
-        choices=[str(i) for i in range(1, len(PROVIDER_MENU) + 1)],
-        default=default,
-        show_choices=False,
-    )
-    return PROVIDER_MENU[int(choice) - 1].label
+    key = sel.select_provider(
+        options, current_key=_current_provider_key(), default_key="kilo",
+        title="Provider", back_label="back")
+    if key is None:
+        return None
+    return _label_for_slug(key)
 
 
 def _label_for_slug(slug: str) -> str:
@@ -542,23 +546,48 @@ def cmd_switch(args) -> int:
         _restart()
         return 0
 
-    if provider_arg in _known:
-        label = _label_for_slug(provider_arg)
-        provider_slug = provider_arg
-    else:
-        label = _pick_provider()
-        if not label:
-            return 0
-        provider_slug = _slug(label)
+    # Provider selection loop: backing out of the local flow returns to
+    # the selector (Esc back) instead of exiting, unless a provider flag
+    # skipped the menu — then backing out is a plain cancel.
+    while True:
+        if provider_arg in _known:
+            label = _label_for_slug(provider_arg)
+            provider_slug = provider_arg
+        else:
+            label = _pick_provider()
+            if not label:
+                return 0
+            provider_slug = _slug(label)
 
-    if provider_slug == "local":
+        if provider_slug != "local":
+            break
+
+        # Local entry point: hand off to the local discovery browser
+        # when it exists (see selector.run_local_discovery_handoff for
+        # the contract); otherwise the existing URL/managed flow.
+        discovery = _selector().run_local_discovery_handoff(
+            REPO_ROOT, current_provider=_current_provider_key())
+        if discovery.available:
+            if discovery.model:
+                _save_selected("local", discovery.model)
+                _report_selected("Local model", discovery.model)
+                _restart()
+                return 0
+            if provider_arg in _known:
+                return 0
+            continue  # backed out of discovery -> provider selector
+        if discovery.error:
+            CONSOLE.print(f"[dim]Local discovery unavailable "
+                          f"({discovery.error}); using manual setup.[/dim]")
         chosen_local = _configure_local(model_arg)
-        if not chosen_local:
+        if chosen_local:
+            _save_selected("local", chosen_local)
+            _report_selected("Local model", chosen_local)
+            _restart()
+            return 0
+        if provider_arg in _known:
             return 1
-        _save_selected("local", chosen_local)
-        _report_selected("Local model", chosen_local)
-        _restart()
-        return 0
+        # Cancelled the manual local flow from the menu -> back to it.
 
     # Fetch + show progress
     with Progress(

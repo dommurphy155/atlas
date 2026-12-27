@@ -839,6 +839,23 @@ def _probe_existing_runtimes(timeout: float = 0.35) -> list[dict]:
     return out
 
 
+_RUNTIME_BINARIES = (("llama_server", ("llama-server",)),
+                     ("ollama", ("ollama",)),
+                     ("lm_studio", ("lms", "lm-studio")))
+
+
+def _probe_runtime_binaries() -> list[dict]:
+    """Installed runtime binaries on PATH (running or not)."""
+    found = []
+    for kind, names in _RUNTIME_BINARIES:
+        for name in names:
+            path = shutil.which(name)
+            if path:
+                found.append({"kind": kind, "binary": name, "path": path})
+                break
+    return found
+
+
 def _os_name() -> str:
     system = platform.system()
     return {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}.get(
@@ -921,6 +938,7 @@ def detect_hardware(data_dir=None, refresh: bool = False) -> dict:
         "gpus": gpus,
         "disk": {"data_dir_free_bytes": disk_free},
         "existing_runtimes": _probe_existing_runtimes(),
+        "runtime_binaries": _probe_runtime_binaries(),
     }
     if cache_path is not None:
         _write_cache(cache_path, profile)
@@ -953,18 +971,77 @@ def _gib(n) -> str:
     return f"{n / GIB:.1f} GiB" if isinstance(n, (int, float)) and n else "unknown"
 
 
+# NVIDIA compute capability -> architecture name (presentation only).
+_CUDA_ARCH = {(6, 1): "Pascal", (7, 0): "Volta", (7, 5): "Turing",
+              (8, 0): "Ampere", (8, 6): "Ampere", (8, 7): "Ampere",
+              (8, 9): "Ada Lovelace", (9, 0): "Hopper",
+              (10, 0): "Blackwell", (12, 0): "Blackwell"}
+
+
+def gpu_arch(gpu: dict) -> str | None:
+    """Human architecture label, e.g. "sm_86 Ampere"; None if unknown
+    (never guessed from the marketing name alone for AMD/Intel)."""
+    gpu = gpu or {}
+    vendor = str(gpu.get("vendor") or "").lower()
+    if vendor == "nvidia":
+        cc = str(gpu.get("compute_capability") or "")
+        m = re.fullmatch(r"(\d+)\.(\d+)", cc)
+        if m:
+            major, minor = int(m.group(1)), int(m.group(2))
+            name = _CUDA_ARCH.get((major, minor))
+            return f"sm_{major}{minor}" + (f" {name}" if name else "")
+        return None
+    if vendor == "apple":
+        return gpu.get("name")  # the chip name is the architecture
+    return None
+
+
+def accel_backends(profile: dict) -> list[str]:
+    """Acceleration backends this host can use, best first, for
+    presentation + rating context (installer owns actual selection).
+    CPU-only hosts get ["cpu"]; AMD/Intel get vulkan (rocm first when
+    the ROCm stack is present); Apple Silicon gets metal."""
+    profile = profile or {}
+    os_name = str((profile.get("host") or {}).get("os") or "").lower()
+    gpus = [g for g in profile.get("gpus") or [] if isinstance(g, dict)
+            and g.get("usable_for_compute", True)]
+    vendors = {str(g.get("vendor") or "").lower() for g in gpus}
+    backends: list[str] = []
+    if os_name == "macos" and ("apple" in vendors or not gpus):
+        backends.append("metal")
+    if "nvidia" in vendors:
+        cuda = profile.get("cuda_version") or next(
+            (g.get("cuda_version") for g in gpus if g.get("cuda_version")),
+            None)
+        backends.append(f"cuda {cuda}" if cuda else "cuda")
+    if "amd" in vendors and profile.get("rocm_present"):
+        backends.append("rocm")
+    if vendors & {"nvidia", "amd", "intel"}:
+        backends.append("vulkan")
+    backends.append("cpu")
+    return list(dict.fromkeys(backends))
+
+
 def summarize(profile: dict) -> list[str]:
-    """Human lines: GPU / unified-or-VRAM / bandwidth~ / RAM / cores / CPU."""
+    """Human lines for the picker: host OS/arch, GPU + arch + VRAM +
+    bandwidth~, accel backends, CPU model/cores/threads, RAM total/
+    available, disk free, existing runtimes (running + installed)."""
     profile = profile or {}
     lines: list[str] = []
     host = profile.get("host") or {}
-    if host.get("hostname"):
-        lines.append(f"Host: {host['hostname']} "
-                     f"({host.get('os', 'unknown')}/{host.get('arch', 'unknown')}"
+    if host.get("hostname") or host.get("os"):
+        lines.append("Host: " + (f"{host['hostname']} " if host.get("hostname")
+                                 else "")
+                     + f"({host.get('os', 'unknown')}/"
+                       f"{host.get('arch', 'unknown')}"
                      + (", container" if host.get("container") else "") + ")")
+    backends = accel_backends(profile)
     gpus = profile.get("gpus") or []
+    cpu = profile.get("cpu") or {}
     if not gpus:
-        lines.append("GPU: none detected (CPU-only)")
+        feats = [f.upper() for f in cpu.get("features") or []]
+        lines.append("GPU: none detected (CPU-only"
+                     + (f", {', '.join(feats)}" if feats else "") + ")")
     for gpu in gpus:
         mem = gpu.get("memory") or {}
         kind = mem.get("kind") or "dedicated"
@@ -980,30 +1057,49 @@ def summarize(profile: dict) -> list[str]:
         cores = (gpu.get("cores") or {}).get("value")
         unit = (gpu.get("cores") or {}).get("unit")
         cores_text = f", {cores} {unit or 'cores'}" if cores else ""
-        lines.append(f"GPU: {gpu.get('name') or 'unknown'} "
-                     f"({_gib(mem.get('total_bytes'))} {pool}{bw_text}{cores_text})")
+        arch = gpu_arch(gpu)
+        arch_text = f", {arch}" if arch and arch != gpu.get("name") else ""
+        free_text = (f", {_gib(mem['free_bytes'])} free"
+                     if mem.get("free_bytes") else "")
+        vendor = str(gpu.get("vendor") or "").lower()
+        vendor_text = f"{vendor} " if vendor and vendor != "unknown" and \
+            vendor not in str(gpu.get("name") or "").lower() else ""
+        lines.append(f"GPU: {vendor_text}{gpu.get('name') or 'unknown'} "
+                     f"({_gib(mem.get('total_bytes'))} {pool}{free_text}"
+                     f"{arch_text}{bw_text}{cores_text})")
+        for note in gpu.get("notes") or []:
+            lines.append(f"  note: {note}")
+    lines.append(f"Acceleration: {', '.join(backends)}")
     ram = profile.get("ram") or {}
     if ram.get("total_bytes"):
         lines.append(f"RAM: {_gib(ram['total_bytes'])}"
                      + (f" ({_gib(ram['available_bytes'])} available)"
                         if ram.get("available_bytes") else ""))
-    cpu = profile.get("cpu") or {}
     model = cpu.get("model")
     model_text = model.get("value") if isinstance(model, dict) else model
     cores_bits = []
     if cpu.get("physical_cores"):
-        cores_bits.append(f"{cpu['physical_cores']} physical")
+        cores_bits.append(f"{cpu['physical_cores']} physical cores")
     if cpu.get("logical_cores"):
-        cores_bits.append(f"{cpu['logical_cores']} logical")
+        cores_bits.append(f"{cpu['logical_cores']} threads")
     if cpu.get("perf_cores") is not None or cpu.get("eff_cores") is not None:
         cores_bits.append(f"{cpu.get('perf_cores') or 0}P+"
                           f"{cpu.get('eff_cores') or 0}E")
+    feats = [f.upper() for f in cpu.get("features") or []]
     lines.append(f"CPU: {model_text or 'unknown'}"
-                 + (f" ({', '.join(cores_bits)} cores)" if cores_bits else ""))
+                 + (f" ({', '.join(cores_bits)})" if cores_bits else "")
+                 + (f" [{', '.join(feats)}]" if feats else ""))
     disk = (profile.get("disk") or {}).get("data_dir_free_bytes")
     if disk:
         lines.append(f"Disk free: {_gib(disk)}")
+    seen_kinds = set()
     for rt in profile.get("existing_runtimes") or []:
         if rt.get("reachable"):
-            lines.append(f"Existing runtime: {rt.get('kind')} at {rt.get('url')}")
+            seen_kinds.add(rt.get("kind"))
+            lines.append(f"Existing runtime: {rt.get('kind')} at "
+                         f"{rt.get('url')} (running)")
+    for binary in profile.get("runtime_binaries") or []:
+        if binary.get("kind") not in seen_kinds:
+            lines.append(f"Existing runtime: {binary.get('kind')} "
+                         f"installed ({binary.get('path')})")
     return lines

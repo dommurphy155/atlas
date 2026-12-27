@@ -21,6 +21,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 import uuid
 import zipfile
 from pathlib import Path
@@ -109,15 +110,38 @@ def backend_candidates(hardware: dict | None) -> list[str]:
 
 
 def select_backend(hardware: dict | None = None,
-                   manifest: dict | None = None) -> dict:
+                   manifest: dict | None = None,
+                   backend: str | None = None) -> dict:
     """Pick the manifest asset for this hardware. Returns asset dict +
-    version + fallback chain (asset dicts) for smoke-test fallback."""
+    version + fallback chain (asset dicts) for smoke-test fallback.
+
+    ``backend`` (user's advanced choice: cpu/vulkan/cuda/metal/rocm or an
+    exact asset backend like cuda12.8) is tried first when an asset
+    exists for this os/arch; the hardware chain remains the fallback.
+    An explicitly requested backend with no asset is an error, not a
+    silent substitution."""
     manifest = manifest or load_manifest()
     hw = hardware or {}
     os_name, arch = _norm_os(hw), _norm_arch(hw)
     by_key = {(a["os"], a["arch"], a["backend"]): a for a in manifest["assets"]}
+    candidates = backend_candidates(hw)
+    if backend and backend != "auto":
+        wanted = [b for (o, a, b) in by_key
+                  if o == os_name and a == arch
+                  and (b == backend or b.startswith(backend))]
+        if not wanted:
+            raise InstallError(
+                f"no llama.cpp {backend} asset for {os_name}/{arch} "
+                f"in pinned manifest {manifest.get('version')}")
+        # Exact match first, then variants in hardware-chain order
+        # (driver-appropriate CUDA first), then the rest of the chain.
+        wanted.sort(key=lambda b: (b != backend,
+                                   candidates.index(b)
+                                   if b in candidates else len(candidates),
+                                   b))
+        candidates = wanted + [c for c in candidates if c not in wanted]
     chain = []
-    for backend in backend_candidates(hw):
+    for backend in candidates:
         asset = by_key.get((os_name, arch, backend))
         if asset:
             chain.append({**asset, "version": manifest["version"]})
@@ -206,7 +230,15 @@ class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not newurl.startswith("https://"):
             raise InstallError(f"refusing non-HTTPS redirect: {newurl}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        new_req = super().redirect_request(req, fp, code, msg, headers,
+                                           newurl)
+        # urllib forwards Authorization across hosts: an HF resolve
+        # redirect to a CDN (or a hostile 30x) must not carry the token.
+        if new_req is not None and urllib.parse.urlparse(
+                newurl).hostname != urllib.parse.urlparse(
+                req.full_url).hostname:
+            new_req.remove_header("Authorization")
+        return new_req
 
 
 def _opener():
@@ -228,26 +260,104 @@ def sha256_file(path: Path) -> str:
 
 # Hard cap when no expected size is known (runtime archives): a hostile
 # or broken endpoint must not fill the disk. Largest legit asset
-# (CUDA + cudart sidecar) is well under this.
+# (CUDA + cudart sidecar) is well under this. Model downloads pass an
+# explicit max_bytes (known size, or free-disk bound) instead.
 MAX_DOWNLOAD_BYTES = 4 * 1024 ** 3
+
+
+def format_bytes(n) -> str:
+    if n is None:
+        return "unknown size"
+    n = float(n)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(n) < 1024 or unit == "TB":
+            return f"{int(n)} B" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} TB"
+
+
+class ProgressTracker:
+    """Download progress with smoothed speed + ETA.
+
+    ``update(done, total)`` -> event dict {state, fraction, done_bytes,
+    total_bytes, speed_bps, eta_seconds, elapsed_seconds}.  Speed is an
+    EMA over recent chunks so the ETA does not whipsaw; resumed bytes
+    count toward done/total but not toward speed.
+    """
+
+    def __init__(self, total_bytes: int | None = None, clock=time.monotonic):
+        self.total = total_bytes
+        self._clock = clock
+        self._start = clock()
+        self._last_t = self._start
+        self._last_done = None
+        self._speed = None
+
+    def update(self, done: int, total: int | None = None) -> dict:
+        if total:
+            self.total = total
+        now = self._clock()
+        if self._last_done is not None and done > self._last_done \
+                and now > self._last_t:
+            inst = (done - self._last_done) / (now - self._last_t)
+            self._speed = inst if self._speed is None \
+                else 0.7 * self._speed + 0.3 * inst
+        self._last_done, self._last_t = done, now
+        eta = None
+        if self.total and self._speed:
+            eta = max(0.0, (self.total - done) / self._speed)
+        return {"state": "downloading",
+                "fraction": (done / self.total) if self.total else 0.0,
+                "done_bytes": done, "total_bytes": self.total,
+                "speed_bps": self._speed, "eta_seconds": eta,
+                "elapsed_seconds": now - self._start}
+
+
+def format_progress(event: dict, label: str = "") -> str:
+    """One-line progress: ``file.gguf 42%  1.2 GB/2.9 GB  18.0 MB/s ETA 1:35``."""
+    done, total = event.get("done_bytes"), event.get("total_bytes")
+    parts = []
+    if label:
+        parts.append(label)
+    if total:
+        parts.append(f"{100 * (done or 0) / total:.0f}%")
+        parts.append(f"{format_bytes(done)}/{format_bytes(total)}")
+    elif done is not None:
+        parts.append(format_bytes(done))
+    if event.get("speed_bps"):
+        parts.append(f"{format_bytes(event['speed_bps'])}/s")
+    if event.get("eta_seconds") is not None:
+        eta = int(round(event["eta_seconds"]))
+        parts.append(f"ETA {eta // 60}:{eta % 60:02d}")
+    return "  ".join(parts)
+
+
+_LOOPBACK_HTTP = re.compile(r"^http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(/|$)")
 
 
 def download_file(url: str, dest: Path, *, expected_sha256: str | None = None,
                   expected_size: int | None = None, progress_cb=None,
                   cancel_event: threading.Event | None = None,
-                  headers: dict | None = None, opener=None) -> Path:
+                  headers: dict | None = None, opener=None,
+                  max_bytes: int | None = None) -> Path:
     """Resumable HTTPS download to dest (via dest.part), verified.
 
     Checksum/size mismatch deletes the partial and raises — never leaves a
-    bad file where a loader could pick it up.
+    bad file where a loader could pick it up.  Cancellation keeps the
+    ``.part`` file so a later call resumes with a Range request.
+    Plain HTTP is refused except on loopback (local mirror / tests).
     """
-    if not url.startswith("https://"):
+    if not url.startswith("https://") and not _LOOPBACK_HTTP.match(url):
         raise InstallError(f"refusing non-HTTPS download: {url}")
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
-    if dest.exists() and expected_sha256 and sha256_file(dest) == expected_sha256:
+    if dest.exists() and expected_sha256 \
+            and sha256_file(dest) == expected_sha256.lower():
         return dest
+    if dest.exists() and not expected_sha256 and expected_size \
+            and dest.stat().st_size == expected_size:
+        return dest  # already complete at the known size (reinstall)
     existing = part.stat().st_size if part.exists() else 0
     if expected_size and existing > expected_size:
         part.unlink()
@@ -266,8 +376,14 @@ def download_file(url: str, dest: Path, *, expected_sha256: str | None = None,
                                  expected_size=expected_size,
                                  progress_cb=progress_cb,
                                  cancel_event=cancel_event, headers=headers,
-                                 opener=opener)
-        raise InstallError(f"download failed HTTP {exc.code}: {url}") from exc
+                                 opener=opener, max_bytes=max_bytes)
+        hint = (" (gated model? accept the licence / set a Hugging Face "
+                "token)" if exc.code in (401, 403) else "")
+        raise InstallError(f"download failed HTTP {exc.code} for "
+                           f"{dest.name}: {url}{hint}") from exc
+    except urllib.error.URLError as exc:
+        raise InstallError(f"download failed for {dest.name}: "
+                           f"{exc.reason} ({url})") from exc
     status = getattr(resp, "status", 200)
     append = bool(existing and status == 206)
     if existing and not append:
@@ -281,12 +397,13 @@ def download_file(url: str, dest: Path, *, expected_sha256: str | None = None,
         while True:
             if cancel_event is not None and cancel_event.is_set():
                 raise Cancelled(f"download cancelled: {dest.name}")
-            chunk = resp.read(1 << 20)
+            chunk = resp.read(1 << 18)  # 256 KiB: responsive cancel/progress
             if not chunk:
                 break
             done += len(chunk)
             cap = expected_size if expected_size is not None \
-                else MAX_DOWNLOAD_BYTES
+                else (max_bytes if max_bytes is not None
+                      else MAX_DOWNLOAD_BYTES)
             if done > cap:
                 fh.close()
                 part.unlink(missing_ok=True)
@@ -315,8 +432,9 @@ def disk_precheck(dest_dir: Path, needed_bytes: int, headroom: float = 1.1) -> N
     free = shutil.disk_usage(dest_dir).free
     if needed_bytes and free < needed_bytes * headroom:
         raise InstallError(
-            f"not enough disk: need {needed_bytes} bytes (+headroom), "
-            f"{free} free in {dest_dir}")
+            f"not enough disk space: need {format_bytes(needed_bytes)} "
+            f"(+10% headroom), only {format_bytes(free)} free in "
+            f"{dest_dir} — free space or pick a smaller quant")
 
 
 MAX_EXTRACT_BYTES = 8 * 1024 ** 3
@@ -482,7 +600,7 @@ def smoke_test(binary: Path, expect_gpu: bool = False, runner=None) -> dict:
 def install_runtime(data_dir: Path, hardware: dict | None = None,
                     progress_cb=None, cancel_event=None,
                     manifest: dict | None = None, opener=None,
-                    runner=None) -> dict:
+                    runner=None, backend: str | None = None) -> dict:
     """Download+extract+smoke the pinned llama.cpp, backend fallback chain.
 
     Layout: <data_dir>/local_data/runtime/llama.cpp-<version>-<backend>/
@@ -490,7 +608,7 @@ def install_runtime(data_dir: Path, hardware: dict | None = None,
     """
     data_dir = Path(data_dir)
     manifest = manifest or load_manifest()
-    selected = select_backend(hardware, manifest)
+    selected = select_backend(hardware, manifest, backend=backend)
     chain = [selected, *selected.get("fallbacks", [])]
     job = Job(data_dir, "install_runtime")
     errors: list[str] = []
@@ -626,13 +744,158 @@ def _quant_files(entry: dict, quant: str) -> list[dict]:
     return out
 
 
+def hf_resolve_url(repo_id: str, revision: str | None,
+                   filename: str) -> str:
+    rev = urllib.parse.quote(revision or "main", safe="")
+    path = "/".join(urllib.parse.quote(part, safe="").replace("..", "%2E%2E")
+                    for part in str(filename).split("/"))
+    return f"https://huggingface.co/{repo_id}/resolve/{rev}/{path}"
+
+
+_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
+_REVISION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+
+
+def _validate_download_file(f: dict, require_verified: bool) -> dict:
+    """Normalise+validate one descriptor/catalogue file before download.
+
+    Catalogue files (require_verified) must carry pinned revision +
+    sha256 + size — fail closed.  HF/URL descriptor files verify
+    checksum/size when known; unknown size is bounded by free disk.
+    """
+    filename = f.get("filename") or f.get("path") or f.get("name")
+    if not filename or ".." in str(filename) \
+            or str(filename).startswith("/") or "\\" in str(filename):
+        raise InstallError(f"unsafe download filename: {filename!r}")
+    repo = f.get("repo_id") or f.get("repo")
+    revision = f.get("revision")
+    url = f.get("download_url") or f.get("url")
+    if repo is not None and not _REPO_RE.fullmatch(str(repo)):
+        raise InstallError(f"unsafe repo id: {repo!r}")
+    if revision is not None and (not _REVISION_RE.fullmatch(str(revision))
+                                 or ".." in str(revision)):
+        raise InstallError(f"unsafe revision: {revision!r}")
+    if not url:
+        if not repo:
+            raise InstallError(f"file {filename!r} has no download URL "
+                               "or repo to resolve from")
+        url = hf_resolve_url(repo, revision, filename)
+    sha = f.get("sha256")
+    if sha is not None and not re.fullmatch(r"[0-9a-fA-F]{64}", str(sha)):
+        raise InstallError(f"bad sha256 for {filename!r}")
+    size = f.get("size_bytes") or f.get("size")
+    size = int(size) if size else None
+    if size is not None and size <= 0:
+        raise InstallError(f"bad size for {filename!r}")
+    if require_verified:
+        if not sha:
+            raise InstallError(f"catalogue file {filename!r} has no "
+                               "verified sha256 — refusing unverified "
+                               "download")
+        if not size:
+            raise InstallError(f"catalogue file {filename!r} has no "
+                               "verified size")
+        if not revision or not re.fullmatch(r"[0-9a-f]{40}",
+                                            str(revision)):
+            raise InstallError("catalogue revision not a pinned commit: "
+                               f"{revision!r}")
+    return {"filename": str(filename),
+            "local_name": Path(str(filename)).name,
+            "repo_id": repo, "revision": revision, "url": url,
+            "sha256": sha.lower() if sha else None, "size_bytes": size,
+            "mmproj": bool(f.get("mmproj") or f.get("_mmproj")
+                           or "mmproj" in Path(str(filename)).name.lower())}
+
+
+def download_descriptor_files(files: list[dict], dest_dir: Path, *,
+                              require_verified: bool = False,
+                              progress_cb=None, cancel_event=None,
+                              hf_token: str | None = None,
+                              opener=None) -> list[Path]:
+    """Download GGUF files (split shards included) into ``dest_dir``.
+
+    Progress events carry fraction/done/total/speed/ETA across all
+    files.  Cancellation keeps completed shards + ``.part`` files so
+    re-running resumes; other failures roll back files fetched in this
+    call (all-or-nothing across shards).  Checksum/size verified when
+    known; ``require_verified`` (catalogue) makes them mandatory.
+    Returns paths, model shards first, mmproj last.
+    """
+    dest_dir = Path(dest_dir)
+    norm = [_validate_download_file(f, require_verified) for f in files]
+    if not norm:
+        raise InstallError("no files to download")
+    local_names = [f["local_name"] for f in norm]
+    if len(set(local_names)) != len(local_names):
+        raise InstallError(
+            f"duplicate local filename(s) would overwrite each other: "
+            f"{sorted({n for n in local_names if local_names.count(n) > 1})}")
+    norm.sort(key=lambda f: f["mmproj"])
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    known_total = sum(f["size_bytes"] for f in norm if f["size_bytes"]) \
+        if all(f["size_bytes"] for f in norm) else None
+    # Disk gate counts only bytes not already on disk (resume/reinstall).
+    remaining = 0
+    for f in norm:
+        dest = dest_dir / f["local_name"]
+        have = dest.stat().st_size if dest.exists() else 0
+        part = dest.with_name(dest.name + ".part")
+        have = max(have, part.stat().st_size if part.exists() else 0)
+        if f["size_bytes"]:
+            remaining += max(0, f["size_bytes"] - have)
+    if remaining:
+        disk_precheck(dest_dir, remaining)
+    free_cap = shutil.disk_usage(dest_dir).free
+    tracker = ProgressTracker(known_total)
+    fetched: list[Path] = []
+    pre_existing = {(dest_dir / f["local_name"]) for f in norm
+                    if (dest_dir / f["local_name"]).exists()}
+    done_base = 0
+    try:
+        for f in norm:
+            dest = dest_dir / f["local_name"]
+
+            def cb(frac, done, tot, base=done_base, f=f):
+                if progress_cb:
+                    event = tracker.update(base + done, known_total)
+                    event["file"] = f["local_name"]
+                    progress_cb(event)
+
+            # HF token only ever goes to huggingface.co, never to a
+            # descriptor-supplied third-party URL.
+            headers = {"Authorization": f"Bearer {hf_token}"} \
+                if hf_token and urllib.parse.urlparse(f["url"]).hostname \
+                == "huggingface.co" else None
+            download_file(
+                f["url"], dest, expected_sha256=f["sha256"],
+                expected_size=f["size_bytes"], progress_cb=cb,
+                cancel_event=cancel_event, headers=headers, opener=opener,
+                max_bytes=(f["size_bytes"] if f["size_bytes"]
+                           else free_cap))
+            fetched.append(dest)
+            done_base += f["size_bytes"] or dest.stat().st_size
+            if progress_cb:
+                event = tracker.update(done_base, known_total)
+                event["file"] = f["local_name"]
+                progress_cb(event)
+    except Cancelled:
+        raise  # partials + finished shards stay for resume
+    except Exception:
+        for p in fetched:
+            if p not in pre_existing:
+                p.unlink(missing_ok=True)
+        raise
+    return fetched
+
+
 def download_model(entry: dict, quant: str, data_dir: Path, progress_cb=None,
                    cancel_event=None, hf_token: str | None = None,
                    opener=None, include_mmproj: bool = False) -> list[Path]:
-    """Download a model quant from HF at the pinned revision.
+    """Download a catalogue model quant from HF at the pinned revision.
 
-    All-or-nothing across shards: any failure removes files fetched in this
-    call. Returns local file paths under local_data/models/<id>/.
+    Verified all-or-nothing across shards (cancel keeps partials for
+    resume). Returns local paths under local_data/models/<id>/,
+    mmproj last when included.
     """
     data_dir = Path(data_dir)
     catalogue_id = safe_id(entry.get("id") or entry.get("catalogue_id"),
@@ -641,33 +904,7 @@ def download_model(entry: dict, quant: str, data_dir: Path, progress_cb=None,
     files = _quant_files(entry, quant)
     if not include_mmproj:
         files = [f for f in files if not f.get("mmproj")]
-    # mmproj last so callers can split it from the model shards.
-    files.sort(key=lambda f: bool(f.get("mmproj")))
     dest_dir = data_dir / "local_data" / "models" / catalogue_id
-    total = sum(f["size"] or 0 for f in files)
-    disk_precheck(dest_dir, total)
-    headers = {"Authorization": f"Bearer {hf_token}"} if hf_token else None
-    fetched: list[Path] = []
-    done_bytes = 0
-    try:
-        for f in files:
-            url = (f"https://huggingface.co/{f['repo']}/resolve/"
-                   f"{f['revision']}/{f['filename']}")
-            dest = dest_dir / f["local_name"]
-
-            def cb(frac, done, tot, base=done_bytes, size=f["size"]):
-                if progress_cb:
-                    overall = ((base + done) / total) if total else frac
-                    progress_cb({"state": "downloading", "fraction": overall,
-                                 "file": f["local_name"]})
-            download_file(url, dest, expected_sha256=f["sha256"],
-                          expected_size=f["size"], progress_cb=cb,
-                          cancel_event=cancel_event, headers=headers,
-                          opener=opener)
-            fetched.append(dest)
-            done_bytes += f["size"] or dest.stat().st_size
-    except Exception:
-        for p in fetched:
-            p.unlink(missing_ok=True)
-        raise
-    return fetched
+    return download_descriptor_files(
+        files, dest_dir, require_verified=True, progress_cb=progress_cb,
+        cancel_event=cancel_event, hf_token=hf_token, opener=opener)

@@ -2,10 +2,13 @@
 
 Flow (one command):
     1. Bootstrap   — detect OS, check Python >= 3.10, create venv, install deps
-    2. Provider    — grouped picker: FREE TIER / NO API KEY REQUIRED /
-                     PAID TIER / LOCAL MODELS; Kilo gets a free-model
+    2. Provider    — selector (arrows on a TTY, compact numbered list
+                     when piped): FREE — API KEY REQUIRED / FREE — NO
+                     API KEY / PAID (collapsed behind "More providers…")
+                     / LOCAL MODELS; default is the current provider
+                     (fresh install: Kilo); Kilo gets a free-model
                      picker, keyed providers collect API keys
-                     (EOF/non-interactive defaults to Kilo, no keys needed)
+                     (EOF/non-interactive defaults to current/Kilo)
     3. Start proxy — launch with a supervisor so it stays alive after exit
     4. Verify      — confirm /health is up and keys are loaded (Kilo: health only)
     5. (Optional)  — ensure the `atlas` CLI shim (install or update, never asked)
@@ -420,72 +423,108 @@ def _verify(repo: Path, expected_keys: int) -> tuple[bool, str]:
     return True, f"healthy on 127.0.0.1:{port} with {len(actual_keys)} key(s)"
 
 
-# Clean separation: FREE TIER, NO API KEY REQUIRED, PAID TIER, LOCAL MODELS.
+# Clean separation: FREE — API KEY REQUIRED / FREE — NO API KEY / PAID /
+# LOCAL MODELS. Numbering is stable (1-17) for piped input; the selector
+# collapses the paid group behind "More providers…" on screen.
 _PROVIDER_GROUPS = [
-    ("FREE TIER", "API key required — free allowances", [
-        ("1", "OpenRouter — 50 requests per day, per API key.", "openrouter"),
-        ("2", "NVIDIA — Generous free usage and capable models, but "
-              "slower response times.", "nvidia"),
-        ("3", "Dahl — DeepSeek, GLM and MiniMax on a signup token grant.", "dahl"),
-        ("4", "Inferaft — DeepSeek V4.1 Flash, 5M free tokens per day.", "inferaft"),
+    ("FREE — API KEY REQUIRED", "free allowances", [
+        ("1", "OpenRouter — 50 req/day per API key", "openrouter"),
+        ("2", "NVIDIA — generous free tier · slower", "nvidia"),
+        ("3", "Dahl — signup token grant", "dahl"),
+        ("4", "Inferaft — DeepSeek V4.1 Flash · 5M tok/day", "inferaft"),
     ]),
-    ("NO API KEY REQUIRED", "Free anonymous access", [
-        ("5", "Kilo — 200 requests per hour, per IP.", "kilo"),
+    ("FREE — NO API KEY", "free anonymous access", [
+        ("5", "Kilo — 200 req/hour per IP", "kilo"),
     ]),
-    ("PAID TIER", "WARNING: billed to your provider account", [
-        ("6", "OpenAI — GPT models (PAID).", "openai"),
-        ("7", "Anthropic — Claude models (PAID).", "anthropic"),
-        ("8", "Google — Gemini models (PAID).", "google"),
-        ("9", "xAI — Grok models (PAID).", "xai"),
-        ("10", "DeepSeek — DeepSeek models (PAID).", "deepseek"),
-        ("11", "Z.ai — GLM models (PAID / Coding Plan).", "zai"),
-        ("12", "Moonshot — Kimi models (PAID).", "moonshot"),
-        ("13", "MiniMax — MiniMax models (PAID).", "minimax"),
-        ("14", "Alibaba — Qwen models (PAID).", "alibaba"),
-        ("15", "Mistral — Mistral models (PAID).", "mistral"),
-        ("16", "Cohere — Command models (PAID).", "cohere"),
+    ("PAID — BILLED TO YOUR ACCOUNT", "billed to your provider account", [
+        ("6", "OpenAI — GPT models", "openai"),
+        ("7", "Anthropic — Claude models", "anthropic"),
+        ("8", "Google — Gemini models", "google"),
+        ("9", "xAI — Grok models", "xai"),
+        ("10", "DeepSeek — DeepSeek models", "deepseek"),
+        ("11", "Z.ai — GLM models", "zai"),
+        ("12", "Moonshot — Kimi models", "moonshot"),
+        ("13", "MiniMax — MiniMax models", "minimax"),
+        ("14", "Alibaba — Qwen models", "alibaba"),
+        ("15", "Mistral — Mistral models", "mistral"),
+        ("16", "Cohere — Command models", "cohere"),
     ]),
-    ("LOCAL MODELS", "Your own server — give Atlas its URL", [
-        ("17", "Local model — your own server, give Atlas its URL.", "local"),
+    ("LOCAL MODELS", "run on your own hardware", [
+        ("17", "Local model — run on your own hardware", "local"),
     ]),
 ]
 _PROVIDER_CHOICES = [
-    (*choice, {"FREE TIER": "free", "NO API KEY REQUIRED": "no_api_key",
-               "PAID TIER": "paid", "LOCAL MODELS": "local"}[heading])
+    (*choice, {"FREE — API KEY REQUIRED": "free",
+               "FREE — NO API KEY": "no_api_key",
+               "PAID — BILLED TO YOUR ACCOUNT": "paid",
+               "LOCAL MODELS": "local"}[heading])
     for heading, _s, choices in _PROVIDER_GROUPS
     for choice in choices
 ]
 _KILO_DEFAULT_MODEL = "kilo-auto/free"
 
 
-def _pick_provider() -> str:
-    """Provider picker (first credential step). EOF/non-TTY → kilo.
+def _selector():
+    """The shared provider selector (atlas/bin/selector.py, stdlib only,
+    so it works before the venv/deps exist)."""
+    bin_dir = str(Path(__file__).resolve().parent.parent / "atlas" / "bin")
+    if bin_dir not in sys.path:
+        sys.path.insert(0, bin_dir)
+    import selector
+    return selector
 
-    Non-interactive installs cannot enter API keys, so the approved
-    default is Kilo: the install completes with no keys. Interactive
-    behaviour is unchanged — the picker is offered first and Enter
-    keeps the Kilo default.
-    """
-    _section("PROVIDER")
-    CONSOLE.print("Choose how Atlas connects to AI models. You can change "
-                  "your provider and model later using [bold]atlas switch[/bold].")
-    for heading, subtitle, choices in _PROVIDER_GROUPS:
-        CONSOLE.print(f"[bold]{heading}[/bold]")
-        CONSOLE.print(subtitle)
-        for num, label, _slug in choices:
-            CONSOLE.print(f"{num}. {label}")
+
+def _current_provider(repo: Path) -> str | None:
+    """Configured provider slug from runtime_provider.json, if any."""
     try:
-        choice = Prompt.ask(
-            "Selection",
-            choices=[num for num, _label, _slug, _cat in _PROVIDER_CHOICES],
-            default="5",
-        )
-    except (EOFError, KeyboardInterrupt):
-        CONSOLE.print("  [dim]No selection (EOF) — defaulting to Kilo "
-                      "(no API key).[/dim]")
-        return "kilo"
-    slug = next((s for n, _l, s, _c in _PROVIDER_CHOICES if n == choice), "kilo")
-    return slug
+        import json as _json
+        data = _json.loads(core.runtime_provider_file(repo).read_text(
+            encoding="utf-8", errors="replace"))
+        key = str(data.get("provider") or "").strip().lower()
+        return key or None
+    except Exception:
+        return None
+
+
+def _pick_provider(repo: Path | None = None) -> str:
+    """Provider selector (first credential step).
+
+    Arrow keys on a TTY, compact numbered list (same 1-17 numbering)
+    when piped; ``ATLAS_PROVIDER=<slug>`` drives it non-interactively.
+    The default is the CURRENT provider — fresh installs default to
+    Kilo so a keyless install completes. EOF/Esc keeps that default.
+    (The old menu hardcoded Kilo as the prompt default, so a Local
+    user saw 17 in the list but "(5)" in the prompt.)
+    """
+    repo = repo or core.repo_root()
+    current = _current_provider(repo)
+    sel = _selector()
+    options = []
+    for num, label, slug, cat in _PROVIDER_CHOICES:
+        name, _, desc = label.partition(" — ")
+        options.append(sel.ProviderOption(
+            slug, name, desc, cat, number=int(num)))
+    CONSOLE.print("\n[dim]Choose how Atlas connects to AI models — change "
+                  "anytime with [bold]atlas switch[/bold].[/dim]")
+    key = sel.select_provider(
+        options, current_key=current, default_key="kilo",
+        title="Provider", back_label="keep default",
+        env_var="ATLAS_PROVIDER")
+    if key is None:
+        key = current if current in {s for _n, _l, s, _c in _PROVIDER_CHOICES} \
+            else "kilo"
+        CONSOLE.print(f"  [dim]No selection — keeping {key}.[/dim]")
+    return key
+
+
+def _try_local_discovery(repo: Path):
+    """Local discovery browser handoff (see selector for the contract).
+
+    Returns a LocalDiscoveryResult; ``available=False`` (or a backed-out
+    ``model=None``) means the caller uses the existing local flow.
+    """
+    return _selector().run_local_discovery_handoff(
+        repo, current_provider=_current_provider(repo))
 
 
 def _kilo_models(repo: Path) -> list:
@@ -1125,15 +1164,24 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
     osmod = _os_module()
 
     # ---- Step 2: Provider + credentials ----
-    # Provider picker FIRST. EOF/non-interactive → Kilo (approved option A)
-    # so keyless installs complete without API keys. Interactive users
-    # keep the full choice; OpenRouter/NVIDIA/Dahl collect keys.
-    provider = _pick_provider()
+    # Provider selector FIRST. Default = current provider (fresh
+    # install: Kilo, so keyless installs complete without API keys).
+    # Interactive users keep the full choice; keyed providers collect keys.
+    provider = _pick_provider(repo)
     selected_model = ""
     expected_keys = 0
     key_path: Path | None = None
     if provider == "local":
-        selected_model = _configure_local(repo)
+        # Hand off to the local discovery browser when it exists;
+        # unavailable/backed-out falls through to the existing flow.
+        discovery = _try_local_discovery(repo)
+        if discovery.available and discovery.model:
+            selected_model = discovery.model
+        else:
+            if discovery.error:
+                CONSOLE.print(f"  [dim]Local discovery unavailable "
+                              f"({discovery.error}); using manual setup.[/dim]")
+            selected_model = _configure_local(repo)
         CONSOLE.print(f"  [green]✓ Local model selected[/green] — model "
                       f"[bold]{selected_model}[/bold].")
     elif provider == "kilo":

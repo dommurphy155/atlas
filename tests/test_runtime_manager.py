@@ -68,17 +68,19 @@ def test_spec_key_never_in_argv_and_key_file_0600(tmp_path):
     assert spec.pid_file == mgr.local_dir / "run.pid"
 
 
-def test_install_model_preset_context_floor_and_remove(tmp_path, monkeypatch):
+def test_install_model_preset_context_honoured_and_remove(tmp_path, monkeypatch):
     mgr = _manager(tmp_path)
     monkeypatch.setattr(installer, "download_model",
                         lambda entry, quant, data_dir, **kw:
                         _fake_download(mgr))
-    record = mgr.install_model(_entry(), "Q4_K_M", context=4096)
-    assert record["context"] == 32768  # agent floor pinned
+    record = mgr.install_model(_entry(), "Q4_K_M", context=8192)
+    # Context is the user's call: 8192 installs as chosen (agent-ready
+    # >=32768 is guidance at configure time, never a silent floor).
+    assert record["context"] == 8192
     assert record["preset_name"] == "qwen-test-q4_k_m"
     preset = mgr.preset_file.read_text()
     assert "[qwen-test-q4_k_m]" in preset
-    assert "ctx-size = 32768" in preset
+    assert "ctx-size = 8192" in preset
     assert "cache-type-k = q8_0" in preset and "parallel = 1" in preset
     assert mgr.jobs()[-1]["state"] == "ready"
 

@@ -241,10 +241,12 @@ def test_switch_pure_helpers(tmp_path, monkeypatch):
 
 def test_switch_pick_provider_and_restart(tmp_path, monkeypatch, capsys):
     import bin.switch as sw
-    import rich.prompt
-    monkeypatch.setattr(rich.prompt.Prompt, "ask", staticmethod(lambda *a, **k: "2"))
+    # Piped fallback: stable numbering, "2" is NVIDIA.
+    monkeypatch.setattr(sw, "RUNTIME_PROVIDER_FILE",
+                        tmp_path / "runtime_provider.json")
+    monkeypatch.setattr("builtins.input", lambda prompt="": "2")
     label = sw._pick_provider()
-    assert label in ("OpenRouter", "NVIDIA")
+    assert label == "NVIDIA"
 
     calls = []
 

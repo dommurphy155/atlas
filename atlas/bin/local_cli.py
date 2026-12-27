@@ -1,30 +1,32 @@
-"""``atlas local`` — managed local models (plan §6 CLI parity).
+"""``atlas local`` / ``atlas models`` — managed local models.
 
     atlas local hardware              detected host hardware + summary
     atlas local catalogue [--all]     catalogue rated for this host
-    atlas local install <id> [--quant Q] [--context N] [--mmproj]
-    atlas local list                  installed managed models
-    atlas local load <preset>         load a model in the managed runtime
-    atlas local unload [preset]       unload (default: current)
-    atlas local remove <preset>       uninstall a managed model
-    atlas local status                config sources + runtime status
-    atlas local select <preset>       start+load+activate managed model
-    atlas local probe <preset>        tool-call probe suite
-    atlas local benchmark <preset>    measured tok/s vs estimate
-    atlas local catalogue-update URL  verified remote catalogue refresh
-    atlas local runtime install|start|stop
+    atlas local install <id> [opts]   configure -> summary -> download
+    atlas models list|install|remove|switch|config|connect
+    atlas local load/unload/select/probe/benchmark/status
+    atlas local runtime install|start|stop|restart
 
-The heavy lifting lives in ``localmodels/`` (hardware / estimator /
-catalogue / runtime_manager), imported lazily per command so a partial
-install fails with a clear message instead of breaking the whole CLI.
-This module is a thin control plane: minimal output, no supervision —
-the managed llama-server runs as its own service (plan §4.5).
+Selecting/configuring a model downloads nothing: quant (from actually
+available GGUF files), context and optional advanced settings are
+chosen first, a deployment summary is shown, and only Install starts
+the resumable download (Ctrl-C cancels safely, partials resume).
+``atlas switch`` remains the central provider/model picker; these
+commands manage the installed-model registry behind it.
+
+Heavy lifting lives in ``localmodels/`` (deployment / installer /
+runtime_manager), imported lazily per command. Thin control plane:
+the managed llama-server runs as its own service.
 """
 from __future__ import annotations
 
 import inspect
+import json
 import os
+import signal
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -33,18 +35,49 @@ usage: atlas local <command> [args]
 
   hardware                     detected host hardware
   catalogue [--all]            models rated for this host (--all: show all)
-  install <id> [--quant Q] [--context N] [--mmproj]
-                               download + register a catalogue model
-  list                         installed managed models
+  install <id> [options]       configure, review summary, then download
+  install --hf ORG/REPO --file F.gguf [--file SHARD...] [options]
+  install --descriptor FILE.json | --url URL | --path FILE.gguf
+      --quant Q                quant (must exist for this model)
+      --context N              context tokens (4096..65536/custom;
+                               >=32768 agent-ready, smaller allowed)
+      --gpu-layers auto|N  --threads N  --batch N
+      --flash-attn auto|on|off  --kv-quant Q  --backend B
+      --mmproj / --no-mmproj   vision projector when available
+      --yes                    skip interactive configure/summary
+      --dry-run                show summary only; download nothing
+      --activate               select the model after installing
+  list                         installed models (sizes, active marker)
+  config <preset> [options]    show / change context + advanced opts
+  connect <url> [model]        connect external OpenAI-compatible server
   load <preset>                load a model in the managed runtime
   unload [preset]              unload a model (default: current)
-  remove <preset>              uninstall a managed model
+  remove <preset>              uninstall a managed model (reclaim disk)
   status                       config sources + managed runtime status
   select <preset>              start + load + activate managed model
   probe <preset>               tool-call probe suite (measured, not claimed)
   benchmark <preset>           measured tok/s recorded beside estimate
   catalogue-update <url>       fetch verified remote catalogue (fail-closed)
-  runtime install|start|stop   managed llama.cpp runtime lifecycle
+  runtime install|start|stop|restart
+                               managed llama.cpp runtime lifecycle
+"""
+
+MODELS_USAGE = """\
+usage: atlas models <command> [args]
+
+  list                         installed models (sizes, active marker)
+  install <id> [options]       configure -> summary -> download
+                               (same options as `atlas local install`)
+  switch <preset>              make an installed model active
+  config <preset> [options]    show / change context + advanced opts
+      --context N  --gpu-layers auto|N  --threads N  --batch N
+      --flash-attn auto|on|off  --kv-quant Q  --backend B
+  remove <preset>              uninstall + reclaim disk
+  connect <url> [model]        connect external server (custom source)
+  start | stop | restart       managed runtime lifecycle
+  status                       config sources + runtime status
+
+`atlas switch` remains the central provider/model picker.
 """
 
 
@@ -103,6 +136,53 @@ def _providers():
 def _runtime_manager():
     mod = _import_localmodels("runtime_manager")
     return mod.RuntimeManager(str(_data_dir()))
+
+
+def _hardware() -> dict:
+    """Best-effort host profile for estimates/summary (never fatal)."""
+    try:
+        hardware = _import_localmodels("hardware")
+        return _call(hardware.detect_hardware, (str(_data_dir()),), ()) or {}
+    except Exception:  # noqa: BLE001 — estimates degrade, install proceeds
+        return {}
+
+
+class _ProgressRenderer:
+    """Throttled one-line download progress (size/speed/ETA)."""
+
+    def __init__(self):
+        self._last = 0.0
+        self._tty = sys.stdout.isatty()
+
+    def __call__(self, event):
+        if not isinstance(event, dict):
+            return
+        state = event.get("state")
+        if state == "installing_runtime":
+            print("installing managed llama.cpp runtime…")
+            return
+        if state != "downloading":
+            return
+        now = time.monotonic()
+        frac = event.get("fraction") or 0
+        if now - self._last < 0.25 and frac < 1.0:
+            return
+        self._last = now
+        installer = _import_localmodels("installer")
+        line = installer.format_progress(event, event.get("file") or "")
+        if self._tty:
+            print(f"\r{line:<100}", end="", flush=True)
+            if frac >= 1.0:
+                print()
+        else:
+            print(line)
+
+
+_ADVANCED_FLAGS = {
+    "--gpu-layers": "gpu_layers", "--threads": "cpu_threads",
+    "--batch": "batch_size", "--flash-attn": "flash_attention",
+    "--kv-quant": "kv_quant", "--backend": "backend",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -338,9 +418,11 @@ def _default_quant(entry: Any) -> str:
     return "Q4_K_M"
 
 
-def cmd_install(model_id: str, quant: str | None = None,
-                context: int | None = None,
-                include_mmproj: bool = False) -> int:
+def _cmd_install_legacy(model_id: str, quant: str | None = None,
+                        context: int | None = None,
+                        include_mmproj: bool = False) -> int:
+    """Pre-deployment-flow install for partial installs whose runtime
+    manager has no install_configured (kept for compatibility)."""
     catalogue_mod = _import_localmodels("catalogue")
     get_entry = getattr(catalogue_mod, "get_entry", None)
     entry = None
@@ -406,6 +488,153 @@ def cmd_install(model_id: str, quant: str | None = None,
     return 0
 
 
+def _resolve_install_model(opts: dict):
+    """Catalogue id / --hf / --descriptor / --url / --path -> model dict.
+
+    Resolution/configure download nothing; only deploy() transfers."""
+    deployment = _import_localmodels("deployment")
+    if opts.get("descriptor_file"):
+        raw = json.loads(Path(opts["descriptor_file"]).read_text(
+            encoding="utf-8"))
+        return deployment.normalize_descriptor(raw)
+    if opts.get("hf_repo"):
+        if not opts.get("files"):
+            raise ValueError("--hf needs at least one --file F.gguf "
+                             "(list every shard of a split GGUF)")
+        return deployment.normalize_descriptor({
+            "source": "hf", "repo_id": opts["hf_repo"],
+            "filenames": opts["files"], "quant": opts.get("quant"),
+            "revision": opts.get("revision"),
+            "context_max": opts.get("context_max"),
+            "size": opts.get("size_bytes")})
+    if opts.get("url"):
+        filename = opts["url"].split("?")[0].rstrip("/").split("/")[-1]
+        return deployment.normalize_descriptor({
+            "source": "url", "download_url": opts["url"],
+            "filename": filename, "quant": opts.get("quant"),
+            "context_max": opts.get("context_max")})
+    if opts.get("path"):
+        return deployment.normalize_descriptor({
+            "source": "path", "local_path": opts["path"],
+            "filename": Path(opts["path"]).name,
+            "quant": opts.get("quant"),
+            "context_max": opts.get("context_max")})
+    model_id = opts.get("model_id")
+    catalogue_mod = _import_localmodels("catalogue")
+    get_entry = getattr(catalogue_mod, "get_entry", None)
+    entry = None
+    if callable(get_entry):
+        entry = _call(get_entry, (model_id,),
+                      (_catalogue_entries(catalogue_mod), model_id))
+    if entry is None:
+        raise LookupError(f"unknown catalogue model: {model_id} "
+                          "(see `atlas local catalogue --all`)")
+    _licence_warnings(entry)
+    return deployment.normalize_descriptor(entry)
+
+
+def cmd_install(opts: dict) -> int:
+    """Configure -> summary (Install/Back) -> download. No download
+    happens before the summary is accepted / --yes / non-TTY script use."""
+    mgr = _runtime_manager()
+    if not callable(getattr(mgr, "install_configured", None)):
+        if not opts.get("model_id"):
+            print("error: this build's runtime manager only supports "
+                  "catalogue installs", file=sys.stderr)
+            return 1
+        return _cmd_install_legacy(opts["model_id"], opts.get("quant"),
+                                   opts.get("context"),
+                                   bool(opts.get("include_mmproj")))
+    deployment = _import_localmodels("deployment")
+    try:
+        model = _resolve_install_model(opts)
+    except LookupError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    hardware = _hardware()
+    defaults = {"quant": opts.get("quant"), "context": opts.get("context"),
+                "advanced": opts.get("advanced") or {}}
+    interactive = sys.stdin.isatty() and sys.stdout.isatty() \
+        and not opts.get("yes") and not opts.get("dry_run")
+    if interactive:
+        runtime = (mgr.installed() or {}).get("runtime")
+        config = deployment.configure_interactively(
+            model, hardware=hardware, defaults=defaults, runtime=runtime)
+        if config is None:
+            print("cancelled — nothing downloaded")
+            return 130
+    else:
+        try:
+            config = deployment.build_config(
+                model, quant=opts.get("quant"),
+                context=opts.get("context"),
+                advanced=opts.get("advanced") or {}, hardware=hardware,
+                include_mmproj=opts.get("include_mmproj") is not False)
+        except deployment.ConfigError as e:
+            for err in e.errors:
+                print(f"error: {err}", file=sys.stderr)
+            return 2
+        runtime = (mgr.installed() or {}).get("runtime")
+        print(deployment.render_summary(model, config, hardware, runtime))
+        if opts.get("dry_run"):
+            print("dry run — nothing downloaded")
+            return 0
+        if not opts.get("yes"):
+            print("error: non-interactive install needs --yes to confirm "
+                  "the summary above (or --dry-run to preview only); "
+                  "nothing downloaded", file=sys.stderr)
+            return 2
+    cancel_event = threading.Event()
+    previous_handler = None
+    if threading.current_thread() is threading.main_thread():
+        def _sigint(_signum, _frame):
+            if cancel_event.is_set():
+                raise KeyboardInterrupt
+            cancel_event.set()
+            print("\ncancelling… (partial download kept for resume; "
+                  "Ctrl-C again to force)")
+        try:
+            previous_handler = signal.signal(signal.SIGINT, _sigint)
+        except (ValueError, OSError):
+            previous_handler = None
+    try:
+        result = deployment.deploy(
+            model, config, str(_data_dir()), manager=mgr,
+            hardware=hardware, progress_cb=_ProgressRenderer(),
+            cancel_event=cancel_event, start_runtime=True,
+            activate=bool(opts.get("activate")))
+    except KeyboardInterrupt:
+        print("cancelled — partial download kept; re-run install to resume",
+              file=sys.stderr)
+        return 130
+    except Exception as e:  # noqa: BLE001 — meaningful installer errors
+        if type(e).__name__ == "Cancelled":
+            print(f"cancelled: {e}", file=sys.stderr)
+            return 130
+        if os.environ.get("ATLAS_DEBUG"):
+            raise
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    finally:
+        if previous_handler is not None:
+            signal.signal(signal.SIGINT, previous_handler)
+    for warning in result.get("warnings") or []:
+        print(f"warning: {warning}", file=sys.stderr)
+    preset = result.get("preset_name")
+    if result.get("source") == "existing":
+        print(f"✓ connected {preset} at {result.get('base_url')}")
+        return 0
+    cfg = _providers().load_local_config(str(_data_dir()))
+    _env_warning(cfg["env_overrides"])
+    if opts.get("activate"):
+        print(f"✓ installed and selected {preset} "
+              f"(ctx {result.get('context')}, {result.get('quant')})")
+    else:
+        print(f"✓ installed {preset} — select it with "
+              f"`atlas models switch {preset}` or `atlas switch --local`")
+    return 0
+
+
 def cmd_select(preset: str) -> int:
     mgr = _runtime_manager()
     result = _call(mgr.select, (preset,))
@@ -452,26 +681,90 @@ def cmd_catalogue_update(url: str) -> int:
 
 def cmd_list() -> int:
     mgr = _runtime_manager()
-    installed = _call(mgr.installed, ()) or []
-    if isinstance(installed, dict):  # registry {runtime, models, jobs}
-        installed = installed.get("models") or []
+    if callable(getattr(mgr, "list_models", None)):
+        installed = mgr.list_models()
+    else:
+        installed = _call(mgr.installed, ()) or []
+        if isinstance(installed, dict):
+            installed = installed.get("models") or []
     if not installed:
-        print("no managed models installed")
+        print("no managed models installed — "
+              "`atlas local catalogue` to browse, "
+              "`atlas models install <id>` to install")
         return 0
+    total = 0
     for item in installed:
         name = _get(item, "preset_name", "id", "catalogue_id", "model",
                     default="?")
-        bits = [str(name)]
+        bits = [("* " if _get(item, "active") else "  ") + str(name)]
         quant = _get(item, "quant")
         if quant:
             bits.append(str(quant))
-        size = _get(item, "size_bytes", "size")
+        size = _get(item, "size_on_disk_bytes", "size_bytes", "size")
         if size:
             bits.append(_fmt_bytes(size))
+            total += int(size)
         ctx = _get(item, "context", "context_length")
         if ctx:
             bits.append(f"ctx {ctx}")
+        if _get(item, "active"):
+            bits.append("(active)")
         print("  ".join(bits))
+    if total:
+        print(f"total: {_fmt_bytes(total)} across {len(installed)} model(s)")
+    return 0
+
+
+def cmd_config(preset: str, opts: dict) -> int:
+    """Show a model's config, or change context/advanced in place."""
+    mgr = _runtime_manager()
+    changes = {k: v for k, v in (opts.get("advanced") or {}).items()}
+    if not opts.get("context") and not changes and not opts.get("quant"):
+        for item in (mgr.list_models() if callable(
+                getattr(mgr, "list_models", None)) else []):
+            if _get(item, "preset_name") == preset:
+                _print_kv({k: item.get(k) for k in (
+                    "preset_name", "display_name", "quant", "context",
+                    "context_max", "size_bytes", "advanced", "active")
+                    if item.get(k) is not None})
+                return 0
+        print(f"error: model not installed: {preset}", file=sys.stderr)
+        return 1
+    if not callable(getattr(mgr, "reconfigure", None)):
+        print("error: reconfigure unavailable in this build",
+              file=sys.stderr)
+        return 1
+    result = mgr.reconfigure(preset, context=opts.get("context"),
+                             advanced=changes or None,
+                             quant=opts.get("quant"))
+    for warning in result.get("warnings") or []:
+        print(f"warning: {warning}", file=sys.stderr)
+    print(f"✓ {preset}: ctx {result.get('context')}, "
+          f"quant {result.get('quant')} — {result.get('note')}")
+    return 0
+
+
+def cmd_connect(url: str, model: str | None = None,
+                api_key_env: str | None = None,
+                activate: bool = True) -> int:
+    """Connect an external OpenAI-compatible server (custom source)."""
+    api_key = os.environ.get(api_key_env, "") if api_key_env else ""
+    if api_key_env and not api_key:
+        print(f"warning: ${api_key_env} is empty/unset", file=sys.stderr)
+    mgr = _runtime_manager()
+    if callable(getattr(mgr, "connect_external", None)):
+        result = mgr.connect_external(url, model or "local-model",
+                                      api_key=api_key, activate=activate)
+    else:
+        cfg = _providers().save_custom_local_config(
+            str(_data_dir()), url, model or "local-model", api_key,
+            activate=activate)
+        result = {"base_url": cfg["custom"]["base_url"],
+                  "model": cfg["custom"]["model"],
+                  "env_overrides": cfg["env_overrides"]}
+    _env_warning(result.get("env_overrides") or {})
+    print(f"✓ connected {result['model']} at {result['base_url']} "
+          "(custom source; managed models untouched)")
     return 0
 
 
@@ -508,8 +801,14 @@ def cmd_unload(preset: str | None = None) -> int:
 
 def cmd_remove(preset: str) -> int:
     mgr = _runtime_manager()
-    _print_kv(_call(mgr.remove, (preset,)))
-    print(f"✓ removed {preset}")
+    result = _call(mgr.remove, (preset,))
+    reclaimed = _get(result, "reclaimed_bytes")
+    suffix = f" — reclaimed {_fmt_bytes(reclaimed)}" if reclaimed else ""
+    if _get(result, "external_file_kept"):
+        suffix += " (your GGUF file kept; only registration removed)"
+    if _get(result, "was_active"):
+        suffix += " (was active; managed slot cleared)"
+    print(f"✓ removed {preset}{suffix}")
     return 0
 
 
@@ -542,6 +841,9 @@ def cmd_runtime(action: str) -> int:
     elif action == "stop":
         _print_kv(_call(mgr.stop, ()))
         print("✓ managed runtime stopped")
+    elif action == "restart":
+        _print_kv(_call(mgr.restart, ()))
+        print("✓ managed runtime restarted")
     else:
         print(USAGE, file=sys.stderr)
         return 2
@@ -552,67 +854,160 @@ def cmd_runtime(action: str) -> int:
 # Dispatch
 # ---------------------------------------------------------------------------
 
-def _parse_install_args(rest: list[str]):
-    model_id = quant = None
-    context = None
-    include_mmproj = False
+def _parse_config_args(rest: list[str], *, install: bool = False) -> dict:
+    """Shared install/config flags -> opts dict (ValueError on misuse)."""
+    opts: dict[str, Any] = {"advanced": {}, "files": [],
+                            "include_mmproj": None}
+    value_flags = {"--quant": "quant", "--context": "context",
+                   "--hf": "hf_repo", "--descriptor": "descriptor_file",
+                   "--url": "url", "--path": "path",
+                   "--revision": "revision",
+                   "--context-max": "context_max", "--size": "size_bytes",
+                   "--api-key-env": "api_key_env"}
     i = 0
     while i < len(rest):
         arg = rest[i]
-        if arg == "--quant" and i + 1 < len(rest):
-            quant = rest[i + 1]
-            i += 2
-        elif arg.startswith("--quant="):
-            quant = arg.split("=", 1)[1]
-            i += 1
-        elif arg == "--context" and i + 1 < len(rest):
-            context = int(rest[i + 1])
-            i += 2
-        elif arg.startswith("--context="):
-            context = int(arg.split("=", 1)[1])
-            i += 1
+        flag, eq, inline = arg.partition("=")
+        if flag in value_flags or flag in _ADVANCED_FLAGS \
+                or flag == "--file":
+            if eq:
+                value, i = inline, i + 1
+            elif i + 1 < len(rest):
+                value, i = rest[i + 1], i + 2
+            else:
+                raise ValueError(f"{flag} needs a value")
+            if flag == "--file":
+                opts["files"].append(value)
+            elif flag in _ADVANCED_FLAGS:
+                opts["advanced"][_ADVANCED_FLAGS[flag]] = value
+            elif flag == "--context":
+                deployment = _import_localmodels("deployment")
+                opts["context"] = deployment.parse_context(value)
+            elif flag in ("--context-max", "--size"):
+                opts[value_flags[flag]] = int(value)
+            else:
+                opts[value_flags[flag]] = value
         elif arg == "--mmproj":
-            include_mmproj = True
+            opts["include_mmproj"] = True
             i += 1
-        elif not arg.startswith("-") and model_id is None:
-            model_id = arg
+        elif arg == "--no-mmproj":
+            opts["include_mmproj"] = False
+            i += 1
+        elif arg in ("--yes", "-y"):
+            opts["yes"] = True
+            i += 1
+        elif arg == "--dry-run":
+            opts["dry_run"] = True
+            i += 1
+        elif arg == "--activate":
+            opts["activate"] = True
+            i += 1
+        elif arg == "--no-activate":
+            opts["activate"] = False
+            i += 1
+        elif not arg.startswith("-") and "model_id" not in opts:
+            opts["model_id"] = arg
+            i += 1
+        elif not arg.startswith("-") and "model" not in opts:
+            opts["model"] = arg
             i += 1
         else:
-            raise ValueError(f"unknown install argument: {arg}")
-    return model_id, quant, context, include_mmproj
+            raise ValueError(f"unknown argument: {arg}")
+    return opts
+
+
+def _argv_of(args: Any, attr: str) -> list[str]:
+    if args is None:
+        return []
+    if isinstance(args, (list, tuple)):
+        return [str(a) for a in args]
+    return [str(a) for a in (getattr(args, attr, None) or [])]
+
+
+def _dispatch_common(cmd: str, rest: list[str]) -> int | None:
+    """Commands shared by `atlas local` and `atlas models`."""
+    if cmd == "install":
+        opts = _parse_config_args(rest, install=True)
+        if not (opts.get("model_id") or opts.get("hf_repo")
+                or opts.get("descriptor_file") or opts.get("url")
+                or opts.get("path")):
+            print("usage: atlas local install <id> [options] "
+                  "(or --hf ORG/REPO --file F.gguf)", file=sys.stderr)
+            return 2
+        return cmd_install(opts)
+    if cmd == "list":
+        return cmd_list()
+    if cmd in ("select", "switch"):
+        if not rest:
+            print("usage: atlas models switch <preset>", file=sys.stderr)
+            return 2
+        return cmd_select(rest[0])
+    if cmd == "config":
+        if not rest:
+            print("usage: atlas models config <preset> [--context N] …",
+                  file=sys.stderr)
+            return 2
+        return cmd_config(rest[0], _parse_config_args(rest[1:]))
+    if cmd == "connect":
+        if not rest:
+            print("usage: atlas models connect <url> [model]",
+                  file=sys.stderr)
+            return 2
+        opts = _parse_config_args(rest[1:])
+        return cmd_connect(rest[0], opts.get("model_id"),
+                           api_key_env=opts.get("api_key_env"),
+                           activate=opts.get("activate", True))
+    if cmd == "remove":
+        if not rest:
+            print("usage: atlas models remove <preset>", file=sys.stderr)
+            return 2
+        return cmd_remove(rest[0])
+    if cmd == "status":
+        return cmd_status()
+    return None
+
+
+def _guarded(fn) -> int:
+    try:
+        return fn()
+    except LocalModelsUnavailable as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("cancelled", file=sys.stderr)
+        return 130
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    except Exception as e:  # noqa: BLE001 — CLI surface, minimal output
+        if os.environ.get("ATLAS_DEBUG"):
+            raise
+        print(f"error: {e}", file=sys.stderr)
+        return 1
 
 
 def dispatch(args: Any = None) -> int:
-    """Entry point from atlas/bin/atlas (args.local_args) or a raw list."""
-    if args is None:
-        argv: list[str] = []
-    elif isinstance(args, (list, tuple)):
-        argv = [str(a) for a in args]
-    else:
-        argv = [str(a) for a in (getattr(args, "local_args", None) or [])]
+    """``atlas local`` entry (args.local_args or a raw list)."""
+    argv = _argv_of(args, "local_args")
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(USAGE, end="")
         return 0
     cmd, rest = argv[0], argv[1:]
-    try:
+
+    def run() -> int:
+        common = _dispatch_common(cmd, rest)
+        if common is not None:
+            return common
         if cmd == "hardware":
             return cmd_hardware()
         if cmd == "catalogue":
             return cmd_catalogue(show_all="--all" in rest)
-        if cmd == "install":
-            model_id, quant, context, mmproj = _parse_install_args(rest)
-            if not model_id:
-                print("usage: atlas local install <id> [--quant Q] "
-                      "[--context N] [--mmproj]", file=sys.stderr)
-                return 2
-            return cmd_install(model_id, quant, context, mmproj)
-        if cmd == "list":
-            return cmd_list()
-        if cmd in ("select", "probe", "benchmark"):
+        if cmd in ("probe", "benchmark"):
             if not rest:
-                print(f"usage: atlas local {cmd} <preset>", file=sys.stderr)
+                print(f"usage: atlas local {cmd} <preset>",
+                      file=sys.stderr)
                 return 2
-            return {"select": cmd_select, "probe": cmd_probe,
+            return {"probe": cmd_probe,
                     "benchmark": cmd_benchmark}[cmd](rest[0])
         if cmd == "catalogue-update":
             if not rest:
@@ -627,29 +1022,42 @@ def dispatch(args: Any = None) -> int:
             return cmd_load(rest[0])
         if cmd == "unload":
             return cmd_unload(rest[0] if rest else None)
-        if cmd == "remove":
-            if not rest:
-                print("usage: atlas local remove <preset>", file=sys.stderr)
-                return 2
-            return cmd_remove(rest[0])
-        if cmd == "status":
-            return cmd_status()
         if cmd == "runtime":
             if not rest:
-                print("usage: atlas local runtime install|start|stop",
-                      file=sys.stderr)
+                print("usage: atlas local runtime "
+                      "install|start|stop|restart", file=sys.stderr)
                 return 2
             return cmd_runtime(rest[0])
-    except LocalModelsUnavailable as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 1
-    except ValueError as e:
-        print(f"error: {e}", file=sys.stderr)
+        print(f"error: unknown local command: {cmd}\n\n{USAGE}",
+              file=sys.stderr)
         return 2
-    except Exception as e:  # noqa: BLE001 — CLI surface, minimal output
-        if os.environ.get("ATLAS_DEBUG"):
-            raise
-        print(f"error: {e}", file=sys.stderr)
-        return 1
-    print(f"error: unknown local command: {cmd}\n\n{USAGE}", file=sys.stderr)
-    return 2
+
+    return _guarded(run)
+
+
+def dispatch_models(args: Any = None) -> int:
+    """``atlas models`` entry (args.models_args or a raw list)."""
+    argv = _argv_of(args, "models_args")
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(MODELS_USAGE, end="")
+        return 0
+    cmd, rest = argv[0], argv[1:]
+
+    def run() -> int:
+        common = _dispatch_common(cmd, rest)
+        if common is not None:
+            return common
+        if cmd in ("start", "stop", "restart"):
+            return cmd_runtime(cmd)
+        if cmd == "load":
+            if not rest:
+                print("usage: atlas models load <preset>", file=sys.stderr)
+                return 2
+            return cmd_load(rest[0])
+        if cmd == "unload":
+            return cmd_unload(rest[0] if rest else None)
+        print(f"error: unknown models command: {cmd}\n\n{MODELS_USAGE}",
+              file=sys.stderr)
+        return 2
+
+    return _guarded(run)

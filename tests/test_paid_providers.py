@@ -98,7 +98,8 @@ def test_paid_catalogue_fallback_is_paid_not_free(tmp_path):
 def test_wizard_grouping_and_numbering():
     from setup.wizard import _PROVIDER_CHOICES, _PROVIDER_GROUPS
     assert [g[0] for g in _PROVIDER_GROUPS] == [
-        "FREE TIER", "NO API KEY REQUIRED", "PAID TIER", "LOCAL MODELS"]
+        "FREE — API KEY REQUIRED", "FREE — NO API KEY",
+        "PAID — BILLED TO YOUR ACCOUNT", "LOCAL MODELS"]
     choices = {slug: (num, cat) for num, _l, slug, cat in _PROVIDER_CHOICES}
     assert choices["local"] == ("17", "local")
     assert choices["kilo"] == ("5", "no_api_key")
@@ -142,15 +143,22 @@ def test_cli_flags():
     assert "PAID TIER" in src
 
 
-def test_switch_menu_sections(capsys, monkeypatch):
+def test_switch_menu_sections(capsys, monkeypatch, tmp_path):
     sys.path.insert(0, str(REPO / "atlas" / "bin"))
     import switch as switch_mod
-    monkeypatch.setattr(switch_mod.Prompt, "ask",
-                        staticmethod(lambda *a, **k: k.get("default", "5")))
+    # No configured provider -> default Kilo; paid collapsed behind More.
+    monkeypatch.setattr(switch_mod, "RUNTIME_PROVIDER_FILE",
+                        tmp_path / "runtime_provider.json")
+    answers = iter(["m", ""])   # expand paid, then Enter = default
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
     assert switch_mod._pick_provider() == "Kilo"
     out = capsys.readouterr().out
-    assert out.index("FREE TIER") < out.index("NO API KEY REQUIRED") < out.index("PAID TIER")
-    assert "WARNING: billed" in out
+    assert (out.index("FREE — API KEY REQUIRED")
+            < out.index("FREE — NO API KEY")
+            < out.index("PAID — BILLED TO YOUR ACCOUNT")
+            < out.index("LOCAL MODELS"))
+    assert "More providers…" in out
+    # After expanding, every paid maker is listed.
     for label in ("OpenAI", "Anthropic", "Google", "xAI", "DeepSeek", "Z.ai",
                   "Moonshot", "MiniMax", "Alibaba", "Mistral", "Cohere"):
         assert label in out

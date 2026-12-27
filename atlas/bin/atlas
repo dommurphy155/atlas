@@ -666,6 +666,11 @@ def cmd_local(args) -> int:
     return _lazy_dispatch("local_cli", args)
 
 
+def cmd_models(args) -> int:
+    """Installed local models: list/install/switch/config/remove."""
+    return _lazy_dispatch("local_cli", args, fn="dispatch_models")
+
+
 def cmd_tui(args) -> int:
     """Terminal-only dashboard (Textual). Textual is in requirements.txt.
 
@@ -909,6 +914,7 @@ SUBCOMMANDS = {
     "ports":           cmd_ports,
     "tokens":          cmd_tokens,
     "local":           cmd_local,
+    "models":          cmd_models,
     "tui":             cmd_tui,
     "--version":       cmd_version,
     "-v":              cmd_version,
@@ -967,6 +973,12 @@ HELP_TEXT = f"""
   [cyan]atlas[/cyan] local catalogue-update URL  Fetch verified remote catalogue
   [cyan]atlas[/cyan] local runtime install|start|stop  Managed runtime lifecycle
   [cyan]atlas[/cyan] local status         Local sources + managed runtime status
+  [cyan]atlas[/cyan] models list          Installed local models (sizes, active)
+  [cyan]atlas[/cyan] models install ID    Configure -> summary -> download a model
+  [cyan]atlas[/cyan] models switch PRESET Make an installed model active
+  [cyan]atlas[/cyan] models config PRESET Show/change context + advanced options
+  [cyan]atlas[/cyan] models remove PRESET Uninstall a model and reclaim disk
+  [cyan]atlas[/cyan] models connect URL   Connect an external local server
 
 [bold]Insight[/bold]
   [cyan]atlas[/cyan] status               Service + HTTP + key summary
@@ -1099,6 +1111,13 @@ examples:
                           help="local subcommand + args (see `atlas local --help`)")
     sp_local.set_defaults(_atlas_cmd=cmd_local)
 
+    # models <list|install|switch|config|remove|connect …> — same
+    # passthrough pattern; local_cli.dispatch_models owns parsing.
+    sp_models = sub.add_parser("models", help="Installed local models")
+    sp_models.add_argument("models_args", nargs=argparse.REMAINDER,
+                           help="models subcommand + args (see `atlas models --help`)")
+    sp_models.set_defaults(_atlas_cmd=cmd_models)
+
     # tui — terminal-only dashboard
     sub.add_parser("tui", help="Terminal-only dashboard (Textual)")
 
@@ -1157,6 +1176,8 @@ def main() -> int:
     # passthrough; local_cli owns the real usage text.
     if sys.argv[1] == "local" and (len(sys.argv) == 2 or sys.argv[2] in ("-h", "--help", "help")):
         return _lazy_dispatch("local_cli", sys.argv[2:])
+    if sys.argv[1] == "models" and (len(sys.argv) == 2 or sys.argv[2] in ("-h", "--help", "help")):
+        return _lazy_dispatch("local_cli", sys.argv[2:], fn="dispatch_models")
 
     # Fuzzy pre-parse: argparse exits 2 on unknown commands before any
     # post-parse suggestion code could run, so resolve typos HERE, before
