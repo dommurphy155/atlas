@@ -1072,6 +1072,23 @@ def _prompt_password(prompt: str) -> str:
         return ""
 
 
+def _drain_pending_input() -> None:
+    """Discard typeahead queued before a line prompt (TTY only).
+
+    Raw-mode menus (provider/local browser) consume Enter as \r; SSH
+    clients sending CRLF leave \n queued, which Rich Confirm would read
+    as an empty answer = its default, auto-choosing Yes. Flushing the
+    input queue before asking makes the prompt actually wait. Piped
+    stdin (tests/automation) is never touched.
+    """
+    try:
+        if sys.stdin.isatty():
+            import termios
+            termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+    except Exception:
+        pass
+
+
 def _dashboard_section(repo: Path, venv_py: Path) -> dict:
     """Dashboard onboarding, entirely inside the wizard (owner decision 3).
 
@@ -1084,6 +1101,7 @@ def _dashboard_section(repo: Path, venv_py: Path) -> dict:
 
     result: dict = {"wanted": False, "ok": False, "detail": "skipped"}
 
+    _drain_pending_input()
     try:
         if not Confirm.ask("Configure the dashboard now?", default=True):
             result["detail"] = "declined"

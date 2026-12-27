@@ -136,6 +136,8 @@ WorkingDirectory={_systemd_quote(str(self.spec.cwd))}
 ExecStart={exec_start}
 Restart=on-failure
 RestartSec=5
+StandardOutput={"append:" + str(self.spec.log_file) if self.spec.log_file else "journal"}
+StandardError={"append:" + str(self.spec.log_file) if self.spec.log_file else "journal"}
 {env_lines}{env_file_line}
 
 [Install]
@@ -276,6 +278,8 @@ WorkingDirectory={_systemd_quote(str(self.spec.cwd))}
 ExecStart={exec_start}
 Restart=on-failure
 RestartSec=5
+StandardOutput={"append:" + str(self.spec.log_file) if self.spec.log_file else "journal"}
+StandardError={"append:" + str(self.spec.log_file) if self.spec.log_file else "journal"}
 {env_lines}{env_file_line}
 
 [Install]
@@ -283,6 +287,8 @@ WantedBy=default.target
 """
 
         unit_dir.mkdir(parents=True, exist_ok=True)
+        if self.spec.log_file is not None:
+            self.spec.log_file.parent.mkdir(parents=True, exist_ok=True)
         unit_path.write_text(unit)
 
         r = self._run("daemon-reload")

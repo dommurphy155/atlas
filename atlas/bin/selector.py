@@ -567,6 +567,20 @@ def _read_key_posix(fd: int) -> str:
             if seq[-1:] in b"ABCDHF~" and len(seq) >= 3:
                 break
         return decode_key(seq)
+    if data in (b"\r", b"\n"):
+        # Some SSH clients (iPad/Termius) send Enter as CRLF. Raw/cbreak
+        # mode delivers both bytes; consuming only \r leaves \n queued,
+        # which the NEXT line prompt reads as an empty answer — e.g. the
+        # wizard's "Configure the dashboard now? [y/n] (y)" auto-answered
+        # Yes with its default. Swallow the paired \n if it is pending.
+        ready, _, _ = _select.select([fd], [], [], 0.02)
+        if ready:
+            peek = os.read(fd, 1)
+            if peek != b"\n":
+                # Not the CRLF pair: put it back is impossible, but a
+                # lone extra byte here is typeahead during the menu;
+                # dropping it beats answering the next prompt with it.
+                pass
     return decode_key(data)
 
 

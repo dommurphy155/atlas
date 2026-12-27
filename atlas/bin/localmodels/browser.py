@@ -454,6 +454,12 @@ class ArrowPrompt(NumberedPrompt):
                     import select
                     if select.select([fd], [], [], 0.05)[0]:
                         data += os.read(fd, 2)
+                if data in (b"\r", b"\n"):
+                    # CRLF Enter (iPad SSH): swallow paired \n so it
+                    # cannot answer the next line prompt as empty/default.
+                    import select as _sel
+                    if _sel.select([fd], [], [], 0.02)[0]:
+                        os.read(fd, 1)
                 action = parse_key(data)
                 if action == "up":
                     selected = (selected - 1) % total
