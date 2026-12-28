@@ -15,11 +15,12 @@ import {
   MessageSquare,
   Network,
   GitBranch,
+  BookOpen,
   ChevronDown,
   type LucideIcon,
 } from "lucide-react";
 
-/* Navigation model: SIX top-level destinations, grouped in the sidebar.
+/* Navigation model: SEVEN top-level destinations, grouped in the sidebar.
    Each destination owns one or more leaf pages (the existing page ids —
    hash routes like #/keypool keep working and land on the right
    destination + section). Grouped destinations are dropdowns: expanding
@@ -93,6 +94,13 @@ export const DESTINATIONS: Destination[] = [
     sections: [
       { id: "security", label: "Security", icon: ShieldCheck },
     ],
+  },
+  {
+    id: "docs",
+    label: "Docs",
+    icon: BookOpen,
+    group: "Help",
+    sections: [{ id: "docs", label: "Docs", icon: BookOpen }],
   },
 ];
 

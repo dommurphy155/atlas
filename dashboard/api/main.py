@@ -25,7 +25,20 @@ from .config import (
     SECURITY_CONTACT,
     WEB_DIST,
 )
-from .routers import analytics, auth, config, git, harness, keys, models, monitor, room, security, system
+from .routers import (
+    analytics,
+    auth,
+    config,
+    git,
+    harness,
+    keys,
+    models,
+    monitor,
+    onboarding,
+    room,
+    security,
+    system,
+)
 from .routers.chat_pkg import attachments as _chat_attachments
 from .routers.chat_pkg import discovery as _chat_discovery
 from .routers.chat_pkg import folders as _chat_folders
@@ -475,6 +488,7 @@ app.include_router(analytics.router)   # /analytics/* — session required
 app.include_router(security.router)    # /security/* — session + CSRF + reauth
 app.include_router(models.router)      # /models/* — session + CSRF + reauth
 app.include_router(harness.router)     # /harness/* — session + CSRF + reauth
+app.include_router(onboarding.router)  # /onboarding — session + CSRF (reauth to configure agents)
 app.include_router(git.router)         # /git/* — session + CSRF (mutations audited)
 app.include_router(room.router)        # /room/* — Multi-Agent Room (session + CSRF)
 app.include_router(_chat_sessions.router)  # /chat/sessions*

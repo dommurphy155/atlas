@@ -20,6 +20,19 @@ import Harnesses from "./pages/Harnesses";
 import Git from "./pages/Git";
 /* Chat (xterm + markdown) is the heavy chunk: load it on first visit. */
 const Chat = lazy(() => import("./pages/chat/Chat"));
+/* Onboarding (logos + its own stylesheet) loads only when it shows:
+   first launch, or a re-run from Proxy settings. */
+const Onboarding = lazy(() => import("./onboarding/Onboarding"));
+/* Docs is a big static text page: load it on first visit too. */
+const DocsPage = lazy(() => import("./pages/DocsPage"));
+import {
+  fetchOnboarding,
+  localCompleted,
+  localSelections,
+  markLocalComplete,
+  postComplete,
+  type OnboardingSelections,
+} from "./onboarding/api";
 import { ToastProvider } from "./components/Toast";
 import { ActiveCtx, usePageAwake } from "./lib/usePolling";
 import { useWorkspace } from "./lib/workspace";
@@ -50,6 +63,16 @@ function Page({ page, go, user }: { page: string; go: (p: string) => void; user:
       return <Security />;
     case "git":
       return <Git />;
+    case "docs":
+      return (
+        <Suspense
+          fallback={
+            <div className="skeleton" style={{ height: 420 }} aria-busy="true" />
+          }
+        >
+          <DocsPage go={go} />
+        </Suspense>
+      );
     case "chat":
       return (
         <Suspense
@@ -80,6 +103,11 @@ export default function App() {
     }
   });
   const ws = useWorkspace();
+  /* First-launch onboarding gate. Decided during boot (below) before the
+     app phase renders, so the dashboard never flashes underneath it. */
+  const [onboarding, setOnboarding] = useState(false);
+  const [onboardingInitial, setOnboardingInitial] =
+    useState<OnboardingSelections | null>(null);
 
   useEffect(() => {
     const onMulti = (e: Event) =>
@@ -99,6 +127,26 @@ export default function App() {
       if (!s.configured) setPhase("setup");
       else if (s.authenticated) {
         setUser((await api.me()).username || "admin");
+        /* Onboarding gate: backend state wins when the endpoint exists;
+           otherwise (404/timeout) localStorage decides. A local
+           completion the backend doesn't know about is synced up
+           silently instead of re-showing the flow. */
+        const remote = await fetchOnboarding();
+        const local = localSelections();
+        const initial: OnboardingSelections = {
+          agents: remote.agents.length ? remote.agents : local.agents,
+          providers: remote.providers.length
+            ? remote.providers
+            : local.providers,
+        };
+        setOnboardingInitial(initial);
+        if (remote.completed === true) {
+          markLocalComplete(initial);
+          setOnboarding(false);
+        } else if (localCompleted()) {
+          if (remote.completed === false) postComplete(initial, false);
+          setOnboarding(false);
+        } else setOnboarding(true);
         setPhase("app");
       } else setPhase("login");
     } catch {
@@ -110,6 +158,14 @@ export default function App() {
   }, [boot]);
 
   const go = useCallback((p: string) => ws.open(p), [ws]);
+
+  /* Settings re-run: Proxy settings dispatches this; the overlay covers
+     the app and Launch/Skip return to Overview like first launch. */
+  useEffect(() => {
+    const onRerun = () => setOnboarding(true);
+    window.addEventListener("atlas:rerun-onboarding", onRerun);
+    return () => window.removeEventListener("atlas:rerun-onboarding", onRerun);
+  }, []);
   /* Hidden panes stay mounted (state survives) but must not be focusable:
      display:none alone still leaves their controls in the tab order in some
      engines and announced under aria-hidden. inert removes them properly. */
@@ -277,6 +333,23 @@ export default function App() {
         }}
       />
       <Palette open={palette} onClose={() => setPalette(false)} onGo={go} />
+      {onboarding && (
+        <Suspense
+          fallback={
+            <div className="auth-wrap" aria-busy="true">
+              <div className="skeleton" style={{ width: 360, height: 240 }} />
+            </div>
+          }
+        >
+          <Onboarding
+            initial={onboardingInitial}
+            onDone={(page) => {
+              setOnboarding(false);
+              go(page);
+            }}
+          />
+        </Suspense>
+      )}
     </ToastProvider>
   );
 }
