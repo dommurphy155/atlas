@@ -3,11 +3,11 @@
 Pins the contract:
   * defaults (theme atlas, accent null, font geist, textSize 1, cursor
     default, glow 0.6, density comfortable) until first save;
-  * POST persists in the dashboard DB (single row, like onboarding),
+  * POST persists in the dashboard DB (single row),
     partial updates preserve the rest, accent null clears;
   * unknown fields / bad enums / malformed accent / out-of-range
     numbers are 422 and save nothing;
-  * session + CSRF gates match the onboarding router.
+  * session + CSRF gates.
 """
 from __future__ import annotations
 

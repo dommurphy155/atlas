@@ -35,7 +35,6 @@ from .routers import (
     keys,
     models,
     monitor,
-    onboarding,
     room,
     security,
     system,
@@ -489,7 +488,6 @@ app.include_router(analytics.router)   # /analytics/* — session required
 app.include_router(security.router)    # /security/* — session + CSRF + reauth
 app.include_router(models.router)      # /models/* — session + CSRF + reauth
 app.include_router(harness.router)     # /harness/* — session + CSRF + reauth
-app.include_router(onboarding.router)  # /onboarding — session + CSRF (reauth to configure agents)
 app.include_router(appearance.router)  # /appearance — session + CSRF
 app.include_router(git.router)         # /git/* — session + CSRF (mutations audited)
 app.include_router(room.router)        # /room/* — Multi-Agent Room (session + CSRF)

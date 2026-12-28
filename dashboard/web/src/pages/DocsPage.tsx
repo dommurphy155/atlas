@@ -17,11 +17,9 @@ import {
 import { Badge, PageHead } from "../components/ui";
 
 /**
- * Docs — standalone page adapted from the onboarding POC
- * (atlas-onboarding-poc/src/pages/docs.tsx): same seven sections,
+ * Docs — standalone help page: seven sections,
  * search filter, section nav and block types, re-skinned to the
  * dashboard's graphite/ember tokens and re-worded for the dashboard
- * (no onboarding screens, no back-to-onboarding flow).
  *
  * Self-contained on purpose: scoped styles ship with the component
  * (`.docs-*`, no clash with shell.css) so wiring it in needs no

@@ -1,8 +1,7 @@
 """Appearance state — dashboard-owned, persisted in the dashboard DB.
 
-One row (``appearance_state`` id=1, same additive-table pattern as
-``onboarding_state``): the single admin's UI appearance preferences as a
-JSON object. There is one dashboard user, so — like onboarding — this is
+One row (``appearance_state`` id=1): the single admin's UI appearance
+preferences as a JSON object. There is one dashboard user, so this is
 a single shared row, not per-session state.
 
 ``validate`` is the only way in: unknown fields, unknown enum values, a
@@ -67,8 +66,7 @@ CREATE TABLE IF NOT EXISTS appearance_state (
 
 def _ensure_table(conn) -> None:
     # db.py is not edited for this additive table; ensuring here keeps
-    # the service correct on a DB initialised before it existed (the
-    # onboarding_service pattern).
+    # the service correct on a DB initialised before it existed.
     conn.executescript(_SCHEMA)
 
 

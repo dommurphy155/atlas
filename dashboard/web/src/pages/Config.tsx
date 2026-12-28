@@ -244,21 +244,6 @@ export default function Config() {
         </div>
       </Card>
 
-      <Card
-        title="Onboarding"
-        sub="the first-launch welcome flow — agents, providers and docs"
-        style={{ marginTop: 12 }}
-      >
-        <button
-          className="btn"
-          onClick={() =>
-            window.dispatchEvent(new Event("atlas:rerun-onboarding"))
-          }
-        >
-          Re-run onboarding
-        </button>
-      </Card>
-
       {preview && (
         <Modal
           title={

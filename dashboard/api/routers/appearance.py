@@ -5,7 +5,7 @@ GET  /api/appearance — {appearance: {theme, accent, font, textSize,
 POST /api/appearance — {appearance: {...}} (partial updates merge over
      the saved state); returns the saved appearance in the same shape.
 
-Auth mirrors onboarding: session for reads, session + CSRF for writes,
+Auth: session for reads, session + CSRF for writes,
 same rate limits. Invalid/unknown values are 422 — validated manually
 because main.py's RequestValidationError handler deliberately rewrites
 pydantic errors to a generic 400 envelope, and this contract is 422.

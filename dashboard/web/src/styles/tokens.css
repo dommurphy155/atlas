@@ -9,8 +9,7 @@
    Themes only swap token values; components never hardcode colour.
    :root IS the atlas theme, so first paint (before JS applies a saved
    appearance) is already the default look, never a flash of classic.
-   Onboarding (.ob-root) is self-contained and excluded from cursor /
-   font / text-scale rules below so themes cannot break it. */
+ */
 
 :root {
   color-scheme: dark;
@@ -337,14 +336,6 @@ body {
     color var(--dur) var(--ease);
 }
 
-/* Onboarding is a sealed surface: pin its base size so dashboard
-   text-scale / density can never reflow it. Its own stylesheet sets
-   font-family and colours under .ob-root. */
-.ob-root {
-  font-size: 14px;
-  line-height: 1.5;
-}
-
 /* Form controls do not inherit type by default, which leaves buttons in the
    browser's UI font while the rest of the app uses the sans stack. Make every control
    inherit the surrounding type so the instrument reads as one surface. */
@@ -410,22 +401,22 @@ input[type="radio"] {
 
 /* --- Cursor modes ------------------------------------------------------
    Non-default modes override component cursors wholesale (that is the
-   point of picking one), except inside onboarding and except disabled
+   point of picking one), except disabled
    controls, which keep not-allowed. Resize handles lose their affordance
    in these modes — an accepted trade for an explicit user choice. */
-html[data-cursor="pointer"] body *:not(.ob-root):not(.ob-root *):not(:disabled) {
+html[data-cursor="pointer"] body *:not(:disabled) {
   cursor: pointer !important;
 }
-html[data-cursor="crosshair"] body *:not(.ob-root):not(.ob-root *):not(:disabled) {
+html[data-cursor="crosshair"] body *:not(:disabled) {
   cursor: crosshair !important;
 }
 /* Block: a solid accent block glyph (tinted via --cursor-block, set by
    applyAppearance) + accent caret in text fields. */
-html[data-cursor="block"] body *:not(.ob-root):not(.ob-root *):not(:disabled) {
+html[data-cursor="block"] body *:not(:disabled) {
   cursor: var(--cursor-block, auto) !important;
 }
-html[data-cursor="block"] input:not(.ob-root *),
-html[data-cursor="block"] textarea:not(.ob-root *) {
+html[data-cursor="block"] input,
+html[data-cursor="block"] textarea {
   caret-color: var(--accent);
 }
 

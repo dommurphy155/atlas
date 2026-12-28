@@ -213,7 +213,6 @@ export function applyAppearance(input: Appearance): Appearance {
 // CSRF double-submit header on mutations, BASE for the /atlas/ subpath.
 // Deliberately NOT api.ts's req(): a 401 here must never trigger its
 // reload-to-login behaviour — appearance is cosmetic and the login /
-// onboarding screens still want the local theme.
 
 const BACKEND_TIMEOUT_MS = 5_000;
 

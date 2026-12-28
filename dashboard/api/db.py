@@ -1,7 +1,7 @@
 """SQLite persistence for dashboard-owned state only.
 
 Tables: admin, sessions, audit_log, login_attempt, metric_samples,
-        password_history, rate_limit, onboarding_state.
+        password_history, rate_limit.
 
 Schema is versioned with ``PRAGMA user_version`` (see _MIGRATIONS below);
 init_db() applies any pending migrations in order. Fresh installs run the
@@ -88,16 +88,6 @@ CREATE TABLE IF NOT EXISTS rate_limit (
     PRIMARY KEY (key, window_start)
 );
 
--- Dashboard onboarding state (single row, id=1): completion flag plus the
--- selected agents/providers as JSON lists. Selections only — provider
--- keys and the active provider live in their existing files, never here.
-CREATE TABLE IF NOT EXISTS onboarding_state (
-    id                  INTEGER PRIMARY KEY CHECK (id = 1),
-    onboarding_complete INTEGER NOT NULL DEFAULT 0,
-    selected_agents     TEXT NOT NULL DEFAULT '[]',
-    selected_providers  TEXT NOT NULL DEFAULT '[]',
-    updated_at          INTEGER NOT NULL DEFAULT 0
-);
 """
 
 
