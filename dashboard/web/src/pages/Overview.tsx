@@ -8,6 +8,7 @@ import {
 } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
 import ProxyAction from "../components/ProxyAction";
+import OverviewSwitcher from "../components/OverviewSwitcher";
 import { drillTo } from "../lib/drilldown";
 import { absTimeSec, relTime, shortDate } from "../lib/dates";
 import {
@@ -119,6 +120,32 @@ export default function Overview({ go }: { go: (p: string) => void }) {
         }
       />
 
+      {/* Hero switcher (mockup 1): current provider+model pill with
+          one-tap switch. Routing file values win over resolved config,
+          same precedence as the Models page. */}
+      <div
+        className="row"
+        style={{
+          flexWrap: "wrap",
+          gap: 10,
+          alignItems: "center",
+          marginBottom: 12,
+        }}
+      >
+        <span className="card-sub" style={{ fontWeight: 700 }}>
+          CURRENT MODEL
+        </span>
+        <OverviewSwitcher
+          provider={d.runtime_provider?.provider || config.provider}
+          model={d.runtime_provider?.model || config.default_model}
+          onSwitched={() => void load()}
+        />
+        <span className="card-sub">
+          switching restarts the proxy · every harness uses the new model
+          from its next request
+        </span>
+      </div>
+
       <StatusBar
         ok={live.reachable ? healthOk : false}
         name={statusName}
@@ -139,42 +166,61 @@ export default function Overview({ go }: { go: (p: string) => void }) {
         }
       />
 
+      {/* P0-1: every number carries its window. Pool counters are
+          in-memory per-key totals in the proxy — they reset on proxy
+          restart, so "pool lifetime" means since proxy start, not
+          forever. Latency is the mean of each key's last response,
+          not a windowed average. The log-tail line below is the
+          window Analytics / Live Requests parse. */}
       <Strip
         items={[
           {
-            label: "Active requests",
+            label: "Active requests · now",
             value: fmt(metrics.active_requests),
-            foot: live.reachable ? "in flight now" : "proxy down",
+            foot: live.reachable ? "in flight right now" : "proxy down",
           },
           {
-            label: "Requests (pool)",
+            label: "Requests · pool since proxy start",
             value: fmt(metrics.total_requests),
-            foot: live.reachable ? "lifetime, all keys" : "proxy down",
+            foot: live.reachable
+              ? "all keys · resets on proxy restart"
+              : "proxy down",
           },
           {
-            label: "Avg latency",
+            label: "Avg latency · last response per key",
             value: secs(metrics.avg_latency_ms),
-            foot: live.reachable ? "last upstream response" : "proxy down",
+            foot: live.reachable
+              ? "mean of keys' most recent upstream response"
+              : "proxy down",
           },
           {
-            label: "Error rate",
+            label: "Error rate · pool since proxy start",
             value: metrics.error_rate_pct ?? "—",
             unit: live.reachable ? "%" : undefined,
-            foot: live.reachable ? "pool lifetime" : "proxy down",
+            foot: live.reachable
+              ? "pool errors ÷ pool requests · resets on restart"
+              : "proxy down",
             tone: (metrics.error_rate_pct ?? 0) > 5 ? "bad" : undefined,
           },
         ]}
       />
+      <div className="hint" style={{ marginTop: -4, marginBottom: 12 }}>
+        Log tail (last ≤400 parsed requests — the Analytics / Live
+        Requests window): {fmt(metrics.session_requests)} requests ·{" "}
+        {fmt(metrics.session_failed)} failed. Pool numbers above count
+        only since the proxy last started, so the two windows will not
+        match.
+      </div>
 
       <div className="grid grid-2-wide" style={{ marginBottom: 12 }}>
         <Card
           title="Keypool health"
           sub={
             live.reachable
-              ? `${fmt(k.total)} keys · ${healthyPct.toFixed(0)}% healthy`
+              ? `${fmt(k.total)} keys · ${healthyPct.toFixed(0)}% healthy · live now`
               : configured?.keyless
-                ? "keyless provider · proxy down"
-                : `${fmt(configured?.total)} keys configured (${fmt(configured?.enabled)} enabled) · proxy down`
+                ? "keyless provider · configured on disk · proxy down"
+                : `${fmt(configured?.total)} keys configured (${fmt(configured?.enabled)} enabled) · configured on disk · proxy down`
           }
           link={
             <button className="card-link" onClick={() => go("keypool")}>
@@ -274,7 +320,7 @@ export default function Overview({ go }: { go: (p: string) => void }) {
 
       <Card
         title="Usage by harness"
-        sub="sessions, requests and provider-reported tokens from stored chat data"
+        sub="all stored sessions · sessions, requests and provider-reported tokens from stored chat data"
         link={
           <button className="card-link" onClick={() => go("analytics")}>
             analytics →
@@ -341,7 +387,7 @@ export default function Overview({ go }: { go: (p: string) => void }) {
       </Card>
 
       {d.errors?.length ? (
-        <Card title="Latest errors" sub={`from the proxy log, grouped by request — select one to inspect${d.errors[0]?.ts ? ` · newest ${relTime(d.errors[0].ts)}` : ""}`}
+        <Card title="Latest errors" sub={`log tail · from the proxy log, grouped by request — select one to inspect${d.errors[0]?.ts ? ` · newest ${relTime(d.errors[0].ts)}` : ""}`}
           link={
             <button className="card-link"
               onClick={() => drillTo({ page: "live", failedOnly: true }, go)}>

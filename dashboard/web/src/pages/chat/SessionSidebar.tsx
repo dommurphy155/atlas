@@ -62,6 +62,14 @@ export default function SessionSidebar({
   onLoadMore?: () => void;
 }) {
   const [focusId, setFocusId] = useState("");
+  // P0-6: skeletons must say what they are, and a load that drags
+  // must say so instead of looking broken forever.
+  const [slowLoad, setSlowLoad] = useState(false);
+  useEffect(() => {
+    if (!loading) { setSlowLoad(false); return; }
+    const t = setTimeout(() => setSlowLoad(true), 8000);
+    return () => clearTimeout(t);
+  }, [loading]);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const loadMoreRef = useRef(onLoadMore);
@@ -230,8 +238,13 @@ export default function SessionSidebar({
       <div className="chat-sessions-list" ref={listRef} role="listbox" aria-label="Sessions. Arrow keys move, right arrow for rename and delete." onKeyDown={onListKey}>
         {loading && shown.length === 0 && (
           <div aria-label="Loading sessions" role="status">
+            <div className="chat-empty-sm" style={{ paddingBottom: 6 }}>
+              {slowLoad
+                ? "Still loading sessions — this is taking a while. The agent may be starting, or the connection dropped; sessions will appear here when it answers."
+                : "Loading sessions…"}
+            </div>
             {[0, 1, 2].map((i) => (
-              <div key={i} className="skeleton" style={{ height: 54, marginBottom: 6 }} />
+              <div key={i} className="skeleton" style={{ height: 54, marginBottom: 6 }} aria-hidden="true" />
             ))}
           </div>
         )}
@@ -245,7 +258,12 @@ export default function SessionSidebar({
                 </button>
               </>
             ) : (
-              "No sessions for this agent yet — start one."
+              <>
+                No sessions for this agent yet.{" "}
+                <button type="button" className="chat-link" onClick={onNew}>
+                  Start a new session
+                </button>
+              </>
             )}
           </div>
         )}

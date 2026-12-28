@@ -23,6 +23,7 @@ export default function System() {
   const [doc, setDoc] = useState<DoctorResult | null>(null);
   const [upd, setUpd] = useState<UpdateInfoResult | null>(null);
   const [err, setErr] = useState("");
+  const [diagFailed, setDiagFailed] = useState(false);
   const [modal, setModal] =
     useState<null | { unit: string; action: string } | "backup" | "update" | "port">(null);
   const [pw, setPw] = useState("");
@@ -42,18 +43,18 @@ export default function System() {
     // CLI-derived surface, independently non-fatal — started in parallel
     // but AWAITED so poll ticks cannot overlap it.
     const updP = api.updateInfo().then(setUpd).catch(() => setUpd(null));
-    try {
-      const [dg, u, b] = await Promise.all([
-        api.diagnostics(),
-        api.updates(),
-        api.backups(),
-      ]);
-      setDiag(dg);
-      setUps(u);
-      setBackups(b.backups || []);
-    } catch {
-      /* non-fatal */
-    }
+    // Settle independently: Promise.all discarded a good diagnostics
+    // result (incl. disk_free_gb) whenever updates/backups failed,
+    // leaving "Disk free —" forever next to a healthy proxy.
+    const [dg, u, b] = await Promise.allSettled([
+      api.diagnostics(),
+      api.updates(),
+      api.backups(),
+    ]);
+    if (dg.status === "fulfilled") { setDiag(dg.value); setDiagFailed(false); }
+    else setDiagFailed(true);
+    if (u.status === "fulfilled") setUps(u.value);
+    if (b.status === "fulfilled") setBackups(b.value.backups || []);
     await updP;
   }
 
@@ -131,11 +132,47 @@ export default function System() {
   }
 
   if (err && !d) return <LoadError message={err} onRetry={load} />;
-  if (!d) return <div className="skeleton" style={{ height: 420 }} />;
+  if (!d)
+    return (
+      <div role="status" aria-label="Loading services">
+        <div className="hint" style={{ marginBottom: 10 }}>Loading services — probing the proxy and its supervisor…</div>
+        <div className="skeleton" style={{ height: 420 }} aria-hidden="true" />
+      </div>
+    );
 
   const unit = d.proxy_unit || {};
   const dash = d.dashboard_unit || {};
   const proc = d.process || {};
+  // Supervisor-aware truth (P0-2): the proxy may run under tmux/direct
+  // with the systemd unit inactive — that is not "down". Backend
+  // proxy_unit_status() only reports supervisor=systemd when that unit
+  // is active, so a non-systemd supervisor means the unit is inactive
+  // AND irrelevant. Reachability (health probe) decides health, never
+  // the unit state alone.
+  const supervisor = unit.supervisor || d.runtime?.mode || "systemd";
+  const reachable =
+    d.health?.checks?.find((c) => c.name === "proxy reachable")?.ok === true ||
+    (!!d.proxy?.status && d.proxy.status !== "unreachable");
+  const runtimeRunning = !!d.runtime?.running || unit.active === "active";
+  const proxyRunning = reachable || runtimeRunning;
+  const proxyValue = reachable
+    ? "running"
+    : runtimeRunning
+      ? "running, not answering"
+      : unit.active || "unknown";
+  const proxyFoot = reachable
+    ? supervisor === "systemd"
+      ? "via systemd · reachable"
+      : `via ${supervisor} · reachable — systemd unit inactive, not the supervisor here`
+    : runtimeRunning
+      ? `via ${supervisor} · process up, health probe failing`
+      : `via ${supervisor} · not reachable`;
+  const healthValue = !reachable
+    ? "unknown — proxy unreachable"
+    : d.health?.ok
+      ? "all checks pass"
+      : "check failed";
+  const dashSupervisor = dash.supervisor || "systemd";
 
   return (
     <>
@@ -171,29 +208,39 @@ export default function System() {
         />
 
       <div className="strip">
-        {[
-          ["Proxy", unit.active === "active" ? "running" : unit.active || "unknown"],
-          ["Dashboard", dash.active === "active" ? "running" : dash.active || "unknown"],
-          ["Health", unit.active !== "active"
-            ? "unknown — proxy down"
-            : d.health?.ok ? "all checks pass" : "check failed"],
-          ["Disk free", diag?.disk_free_gb != null ? `${diag.disk_free_gb} GB` : "—"],
-        ].map(([l, v]) => (
+        {([
+          ["Proxy", proxyValue, proxyFoot],
+          ["Dashboard", dash.active === "active" ? "running" : dash.active || "unknown",
+            dashSupervisor === "systemd" ? "via systemd" : "running, not under systemd"],
+          ["Health", healthValue,
+            reachable ? "from the reachability probe + checks below" : "health is unknown, not zero, while unreachable"],
+          // Populated from diagnostics, "checking…" while it loads, and
+          // the card is removed entirely if diagnostics failed rather
+          // than sitting on a permanent dash.
+          ...(diag?.disk_free_gb != null
+            ? [["Disk free", `${diag.disk_free_gb} GB`, "on the Atlas install volume"] as const]
+            : diagFailed
+              ? []
+              : [["Disk free", "checking…", "from diagnostics"] as const]),
+        ] as const).map(([l, v, foot]) => (
           <div className="strip-item" key={l}>
             <div className="strip-label">{l}</div>
             <div className="strip-value">{v}</div>
+            <div className="strip-foot">{foot}</div>
           </div>
         ))}
       </div>
 
       <div className="grid grid-2">
-        <Card title="Proxy service" sub={unit.unit}>
+        <Card title="Proxy service" sub={supervisor === "systemd" ? unit.unit : `${supervisor}${d.runtime?.session ? ` · session ${d.runtime.session}` : ""}`}>
           <KV
             rows={[
-              ["Supervisor", unit.supervisor || "systemd"],
-              ["State", <Badge tone={unit.active === "active" ? "ok" : "bad"}>{unit.active}</Badge>],
-              ["Sub-state", unit.sub || "—"],
-              ["PID", unit.pid || "—"],
+              ["Supervisor", supervisor],
+              ["State", <Badge tone={reachable ? "ok" : proxyRunning ? "warn" : "bad"}>{proxyValue}</Badge>],
+              ["Reachable", reachable ? "yes — health probe answered" : "no — health probe did not answer"],
+              ["systemd unit", supervisor === "systemd" ? (unit.active || "unknown") : "inactive — expected, it is not supervising this proxy"],
+              ["Sub-state", unit.sub || d.runtime?.message || "—"],
+              ["PID", unit.pid || proc.pid || "—"],
               ["Since", unit.since || "—"],
               ["Command", proc.cmdline || "—"],
               ["RSS", proc.vms || "—"],
@@ -205,8 +252,8 @@ export default function System() {
               <button
                 key={a}
                 className={`btn ${a === "stop" ? "btn-danger" : ""}`}
-                disabled={(a === "start" && unit.active === "active") || (a !== "start" && unit.active !== "active")}
-                title={(a === "start" && unit.active === "active") ? "Proxy is already running" : (a !== "start" && unit.active !== "active") ? "Proxy is not running" : undefined}
+                disabled={(a === "start" && proxyRunning) || (a !== "start" && !proxyRunning)}
+                title={(a === "start" && proxyRunning) ? `Proxy is already running via ${supervisor}` : (a !== "start" && !proxyRunning) ? "Proxy is not running" : undefined}
                 onClick={() => {
                   setModal({ unit: "proxy", action: a });
                   setPw("");
@@ -221,6 +268,7 @@ export default function System() {
         <Card title="Dashboard service" sub={dash.unit}>
           <KV
             rows={[
+              ["Supervisor", dashSupervisor === "systemd" ? "systemd" : "direct — running, not under systemd"],
               ["State", <Badge tone={dash.active === "active" ? "ok" : "bad"}>{dash.active}</Badge>],
               ["Sub-state", dash.sub || "—"],
               ["PID", dash.pid || "—"],

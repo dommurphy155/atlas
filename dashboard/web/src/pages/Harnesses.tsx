@@ -68,6 +68,7 @@ export default function Harnesses() {
   const [d, setD] = useState<HarnessesResult | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [detecting, setDetecting] = useState(true);
   const [plan, setPlan] = useState<{ name: string; data: Plan } | null>(null);
   const [apply, setApply] = useState<{ name: string; display: string } | null>(null);
   const [pw, setPw] = useState("");
@@ -79,6 +80,7 @@ export default function Harnesses() {
   const toast = useToast();
 
   async function load(deep = false) {
+    setDetecting(true);
     try {
       const r = await api.harnesses(deep);
       setD(r);
@@ -92,6 +94,8 @@ export default function Harnesses() {
       setErr("");
     } catch (e: unknown) {
       setErr(errorMessage(e));
+    } finally {
+      setDetecting(false);
     }
   }
 
@@ -165,11 +169,39 @@ export default function Harnesses() {
 
   if (err && !d)
     return (
-      <Card>
-        <Empty>Could not load integrations: {err}</Empty>
-      </Card>
+      <>
+        <PageHead title="Agent setup" sub="detecting your coding agents and whether they route through Atlas" />
+        <Card>
+          <Empty>Could not detect harnesses: {err}</Empty>
+          <div className="row" style={{ marginTop: 12, justifyContent: "center" }}>
+            <button className="btn" disabled={detecting} onClick={() => load()}>
+              {detecting ? "Detecting…" : "Retry detection"}
+            </button>
+          </div>
+        </Card>
+      </>
     );
-  if (!d) return <div className="skeleton" style={{ height: 360 }} />;
+  // P0-4: never a blank panel. Labelled skeleton with a card per
+  // expected harness while detection runs; real rows replace them.
+  if (!d)
+    return (
+      <>
+        <PageHead title="Agent setup" sub="detecting harnesses…" />
+        <div role="status" aria-label="Detecting harnesses">
+          <div className="hint" style={{ marginBottom: 10 }}>
+            Detecting harnesses — checking Claude Code, Codex, Hermes and OpenCode for install, config path and Atlas routing…
+          </div>
+          <div className="grid grid-2" aria-hidden="true">
+            {["Claude Code", "Codex", "Hermes", "OpenCode"].map((name) => (
+              <Card key={name} title={name} sub="detecting…">
+                <div className="skeleton" style={{ height: 54 }} />
+                <div className="hint" style={{ marginTop: 8 }}>installed? · config path · wired to Atlas? · model</div>
+              </Card>
+            ))}
+          </div>
+        </div>
+      </>
+    );
 
   const items: H[] = d.harnesses || [];
   const s = d.summary || {};
@@ -196,8 +228,8 @@ export default function Harnesses() {
         sub={`${s.configured ?? 0} of ${s.total ?? 0} integrations configured for Atlas${proxyOk ? "" : " · proxy stopped — no traffic is flowing yet"}`}
         actions={
           <>
-            <button className="btn" disabled={busy} onClick={() => load(true)}>
-              {busy ? "Checking…" : "Run tests"}
+            <button className="btn" disabled={busy || detecting} onClick={() => load(true)}>
+              {detecting ? "Detecting…" : "Run tests"}
             </button>
             <button className="btn" disabled={busy} onClick={() => showPlan(items[0]?.name)}>
               Inspect first
@@ -288,6 +320,12 @@ export default function Harnesses() {
                         </div>
                       ) : (
                         <div style={{ marginTop: 2 }}>{h.detail}</div>
+                      )}
+                      {h.routing && (
+                        <div style={{ marginTop: 2, color: h.routing.points_at_proxy ? "var(--ok)" : "var(--warn)" }}>
+                          {h.routing.points_at_proxy ? "wired to Atlas" : "not wired to Atlas"}
+                          {h.routing.model ? ` · model ${h.routing.model}` : ""}
+                        </div>
                       )}
                       {h.routing?.warnings?.length ? (
                         <div style={{ marginTop: 2, color: "var(--warn)" }}>

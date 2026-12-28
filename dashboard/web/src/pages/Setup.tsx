@@ -57,7 +57,12 @@ export default function Setup({ onDone }: { onDone: () => void }) {
             wizard has already run, reload this page.
           </div>
         ) : null}
-        <div className="skeleton" style={{ height: 18 }} aria-busy="true" />
+        <div role="status" aria-live="polite">
+          <div className="hint" style={{ marginBottom: 8 }}>
+            Waiting for setup to complete — checking every 3 seconds, this page continues automatically.
+          </div>
+          <div className="skeleton" style={{ height: 18 }} aria-hidden="true" />
+        </div>
       </div>
     </div>
   );

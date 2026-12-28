@@ -3,6 +3,7 @@ import { Bell, Menu, LogOut, Search } from "lucide-react";
 import { destinationForPage, sectionForPage } from "./Sidebar";
 import { api } from "../lib/api";
 import { collapseNotifications } from "../lib/humanise";
+import { CurrentModelPill } from "./OverviewSwitcher";
 
 export default function TopBar({
   page,
@@ -59,6 +60,7 @@ export default function TopBar({
         )}
       </div>
       <div className="topbar-right">
+        <CurrentModelPill />
         {page !== "chat" && (
           <button
             type="button"

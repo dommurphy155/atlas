@@ -8,7 +8,7 @@ import { useToast } from "../components/Toast";
 export default function Security() {
   const [d, setD] = useState<SecurityResult | null>(null);
   const [err, setErr] = useState("");
-  const [modal, setModal] = useState<null | "password" | "revoke">(null);
+  const [modal, setModal] = useState<null | "password" | "revoke" | { revokeOne: string }>(null);
   const [cur, setCur] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -35,6 +35,12 @@ export default function Security() {
         toast(
           `Password changed — ${r.revoked_sessions} other sessions revoked`,
         );
+      } else if (modal && typeof modal === "object") {
+        // Per-session revoke exists: POST /security/sessions/revoke
+        // with the 8-char prefix the list shows; backend refuses the
+        // current session, so that row gets no button.
+        await api.revokeSessions(modal.revokeOne);
+        toast("Session revoked");
       } else {
         const r = await api.revokeSessions();
         toast(`Revoked ${r.revoked} session(s)`);
@@ -51,9 +57,17 @@ export default function Security() {
   }
 
   if (err && !d) return <LoadError message={err} onRetry={load} />;
-  if (!d) return <div className="skeleton" style={{ height: 420 }} />;
+  if (!d)
+    return (
+      <div role="status" aria-label="Loading security">
+        <div className="hint" style={{ marginBottom: 10 }}>Loading security — checking sessions and the audit chain…</div>
+        <div className="skeleton" style={{ height: 420 }} aria-hidden="true" />
+      </div>
+    );
 
   const sessions = d.sessions || [];
+  const liveSessions = sessions.filter((s) => !s.revoked);
+  const endedSessions = sessions.filter((s) => s.revoked);
   const current = d.current;
   const chainOk = d.audit_chain_ok !== false;
   const chainUnconfigured = d.audit_chain_state === "unconfigured";
@@ -88,10 +102,22 @@ export default function Security() {
         }
       />
 
+      {/* P0-3: a failed audit seal is a top-of-page alert, not a table
+          row below the fold. Unconfigured is not an alarm. */}
+      {((!chainOk && !chainUnconfigured) || chainAnchorInvalid) && (
+        <div className="form-error" style={{ marginBottom: 12 }} role="alert">
+          <AlertTriangle size={15} strokeWidth={1.75} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }} />
+          <strong>{chainAnchorInvalid ? "Audit anchor unreadable." : "Audit chain check failed."}</strong>{" "}
+          {chainAnchorInvalid
+            ? "Atlas cannot prove the newest audit entries were not cut off. See the Audit trail below for what to check."
+            : "The audit history no longer seals correctly — treat the trail below as unreliable until you know why. Check for recent restores first; if none, rotate your password."}
+        </div>
+      )}
+
       <div className="grid grid-2">
         <Card
           title="Active sessions"
-          sub={`${sessions.filter((s) => !s.revoked).length} live · max 5 — signing in beyond that ends the oldest session`}
+          sub={`${liveSessions.length} live of max 5 concurrent · ${sessions.length} recorded (${endedSessions.length} ended) — signing in beyond 5 ends the oldest live session`}
         >
           {sessions.length ? (
             <table className="table stack-table">
@@ -101,18 +127,17 @@ export default function Security() {
                   <th className="col-hide-sm">IP</th>
                   <th>Last seen</th>
                   <th>State</th>
+                  <th className="num">Action</th>
                 </tr>
               </thead>
               <tbody>
-                {sessions.filter((s) => !s.revoked).map((s) => (
+                {liveSessions.map((s) => (
                   <tr key={s.id}>
-                    <td className="mono" style={{ fontSize: 11 }}>
-                      {(s.id || "").slice(0, 8)}
-                      {(s.id || "").slice(0, 8) === current && (
-                        <span style={{ color: "var(--accent)", marginLeft: 6 }}>
-                          this one
-                        </span>
-                      )}
+                    <td style={{ fontSize: 12 }}>
+                      {(s.id || "").slice(0, 8) === current ? "This device" : "Other session"}
+                      <div className="mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
+                        {(s.id || "").slice(0, 8)}
+                      </div>
                     </td>
                     <td
                       className="mono col-hide-sm"
@@ -128,6 +153,16 @@ export default function Security() {
                         {s.revoked ? "revoked" : "active"}
                       </Badge>
                     </td>
+                    <td className="num">
+                      {(s.id || "").slice(0, 8) === current ? (
+                        <span className="hint">current</span>
+                      ) : (
+                        <button className="btn btn-sm btn-danger" disabled={busy}
+                          onClick={() => setModal({ revokeOne: (s.id || "").slice(0, 8) })}>
+                          Revoke
+                        </button>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -136,7 +171,7 @@ export default function Security() {
           {sessions.some((s) => s.revoked) && (
             <details style={{ marginTop: 10 }}>
               <summary style={{ cursor: "pointer", color: "var(--text-3)", fontSize: 12.5 }}>
-                {sessions.filter((s) => s.revoked).length} revoked / ended sessions
+                {endedSessions.length} revoked / ended sessions
               </summary>
               <div className="hint" style={{ marginTop: 6 }}>
                 Ended by sign-out, password change, or the 5-session limit
@@ -266,7 +301,7 @@ export default function Security() {
       {modal && (
         <Modal
           title={
-            modal === "password" ? "Change password" : "Revoke other sessions"
+            modal === "password" ? "Change password" : typeof modal === "object" ? "Revoke this session" : "Revoke other sessions"
           }
           onClose={() => setModal(null)}
           actions={
@@ -327,8 +362,9 @@ export default function Security() {
             </>
           ) : (
             <p style={{ fontSize: 12, color: "var(--text-2)" }}>
-              Every session except the one you are using is revoked. You stay
-              signed in.
+              {typeof modal === "object"
+                ? <>Session <span className="mono">{modal.revokeOne}</span> is revoked and that device is signed out. You stay signed in here.</>
+                : "Every session except the one you are using is revoked. You stay signed in."}
             </p>
           )}
         </Modal>
