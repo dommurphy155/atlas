@@ -14,6 +14,17 @@ import "./styles/room.css";
 import "./styles/phone.css";
 import PwaPrompt from "./pwa/PwaPrompt";
 import { registerServiceWorker } from "./pwa/register";
+import {
+  applyAppearance,
+  fetchAppearance,
+  loadAppearance,
+} from "./lib/appearance";
+
+/* Saved appearance before first paint (no theme flash), then reconcile
+   with the backend copy async — it applies + re-saves locally if the
+   server has one, and silently keeps the local copy otherwise. */
+applyAppearance(loadAppearance());
+void fetchAppearance();
 
 registerServiceWorker();
 

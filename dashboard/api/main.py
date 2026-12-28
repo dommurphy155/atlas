@@ -27,6 +27,7 @@ from .config import (
 )
 from .routers import (
     analytics,
+    appearance,
     auth,
     config,
     git,
@@ -489,6 +490,7 @@ app.include_router(security.router)    # /security/* — session + CSRF + reauth
 app.include_router(models.router)      # /models/* — session + CSRF + reauth
 app.include_router(harness.router)     # /harness/* — session + CSRF + reauth
 app.include_router(onboarding.router)  # /onboarding — session + CSRF (reauth to configure agents)
+app.include_router(appearance.router)  # /appearance — session + CSRF
 app.include_router(git.router)         # /git/* — session + CSRF (mutations audited)
 app.include_router(room.router)        # /room/* — Multi-Agent Room (session + CSRF)
 app.include_router(_chat_sessions.router)  # /chat/sessions*

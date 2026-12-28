@@ -1,45 +1,62 @@
-/* Atlas design tokens — near-pure black, warm ember-orange tint.
-   Dominic: "full black background, light black with a tint of orange,
-   as black as possible." Surfaces step up in warm near-blacks only;
-   orange is the single accent, used sparingly (active states, primary
-   actions, key figures) so it reads as ember, not neon. */
+/* Atlas design tokens + theme engine.
+   Appearance state lives on <html> (set by lib/appearance.ts):
+     data-theme    atlas | classic | mono | terminal
+     data-font     geist | inter | mono | system
+     data-cursor   default | pointer | crosshair | block
+     data-density  compact | comfortable
+     data-accent   theme | custom   (+ --accent-override when custom)
+     --text-scale  type multiplier      --glow  0..1 intensity
+   Themes only swap token values; components never hardcode colour.
+   :root IS the atlas theme, so first paint (before JS applies a saved
+   appearance) is already the default look, never a flash of classic.
+   Onboarding (.ob-root) is self-contained and excluded from cursor /
+   font / text-scale rules below so themes cannot break it. */
 
 :root {
-  /* Surfaces — black first, warmth second. */
-  --bg: #050303;
-  --sidebar: #080504;
-  --surface: #0d0a07;
-  --surface-2: #14100b;
-  --surface-3: #1e1710;
-  --border: #453322;
-  --border-soft: #261b11;
+  color-scheme: dark;
 
-  /* Text — warm off-white ramp, readable on near-black. */
-  --text: #f4ede3;
-  --text-2: #c9bba7;
-  --text-3: #a08d74;
-  --text-disabled: #7a6a56;
+  /* Appearance inputs (overridden inline on <html> by applyAppearance). */
+  --text-scale: 1;
+  --glow: 0.6;
+  /* Per-theme glow ceiling; effective glow = --glow * --glow-cap.
+     Mono caps at 0 (no glow ever), classic stays an ember, not neon. */
+  --glow-cap: 1;
+  --glow-amt: calc(var(--glow) * var(--glow-cap));
 
-  /* Single accent — ember orange. */
-  --accent: #c9712e;
-  --accent-dim: #a55a24;
-  --accent-hover: #d37f3a;
-  --accent-wash: rgba(201, 113, 46, 0.11);
-  --accent-line: rgba(201, 113, 46, 0.36);
+  /* --- Atlas (default): deep navy, blue-violet accent --- */
+  --bg: #04060f;
+  --sidebar: #060a1c;
+  --surface: #0a0f24;
+  --surface-2: #101735;
+  --surface-3: #18204a;
+  --border: #2b3565;
+  --border-soft: #1a2148;
 
-  /* Semantic — warm-desaturated, readable on black. */
-  --ok: #8fbc7d;
-  --ok-wash: rgba(143, 188, 125, 0.12);
-  --warn: #e0b45c;
-  --warn-wash: rgba(224, 180, 92, 0.12);
-  --bad: #e0775f;
-  --bad-wash: rgba(224, 119, 95, 0.12);
-  --info: #93a8b5;
-  --info-wash: rgba(147, 168, 181, 0.12);
+  --text: #eef2ff;
+  --text-2: #b9c2e8;
+  --text-3: #8b96c4;
+  --text-disabled: #626e9c;
 
-  /* Ink on a saturated fill (badges, primary buttons). */
-  --ink: #050303;
-  --on-accent: #1a0e03;
+  /* Theme accent; the live --accent* set is derived further down so a
+     custom --accent-override can win over every theme uniformly. */
+  --accent-base: #6d7cff;
+  --accent-dim-base: #5563d6;
+  --accent-hover-base: #8794ff;
+  --accent-wash-base: rgba(109, 124, 255, 0.12);
+  --accent-line-base: rgba(109, 124, 255, 0.38);
+
+  /* Semantic — saturated enough to read on navy, never neon. */
+  --ok: #6ee7a0;
+  --ok-wash: rgba(110, 231, 160, 0.12);
+  --warn: #f5c86b;
+  --warn-wash: rgba(245, 200, 107, 0.12);
+  --bad: #ff7a7a;
+  --bad-wash: rgba(255, 122, 122, 0.12);
+  --info: #6cc7ff;
+  --info-wash: rgba(108, 199, 255, 0.12);
+
+  --ink: #04060f;
+  --on-accent: #070b24;
 
   /* Radius — tight. This is an instrument, not a mobile app. */
   --r-1: 6px;
@@ -47,7 +64,7 @@
   --r-3: 12px;
   --r-pill: 999px;
 
-  /* Spacing — 4px base, 2px half-step */
+  /* Spacing — 4px base, 2px half-step. Compact density rescales these. */
   --s-0: 2px;
   --s-1: 4px;
   --s-2: 8px;
@@ -58,6 +75,11 @@
   --s-7: 32px;
   --s-8: 40px;
   --s-9: 48px;
+  /* Row/control padding hooks for components that opt in. */
+  --pad-row-y: 8px;
+  --pad-row-x: 12px;
+  --pad-card: 16px;
+  --control-h: 36px;
 
   /* Type — Geist (UI) + Geist Mono (code) + Newsreader (display
      greeting only). Self-hosted via @fontsource, imported in main.tsx.
@@ -68,21 +90,26 @@
   --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --font-display: "Newsreader Variable", Newsreader, Georgia, "Times New Roman", serif;
 
-  --t-2xs: 11px; /* metadata, table headers — 11px floor (critic item 9) */
-  --t-xs: 12px; /* labels, badges */
-  --t-sm: 13px; /* secondary body, nav */
-  --t-base: 14px; /* body */
-  --t-md: 15px; /* emphasis, card titles */
-  --t-lg: 16px; /* page section */
-  --t-xl: 20px; /* page title */
-  --t-2xl: 24px; /* display */
+  /* Type scale, multiplied by the user's text-size setting. */
+  --t-2xs: calc(11px * var(--text-scale)); /* metadata, table headers — 11px floor (critic item 9) */
+  --t-xs: calc(12px * var(--text-scale)); /* labels, badges */
+  --t-sm: calc(13px * var(--text-scale)); /* secondary body, nav */
+  --t-base: calc(14px * var(--text-scale)); /* body */
+  --t-md: calc(15px * var(--text-scale)); /* emphasis, card titles */
+  --t-lg: calc(16px * var(--text-scale)); /* page section */
+  --t-xl: calc(20px * var(--text-scale)); /* page title */
+  --t-2xl: calc(24px * var(--text-scale)); /* display */
 
   /* Line heights that pair with the scale */
   --lh-tight: 1.25;
   --lh-normal: 1.5;
 
-  /* Elevation is a border, not a shadow. One soft shadow for overlays only. */
-  --shadow-pop: 0 12px 36px rgba(0, 0, 0, 0.8);
+  /* Elevation is a border, not a shadow. One soft shadow for overlays,
+     plus an accent glow halo scaled by --glow-amt (0 = fully none:
+     zero blur radius and a fully transparent colour). */
+  --glow-shadow: 0 0 calc(var(--glow-amt) * 28px)
+    color-mix(in srgb, var(--accent) calc(var(--glow-amt) * 35%), transparent);
+  --shadow-pop: 0 12px 36px rgba(0, 0, 0, 0.8), var(--glow-shadow);
 
   /* Motion — product register: 150-250ms, ease-out, state not decoration. */
   --dur-fast: 120ms;
@@ -106,6 +133,183 @@
   --z-toast: 60;
 }
 
+/* --- Classic: the original near-black / ember-orange, values exact --- */
+html[data-theme="classic"] {
+  --glow-cap: 0.35;
+
+  --bg: #050303;
+  --sidebar: #080504;
+  --surface: #0d0a07;
+  --surface-2: #14100b;
+  --surface-3: #1e1710;
+  --border: #453322;
+  --border-soft: #261b11;
+
+  --text: #f4ede3;
+  --text-2: #c9bba7;
+  --text-3: #a08d74;
+  --text-disabled: #7a6a56;
+
+  --accent-base: #c9712e;
+  --accent-dim-base: #a55a24;
+  --accent-hover-base: #d37f3a;
+  --accent-wash-base: rgba(201, 113, 46, 0.11);
+  --accent-line-base: rgba(201, 113, 46, 0.36);
+
+  --ok: #8fbc7d;
+  --ok-wash: rgba(143, 188, 125, 0.12);
+  --warn: #e0b45c;
+  --warn-wash: rgba(224, 180, 92, 0.12);
+  --bad: #e0775f;
+  --bad-wash: rgba(224, 119, 95, 0.12);
+  --info: #93a8b5;
+  --info-wash: rgba(147, 168, 181, 0.12);
+
+  --ink: #050303;
+  --on-accent: #1a0e03;
+}
+
+/* --- Mono: black / white / grey only, glow hard-capped off --- */
+html[data-theme="mono"] {
+  --glow-cap: 0;
+
+  --bg: #000000;
+  --sidebar: #050505;
+  --surface: #0a0a0a;
+  --surface-2: #141414;
+  --surface-3: #1f1f1f;
+  --border: #3d3d3d;
+  --border-soft: #262626;
+
+  --text: #f5f5f5;
+  --text-2: #c9c9c9;
+  --text-3: #9a9a9a;
+  --text-disabled: #6e6e6e;
+
+  --accent-base: #f5f5f5;
+  --accent-dim-base: #bdbdbd;
+  --accent-hover-base: #ffffff;
+  --accent-wash-base: rgba(255, 255, 255, 0.1);
+  --accent-line-base: rgba(255, 255, 255, 0.35);
+
+  /* Semantic states stay grey — distinguished by lightness, not hue. */
+  --ok: #d4d4d4;
+  --ok-wash: rgba(212, 212, 212, 0.12);
+  --warn: #a3a3a3;
+  --warn-wash: rgba(163, 163, 163, 0.12);
+  --bad: #ffffff;
+  --bad-wash: rgba(255, 255, 255, 0.16);
+  --info: #8a8a8a;
+  --info-wash: rgba(138, 138, 138, 0.12);
+
+  --ink: #000000;
+  --on-accent: #000000;
+
+  --r-1: 4px;
+  --r-2: 6px;
+  --r-3: 8px;
+}
+
+/* --- Terminal: black / phosphor green, monospace, square corners --- */
+html[data-theme="terminal"] {
+  --glow-cap: 0.6;
+
+  --bg: #000000;
+  --sidebar: #020602;
+  --surface: #041004;
+  --surface-2: #071807;
+  --surface-3: #0b240b;
+  --border: #1e5c2e;
+  --border-soft: #123d1e;
+
+  --text: #a7f3b8;
+  --text-2: #6fd68a;
+  --text-3: #4da362;
+  --text-disabled: #357047;
+
+  --accent-base: #2bff62;
+  --accent-dim-base: #1db84a;
+  --accent-hover-base: #5cff85;
+  --accent-wash-base: rgba(43, 255, 98, 0.1);
+  --accent-line-base: rgba(43, 255, 98, 0.35);
+
+  --ok: #2bff62;
+  --ok-wash: rgba(43, 255, 98, 0.12);
+  --warn: #d8ff4d;
+  --warn-wash: rgba(216, 255, 77, 0.12);
+  /* Danger keeps its red even here — a green error is a missed error. */
+  --bad: #ff5f56;
+  --bad-wash: rgba(255, 95, 86, 0.12);
+  --info: #4dffd2;
+  --info-wash: rgba(77, 255, 210, 0.12);
+
+  --ink: #000000;
+  --on-accent: #001a06;
+
+  --r-1: 2px;
+  --r-2: 3px;
+  --r-3: 4px;
+
+  /* Mono throughout — unless the user explicitly picks another font
+     (the data-font rules below come later and win at equal weight). */
+  --font-sans: var(--font-mono);
+  --font-display: var(--font-mono);
+}
+
+/* --- Accent derivation ------------------------------------------------
+   Live accent = custom override when set, else the theme's. Dim /
+   hover / wash / line come from the theme untouched in the normal
+   case (classic stays byte-exact); with a custom accent they are
+   derived from it via color-mix so any picked colour stays coherent. */
+:root {
+  --accent: var(--accent-override, var(--accent-base));
+  --accent-dim: var(--accent-dim-base);
+  --accent-hover: var(--accent-hover-base);
+  --accent-wash: var(--accent-wash-base);
+  --accent-line: var(--accent-line-base);
+}
+html[data-accent="custom"] {
+  --accent-dim: color-mix(in srgb, var(--accent) 82%, #000);
+  --accent-hover: color-mix(in srgb, var(--accent) 86%, #fff);
+  --accent-wash: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-line: color-mix(in srgb, var(--accent) 38%, transparent);
+}
+
+/* --- Fonts ------------------------------------------------------------
+   Inter is named, not bundled: it renders where installed and falls
+   back to the system stack elsewhere (no runtime font CDN). */
+html[data-font="inter"] {
+  --font-sans: Inter, "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+html[data-font="mono"] {
+  --font-sans: var(--font-mono);
+  --font-display: var(--font-mono);
+}
+html[data-font="system"] {
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-display: Georgia, "Times New Roman", serif;
+}
+/* data-font="geist" is the :root default above. */
+
+/* --- Density ---------------------------------------------------------- */
+html[data-density="compact"] {
+  --s-2: 6px;
+  --s-3: 9px;
+  --s-4: 12px;
+  --s-5: 15px;
+  --s-6: 18px;
+  --s-7: 24px;
+  --s-8: 30px;
+  --s-9: 36px;
+  --pad-row-y: 5px;
+  --pad-row-x: 9px;
+  --pad-card: 12px;
+  --control-h: 30px;
+  --lh-normal: 1.4;
+  --sidebar-w: 216px;
+  --topbar-h: 44px;
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
@@ -126,6 +330,19 @@ body {
   line-height: var(--lh-normal);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  /* Theme/glow changes ease instead of snapping. Reduced-motion below
+     collapses this to ~0 like every other transition. */
+  transition:
+    background-color var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+}
+
+/* Onboarding is a sealed surface: pin its base size so dashboard
+   text-scale / density can never reflow it. Its own stylesheet sets
+   font-family and colours under .ob-root. */
+.ob-root {
+  font-size: 14px;
+  line-height: 1.5;
 }
 
 /* Form controls do not inherit type by default, which leaves buttons in the
@@ -136,6 +353,14 @@ input,
 select,
 textarea {
   font-family: inherit;
+}
+
+/* Text caret follows the accent in every theme (the "block" cursor
+   mode leans on this hardest). */
+input,
+textarea,
+[contenteditable] {
+  caret-color: var(--accent);
 }
 
 /* Global button reset: <button> without an explicit background renders the
@@ -183,6 +408,27 @@ input[type="radio"] {
   accent-color: var(--accent);
 }
 
+/* --- Cursor modes ------------------------------------------------------
+   Non-default modes override component cursors wholesale (that is the
+   point of picking one), except inside onboarding and except disabled
+   controls, which keep not-allowed. Resize handles lose their affordance
+   in these modes — an accepted trade for an explicit user choice. */
+html[data-cursor="pointer"] body *:not(.ob-root):not(.ob-root *):not(:disabled) {
+  cursor: pointer !important;
+}
+html[data-cursor="crosshair"] body *:not(.ob-root):not(.ob-root *):not(:disabled) {
+  cursor: crosshair !important;
+}
+/* Block: a solid accent block glyph (tinted via --cursor-block, set by
+   applyAppearance) + accent caret in text fields. */
+html[data-cursor="block"] body *:not(.ob-root):not(.ob-root *):not(:disabled) {
+  cursor: var(--cursor-block, auto) !important;
+}
+html[data-cursor="block"] input:not(.ob-root *),
+html[data-cursor="block"] textarea:not(.ob-root *) {
+  caret-color: var(--accent);
+}
+
 ::selection {
   background: var(--accent-wash);
   color: var(--text);
@@ -214,11 +460,19 @@ input[type="radio"] {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
   border-radius: var(--r-1);
+  /* Glow halo on focus, scaled by the same --glow-amt (0 = none). */
+  box-shadow: 0 0 calc(var(--glow-amt) * 14px)
+    color-mix(in srgb, var(--accent) calc(var(--glow-amt) * 45%), transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {
   * {
     animation-duration: 0.001ms !important;
     transition-duration: 0.001ms !important;
+  }
+  /* Glow itself is static paint, not motion, so it stays; only its
+     animated transitions (theme switch, focus halo) are stilled. */
+  body {
+    transition: none;
   }
 }

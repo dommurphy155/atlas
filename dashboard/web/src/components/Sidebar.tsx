@@ -16,6 +16,7 @@ import {
   Network,
   GitBranch,
   BookOpen,
+  Palette,
   ChevronDown,
   type LucideIcon,
 } from "lucide-react";
@@ -71,6 +72,7 @@ export const DESTINATIONS: Destination[] = [
     group: "Settings",
     sections: [
       { id: "config", label: "Proxy settings", icon: Settings },
+      { id: "appearance", label: "Appearance", icon: Palette },
       { id: "system", label: "Services", icon: Server },
     ],
   },

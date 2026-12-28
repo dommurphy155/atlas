@@ -11,6 +11,7 @@ import Models from "./pages/Models";
 import Live from "./pages/Live";
 import Analytics from "./pages/Analytics";
 import Config from "./pages/Config";
+import Appearance from "./pages/Appearance";
 import System from "./pages/System";
 import Logs from "./pages/Logs";
 import Security from "./pages/Security";
@@ -55,6 +56,8 @@ function Page({ page, go, user }: { page: string; go: (p: string) => void; user:
       return <Analytics go={go} />;
     case "config":
       return <Config />;
+    case "appearance":
+      return <Appearance />;
     case "system":
       return <System />;
     case "logs":

@@ -109,8 +109,8 @@ test("item 8 contracts: picker clamp, refuse broad, clear inspector", () => {
 
 test("item 9 contracts: type floor, touch inputs, stacked tables, one header", () => {
   const tokens = read("src/styles/tokens.css");
-  assert.ok(tokens.includes("--t-base: 14px"));
-  assert.ok(tokens.includes("--t-2xs: 11px"));
+  assert.ok(tokens.includes("--t-base: calc(14px * var(--text-scale))"));
+  assert.ok(tokens.includes("--t-2xs: calc(11px * var(--text-scale))"));
   const shell = read("src/styles/shell.css");
   assert.ok(shell.includes("font-size: 16px !important"), "iOS zoom guard");
   assert.ok(shell.includes(".table.stack-table"), "phone tables stack");
