@@ -22,7 +22,7 @@
  */
 "use strict";
 
-const VERSION = "atlas-shell-v2";
+const VERSION = "atlas-shell-v3";
 const CACHE = VERSION;
 
 const PRECACHE = [
@@ -34,6 +34,8 @@ const PRECACHE = [
   "./icons/icon-512.png",
   "./icons/maskable-512.png",
   "./icons/apple-touch-icon.png",
+  "./favicon.ico",
+  "./icons/favicon-32.png",
 ];
 
 const SHELL_URL = new URL("./index.html", self.location.href).href;
