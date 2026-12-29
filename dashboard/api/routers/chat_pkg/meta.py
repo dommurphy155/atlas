@@ -11,7 +11,7 @@ from ...deps import (
     require_csrf,
     require_session,
 )
-from ...services.chat import native_models, store
+from ...services.chat import native_models, push, store
 from .sessions import _owner_of
 from .terminals import _resolve_shell
 
@@ -53,6 +53,67 @@ def notifications_read(body: ReadNotes, request: Request) -> dict:
     require_csrf(request)
     store.mark_notifications_read((body.ids or [])[:500] if body.ids else None)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Web Push (PWA notifications while the app is closed)
+# ---------------------------------------------------------------------------
+class PushKeys(BaseModel):
+    p256dh: str = ""
+    auth: str = ""
+
+
+class PushSubscribe(BaseModel):
+    endpoint: str = ""
+    keys: PushKeys = PushKeys()
+
+
+class PushUnsubscribe(BaseModel):
+    endpoint: str = ""
+
+
+@router.get("/push/key")
+def push_key(request: Request) -> dict:
+    require_session(request)
+    rate_limit(request, 60, window=60)
+    return {"public_key": push.public_key(),
+            "subscriptions": len(store.push_subscriptions())}
+
+
+@router.post("/push/subscribe")
+def push_subscribe(body: PushSubscribe, request: Request) -> dict:
+    require_session(request)
+    require_csrf(request)
+    rate_limit(request, 30, window=60)
+    try:
+        push.validate_subscription(body.endpoint, body.keys.p256dh,
+                                   body.keys.auth)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    store.push_subscribe(body.endpoint, body.keys.p256dh, body.keys.auth)
+    return {"ok": True, "subscriptions": len(store.push_subscriptions())}
+
+
+@router.post("/push/unsubscribe")
+def push_unsubscribe(body: PushUnsubscribe, request: Request) -> dict:
+    require_session(request)
+    require_csrf(request)
+    rate_limit(request, 30, window=60)
+    if body.endpoint:
+        store.push_unsubscribe(body.endpoint[:2048])
+    return {"ok": True, "subscriptions": len(store.push_subscriptions())}
+
+
+@router.post("/push/test")
+def push_test(request: Request) -> dict:
+    """Send a test push to every subscribed device (explicit user action,
+    so it ignores the notifications_enabled setting)."""
+    require_session(request)
+    require_csrf(request)
+    rate_limit(request, 10, window=60)
+    result = push.send_all("Atlas", "Push notifications are working.",
+                           tag="atlas-test")
+    return {"ok": result["sent"] > 0, **result}
 
 
 # ---------------------------------------------------------------------------

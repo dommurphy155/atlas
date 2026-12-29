@@ -86,8 +86,8 @@ export default function Shortcuts({
               onChange={(e) => onToggleNotify(e.target.checked)}
             />
             <span>
-              Notify when a long turn finishes or approval is needed
-              (tab hidden only)
+              Notify when a turn finishes or approval is needed —
+              including push when the app is closed
             </span>
           </label>
           <div className="chat-shortcuts-note">
@@ -96,7 +96,7 @@ export default function Shortcuts({
               : permission === "denied"
                 ? "Notifications are blocked in the browser site settings."
                 : permission === "granted"
-                  ? "Browser notifications are allowed."
+                  ? "Notifications are allowed. Installed as an app, Atlas can also push to this device while closed."
                   : "Turning this on asks the browser for permission."}
           </div>
         </div>

@@ -818,6 +818,19 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ ids }),
     }),
+  // Web Push (PWA notifications while the app is closed)
+  chatPushKey: () =>
+    req<{ public_key: string; subscriptions: number }>("/chat/push/key"),
+  chatPushSubscribe: (sub: PushSubscriptionJSON) =>
+    req<{ ok: boolean; subscriptions: number }>("/chat/push/subscribe", {
+      method: "POST",
+      body: JSON.stringify(sub),
+    }),
+  chatPushUnsubscribe: (endpoint: string) =>
+    req<{ ok: boolean; subscriptions: number }>("/chat/push/unsubscribe", {
+      method: "POST",
+      body: JSON.stringify({ endpoint }),
+    }),
   chatSettings: () => req<ChatSettingsResult>("/chat/settings"),
   chatSetSettings: (values: Record<string, string>) =>
     req<ChatSettingsResult>("/chat/settings", {

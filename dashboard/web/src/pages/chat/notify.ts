@@ -1,13 +1,21 @@
 // Browser notifications for finished turns and approval requests.
 //
-// Rules (deliberately conservative):
-//  - Only when the tab is hidden — a visible tab already shows the result.
-//  - Only for turns that ran longer than LONG_TURN_MS, or approvals.
-//  - Permission is never requested on load: it is requested when the user
-//    flips the toggle on, or the first time a turn runs long while the
-//    tab is visible (so the prompt is seen in context).
-//  - Toggle persists in localStorage; default on (but inert until the
-//    browser grants permission).
+// Two delivery paths, same preference + permission:
+//  - Page-level (this module): tab open but hidden. Only for turns that
+//    ran longer than LONG_TURN_MS, or approvals. A visible tab already
+//    shows the result, so it stays quiet.
+//  - Web Push (pwa/push.ts + server): app closed entirely. The server
+//    pushes turn-finished/approval events to subscribed devices.
+// Permission is never requested on load: it is requested when the user
+// flips the toggle on, or the first time a turn runs long while the
+// tab is visible (so the prompt is seen in context). Granting it also
+// registers the push subscription. Toggle persists in localStorage;
+// default on (but inert until the browser grants permission).
+
+import {
+  disablePushSubscription,
+  ensurePushSubscription,
+} from "../../pwa/push";
 
 export const LONG_TURN_MS = 20_000;
 const KEY = "atlas.chat.notify.v1";
@@ -28,16 +36,22 @@ export function setNotifyEnabled(on: boolean): void {
     /* storage blocked: toggle still applies via permission state */
   }
   if (on) void requestNotifyPermission();
+  else void disablePushSubscription();
 }
 
 export async function requestNotifyPermission(): Promise<string> {
   if (typeof window === "undefined" || !("Notification" in window)) return "unsupported";
-  if (window.Notification.permission !== "default") return window.Notification.permission;
-  try {
-    return await window.Notification.requestPermission();
-  } catch {
-    return window.Notification.permission;
+  let permission = window.Notification.permission;
+  if (permission === "default") {
+    try {
+      permission = await window.Notification.requestPermission();
+    } catch {
+      permission = window.Notification.permission;
+    }
   }
+  // Granted: register for closed-app push too, not just page-level.
+  if (permission === "granted") void ensurePushSubscription();
+  return permission;
 }
 
 /** Pure decision, unit-tested: should this event notify right now? */
@@ -56,6 +70,25 @@ export function shouldNotify(opts: {
 }
 
 function fire(title: string, body: string, tag: string): void {
+  // Prefer the service worker: iOS PWAs have no Notification
+  // constructor, registration.showNotification is the only route.
+  // Same tag as the server push, so page + push collapse into one.
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.ready
+      .then((registration) =>
+        registration.showNotification(title, {
+          body,
+          tag,
+          icon: "icons/icon-192.png",
+          data: { url: "./#chat" },
+        }))
+      .catch(() => fireViaConstructor(title, body, tag));
+    return;
+  }
+  fireViaConstructor(title, body, tag);
+}
+
+function fireViaConstructor(title: string, body: string, tag: string): void {
   try {
     const n = new window.Notification(title, { body, tag });
     n.onclick = () => {

@@ -9,6 +9,8 @@
 // "atlas-sw-update"; PwaPrompt offers a reload. We never reload
 // automatically — a chat turn may be in flight.
 
+import { ensurePushSubscription } from "./push";
+
 export const SW_UPDATE_EVENT = "atlas-sw-update";
 
 export function registerServiceWorker(): void {
@@ -35,6 +37,10 @@ export function registerServiceWorker(): void {
         // Registration failure (e.g. plain-HTTP LAN origin) must never
         // break the dashboard; the app works without the worker.
       });
+    // Closed-app notifications: if permission was already granted and
+    // the preference is on, make sure this device's push subscription
+    // is registered server-side (idempotent, never prompts).
+    void ensurePushSubscription();
   };
 
   if (document.readyState === "complete") register();

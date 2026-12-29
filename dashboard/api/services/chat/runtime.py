@@ -27,7 +27,7 @@ import time
 from typing import Any
 
 from . import attachments as attach_svc
-from . import folders, providers, store
+from . import folders, providers, push, store
 from .events import hub
 
 log = logging.getLogger("atlas.chat")
@@ -1102,6 +1102,13 @@ class Session:
                                  or payload.get("can_always")),
                              "expires_at": int(expires_at)}),
             turn_id=turn_id, seq=frame.get("seq"))
+        # Approvals expire (auto-deny), so a closed PWA must hear about
+        # them promptly — high urgency, same tag shape as the page-level
+        # notification so the two collapse into one on the device.
+        push.notify_async(
+            "Approval needed",
+            summary["title"] or "Atlas chat is waiting for approval",
+            tag=f"atlas-approval-{self.id}-{request_id}", urgency="high")
 
     async def _approval_expiry(self, request_id: str,
                                timeout: float = APPROVAL_TIMEOUT) -> None:
@@ -1239,6 +1246,11 @@ class Session:
         n = store.add_notification(kind=kind, title=title, body=body,
                                    agent=self._agent(), session_id=self.id)
         hub.publish_event({"t": "notification", **n})
+        # Closed-app path: Web Push to subscribed PWAs. add_notification
+        # dedupes identical rows inside 10 minutes and returns the old
+        # row — only push for a genuinely new one.
+        if n.get("ts", 0) >= int(time.time()) - 5:
+            push.notify_async(title, body, tag=f"atlas-turn-{self.id}")
 
 
 def notify_sessions_changed(session_id: str = "") -> None:

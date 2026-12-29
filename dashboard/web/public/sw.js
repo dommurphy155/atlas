@@ -22,7 +22,7 @@
  */
 "use strict";
 
-const VERSION = "atlas-shell-v4";
+const VERSION = "atlas-shell-v5";
 const CACHE = VERSION;
 
 const PRECACHE = [
@@ -156,4 +156,53 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(staleWhileRevalidate(request));
   }
   // Anything else: plain network.
+});
+
+/* Web Push: the server POSTs an encrypted payload to the browser's
+ * push service, which wakes this worker even with the app closed.
+ * Payload is {title, body, tag, url} JSON from push.py. The tag
+ * matches the page-level notification for the same event, so a hidden
+ * tab + push collapse into a single banner instead of doubling. */
+self.addEventListener("push", (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = { body: event.data ? event.data.text() : "" };
+  }
+  const title = data.title || "Atlas";
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body: data.body || "",
+      tag: data.tag || "atlas",
+      icon: "./icons/icon-192.png",
+      badge: "./icons/icon-192.png",
+      data: { url: data.url || "./#chat" },
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const target = new URL(
+    (event.notification.data && event.notification.data.url) || "./#chat",
+    self.registration.scope,
+  ).href;
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: "window", includeUncontrolled: true })
+      .then((clients) => {
+        for (const client of clients) {
+          if (client.url.startsWith(self.registration.scope) && "focus" in client) {
+            // Already open: focus it and land on Chat. Navigating a
+            // client we control is allowed; fall back to focus-only.
+            if ("navigate" in client) {
+              return client.navigate(target).then((c) => (c || client).focus());
+            }
+            return client.focus();
+          }
+        }
+        return self.clients.openWindow(target);
+      }),
+  );
 });

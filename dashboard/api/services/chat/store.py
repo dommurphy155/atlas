@@ -84,6 +84,22 @@ CREATE TABLE IF NOT EXISTS chat_meta (
     key         TEXT PRIMARY KEY,
     value       TEXT NOT NULL
 );
+-- Web Push (PWA closed-app notifications): one row per browser/device
+-- subscription, plus the server's VAPID keypair. The private key is
+-- deliberately NOT in chat_setting — get_settings() returns every
+-- setting to the client.
+CREATE TABLE IF NOT EXISTS chat_push_subscription (
+    endpoint    TEXT PRIMARY KEY,
+    p256dh      TEXT NOT NULL,
+    auth        TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_push_vapid (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    private_pem TEXT NOT NULL,
+    public_b64  TEXT NOT NULL
+);
 """
 
 
@@ -1010,6 +1026,57 @@ def mark_notifications_read(ids: list[str] | None = None) -> None:
                          tuple(ids))
         else:
             conn.execute("UPDATE chat_notification SET read=1")
+
+
+# ---------------------------------------------------------------------------
+# Web Push subscriptions + VAPID keypair (see push.py)
+# ---------------------------------------------------------------------------
+def push_subscribe(endpoint: str, p256dh: str, auth: str) -> None:
+    now = _now()
+    with db.write_lock() as conn:
+        conn.execute(
+            "INSERT INTO chat_push_subscription "
+            "(endpoint,p256dh,auth,created_at,updated_at) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(endpoint) DO UPDATE SET p256dh=excluded.p256dh, "
+            "auth=excluded.auth, updated_at=excluded.updated_at",
+            (endpoint, p256dh, auth, now, now))
+        # Single-admin dashboard: a handful of devices, never hundreds.
+        # Cap so a buggy client cannot grow the table without bound.
+        conn.execute(
+            "DELETE FROM chat_push_subscription WHERE endpoint NOT IN "
+            "(SELECT endpoint FROM chat_push_subscription "
+            " ORDER BY updated_at DESC LIMIT 32)")
+
+
+def push_subscriptions() -> list[dict[str, Any]]:
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT endpoint,p256dh,auth FROM chat_push_subscription "
+            "ORDER BY updated_at DESC").fetchall()
+    return [dict(r) for r in rows]
+
+
+def push_unsubscribe(endpoint: str) -> None:
+    with db.connect() as conn:
+        conn.execute("DELETE FROM chat_push_subscription WHERE endpoint=?",
+                     (endpoint,))
+
+
+def push_vapid() -> dict[str, Any] | None:
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT private_pem,public_b64 FROM chat_push_vapid WHERE id=1"
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def push_set_vapid(private_pem: str, public_b64: str) -> None:
+    # INSERT OR IGNORE: first writer wins, the pair never rotates under
+    # existing subscriptions.
+    with db.write_lock() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO chat_push_vapid (id,private_pem,public_b64) "
+            "VALUES (1,?,?)", (private_pem, public_b64))
 
 
 # ---------------------------------------------------------------------------
