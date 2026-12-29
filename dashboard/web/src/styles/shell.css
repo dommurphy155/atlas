@@ -909,37 +909,124 @@ input[type="checkbox"] {
   }
 }
 
-/* ---------- Auth ---------- */
+/* ---------- Auth (login) ----------
+   Open layout on starfield, no card/box: hero logo + wordmark, form
+   anchored by a thin blue→purple gradient line (mockup 2026-12-29). */
 .auth-wrap {
-  min-height: 100vh;
+  position: relative;
+  min-height: 100dvh;
   display: grid;
   place-items: center;
-  padding: var(--s-5);
-  background: var(--bg);
+  padding: 32px 24px 72px;
+  overflow: hidden;
+  background:
+    radial-gradient(900px 600px at 85% 8%, rgba(109, 40, 217, 0.28), transparent 60%),
+    radial-gradient(800px 560px at 8% 30%, rgba(37, 99, 235, 0.20), transparent 60%),
+    radial-gradient(700px 500px at 50% 55%, rgba(76, 29, 149, 0.16), transparent 65%),
+    #04061a;
+  color: #eef2ff;
 }
-.auth-card {
-  width: 100%;
-  max-width: 360px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r-3);
-  padding: var(--s-6);
+.auth-stars {
+  position: absolute; inset: 0; pointer-events: none;
+  background-image:
+    radial-gradient(1.5px 1.5px at 12% 18%, rgba(255,255,255,.9), transparent 60%),
+    radial-gradient(1px 1px at 28% 8%, rgba(255,255,255,.7), transparent 60%),
+    radial-gradient(1.5px 1.5px at 44% 22%, rgba(255,255,255,.55), transparent 60%),
+    radial-gradient(1px 1px at 63% 12%, rgba(255,255,255,.85), transparent 60%),
+    radial-gradient(2px 2px at 78% 26%, rgba(255,255,255,.6), transparent 60%),
+    radial-gradient(1px 1px at 90% 14%, rgba(255,255,255,.75), transparent 60%),
+    radial-gradient(1px 1px at 6% 44%, rgba(255,255,255,.5), transparent 60%),
+    radial-gradient(1.5px 1.5px at 18% 66%, rgba(255,255,255,.65), transparent 60%),
+    radial-gradient(1px 1px at 34% 82%, rgba(255,255,255,.5), transparent 60%),
+    radial-gradient(1px 1px at 56% 70%, rgba(255,255,255,.45), transparent 60%),
+    radial-gradient(1.5px 1.5px at 72% 58%, rgba(255,255,255,.6), transparent 60%),
+    radial-gradient(1px 1px at 86% 76%, rgba(255,255,255,.55), transparent 60%),
+    radial-gradient(1px 1px at 94% 48%, rgba(255,255,255,.7), transparent 60%),
+    radial-gradient(1px 1px at 48% 40%, rgba(255,255,255,.4), transparent 60%),
+    radial-gradient(1px 1px at 24% 34%, rgba(255,255,255,.45), transparent 60%),
+    radial-gradient(1px 1px at 68% 88%, rgba(255,255,255,.5), transparent 60%);
 }
-.auth-logo {
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
-  margin-bottom: var(--s-5);
+.auth-horizon {
+  position: absolute; left: 50%; bottom: -46vw; width: 130vw; height: 52vw;
+  transform: translateX(-50%); border-radius: 50%; pointer-events: none;
+  border-top: 2px solid rgba(129, 140, 248, 0.55);
+  background: radial-gradient(closest-side, rgba(76, 29, 149, 0.35), rgba(4, 6, 26, 0) 72%);
+  box-shadow: 0 -18px 60px rgba(99, 102, 241, 0.35);
 }
-.auth-title {
-  font-size: var(--t-md);
+.auth-main { position: relative; z-index: 1; width: 100%; max-width: 460px; }
+.auth-hero { text-align: center; margin-bottom: 44px; }
+.auth-hero-logo {
+  width: min(300px, 68vw); aspect-ratio: 1.55; object-fit: cover;
+  -webkit-mask-image: radial-gradient(closest-side, #000 58%, transparent 99%);
+  mask-image: radial-gradient(closest-side, #000 58%, transparent 99%);
+  filter: drop-shadow(0 0 34px rgba(99, 102, 241, 0.45));
+}
+.auth-wordmark {
+  font-size: 34px; font-weight: 700; letter-spacing: 0.42em;
+  text-indent: 0.42em; margin-top: 2px;
+}
+.auth-tagline { margin-top: 10px; font-size: 17px; color: #c7cdf5; }
+.auth-tagline span {
+  background: linear-gradient(90deg, #38bdf8, #a78bfa);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
   font-weight: 650;
-  letter-spacing: -0.01em;
 }
-.auth-sub {
-  color: var(--text-2);
-  font-size: var(--t-sm);
-  margin-bottom: var(--s-5);
+.auth-form {
+  position: relative;
+  padding-left: 30px;
+  background: radial-gradient(420px 320px at 50% 45%, rgba(99, 102, 241, 0.13), transparent 70%);
+}
+.auth-form::before {
+  content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 2px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, transparent, #38bdf8 18%, #818cf8 55%, #c084fc 85%, transparent);
+  box-shadow: 0 0 14px rgba(129, 140, 248, 0.8);
+}
+.auth-title { font-size: 30px; font-weight: 700; letter-spacing: -0.01em; margin: 0; }
+.auth-sub { color: #a5aee0; font-size: 15px; line-height: 1.55; margin: 10px 0 26px; max-width: 340px; }
+.auth-form .field label { display: block; font-size: 14px; margin-bottom: 8px; color: #dbe1ff; }
+.auth-form .password-row { align-items: flex-end; gap: 14px; }
+.auth-form .password-row .input {
+  background: transparent; border: none; border-radius: 0;
+  border-bottom: 1.5px solid rgba(129, 140, 248, 0.65);
+  color: #fff; font-size: 18px; letter-spacing: 0.18em;
+  padding: 8px 2px; min-height: 44px; outline: none;
+}
+.auth-form .password-row .input:focus { border-bottom-color: #a78bfa; box-shadow: 0 10px 18px -14px rgba(167, 139, 250, 0.9); }
+.auth-form .password-show {
+  background: none; border: none; color: #a5aee0; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; font-size: 14px;
+  padding: 8px 2px;
+}
+.auth-form .password-show:hover { color: #fff; }
+.auth-signin {
+  display: flex; align-items: center; justify-content: center; text-align: center;
+  width: 100%; margin-top: 26px; min-height: 52px; border: none; cursor: pointer;
+  border-radius: 12px; font-size: 16px; font-weight: 650; color: #fff;
+  background: linear-gradient(90deg, #2563eb, #7c3aed 60%, #a855f7);
+  box-shadow: 0 10px 34px rgba(124, 58, 237, 0.45);
+}
+.auth-signin:hover:not(:disabled) { filter: brightness(1.1); }
+.auth-signin:disabled { opacity: 0.45; cursor: default; box-shadow: none; }
+.auth-form .auth-forgot {
+  display: block; margin: 16px auto 0; color: #93a5fd; text-align: center;
+}
+.auth-form .form-error {
+  background: rgba(248, 113, 113, 0.12); border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fca5a5; border-radius: 10px; padding: 12px 14px;
+  font-size: 14px; line-height: 1.5; margin-bottom: 20px;
+}
+.auth-note {
+  display: flex; gap: 10px; align-items: flex-start; justify-content: center;
+  margin-top: 26px; padding-top: 20px;
+  border-top: 1px solid rgba(129, 140, 248, 0.22);
+  color: #8b96c4; font-size: 13px; line-height: 1.5;
+}
+.auth-note svg { flex: none; margin-top: 1px; color: #93a5fd; }
+@media (max-height: 900px) {
+  .auth-hero { margin-bottom: 28px; }
+  .auth-hero-logo { width: min(220px, 56vw); }
+  .auth-wordmark { font-size: 27px; }
 }
 
 /* ---------- Toast ---------- */

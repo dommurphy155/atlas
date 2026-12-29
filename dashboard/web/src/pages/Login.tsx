@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff, ShieldCheck } from "lucide-react";
 import { api, asApiError, errorMessage } from "../lib/api";
+import atlasLogo from "../assets/atlas-logo.jpg";
 
 function fmtCountdown(s: number): string {
   if (s >= 3600) return `${Math.floor(s / 3600)}h ${Math.ceil((s % 3600) / 60)}m`;
@@ -76,20 +77,26 @@ export default function Login({ onDone }: { onDone: () => void }) {
 
   return (
     <div className="auth-wrap">
+      <div className="auth-stars" aria-hidden="true" />
+      <div className="auth-horizon" aria-hidden="true" />
+      <div className="auth-main">
+        <div className="auth-hero">
+          <img className="auth-hero-logo" src={atlasLogo} alt="" />
+          <div className="auth-wordmark">ATLAS</div>
+          <div className="auth-tagline">
+            One proxy. <span>Any</span> coding agent.
+          </div>
+        </div>
       <form
-        className="auth-card"
+        className="auth-form"
         onSubmit={(e) => {
           e.preventDefault();
           void submit();
         }}
       >
-        <div className="auth-logo">
-          <div className="brand-mark">A</div>
-          <div className="auth-title">Atlas</div>
-        </div>
+        <h1 className="auth-title">Welcome back</h1>
         <div className="auth-sub">
-          Enter the dashboard password you set during setup. There is no
-          username — this is a single-admin dashboard.
+          Enter your dashboard password to continue to your dashboard.
         </div>
         {sessionEnded && !err && (
           <div className="form-error" role="status">
@@ -130,7 +137,7 @@ export default function Login({ onDone }: { onDone: () => void }) {
           </div>
         </div>
         <button
-          className="btn btn-primary btn-block"
+          className="btn auth-signin"
           type="submit"
           disabled={busy || !password || lockedFor > 0}
         >
@@ -158,7 +165,12 @@ export default function Login({ onDone }: { onDone: () => void }) {
             reset lives there and not on this page.
           </div>
         )}
+        <div className="auth-note">
+          <ShieldCheck size={18} aria-hidden="true" />
+          <span>Single-admin dashboard.<br />No username needed.</span>
+        </div>
       </form>
+      </div>
     </div>
   );
 }
