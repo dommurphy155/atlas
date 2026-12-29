@@ -19,6 +19,7 @@ export default function Composer({
   onSend,
   busy,
   placeholder,
+  title,
   inputRef,
   onPasteFiles,
 }: {
@@ -27,6 +28,7 @@ export default function Composer({
   onSend: () => void;
   busy: boolean;
   placeholder: string;
+  title?: string;
   inputRef: React.MutableRefObject<HTMLTextAreaElement | null>;
   onPasteFiles?: (files: File[]) => void;
 }) {
@@ -166,6 +168,7 @@ export default function Composer({
         rows={1}
         value={value}
         placeholder={placeholder}
+        title={title}
         onChange={(e) => {
           const v = e.target.value;
           onChange(v);

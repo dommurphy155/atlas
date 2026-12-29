@@ -1044,8 +1044,9 @@ export default function Conversation({
                 ? "This transcript can't be continued"
                 : session.source === "history"
                   ? "Continue this conversation…"
-                  : `Message ${session.display || session.agent}…  (/ for agents, skills, plugins)`
+                  : `Message ${session.display || session.agent}…`
             }
+            title="Type / for agents, skills and plugins"
           />
           {moreMenu && (
             <div className="chat-composer-overflow" role="group" aria-label="More composer actions">
