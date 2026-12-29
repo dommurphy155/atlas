@@ -1578,3 +1578,42 @@ body.kb-open .chat-composer { padding-bottom: 8px; }
   .chat-agent-pill { padding: 6px 8px; font-size: 12px; }
   .chat-agent-pill .chat-dot { display: none; }
 }
+
+/* Full-bleed chat (2026-12-29): no outer box border/radius — the
+   workspace runs edge to edge over a subtle starfield/nebula (same
+   language as login/onboarding), accent-tinted so Appearance themes
+   still drive it. Sessions column stays a quiet translucent division. */
+.content-chat { padding-inline: 0; }
+.chat-page { gap: 0; }
+.chat-chrome-row, .chat-tabbar { padding-inline: 18px; }
+.chat-proxy-banner { margin-inline: 18px; }
+.chat-body {
+  border: none; border-radius: 0;
+  background:
+    radial-gradient(1.5px 1.5px at 12% 18%, rgba(255,255,255,.75), transparent 60%),
+    radial-gradient(1px 1px at 28% 8%, rgba(255,255,255,.55), transparent 60%),
+    radial-gradient(1.5px 1.5px at 44% 22%, rgba(255,255,255,.45), transparent 60%),
+    radial-gradient(1px 1px at 63% 12%, rgba(255,255,255,.7), transparent 60%),
+    radial-gradient(2px 2px at 78% 26%, rgba(255,255,255,.5), transparent 60%),
+    radial-gradient(1px 1px at 90% 14%, rgba(255,255,255,.6), transparent 60%),
+    radial-gradient(1px 1px at 6% 44%, rgba(255,255,255,.4), transparent 60%),
+    radial-gradient(1.5px 1.5px at 18% 66%, rgba(255,255,255,.5), transparent 60%),
+    radial-gradient(1px 1px at 34% 82%, rgba(255,255,255,.4), transparent 60%),
+    radial-gradient(1px 1px at 56% 70%, rgba(255,255,255,.38), transparent 60%),
+    radial-gradient(1.5px 1.5px at 72% 58%, rgba(255,255,255,.5), transparent 60%),
+    radial-gradient(1px 1px at 86% 76%, rgba(255,255,255,.45), transparent 60%),
+    radial-gradient(1px 1px at 94% 48%, rgba(255,255,255,.55), transparent 60%),
+    radial-gradient(1px 1px at 48% 40%, rgba(255,255,255,.32), transparent 60%),
+    radial-gradient(900px 600px at 85% 0%, color-mix(in srgb, var(--accent-dim) 24%, transparent), transparent 60%),
+    radial-gradient(800px 560px at 5% 25%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 60%),
+    radial-gradient(700px 500px at 50% 90%, color-mix(in srgb, var(--accent-dim) 13%, transparent), transparent 65%),
+    var(--bg);
+}
+.chat-sessions { background: color-mix(in srgb, var(--bg) 55%, transparent); }
+.chat-conv, .chat-messages { background: transparent; }
+.chat-page.expanded { padding: 0; }
+.chat-page:fullscreen { padding: 0; }
+@media (max-width: 700px) {
+  .chat-chrome-row, .chat-tabbar { padding-inline: 10px; }
+  .chat-proxy-banner { margin-inline: 10px; }
+}
