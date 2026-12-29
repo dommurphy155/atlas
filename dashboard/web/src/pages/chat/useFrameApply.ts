@@ -158,7 +158,9 @@ export function useFrameApply(deps: FrameDeps) {
     ) {
       const sessRow2 = sessionsRef.current.find((x) => x.id === sid);
       void reload(sid, key, sessRow2?.agent);
-      return;
+      // Never drop a terminal status frame: it is the one frame that
+      // clears busy/Thinking…, and dropping it wedged the UI active.
+      if (f.t !== "status") return;
     }
     set((prev) => {
       const cur = prev;

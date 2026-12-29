@@ -141,12 +141,13 @@ export function useSlotOps(d: SlotOpsDeps) {
           // the reply landed. Mid-turn snapshot/resync (status active)
           // preserves buffer + busy.
           streaming: atSeq !== undefined
-            || ["done", "failed"].includes(r.session?.status ?? "")
+            || ["done", "failed", "idle"].includes(r.session?.status ?? "")
             ? "" : cur.streaming,
           busy: atSeq !== undefined
-            || ["done", "failed"].includes(r.session?.status ?? "")
+            || ["done", "failed", "idle"].includes(r.session?.status ?? "")
             ? false : cur.busy,
-          activity: ["done", "failed"].includes(r.session?.status ?? "")
+          activity: atSeq !== undefined
+            || ["done", "failed", "idle"].includes(r.session?.status ?? "")
             ? "" : cur.activity,
         };
       });

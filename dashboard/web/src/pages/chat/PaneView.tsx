@@ -153,7 +153,11 @@ export default function PaneView(p: PaneViewProps) {
       key={s.id}
       session={{ ...s, status: data.busy
         && s.status !== "done" && s.status !== "failed"
-        ? "active" : s.status }}
+        ? "active"
+        // Slot is the authority on busy: a stale "active" list row
+        // (lost status frame) must not keep Thinking… spinning after
+        // the reply landed and the slot went idle.
+        : s.status === "active" ? "done" : s.status }}
       agents={p.agents}
       messages={data.messages}
       events={data.events}
