@@ -1018,6 +1018,7 @@ HELP_TEXT = f"""
   [cyan]atlas[/cyan] setup claude         Point Claude Code at the Atlas proxy
   [cyan]atlas[/cyan] setup hermes         Point Hermes Agent at the Atlas proxy
   [cyan]atlas[/cyan] setup opencode       Point OpenCode at the Atlas proxy
+  [cyan]atlas[/cyan] setup pi             Point Pi at the Atlas proxy
   [cyan]atlas[/cyan] setup <harness> --rollback  Restore harness config from rollback manifest
   [dim]Backs up and surgically edits only the endpoint + key; the rest is untouched.[/dim]
 

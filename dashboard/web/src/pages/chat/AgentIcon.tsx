@@ -29,6 +29,7 @@ export const AGENT_BRAND: Record<
   codex: { color: "#f4ede3", nameColor: "#f4ede3", label: "Codex" },
   hermes: { color: "#d9a520", nameColor: "#d9a520", label: "Hermes" },
   opencode: { color: "#ffffff", nameColor: "#f5f5f7", label: "OpenCode" },
+  pi: { color: "#f6f6f6", nameColor: "#f6f6f6", label: "Pi" },
 };
 
 export default function AgentIcon({
@@ -59,6 +60,17 @@ export default function AgentIcon({
         <rect width="512" height="512" rx="96" fill="#131010" />
         <path d="M320 224V352H192V224H320Z" fill="#5A5858" />
         <path fillRule="evenodd" clipRule="evenodd" d="M384 416H128V96H384V416ZM320 160H192V352H320V160Z" fill="#ffffff" />
+      </svg>
+    );
+  }
+  if (a === "pi") {
+    // Real Pi mark (pi.dev favicon paths), white colourway for dark
+    // surfaces — fixed brand colour, identical in every theme.
+    return (
+      <svg className="agent-logo" width={size} height={size} viewBox="0 0 560 560" aria-hidden="true" focusable="false">
+        <path fill="#f6f6f6" d="M420 280H280V140H0V0H420V280Z" />
+        <path fill="#f6f6f6" d="M560 560H420V280H560V560Z" />
+        <path fill="#f6f6f6" d="M140 560H0V140H140V280H280V420H140V560Z" />
       </svg>
     );
   }

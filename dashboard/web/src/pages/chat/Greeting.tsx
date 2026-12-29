@@ -176,6 +176,12 @@ const LINES: Record<string, Record<Bucket, string[]>> = {
       "One final errand, then rest.",
       "Still flying. Where to?"
     ]
+  },
+  "pi": {
+    "night": ["Small harness, big hours. {local_time} already?", "Four tools and no sleep.", "Let's get to it."],
+    "morning": ["Minimal prompt, maximal morning.", "What are we building today?", "Let's get to it."],
+    "afternoon": ["Four tools. Pick a problem.", "What needs doing?", "Small and sharp. Go."],
+    "evening": ["One more diff before bed?", "Evening run, light footprint.", "Let's get to it."]
   }
 };
 

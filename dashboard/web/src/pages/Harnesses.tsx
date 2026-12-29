@@ -187,10 +187,10 @@ export default function Harnesses() {
         <PageHead title="Agent setup" sub="detecting harnesses…" />
         <div role="status" aria-label="Detecting harnesses">
           <div className="hint" style={{ marginBottom: 10 }}>
-            Detecting harnesses — checking Claude Code, Codex, Hermes and OpenCode for install, config path and Atlas routing…
+            Detecting harnesses — checking Claude Code, Codex, Hermes, OpenCode and Pi for install, config path and Atlas routing…
           </div>
           <div className="grid grid-2" aria-hidden="true">
-            {["Claude Code", "Codex", "Hermes", "OpenCode"].map((name) => (
+            {["Claude Code", "Codex", "Hermes", "OpenCode", "Pi"].map((name) => (
               <Card key={name} title={name} sub="detecting…">
                 <div className="skeleton" style={{ height: 54 }} />
                 <div className="hint" style={{ marginTop: 8 }}>installed? · config path · wired to Atlas? · model</div>

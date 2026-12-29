@@ -21,7 +21,7 @@ from ...services.chat import runtime as agent_svc
 from ...services.chat.events import hub
 
 REVALIDATE_SECONDS = 30
-RUNNABLE_AGENTS = ("claude", "codex", "hermes", "opencode")
+RUNNABLE_AGENTS = ("claude", "codex", "hermes", "opencode", "pi")
 
 
 router = APIRouter(prefix="/api/chat", tags=["chat-sessions"])

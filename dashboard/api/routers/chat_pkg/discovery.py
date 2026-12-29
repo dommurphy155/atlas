@@ -13,7 +13,7 @@ from ...services import harness_service, proxy_client, runtime_service
 from ...services.chat import providers
 
 REVALIDATE_SECONDS = 30
-RUNNABLE_AGENTS = ("claude", "codex", "hermes", "opencode")
+RUNNABLE_AGENTS = ("claude", "codex", "hermes", "opencode", "pi")
 
 
 router = APIRouter(prefix="/api/chat", tags=["chat-discovery"])

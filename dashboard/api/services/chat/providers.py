@@ -1581,6 +1581,124 @@ class OpenCodeAdapter(Adapter):
         return [Event("raw", text=line.rstrip("\n")[:2000], ref=ref)]
 
 
+
+# ---------------------------------------------------------------------------
+# Pi (Earendil)
+# ---------------------------------------------------------------------------
+class PiAdapter(Adapter):
+    """One-shot ``pi --mode json -p`` per turn (verified pi 1.12.0).
+
+    Pi has no approval channel in print mode: tools run as Pi decides.
+    Permission modes therefore map to tool availability, honestly:
+    ``ask`` = no tools (read-only chat), ``approve_for_me``/``full`` =
+    Pi's default toolset. Resume is ``--session-id <id>`` (creates the
+    session on first use, continues it after), so Atlas's own session
+    id doubles as Pi's. ``--offline`` stops startup network checks
+    hanging a turn; the model call itself is to the local Atlas proxy
+    via the ``atlas`` provider ``atlas setup pi`` writes.
+    """
+
+    name = "pi"
+    display = "Pi"
+    executable = "pi"
+    one_shot = True
+
+    def resume_hint(self) -> str:
+        return "pi --session-id <session_id>"
+
+    def argv(self, turn: Turn) -> list[str] | None:
+        exe = self.available()
+        if not exe:
+            return None
+        ref = turn.ref or turn.session_id
+        if ref and not _safe_arg(ref):
+            return None
+        prompt = turn.prompt
+        if turn.attachments:
+            paths = "\n".join(
+                f"[Attached {a['kind']} \"{a['name']}\" saved at {a['path']}]"
+                for a in turn.attachments)
+            prompt = f"{prompt}\n{paths}" if prompt else paths
+        cmd = [exe, "--offline", "--mode", "json", "-p",
+               "--model", "atlas/atlas"]
+        if ref:
+            cmd += ["--session-id", ref]
+        if _mode(turn) == "ask":
+            cmd.append("--no-tools")
+        if turn.effort in ("low", "medium", "high", "xhigh", "max"):
+            cmd += ["--thinking", turn.effort]
+        # `--` ends option parsing: a prompt starting with "-" is a
+        # message, never a flag.
+        cmd += ["--", prompt]
+        return cmd
+
+    def parse(self, line: str) -> list[Event]:
+        obj = _json(line)
+        if obj is None:
+            text = line.strip()
+            if not text:
+                return []
+            if text.lower().startswith(("error", "warning:")):
+                return [Event("raw", text=text[:2000])]
+            return [Event("raw", text=text[:2000])]
+        t = obj.get("type")
+        if t == "session":
+            return [Event("status", status="active",
+                          ref=str(obj.get("id") or ""))]
+        if t == "message_update":
+            ev = obj.get("assistantMessageEvent") or {}
+            kind = ev.get("type")
+            delta = ev.get("delta") or ""
+            if kind == "text_delta" and delta:
+                return [Event("text_delta", text=delta)]
+            if kind == "thinking_delta" and delta:
+                return [Event("thinking", text=delta)]
+            return []
+        if t == "tool_execution_start":
+            return [Event("tool_use",
+                          name=str(obj.get("toolName") or "tool"),
+                          text=str(obj.get("toolCallId") or ""),
+                          meta=_input_summary(str(obj.get("toolName") or ""),
+                                              obj.get("args")))]
+        if t == "tool_execution_end":
+            result = obj.get("result") or {}
+            out = _pi_result_text(result)
+            return [Event("tool_result",
+                          text=str(obj.get("toolCallId") or ""),
+                          name=str(obj.get("toolName") or ""),
+                          status="error" if obj.get("isError") else "ok",
+                          meta=_clip(out))]
+        if t == "message_end":
+            msg = obj.get("message") or {}
+            if msg.get("role") == "assistant" and \
+                    msg.get("stopReason") == "error":
+                err = str(msg.get("errorMessage") or "Pi model call failed")
+                return [Event("error", text=err[:2000])]
+            return []
+        if t == "auto_retry_end" and obj.get("success") is False:
+            # Retries exhausted: this is the terminal failure. The
+            # agent_settled that follows must not read as success.
+            return [Event("done", status="failed",
+                          text=str(obj.get("finalError")
+                                   or "Pi model call failed")[:2000])]
+        if t == "agent_settled":
+            if obj.get("aborted"):
+                return [Event("done", status="failed", text="Pi run aborted")]
+            return [Event("done", status="done")]
+        if t == "auto_retry_start":
+            return [Event("raw", text="pi auto-retry")]
+        return [Event("raw", text=line.rstrip("\n")[:2000])]
+
+
+def _pi_result_text(result: Any) -> str:
+    if not isinstance(result, dict):
+        return ""
+    parts = []
+    for block in _blocks(result.get("content")):
+        if block.get("type") == "text" and isinstance(block.get("text"), str):
+            parts.append(block["text"])
+    return "\n".join(parts)
+
 # ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
@@ -1588,6 +1706,7 @@ _ADAPTERS: dict[str, Adapter] = {
     "claude": ClaudeAdapter(),
     "codex": CodexAdapter(),
     "hermes": HermesAdapter(),
+    "pi": PiAdapter(),
     "opencode": OpenCodeAdapter(),
 }
 
@@ -1601,7 +1720,7 @@ def names() -> list[str]:
 
 
 __all__ = ["Adapter", "Event", "Turn", "get", "names", "which", "child_env",
-           "ClaudeAdapter", "CodexAdapter", "HermesAdapter", "OpenCodeAdapter",
+           "ClaudeAdapter", "CodexAdapter", "HermesAdapter", "OpenCodeAdapter", "PiAdapter",
            "codex_policy", "codex_sandbox_policy", "codex_thread_params",
            "codex_turn_params", "codex_approval_result",
            "hermes_acp_available", "hermes_approval_record"]

@@ -111,7 +111,7 @@ function shortPath(cwd: string): string {
    then Multi-Chat. Real logos, never recoloured by theme (.agent-logo
    guard in chat.css). Switching is the existing switchAgent/multi
    behaviour — this is only the chrome. */
-const AGENT_ORDER = ["claude", "codex", "hermes", "opencode"];
+const AGENT_ORDER = ["claude", "codex", "hermes", "opencode", "pi"];
 function AgentPills({
   agents, active, onSelect, multiActive, onMulti, proxyDown, loading, error, onRetry,
 }: {

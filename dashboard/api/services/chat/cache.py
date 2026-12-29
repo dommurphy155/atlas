@@ -23,7 +23,7 @@ _cache: dict[tuple[str, int], tuple[float, list[dict[str, Any]], str]] = {}
 _inflight: set = set()
 _key_locks: dict[tuple[str, int], threading.Lock] = {}
 MAX_ENTRIES = 32
-_AGENTS = ("claude", "codex", "hermes", "opencode")
+_AGENTS = ("claude", "codex", "hermes", "opencode", "pi")
 
 
 def _key(agent: str, limit: int) -> tuple[str, int] | None:

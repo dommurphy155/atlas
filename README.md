@@ -14,7 +14,7 @@ Atlas is free. If it helps you, a coffee keeps it going.
 
 </div>
 
-Point Claude Code, Codex, Hermes, OpenCode — or any OpenAI/Anthropic-compatible agent — at Atlas once. Switch providers and models from one place, without editing every agent's config or juggling keys between tools.
+Point Claude Code, Codex, Hermes, OpenCode, Pi — or any OpenAI/Anthropic-compatible agent — at Atlas once. Switch providers and models from one place, without editing every agent's config or juggling keys between tools.
 
 ```
 Your agents  →  Atlas (127.0.0.1:8788)  →  Free · Paid · Local models
@@ -79,6 +79,7 @@ Already running Ollama, LM Studio or `llama-server`? Connect it instead — Atla
 | **Codex** | `atlas setup codex` |
 | **Hermes** | `atlas setup hermes` |
 | **OpenCode** | `atlas setup opencode` |
+| **Pi** | `atlas setup pi` |
 | **Anything compatible** | Point its base URL at Atlas with any dummy API key. |
 
 Every automated config change is backed up first and can be rolled back. Your existing settings stay untouched.
@@ -97,7 +98,7 @@ Overview with provider/model switching, API keys for every provider, models, liv
 
 A full chat workspace for every agent, in the dashboard:
 
-- **Claude Code, Codex, Hermes and OpenCode** side by side — switch agent with one tap, logos and all
+- **Claude Code, Codex, Hermes, OpenCode and Pi** side by side — switch agent with one tap, logos and all
 - **Multi-Chat** — one group thread where Hermes orchestrates, Claude writes and Codex reviews
 - Real **terminals** in tabs, with a touch key bar (`^C` `^Z` `^D` Tab Esc arrows) on phone/tablet
 - Live thinking stream, model + permission pickers in the composer, collapsible session history
