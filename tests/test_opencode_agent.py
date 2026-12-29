@@ -174,3 +174,57 @@ def test_discovery_reads_sqlite_store(tmp_path, monkeypatch):
     history = discovery.read_history("opencode", "ses_1")
     assert [(h["role"], h["content"]) for h in history] == [
         ("user", "fix it"), ("assistant", "done")]
+
+
+def test_chat_parse_error_v2_shape():
+    # opencode 2.5.x: {type,message,status} — reading only the v1
+    # {name,data.message} shape hid every failure behind "OpenCode error".
+    adapter = providers.get("opencode")
+    events = adapter.parse(
+        '{"type":"error","sessionID":"ses_1","error":{'
+        '"type":"provider.invalid-request","message":"context exceeded",'
+        '"status":400}}')
+    assert [ev.kind for ev in events] == ["error", "done"]
+    assert "context exceeded" in events[-1].text
+    assert "400" in events[-1].text
+
+
+def test_chat_parse_retry_v2_visible():
+    adapter = providers.get("opencode")
+    events = adapter.parse(
+        '{"type":"retry","sessionID":"ses_1","attempt":3,"error":{'
+        '"type":"provider.rate-limit","message":"slow down","status":429}}')
+    assert events[0].kind == "thinking"
+    assert "attempt 3" in events[0].text and "slow down" in events[0].text
+
+
+def test_discovery_reads_v2_sqlite_store(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    db = tmp_path / "opencode" / "opencode.db"
+    db.parent.mkdir(parents=True)
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        "CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT,"
+        " title TEXT, time_updated INTEGER, time_archived INTEGER);"
+        "CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT,"
+        " seq INTEGER, time_created INTEGER, data TEXT);"
+        "CREATE TABLE session_part (message_id TEXT, session_id TEXT,"
+        " ordinal INTEGER, type TEXT, time_created INTEGER, data TEXT);")
+    conn.execute("INSERT INTO session_v2 VALUES ('ses_2', NULL, '/work',"
+                 " NULL, 1798568363000, NULL)")
+    conn.execute("INSERT INTO session_message VALUES ('m1', 'ses_2',"
+                 " 'user', 1, 1000, ?)",
+                 (json.dumps({"text": "fix the bug\n"}),))
+    conn.execute("INSERT INTO session_message VALUES ('m2', 'ses_2',"
+                 " 'assistant', 2, 2000, '{}')")
+    conn.execute("INSERT INTO session_part VALUES ('m2', 'ses_2', 0,"
+                 " 'text', 2000, ?)",
+                 (json.dumps({"type": "text", "text": "done"}),))
+    conn.commit(); conn.close()
+    from dashboard.api.services.chat import discovery
+    rows = discovery.discover("opencode", 10)
+    assert len(rows) == 1
+    assert rows[0]["id"] == "ses_2" and rows[0]["title"] == "fix the bug"
+    history = discovery.read_history("opencode", "ses_2")
+    assert [(h["role"], h["content"]) for h in history] == [
+        ("user", "fix the bug"), ("assistant", "done")]

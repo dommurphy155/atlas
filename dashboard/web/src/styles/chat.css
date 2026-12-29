@@ -2350,10 +2350,20 @@
   position: relative;
 }
 /* Fixed line box: caret sits on the text line, one line = one stable
-   height at every size; autosize only adds whole lines. */
+   height at every size; autosize only adds whole lines.
+   Inner textbox invisible: iOS Safari paints its own darker rounded
+   textarea face unless appearance is stripped — the outer composer box
+   is the only visible box. Caret stays accent-coloured, always. */
 .chat-composer textarea {
   padding: 6px 6px; font-size: var(--t-md);
   line-height: 24px; min-height: 36px; box-sizing: border-box;
+  background: transparent; border: none; outline: none;
+  box-shadow: none; border-radius: 0;
+  appearance: none; -webkit-appearance: none;
+  caret-color: var(--accent);
+}
+.chat-composer textarea:focus {
+  background: transparent; border: none; outline: none; box-shadow: none;
 }
 /* Button bar never moves while typing: fixed height, no wrap. */
 .chat-composer-bar { gap: 8px; margin-top: 2px; height: 44px; flex: none; flex-wrap: nowrap; }

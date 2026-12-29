@@ -783,7 +783,13 @@ button.room-participant:focus-visible {
 
 /* --- one shared composer --- */
 .room-composer-box { border-radius: 22px; padding: 8px 8px 8px 16px; }
-.room-composer-box textarea { min-height: 38px; }
+/* Same invisible inner textbox as chat composer; caret stays. */
+.room-composer-box textarea {
+  min-height: 38px; background: transparent; border: none;
+  outline: none; box-shadow: none; border-radius: 0;
+  appearance: none; -webkit-appearance: none;
+  caret-color: var(--accent);
+}
 .room-send {
   background: linear-gradient(135deg, #2f6bff, #8b3dff); color: #fff;
   width: 40px; height: 40px;
