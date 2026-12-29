@@ -1,10 +1,12 @@
 <div align="center">
 
-# Atlas
-
-### 1 Proxy. All Harness.
+![Atlas — 1 Proxy. All Harness.](assets/banner.png)
 
 **One local endpoint between your AI coding agents and the models you want to use.**
+
+[![Support Atlas on Ko-fi](https://img.shields.io/badge/%E2%98%95_Support_Atlas_on_Ko--fi-72a4f2?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/O5B82DCUO1)
+
+Atlas is free. If it helps you, a coffee keeps it going.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-black.svg)](pyproject.toml)
@@ -17,8 +19,6 @@ Point Claude Code, Codex, Hermes, OpenCode — or any OpenAI/Anthropic-compatibl
 ```
 Your agents  →  Atlas (127.0.0.1:8788)  →  Free · Paid · Local models
 ```
-
-![Atlas dashboard](assets/dashboard.png)
 
 ## Quickstart
 
