@@ -714,6 +714,14 @@
   opacity: 0;
   transition: opacity 120ms ease;
 }
+/* Assistant text starts flush at the bubble edge (no bubble padding),
+   but the 14px icon sits centred in its 28px button, 6px in from the
+   row edge — so the copy/refresh icons looked indented toward the
+   centre. Pull the row left by that inset so the first icon's left
+   edge lines up flush with the first line of text. */
+.chat-msg.assistant .chat-msg-actions {
+  margin-left: -6px;
+}
 .chat-msg:hover .chat-msg-actions,
 .chat-msg:focus-within .chat-msg-actions {
   opacity: 1;
@@ -753,6 +761,11 @@
   .chat-msg-act {
     width: 40px;
     height: 40px;
+  }
+  /* 40px touch button centres the 14px icon 12px in; match the flush
+     offset above so the icon still aligns with the text on touch. */
+  .chat-msg.assistant .chat-msg-actions {
+    margin-left: -12px;
   }
 }
 .chat-msg-time {
