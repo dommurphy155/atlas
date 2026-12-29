@@ -1214,6 +1214,46 @@
   height: 100%;
 }
 
+/* Mobile terminal key bar (^C ^Z ^D Tab Esc arrows). Touch only —
+   a laptop keyboard already has these, so desktop stays clean. */
+.chat-term-keys { display: none; }
+@media (pointer: coarse), (max-width: 820px) {
+  .chat-term-keys {
+    flex: none;
+    display: flex;
+    gap: 6px;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+    background: var(--bg);
+    border-top: 1px solid var(--border-soft);
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .chat-term-keys::-webkit-scrollbar { display: none; }
+  .chat-term-key {
+    flex: 1 0 auto;
+    min-width: 44px;
+    min-height: 40px;
+    padding: 0 10px;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    color: var(--text-2);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--r-2);
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .chat-term-key:active {
+    color: var(--text);
+    border-color: var(--accent-line, var(--accent));
+    background: var(--accent-wash, var(--surface-3));
+  }
+}
+
 /* Notifications */
 .chat-notif-backdrop {
   position: fixed;

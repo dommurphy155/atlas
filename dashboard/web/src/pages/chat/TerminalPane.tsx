@@ -267,5 +267,64 @@ export default function TerminalPane({
     };
   }, [tid, send, subscribe, unsubscribe, registerOutput]);
 
-  return <div className="chat-term-host" ref={hostRef} role="application" aria-label="Terminal. Press Control right-bracket to leave the terminal, Control K for the command palette." />;
+  /* Mobile key bar: phone/tablet keyboards have no Ctrl, Tab, Esc or
+     arrows, so a shell is half-unusable without these. Buttons send
+     the raw bytes a laptop keyboard would. pointerdown +
+     preventDefault so tapping never steals focus from xterm (which
+     would dismiss the on-screen keyboard); arrows repeat on hold. */
+  const KEYS: { label: string; data: string; title: string; repeat?: boolean }[] = [
+    { label: "^C", data: "\x03", title: "Ctrl+C — interrupt" },
+    { label: "^Z", data: "\x1a", title: "Ctrl+Z — suspend" },
+    { label: "^D", data: "\x04", title: "Ctrl+D — end of input / exit" },
+    { label: "Tab", data: "\t", title: "Tab — complete" },
+    { label: "Esc", data: "\x1b", title: "Escape" },
+    { label: "↑", data: "\x1b[A", title: "Up — previous command", repeat: true },
+    { label: "↓", data: "\x1b[B", title: "Down — next command", repeat: true },
+    { label: "←", data: "\x1b[D", title: "Left", repeat: true },
+    { label: "→", data: "\x1b[C", title: "Right", repeat: true },
+  ];
+  const holdRef = useRef<{ delay?: ReturnType<typeof setTimeout>; tick?: ReturnType<typeof setInterval> }>({});
+  const stopHold = () => {
+    if (holdRef.current.delay) clearTimeout(holdRef.current.delay);
+    if (holdRef.current.tick) clearInterval(holdRef.current.tick);
+    holdRef.current = {};
+  };
+  const press = (data: string, repeat?: boolean) => (e: React.PointerEvent) => {
+    e.preventDefault();
+    send({ t: "terminal_input", tid, data });
+    termRef.current?.focus();
+    if (repeat) {
+      stopHold();
+      holdRef.current.delay = setTimeout(() => {
+        holdRef.current.tick = setInterval(
+          () => send({ t: "terminal_input", tid, data }),
+          70,
+        );
+      }, 400);
+    }
+  };
+
+  return (
+    <>
+      <div className="chat-term-host" ref={hostRef} role="application" aria-label="Terminal. Press Control right-bracket to leave the terminal, Control K for the command palette." />
+      <div className="chat-term-keys" role="toolbar" aria-label="Terminal keys">
+        {KEYS.map((k) => (
+          <button
+            key={k.label}
+            type="button"
+            className="chat-term-key"
+            title={k.title}
+            aria-label={k.title}
+            onPointerDown={press(k.data, k.repeat)}
+            onPointerUp={stopHold}
+            onPointerLeave={stopHold}
+            onPointerCancel={stopHold}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            {k.label}
+          </button>
+        ))}
+      </div>
+    </>
+  );
 }
