@@ -1553,3 +1553,28 @@ body.kb-open .chat-composer { padding-bottom: 8px; }
 /* Squashed chats column: 52px rail, squash toggle only (prototype). */
 .chat-body:has(.chat-sessions.collapsed) { grid-template-columns: 52px minmax(0, 1fr); }
 .chat-sessions.collapsed .chat-sessions-head { justify-content: center; padding: 14px 10px 10px; }
+
+/* Chat top bar (2026-12-29): agents fit on row 1 with expand + bell
+   far right; meta (title · compressed folder) is a thin row 2.
+   Keyboard-shortcuts button lives in the composer bar now. */
+.chat-page:fullscreen { background: var(--bg); padding: 14px; }
+@media (min-width: 641px) {
+  .chat-chrome-row { flex-wrap: wrap; gap: 5px 10px; }
+  .chat-chrome-row .chat-agents {
+    order: 2; flex: 1 1 auto; min-width: 0;
+    flex-wrap: nowrap; overflow: hidden;
+  }
+  .chat-agent-pills { gap: 6px; }
+  .chat-agent-pill { padding: 6px 10px; gap: 6px; font-size: 12.5px; flex: none; }
+  .chat-chrome-row .chat-pagehead-right { order: 3; margin-left: auto; gap: 6px; }
+  .chat-chrome-row .chat-meta {
+    order: 4; flex: 1 1 100%; min-width: 0; gap: 12px;
+  }
+  .chat-meta-left { flex: 0 1 auto; min-width: 0; }
+  .chat-meta-path { color: var(--text-3); }
+  .chat-meta-right { margin-left: auto; }
+}
+@media (min-width: 641px) and (max-width: 900px) {
+  .chat-agent-pill { padding: 6px 8px; font-size: 12px; }
+  .chat-agent-pill .chat-dot { display: none; }
+}

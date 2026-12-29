@@ -13,6 +13,7 @@ import {
   Square,
   SquareTerminal,
   ArrowLeftRight,
+  Keyboard,
   X,
 } from "lucide-react";
 import { Agent, Message, Session, ChatEvent, PermissionMode, statusColor, statusLabel, absTime, isoTime } from "./types";
@@ -445,6 +446,7 @@ export default function Conversation({
   onRetryMessage,
   user,
   proxyDown = false,
+  onShortcuts,
 }: {
   session: Session;
   agents: Agent[];
@@ -468,6 +470,8 @@ export default function Conversation({
   user?: string;
   /** Proxy stopped: send fails fast in-place, draft kept. */
   proxyDown?: boolean;
+  /** Keyboard-shortcuts overlay, relocated into the composer bar. */
+  onShortcuts?: () => void;
 }) {
   // Keyed by session id from the parent, so a draft typed for one conversation
   // cannot be delivered to another when the pane is reused.
@@ -1105,6 +1109,17 @@ export default function Conversation({
                 onChange={onPermissionChange}
                 disabled={readOnly}
               />
+              {onShortcuts && (
+                <button
+                  type="button"
+                  className="chat-overflow-toggle"
+                  onClick={onShortcuts}
+                  title="Keyboard shortcuts (?)"
+                  aria-label="Keyboard shortcuts"
+                >
+                  <Keyboard size={16} strokeWidth={1.75} aria-hidden="true" />
+                </button>
+              )}
               <button
                 type="button"
                 className="chat-overflow-toggle"
