@@ -402,6 +402,7 @@
     background 0.12s,
     border-color 0.12s;
   white-space: nowrap;
+  text-decoration: none; /* anchor-buttons (Support Atlas) */
 }
 .btn:hover {
   background: var(--surface-3);
