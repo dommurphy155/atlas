@@ -1571,13 +1571,28 @@ class OpenCodeAdapter(Adapter):
                 return [Event("status", status="active", ref=ref)]
             return [Event("done", status="done", ref=ref,
                           meta=_usage_meta(usage, part.get("cost")))]
-        if kind == "error":
+        if kind in ("error", "retry"):
+            # v1: error {name, data:{message}}; v2: error {type, message,
+            # status, response:{body}}. Reading only the v1 shape turned
+            # every v2 failure into a bare "OpenCode error" (gibliz).
             err = obj.get("error")
+            msg = ""
             if isinstance(err, dict):
                 data = err.get("data") if isinstance(err.get("data"), dict) else {}
-                msg = str(data.get("message") or err.get("name") or "OpenCode error")
-            else:
-                msg = str(err or "OpenCode error")
+                msg = str(err.get("message") or data.get("message")
+                          or err.get("name") or err.get("type") or "")
+                status = err.get("status")
+                if msg and status and str(status) not in msg:
+                    msg = f"{msg} (HTTP {status})"
+            elif err:
+                msg = str(err)
+            msg = msg or "OpenCode error"
+            if kind == "retry":
+                attempt = obj.get("attempt")
+                label = f"OpenCode retrying (attempt {attempt}): {msg}" \
+                    if attempt else f"OpenCode retrying: {msg}"
+                return [Event("thinking", text=label[:2000], ref=ref),
+                        Event("status", status="active", ref=ref)]
             return [Event("error", text=msg[:2000], ref=ref),
                     Event("done", status="failed", ref=ref, text=msg[:2000])]
         return [Event("raw", text=line.rstrip("\n")[:2000], ref=ref)]
