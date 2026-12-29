@@ -2,28 +2,50 @@
    (it overlays the layout viewport), so a 100dvh chat leaves the
    composer floating with a dead gap above the keyboard. Track the
    visual viewport instead: --vvh is the actually-visible height and
-   --vv-top its offset, so the shell can pin flush to what the user
-   sees at every size/orientation. */
+   --vv-top its offset, so the chat shell can pin flush to what the
+   user sees at every size/orientation.
+
+   kb-open must ONLY mean "software keyboard is up". The old test
+   (vv.height < innerHeight - 80) false-fired on Android Chrome,
+   where innerHeight includes browser chrome the visual viewport
+   excludes: scrolling toggled kb-open, the shell went position:fixed
+   at --vvh, scroll reset to 0 and the page twitched / would not
+   scroll at all (Overview, Yog's phone). So: require an editable
+   element to be focused, and measure shrink against the largest
+   visual height seen (URL-bar show/hide is ~60px; a keyboard is
+   250px+), never against innerHeight. No vv "scroll" listener
+   either — updating --vv-top mid-scroll moves the pinned shell
+   under the user's finger, which is the twitch itself. */
 export function trackVisualViewport() {
   const vv = window.visualViewport;
   if (!vv) return;
   let raf = 0;
+  let baseline = vv.height;
+  const editableFocused = () => {
+    const el = document.activeElement as HTMLElement | null;
+    return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" ||
+      el.isContentEditable);
+  };
   const apply = () => {
     raf = 0;
     const root = document.documentElement;
-    root.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
-    root.style.setProperty("--vv-top", `${Math.round(vv.offsetTop)}px`);
-    /* Keyboard open = visible height meaningfully below layout height. */
-    document.body.classList.toggle(
-      "kb-open",
-      vv.height < window.innerHeight - 80,
-    );
+    if (!editableFocused()) baseline = Math.max(baseline, vv.height);
+    const kbOpen = editableFocused() && vv.height < baseline - 120;
+    if (kbOpen) {
+      root.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
+      root.style.setProperty("--vv-top", `${Math.round(vv.offsetTop)}px`);
+    }
+    document.body.classList.toggle("kb-open", kbOpen);
   };
   const queue = () => {
     if (!raf) raf = requestAnimationFrame(apply);
   };
   vv.addEventListener("resize", queue);
-  vv.addEventListener("scroll", queue);
-  window.addEventListener("orientationchange", queue);
+  window.addEventListener("orientationchange", () => {
+    baseline = vv.height;
+    queue();
+  });
+  document.addEventListener("focusin", queue);
+  document.addEventListener("focusout", queue);
   apply();
 }

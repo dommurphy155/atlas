@@ -1519,19 +1519,23 @@ input[type="checkbox"] { width: 24px; height: 24px; flex: none; }
   .chat-composer-box, .chat-composer-bar { max-width: 980px; margin-inline: auto; }
 }
 
-/* Keyboard open (iOS Safari): pin the whole shell to the visual
+/* Keyboard open (iOS Safari): pin the CHAT shell to the visual
    viewport so the composer sits flush on the keyboard — no dead gap,
-   any size/orientation. Phone bottom nav yields while typing. */
-body.kb-open .app-shell {
+   any size/orientation. Phone bottom nav yields while typing.
+   Scoped to chat only: pinning every page made Overview etc.
+   position:fixed with no scroll container, so they could not scroll
+   at all while an input was focused. Non-chat pages keep normal
+   document flow; the browser scrolls the focused field into view. */
+body.kb-open .app-shell:has(.main-chat) {
   position: fixed;
   left: 0; right: 0;
   top: var(--vv-top, 0px);
   height: var(--vvh, 100dvh);
   min-height: 0;
 }
-body.kb-open .sidebar { height: var(--vvh, 100dvh); }
+body.kb-open .app-shell:has(.main-chat) .sidebar { height: var(--vvh, 100dvh); }
 body.kb-open .main-chat { height: var(--vvh, 100dvh); }
-body.kb-open .phone-nav { display: none; }
+body.kb-open:has(.main-chat) .phone-nav { display: none; }
 body.kb-open .content-chat { padding-bottom: 0; }
 body.kb-open .chat-composer { padding-bottom: 8px; }
 
