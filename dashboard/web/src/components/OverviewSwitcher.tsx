@@ -66,7 +66,7 @@ export function CurrentModelPill() {
   return (
     <button
       type="button"
-      className="palette-trigger"
+      className="palette-trigger topbar-model-pill"
       style={{ maxWidth: 320 }}
       title={`Current model: ${label}${paid ? " (PAID — billed)" : ""} — open Models`}
       aria-label={`Current model ${label}${paid ? ", paid tier, billed" : ""}. Open Models page.`}

@@ -159,3 +159,87 @@
     color: var(--accent);
   }
 }
+
+/* Phone fit pass (390px, Yog's install): every header/footer gets room,
+   nothing pushes the page sideways. Root cause of the 567-683px
+   scrollWidth on admin pages was the topbar: breadcrumb + full
+   provider/model pill (max 320px) + bell/search/sign-out never fit
+   390px, so the whole document widened and pages twitched/clipped.
+   phone.css loads last, so these win over shell/chat-responsive. */
+@media (max-width: 640px) {
+  html, body, #root { max-width: 100%; overflow-x: clip; }
+  .app-shell { grid-template-columns: minmax(0, 1fr); width: 100%; }
+  .main { min-width: 0; max-width: 100vw; }
+
+  /* Header: breadcrumb truncates, model pill yields (provider/model is
+     in the page hero + Models), icon actions stay reachable. */
+  .topbar {
+    height: auto; min-height: 52px; width: 100%;
+    padding: 6px 10px; gap: 6px; flex-wrap: nowrap;
+  }
+  .crumb {
+    display: block; flex: 1 1 0; min-width: 0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    font-size: 12.5px;
+  }
+  .topbar-right { flex: none; gap: 6px; min-width: 0; margin-left: 0; }
+  .topbar-model-pill { display: none !important; }
+  .topbar .icon-btn, .topbar .palette-trigger {
+    width: 40px; height: 40px; min-height: 40px; flex: none;
+    padding: 0; justify-content: center;
+  }
+
+  /* Page head + actions wrap inside the card width, never squeeze. */
+  .content { width: 100%; max-width: 100%; overflow-x: clip; }
+  .content > *, .card, .pane { min-width: 0; max-width: 100%; }
+  .page-head { flex-wrap: wrap; gap: 10px; align-items: flex-start; }
+  .page-head > div:first-child { flex: 1 1 180px; min-width: 0; }
+  .page-title { font-size: 20px; overflow-wrap: anywhere; }
+  .page-sub { overflow-wrap: anywhere; }
+  .page-actions {
+    flex: 1 1 100%; width: 100%; margin-left: 0;
+    flex-wrap: wrap; gap: 8px;
+  }
+  .page-actions .btn {
+    flex: 1 1 auto; min-width: 0; justify-content: center;
+    white-space: normal; text-align: center;
+  }
+  .card-head { flex-wrap: wrap; gap: 8px; }
+  .card-head .input, .card-head .select { flex: 1 1 140px; min-width: 0; }
+  .toolbar { flex-wrap: wrap; }
+  .toolbar .input, .toolbar .select { flex: 1 1 140px; min-width: 0; }
+  .seg { max-width: 100%; flex-wrap: wrap; }
+  .seg button { flex: 1 1 auto; min-width: 0; }
+  .input, .select { max-width: 100%; }
+  pre, code { max-width: 100%; }
+  pre { overflow-x: auto; }
+  .table-wrap { max-width: 100%; overflow-x: auto; }
+  .grid, .grid-2, .grid-2-wide { grid-template-columns: minmax(0, 1fr); }
+  .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+  /* Overview hero (inline <style> in page: higher specificity here). */
+  .content .ov2-hero { padding: 14px; }
+  .content .ov2-hero-main { flex-direction: column; gap: 12px; }
+  .content .ov2-hero-text { flex: none; width: 100%; min-width: 0; }
+  .content .ov2-hero-provider { font-size: 24px; overflow-wrap: anywhere; }
+  .content .ov2-hero-side { width: 100%; align-items: stretch; }
+  .content .ov2-hero-note { text-align: left; max-width: 100%; }
+  .content #ov2-switcher, .content #ov2-switcher .row { width: 100%; min-width: 0; }
+  .content #ov2-switcher .btn { width: 100%; min-width: 0; justify-content: flex-start; }
+  .content #ov2-switcher .btn .mono { flex: 1 1 0; min-width: 0; }
+  .content .ov2-actions { gap: 7px; }
+  .content .ov2-action { flex: 1 1 calc(50% - 7px); justify-content: center; min-height: 42px; }
+
+  /* Chat header rows: agent pills scroll, folder truncates, tabs fit. */
+  .chat-agent-row, .chat-tabbar { max-width: 100%; min-width: 0; }
+  .chat-tabbar { flex-wrap: wrap; row-gap: 4px; }
+  .chat-tabs-scroll { flex: 1 1 0; min-width: 0; overflow-x: auto; }
+  .chat-composer { max-width: 100%; }
+  .chat-composer-box, .room-composer-box { max-width: 100%; min-width: 0; }
+
+  /* Footer: bottom nav labels never clip; content clears it. */
+  .phone-nav { grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100%; }
+  .phone-nav-item { min-width: 0; padding: 4px 2px; white-space: nowrap; }
+  .phone-sheet { max-width: 100%; }
+  .modal, .palette { width: calc(100vw - 24px); max-width: calc(100vw - 24px); }
+}
