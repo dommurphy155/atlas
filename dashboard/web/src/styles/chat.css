@@ -2210,7 +2210,7 @@
 .slash-item svg { filter: none !important; }
 
 /* --- Top of chat: agent pills + meta line --- */
-.chat-agent-pills { flex-wrap: wrap; }
+.chat-agent-pills { flex-wrap: wrap; justify-content: flex-start; }
 .chat-agent-pill {
   display: inline-flex; align-items: center; gap: 8px;
   padding: 8px 13px; border: 1px solid var(--border);

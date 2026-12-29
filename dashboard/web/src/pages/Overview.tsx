@@ -208,10 +208,10 @@ export default function Overview({ go }: { go: (p: string) => void }) {
       </>
     );
 
-  const live = d.live;
-  const runtime = d.runtime;
-  const config = d.config;
-  const metrics = d.metrics;
+  const live = d.live || ({} as typeof d.live);
+  const runtime = d.runtime || ({} as typeof d.runtime);
+  const config = d.config || ({} as typeof d.config);
+  const metrics = d.metrics || ({} as typeof d.metrics);
   const k = live.keys || { total: 0, healthy: 0, suspended: 0, cooling: 0, in_flight: 0 };
   const healthyPct = k.total ? (k.healthy / k.total) * 100 : 0;
   const healthOk = live.reachable && healthyPct > 90;
