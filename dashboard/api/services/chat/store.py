@@ -1058,10 +1058,21 @@ def prune(keep_days: int | None = None) -> int:
     return removed
 
 
-def replace_discovered(agent: str, rows: list[dict[str, Any]]) -> None:
-    """Replace the discovered-session index for one agent (bounded refresh)."""
+def replace_discovered(agent: str, rows: list[dict[str, Any]],
+                       limit: int | None = None) -> None:
+    """Refresh the discovered-session index for one agent.
+
+    A scan is bounded by ``limit``: when it comes back full it may have
+    been truncated, so rows it did not reach must NOT be deleted —
+    otherwise a page-1 refresh (small limit) shrinks the index and
+    older past sessions intermittently vanish from the list until a
+    deeper scan happens to run. Only a scan that returned fewer than
+    its limit saw the whole store, so only then are missing rows
+    pruned (genuinely deleted transcripts)."""
+    complete = limit is None or len(rows) < limit
     with db.write_lock() as conn:
-        conn.execute("DELETE FROM chat_discovered WHERE agent=?", (agent,))
+        if complete:
+            conn.execute("DELETE FROM chat_discovered WHERE agent=?", (agent,))
         conn.executemany(
             "INSERT OR REPLACE INTO chat_discovered "
             "(agent, agent_ref, title, cwd, project, resumable, updated_at) "

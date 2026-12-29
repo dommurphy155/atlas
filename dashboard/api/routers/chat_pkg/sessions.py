@@ -26,6 +26,10 @@ RUNNABLE_AGENTS = ("claude", "codex", "hermes", "opencode", "pi")
 
 router = APIRouter(prefix="/api/chat", tags=["chat-sessions"])
 
+# Consecutive empty discovery scans per agent (see _scan_and_index).
+_empty_scans: dict[str, int] = {}
+_empty_scan_lock = threading.Lock()
+
 
 def _owner_of(request: Request) -> str:
     """Ownership key for chat rows: the stable per-admin digest.
@@ -171,8 +175,26 @@ def sessions(request: Request, agent: str = "", limit: int = 20,
 
     def _scan_and_index(a: str, lim: int) -> tuple[list, str]:
         rows, err = _scan(a, lim)
-        if not err:
-            store.replace_discovered(a, rows)
+        if err:
+            return rows, err
+        if not rows and store.list_discovered(a):
+            # One empty scan against a non-empty index is far more
+            # likely a transient store failure (locked sqlite, a
+            # directory mid-rotation, wrong HOME for one restart) than
+            # the user deleting every past session at once — and
+            # wiping the index is exactly the "past sessions sometimes
+            # not detected" bug. Require a second consecutive empty
+            # scan before believing it; a genuine clear-out lands one
+            # refresh cycle later.
+            with _empty_scan_lock:
+                seen = _empty_scans.get(a, 0) + 1
+                _empty_scans[a] = seen
+            if seen < 2:
+                return rows, f"{a}: empty scan ignored (index kept)"
+        else:
+            with _empty_scan_lock:
+                _empty_scans.pop(a, None)
+        store.replace_discovered(a, rows, limit=lim)
         return rows, err
 
     agents = ([agent] if agent else

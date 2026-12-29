@@ -22,7 +22,7 @@
  */
 "use strict";
 
-const VERSION = "atlas-shell-v3";
+const VERSION = "atlas-shell-v4";
 const CACHE = VERSION;
 
 const PRECACHE = [
@@ -54,13 +54,28 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) =>
-        Promise.all(
+      .then((keys) => {
+        // Keep the current shell AND the previous one. A tab/PWA still
+        // running the previous build lazy-loads its hashed chunks by
+        // name; deleting that cache on activate (while the server has
+        // already replaced the files) is exactly what produced
+        // "Importing a module script failed" in open tabs. The page
+        // also auto-reloads on that error now — this stops it needing
+        // to. Older shells beyond the previous one are pruned.
+        const shells = keys
+          .filter((key) => key.startsWith("atlas-shell-v"))
+          .sort(
+            (a, b) =>
+              Number(b.slice("atlas-shell-v".length)) -
+              Number(a.slice("atlas-shell-v".length)),
+          );
+        const keep = new Set([CACHE, ...shells.slice(0, 2)]);
+        return Promise.all(
           keys
-            .filter((key) => key.startsWith("atlas-") && key !== CACHE)
+            .filter((key) => key.startsWith("atlas-") && !keep.has(key))
             .map((key) => caches.delete(key)),
-        ),
-      )
+        );
+      })
       .then(() => self.clients.claim()),
   );
 });
@@ -94,7 +109,9 @@ async function networkFirstShell(request) {
 
 async function cacheFirst(request) {
   const cache = await caches.open(CACHE);
-  const hit = await cache.match(request);
+  // Match across shells: a still-open previous build asks for its own
+  // hashed chunks, which live in the previous shell cache we kept.
+  const hit = await caches.match(request);
   if (hit) return hit;
   const response = await fetch(request);
   if (cacheable(response)) cache.put(request, response.clone());

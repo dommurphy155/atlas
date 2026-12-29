@@ -14,6 +14,7 @@ import "./styles/room.css";
 import "./styles/phone.css";
 import PwaPrompt from "./pwa/PwaPrompt";
 import { trackVisualViewport } from "./lib/viewport";
+import { installChunkReloadHandlers } from "./lib/chunkReload";
 import { registerServiceWorker } from "./pwa/register";
 import {
   applyAppearance,
@@ -27,6 +28,7 @@ import {
 applyAppearance(loadAppearance());
 void fetchAppearance();
 
+installChunkReloadHandlers();
 registerServiceWorker();
 trackVisualViewport();
 

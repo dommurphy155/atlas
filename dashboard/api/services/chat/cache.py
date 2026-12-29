@@ -38,6 +38,13 @@ def _key(agent: str, limit: int) -> tuple[str, int] | None:
 
 
 def _store_locked(key, rows, err) -> None:
+    if err:
+        # Never let a failed scan displace the last good list, and never
+        # cache the failure as fresh — that made past sessions vanish
+        # for a whole TTL after one transient scan error. Keep the old
+        # entry (still stale, so the next read retries the scan); with
+        # no old entry, store nothing so the next read scans again.
+        return
     _cache[key] = (time.time(), list(rows)[:key[1]], err)
     # Bound the cache: evict oldest entries (insertion order).
     while len(_cache) > MAX_ENTRIES:
