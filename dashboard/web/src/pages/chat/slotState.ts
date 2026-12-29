@@ -11,6 +11,7 @@ export type Slot = {
   messages: Message[];
   events: ChatEvent[];
   streaming: string;
+  thinking: string;
   activity: string;
   busy: boolean;
   after: number; // last seq applied, for reconnect
@@ -113,6 +114,7 @@ export const emptySlot = (): Slot => ({
   messages: [],
   events: [],
   streaming: "",
+  thinking: "",
   activity: "",
   busy: false,
   after: 0,

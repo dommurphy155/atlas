@@ -868,6 +868,21 @@
   color: var(--text-3);
   font-size: var(--t-base);
 }
+/* Live reasoning tail while the model thinks — dim, clipped, proof of
+   life instead of a bare spinner. Ephemeral: gone when the reply lands. */
+.chat-thinking-text {
+  color: var(--text-3);
+  font-size: var(--t-sm);
+  font-style: italic;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 7.5em;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, transparent, black 2.2em);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, black 2.2em);
+  margin-bottom: 6px;
+}
 .chat-spin {
   width: 11px;
   height: 11px;

@@ -352,6 +352,7 @@ class Session:
         turn_id = f"{self.id}-{int(started * 1000)}"
         self.turn_id = turn_id
         self.streamed = False
+        self._thinking_buf = ""
         self.busy = True
         store.update_session(self.id, status="active", turn_id=turn_id)
         # Unify the two seq domains (Stage 4.3): hub seqs continue the
@@ -880,6 +881,23 @@ class Session:
         by awaiting a thread hop per event — it serialises the whole
         turn behind thread-pool scheduling for no measurable gain.
         """
+        if ev.kind == "thinking":
+            # Reasoning deltas were parsed by every provider adapter but
+            # dropped here, so the UI sat on a bare "Thinking…" spinner
+            # with no output for the whole reasoning phase (Kilo models
+            # reason long). Forward live as an ephemeral frame; never
+            # persisted into the transcript/message text. Whole-block
+            # repeats (Claude's assistant record after partial deltas)
+            # are de-duped against what already streamed.
+            piece = ev.text or ""
+            buf = getattr(self, "_thinking_buf", "")
+            if buf and piece.startswith(buf):
+                piece = piece[len(buf):]
+            if piece:
+                self._thinking_buf = (buf + piece)[-8000:]
+                self._emit("thinking_delta", turn_id,
+                           delta=piece[:providers.MAX_TEXT_CHUNK])
+            return
         if ev.kind == "text_delta":
             self.streamed = True
             piece = ev.text[:providers.MAX_TEXT_CHUNK]

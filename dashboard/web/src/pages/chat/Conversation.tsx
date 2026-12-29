@@ -429,6 +429,7 @@ export default function Conversation({
   messages,
   events,
   streaming,
+  thinking = "",
   activity,
   shown,
   onShowMore,
@@ -450,6 +451,7 @@ export default function Conversation({
   messages: Message[];
   events: ChatEvent[];
   streaming: string;
+  thinking?: string;
   activity: string;
   shown: number;
   onShowMore: () => void;
@@ -565,7 +567,7 @@ export default function Conversation({
 
   useEffect(() => {
     if (stick.current) scheduleBottom();
-  }, [messages, streaming, events, scheduleBottom]);
+  }, [messages, streaming, thinking, events, scheduleBottom]);
 
   // Approval cards: pending ones pin above the composer; resolved
   // ones stay visible briefly in place (they are part of the turn's
@@ -957,6 +959,11 @@ export default function Conversation({
             <div className="chat-bubble">
               <Markdown text={streaming} />
             </div>
+          </div>
+        )}
+        {busy && thinking && !streaming && (
+          <div className="chat-thinking-text" aria-hidden="true">
+            {thinking.slice(-600)}
           </div>
         )}
         {busy && (

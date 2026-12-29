@@ -170,6 +170,11 @@ export function useFrameApply(deps: FrameDeps) {
         case "text_delta":
           next.streaming = cur.streaming + str(f.delta);
           break;
+        case "thinking_delta":
+          // Live reasoning tail (ephemeral, capped): proof of life
+          // instead of a bare spinner during long Kilo reasoning.
+          next.thinking = (cur.thinking + str(f.delta)).slice(-4000);
+          break;
         case "snapshot":
           break; // handled above (refetch path)
         case "tool_use":
@@ -263,6 +268,7 @@ export function useFrameApply(deps: FrameDeps) {
           } else {
             next.busy = false;
             next.streaming = "";
+            next.thinking = "";
             next.activity = "";
           }
           break;

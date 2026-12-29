@@ -162,6 +162,7 @@ export default function PaneView(p: PaneViewProps) {
       messages={data.messages}
       events={data.events}
       streaming={data.streaming}
+      thinking={data.thinking}
       activity={data.activity}
       shown={data.shown}
       onShowMore={p.onShowMore}
