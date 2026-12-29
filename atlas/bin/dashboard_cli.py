@@ -48,9 +48,44 @@ def _systemd() -> bool:
         return False
 
 
+_SCOPE: str | None = None
+
+
+def _unit_scope() -> str | None:
+    """'user' | 'system' | None — which systemd manager owns the unit.
+
+    User installs (onboarding agent) put the unit in the per-user manager;
+    driving the system manager instead triggers a polkit/sudo password
+    prompt for a service the user already owns. Prefer --user whenever a
+    user unit exists; use the system manager only as root (no prompt).
+    """
+    global _SCOPE
+    if _SCOPE is not None:
+        return _SCOPE or None
+    scope = ""
+    if _systemd():
+        try:
+            r = subprocess.run(["systemctl", "--user", "cat", SERVICE],
+                               capture_output=True, text=True, timeout=15)
+            if r.returncode == 0:
+                scope = "user"
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if not scope and hasattr(os, "geteuid") and os.geteuid() == 0:
+            try:
+                r = subprocess.run(["systemctl", "cat", SERVICE],
+                                   capture_output=True, text=True, timeout=15)
+                if r.returncode == 0:
+                    scope = "system"
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+    _SCOPE = scope
+    return scope or None
+
+
 def _systemctl(action: str) -> tuple[int, str]:
-    p = subprocess.run(["systemctl", action, SERVICE],
-                       capture_output=True, text=True, timeout=30)
+    cmd = ["systemctl"] + (["--user"] if _unit_scope() == "user" else []) + [action, SERVICE]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
     return p.returncode, (p.stdout + p.stderr).strip()
 
 
@@ -103,7 +138,7 @@ def _dashboard_pid() -> int | None:
 
 def _running() -> bool:
     """Is the dashboard up? systemd first, pidfile second."""
-    if _systemd():
+    if _unit_scope():
         rc, out = _systemctl("show")
         if rc == 0:
             for line in out.splitlines():
@@ -135,13 +170,13 @@ def cmd_start(args) -> int:
     # The systemd path is exempt: the unit is only installed by the
     # wizard/installer after admin creation, so a systemd-managed start
     # implies a configured install.
-    if not _systemd() and not _admin_configured():
+    if not _unit_scope() and not _admin_configured():
         CONSOLE.print("[red]Dashboard is not configured yet (no administrator).[/red]")
         CONSOLE.print("[dim]Run the setup wizard to create the dashboard admin first:[/dim]")
         CONSOLE.print("[dim]  atlas install        (npm install)[/dim]")
         CONSOLE.print("[dim]  ./install.sh         (GitHub install)[/dim]")
         return 1
-    if _systemd():
+    if _unit_scope():
         rc, out = _systemctl("start")
         CONSOLE.print("[green]Dashboard started via systemd.[/green]" if rc == 0
                       else f"[red]{out}[/red]")
@@ -161,7 +196,7 @@ def cmd_start(args) -> int:
 
 
 def cmd_stop(args) -> int:
-    if _systemd():
+    if _unit_scope():
         rc, out = _systemctl("stop")
         CONSOLE.print("[green]Dashboard stopped.[/green]" if rc == 0 else f"[red]{out}[/red]")
         return rc
@@ -205,7 +240,7 @@ def cmd_stop(args) -> int:
 
 
 def cmd_restart(args) -> int:
-    if _systemd():
+    if _unit_scope():
         rc, out = _systemctl("restart")
         CONSOLE.print("[green]Dashboard restarted.[/green]" if rc == 0 else f"[red]{out}[/red]")
         return rc
@@ -220,7 +255,7 @@ def cmd_status(args) -> int:
     host, port = _with_path(_run)
     running = _running()
     CONSOLE.print(f"Dashboard: {'[green]running[/green]' if running else '[yellow]stopped[/yellow]'}")
-    if _systemd():
+    if _unit_scope():
         rc, out = _systemctl("show")
         for line in out.splitlines():
             if line.startswith(("ActiveState=", "SubState=", "MainPID=")):
@@ -231,9 +266,10 @@ def cmd_status(args) -> int:
 
 def cmd_logs(args) -> int:
     """Tail the dashboard's own log."""
-    if _systemd():
+    if _unit_scope():
         # -o cat preserves ANSI colours (default journalctl strips them).
-        subprocess.run(["journalctl", "-u", SERVICE, "-n", "60", "--no-pager", "-o", "cat"])
+        cmd = ["journalctl"] + (["--user"] if _unit_scope() == "user" else []) + ["-u", SERVICE, "-n", "60", "--no-pager", "-o", "cat"]
+        subprocess.run(cmd)
         return 0
     p = _data_dir() / "dashboard.log"
     if not p.exists():
@@ -409,7 +445,7 @@ def cmd_change_port(args) -> int:
         pass  # state sync is best-effort; .env is the source of truth
     CONSOLE.print(f"[green]✓ Updated .env: DASHBOARD_PORT={port}[/green]")
 
-    if _systemd():
+    if _unit_scope():
         CONSOLE.print("  Restarting dashboard via systemd...")
         rc, out = _systemctl("restart")
         if rc == 0:

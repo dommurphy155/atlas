@@ -303,19 +303,29 @@ def _restart_dashboard() -> bool:
         except OSError:
             is_systemd = False
         if is_systemd:
-            result = _run(["systemctl", "restart", "atlas-dashboard.service"], timeout=60)
-            if result.returncode != 0:
-                CONSOLE.print(f"[red]  systemctl restart failed (exit {result.returncode})[/red]")
-                if result.stderr:
-                    CONSOLE.print(dim(result.stderr.strip()))
+            # User installs own a --user unit; system manager would demand
+            # a polkit/sudo password. Prefer --user, system only as root.
+            scope = None
+            if _run(["systemctl", "--user", "cat", "atlas-dashboard.service"], timeout=15).returncode == 0:
+                scope = ["--user"]
+            elif hasattr(os, "geteuid") and os.geteuid() == 0 and _run(
+                    ["systemctl", "cat", "atlas-dashboard.service"], timeout=15).returncode == 0:
+                scope = []
+            result = (_run(["systemctl", *scope, "restart", "atlas-dashboard.service"], timeout=60)
+                      if scope is not None else None)
+            if result is not None:
+                if result.returncode != 0:
+                    CONSOLE.print(f"[red]  systemctl restart failed (exit {result.returncode})[/red]")
+                    if result.stderr:
+                        CONSOLE.print(dim(result.stderr.strip()))
+                    return False
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    if _dashboard_running():
+                        return True
+                    time.sleep(0.5)
                 return False
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline:
-                if _dashboard_running():
-                    return True
-                time.sleep(0.5)
-            return False
-            # fall through to dashboard CLI if systemd restart reported ok but not healthy
+            # no usable unit: fall through to dashboard CLI below
 
     # Fallback: use atlas dashboard CLI
     bin_name = _atlas_bin()

@@ -244,14 +244,22 @@ def _restart_dashboard_if_systemd() -> str | None:
     except OSError:
         return None
     service = os.environ.get("ATLAS_SERVICE_NAME", "atlas-dashboard.service")
+    # User installs own a --user unit; system manager would demand sudo.
+    scope = None
+    if _run(["systemctl", "--user", "cat", service], timeout=15).returncode == 0:
+        scope = ["--user"]
+    elif hasattr(os, "geteuid") and os.geteuid() == 0:
+        scope = []
+    if scope is None:
+        return None
     try:
-        active = _run(["systemctl", "is-active", service], timeout=15)
+        active = _run(["systemctl", *scope, "is-active", service], timeout=15)
         if active.stdout.strip() != "active":
             return None
-        r = _run(["systemctl", "restart", service], timeout=60)
+        r = _run(["systemctl", *scope, "restart", service], timeout=60)
         if r.returncode != 0:
             return (f"dashboard restart failed ({(r.stderr or r.stdout).strip()[:200]}); "
-                    f"run: systemctl restart {service}")
+                    f"run: systemctl {' '.join(scope)} restart {service}")
         return "dashboard service restarted"
     except Exception as e:  # noqa: BLE001 — note, don't fail the update
         return f"dashboard restart skipped: {e}"

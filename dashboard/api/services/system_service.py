@@ -38,10 +38,19 @@ def _run(cmd: list[str], timeout: float = 20.0) -> tuple[int, str]:
         return 124, "timed out"
 
 
+def _scope(unit: str) -> list[str]:
+    """--user when a per-user unit exists (user installs; no sudo/polkit),
+    system manager only as root."""
+    rc, _ = _run(["systemctl", "--user", "cat", unit], timeout=15)
+    if rc == 0:
+        return ["--user"]
+    return []
+
+
 def _systemctl(unit: str, action: str) -> dict[str, Any]:
     if action not in ALLOWED:
         return {"ok": False, "message": f"action not allowed: {action}"}
-    rc, out = _run(["systemctl", action, unit])
+    rc, out = _run(["systemctl", *_scope(unit), action, unit])
     return {"ok": rc == 0, "message": out or f"{action} {unit}", "code": rc}
 
 
@@ -104,7 +113,7 @@ def dashboard_unit_status() -> dict[str, Any]:
 
 
 def unit_status(unit: str) -> dict[str, Any]:
-    rc, out = _run(["systemctl", "show", unit,
+    rc, out = _run(["systemctl", *_scope(unit), "show", unit,
                     "--property=ActiveState,SubState,MainPID,ExecMainStartTimestamp",
                     "--no-pager"])
     fields = dict(
