@@ -77,7 +77,7 @@ class HermesAdapter(HarnessAdapter):
 
     # -- detection ---------------------------------------------------------
     def detect(self) -> tuple[bool, str]:
-        hermes = shutil.which("hermes")
+        hermes = self.binary_path()
         if hermes:
             ver = ""
             try:
@@ -113,7 +113,7 @@ class HermesAdapter(HarnessAdapter):
         import subprocess
         import tempfile
 
-        if shutil.which("hermes"):
+        if self.binary_path():
             return True, "hermes already present on PATH"
         method = self._pick_install_method()
         if method is None:
@@ -180,7 +180,7 @@ class HermesAdapter(HarnessAdapter):
 
         # Completion is proven by the binary existing, not by the exit code
         # alone (a detached daemon can outlive the installer shell).
-        if shutil.which("hermes"):
+        if self.binary_path():
             return True, "installed"
         local = Path.home() / ".local" / "bin" / "hermes"
         if local.exists():
@@ -431,7 +431,7 @@ class HermesAdapter(HarnessAdapter):
 
     # -- verification ------------------------------------------------------
     def _probe_verify(self) -> tuple[bool, str] | None:
-        hermes = shutil.which("hermes")
+        hermes = self.binary_path()
         if not hermes:
             return None  # base falls back to _verify_static
         import subprocess

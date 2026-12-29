@@ -124,7 +124,7 @@ class OpenCodeAdapter(HarnessAdapter):
 
     # -- detection ---------------------------------------------------------
     def detect(self) -> tuple[bool, str]:
-        exe = shutil.which("opencode")
+        exe = self.binary_path()
         if exe:
             ver = self._version_probe(exe)
             return True, f"found {exe} {ver}".strip()

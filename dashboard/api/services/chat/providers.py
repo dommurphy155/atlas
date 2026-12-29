@@ -41,7 +41,9 @@ def _extra_paths() -> list[str]:
     """
     home = os.path.expanduser("~")
     paths = [os.path.join(home, ".local", "bin"),
-             os.path.join(home, ".opencode", "bin")]
+             os.path.join(home, ".opencode", "bin"),
+             os.path.join(home, ".bun", "bin"),
+             os.path.join(home, ".npm-global", "bin")]
     if sys.platform == "darwin":
         paths += ["/opt/homebrew/bin", "/usr/local/bin"]
     elif os.name == "nt":

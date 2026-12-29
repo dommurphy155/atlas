@@ -84,7 +84,7 @@ class PiAdapter(HarnessAdapter):
 
     # -- detection ---------------------------------------------------------
     def detect(self) -> tuple[bool, str]:
-        pi = shutil.which("pi")
+        pi = self.binary_path()
         if pi:
             ver = self._version_probe(pi)
             return True, f"found {pi} {ver}".strip()
@@ -195,7 +195,7 @@ class PiAdapter(HarnessAdapter):
 
     # -- verification ------------------------------------------------------
     def _probe_verify(self) -> tuple[bool, str] | None:
-        pi = shutil.which("pi")
+        pi = self.binary_path()
         if not pi:
             return None
         import subprocess

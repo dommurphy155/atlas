@@ -61,7 +61,7 @@ class ClaudeAdapter(HarnessAdapter):
 
     # -- detection ---------------------------------------------------------
     def detect(self) -> tuple[bool, str]:
-        claude = shutil.which("claude")
+        claude = self.binary_path()
         if claude:
             ver = self._version_probe(claude)
             return True, f"found {claude} {ver}".strip()
@@ -81,7 +81,7 @@ class ClaudeAdapter(HarnessAdapter):
         """Install Claude Code after user approval. Never prompts again."""
         import subprocess
 
-        if shutil.which("claude"):
+        if self.binary_path():
             return True, "claude already present on PATH"
 
         method = self._pick_install_method()
@@ -111,7 +111,7 @@ class ClaudeAdapter(HarnessAdapter):
         # The native installer may place claude in ~/.local/bin, not on PATH
         # for the current process. Accept either an updated PATH or the
         # canonical install location.
-        if shutil.which("claude"):
+        if self.binary_path():
             return True, "installed"
         native = Path.home() / ".local" / "bin" / "claude"
         if native.exists():
@@ -247,7 +247,7 @@ class ClaudeAdapter(HarnessAdapter):
 
     # -- verification ------------------------------------------------------
     def _probe_verify(self) -> tuple[bool, str] | None:
-        claude = shutil.which("claude")
+        claude = self.binary_path()
         if not claude:
             return None  # base falls back to _verify_static
         import subprocess

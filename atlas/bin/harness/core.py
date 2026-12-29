@@ -192,14 +192,33 @@ class HarnessAdapter:
         except Exception:
             return "(version unknown)"
 
-    def _which(self) -> str | None:
-        """First executable found on PATH (executables() order)."""
+    # Per-user install dirs the official installers use. A dashboard
+    # service's PATH rarely includes them, so PATH-only lookup reports
+    # "not installed" for a binary sitting in ~/.opencode/bin (OpenCode's
+    # native installer) or ~/.local/bin (Claude/Hermes). Same list the
+    # chat providers search — keep them in step.
+    _EXTRA_BIN_DIRS = (".local/bin", ".opencode/bin", ".bun/bin",
+                       ".npm-global/bin")
+
+    def binary_path(self) -> str | None:
+        """Runnable binary: PATH first, then per-user install dirs."""
         import shutil as _sh
         for name in self.executables():
             found = _sh.which(name)
             if found:
                 return found
+            for rel in self._EXTRA_BIN_DIRS:
+                cand = Path.home() / rel / name
+                if cand.is_file() and os.access(cand, os.X_OK):
+                    return str(cand)
+            for d in ("/opt/homebrew/bin", "/usr/local/bin"):
+                cand = Path(d) / name
+                if cand.is_file() and os.access(cand, os.X_OK):
+                    return str(cand)
         return None
+
+    def _which(self) -> str | None:
+        return self.binary_path()
 
     def detect(self) -> tuple[bool, str]:  # noqa: F811 — default impl
         """Default detection: binary on PATH. Adapters with config-dir
@@ -250,12 +269,12 @@ class HarnessAdapter:
             return False, f"{label} exited {r.returncode}: {tail}"
         if self._which():
             return True, "installed"
-        native = Path.home() / ".local" / "bin" / self.name
-        if native.exists():
-            return True, "installed (in ~/.local/bin — open a new shell if not on PATH)"
+        found = self.binary_path()
+        if found:
+            return True, f"installed ({found})"
         return False, (
-            f"{label} reported success but '{self.name}' is not on PATH. "
-            "Open a new shell or add the install dir to PATH."
+            f"{label} reported success but '{self.name}' was not found on "
+            "PATH or in the usual per-user install dirs."
         )
 
     def check_proxy(self) -> tuple[bool, str]:
@@ -359,18 +378,10 @@ class HarnessAdapter:
 
         # Resolve the binary independently of detect(), which also accepts a
         # config dir as proof of installation.
-        for exe in self.executables():
-            found = shutil.which(exe)
-            if found:
-                out["binary"] = found
-                out["runnable"] = True
-                break
-        else:
-            for exe in self.executables():
-                local = Path.home() / ".local" / "bin" / exe
-                if local.exists():
-                    out["binary"] = str(local)
-                    break
+        found = self.binary_path()
+        if found:
+            out["binary"] = found
+            out["runnable"] = True
 
         # Where the config lives, for display.
         try:
@@ -878,8 +889,15 @@ def dispatch(args, auto: bool = False) -> int:
         CONSOLE.print(f"[red]{_esc(str(e))}[/red]")
         return 2
 
-    # 1. Detect
+    # 1. Detect. A config dir alone is NOT an install: onboarding writes
+    # agent configs before/without the binary existing, and counting that
+    # as installed skipped the install entirely (chat then failed with
+    # "binary not found"). No runnable binary -> install, reusing the
+    # existing config.
     installed, msg = adapter.detect()
+    if installed and not adapter.binary_path():
+        installed = False
+        msg = f"config present but no {adapter.display} binary found"
     if not installed:
         CONSOLE.print(f"[yellow]⚠ {_esc(adapter.display)} not detected.[/yellow]")
         if not auto and not _confirm("Install it now?"):
@@ -895,6 +913,8 @@ def dispatch(args, auto: bool = False) -> int:
             return 1
         # Re-detect to confirm the binary is actually available now.
         installed, msg = adapter.detect()
+        if installed and not adapter.binary_path():
+            installed = False
         if not installed:
             CONSOLE.print(f"[red]✘ install reported success but {_esc(adapter.display)} "
                           f"is still not detectable: {_esc(msg)}[/red]")

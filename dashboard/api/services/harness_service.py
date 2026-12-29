@@ -106,6 +106,9 @@ def plan(harness: str) -> dict[str, Any]:
     try:
         adapter = _adapter(harness)
         installed, msg = adapter.detect()
+        # Config-only (onboarding wrote it, binary missing) is not installed.
+        if installed and not adapter.binary_path():
+            installed, msg = False, f"config present but no {adapter.display} binary found — setup will install it"
         if not installed:
             return {"ok": False, "installed": False, "detected": msg,
                     "changes": [], "summary": ["not detected"]}
@@ -165,7 +168,7 @@ def apply(harness: str, install_missing: bool = True) -> dict[str, Any]:
     # user confirmed; dispatch(auto=True) is the non-interactive path.
     try:
         adapter = _adapter(harness)
-        if not adapter.detect()[0] and not install_missing:
+        if not adapter.binary_path() and not install_missing:
             return {"ok": True, "code": 0,
                     "log": "not installed; install skipped",
                     "harness": harness}

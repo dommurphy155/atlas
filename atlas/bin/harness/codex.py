@@ -197,7 +197,7 @@ class CodexAdapter(HarnessAdapter):
     # -- detection ---------------------------------------------------------
     def detect(self) -> tuple[bool, str]:
         # 1. binary on PATH
-        codex = shutil.which("codex")
+        codex = self.binary_path()
         home = self.codex_home()
         if codex:
             ver = self._version_probe(codex)
@@ -224,7 +224,7 @@ class CodexAdapter(HarnessAdapter):
 
         # Guard: never clobber an existing install that detect() might have
         # missed (e.g. present but not on PATH).
-        if shutil.which("codex"):
+        if self.binary_path():
             return True, "codex already present on PATH"
 
         methods = self._install_methods()
@@ -480,7 +480,7 @@ class CodexAdapter(HarnessAdapter):
 
     # -- verification ------------------------------------------------------
     def verify(self) -> tuple[bool, str]:
-        codex = shutil.which("codex")
+        codex = self.binary_path()
         if not codex:
             return False, "codex not on PATH; run `codex doctor` manually"
         try:
