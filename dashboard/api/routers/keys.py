@@ -4,7 +4,7 @@ Every endpoint accepts an optional ``provider`` (allowlisted in
 key_service against the registry, ``local`` excluded) so keys can be
 shown/added for ALL providers, not just the active runtime one.
 Omitting it keeps the historical active-provider behaviour. Mutations
-keep step-up reauth: adding/removing credentials is genuinely sensitive.
+no password reauth once logged in (operator decision).
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from .. import security
-from ..deps import client_ip, rate_limit, require_csrf, require_reauth_strict, require_session
+from ..deps import client_ip, rate_limit, require_csrf, require_session
 from ..services import analytics_service, key_service, proxy_client
 
 router = APIRouter(prefix="/api", tags=["keys"])
@@ -117,7 +117,7 @@ def key_utilisation(request: Request) -> dict:
 
 class ImportBody(BaseModel):
     keys: list[str]
-    password: str
+    password: str = ""  # ignored: no reauth once logged in
     provider: str = ""
 
 
@@ -126,8 +126,6 @@ def import_keys(body: ImportBody, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 10, window=60)  # max 10 imports/min
-    if not require_reauth_strict(request, body.password):
-        raise HTTPException(403, "Reauthentication failed")
     name = _provider_or_400(body.provider or None)
     result = key_service.import_keys(body.keys, provider=name)
     if result.get("error"):
@@ -141,7 +139,7 @@ def import_keys(body: ImportBody, request: Request) -> dict:
 
 class ImportFileBody(BaseModel):
     path: str
-    password: str
+    password: str = ""  # ignored: no reauth once logged in
     provider: str = ""
 
 
@@ -157,8 +155,6 @@ def import_key_file(body: ImportFileBody, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 5, window=60)
-    if not require_reauth_strict(request, body.password):
-        raise HTTPException(403, "Reauthentication failed")
 
     from ..config import REPO_ROOT
     raw = body.path.strip()
@@ -200,7 +196,7 @@ def import_key_file(body: ImportFileBody, request: Request) -> dict:
 
 class RemoveBody(BaseModel):
     fingerprint: str
-    password: str
+    password: str = ""  # ignored: no reauth once logged in
     provider: str = ""
 
 
@@ -209,8 +205,6 @@ def remove_key(body: RemoveBody, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 20, window=60)  # max 20 removals/min
-    if not require_reauth_strict(request, body.password):
-        raise HTTPException(403, "Reauthentication failed")
     name = _provider_or_400(body.provider or None)
     _require_key_pool(name)
     ok = key_service.remove_key(body.fingerprint, provider=name)
@@ -224,7 +218,7 @@ def remove_key(body: RemoveBody, request: Request) -> dict:
 class ToggleBody(BaseModel):
     fingerprint: str
     enabled: bool
-    password: str
+    password: str = ""  # ignored: no reauth once logged in
     provider: str = ""
 
 
@@ -233,8 +227,6 @@ def toggle_key(body: ToggleBody, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 30, window=60)  # max 30 toggles/min
-    if not require_reauth_strict(request, body.password):
-        raise HTTPException(403, "Reauthentication failed")
     name = _provider_or_400(body.provider or None)
     _require_key_pool(name)
     ok = key_service.set_enabled(body.fingerprint, body.enabled, provider=name)
@@ -249,7 +241,7 @@ def toggle_key(body: ToggleBody, request: Request) -> dict:
 class BulkBody(BaseModel):
     fingerprints: list[str]
     enabled: bool
-    password: str
+    password: str = ""  # ignored: no reauth once logged in
     provider: str = ""
 
 
@@ -258,8 +250,6 @@ def bulk_toggle(body: BulkBody, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 5, window=60)  # max 5 bulk ops/min
-    if not require_reauth_strict(request, body.password):
-        raise HTTPException(403, "Reauthentication failed")
     name = _provider_or_400(body.provider or None)
     _require_key_pool(name)
     changed = sum(1 for fp in body.fingerprints

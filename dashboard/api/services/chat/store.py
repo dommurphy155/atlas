@@ -1021,11 +1021,9 @@ _SETTING_DEFAULTS = {
     "terminal_max": "6",
     "chat_session_retention_days": "30",
     "terminal_shell": "",
-    "terminal_require_reauth": "true",
     # Default permission mode for NEW sessions: ask | approve_for_me |
     # full (legacy workspace/readonly still parse). approve_for_me is
-    # each harness's modern default; full is never the shipped default,
-    # but an operator can set it here (password-gated in the router).
+    # each harness's modern default; full is never the shipped default.
     "chat_permission_mode": "approve_for_me",
     "notifications_enabled": "true",
 }
@@ -1103,13 +1101,15 @@ def get_settings() -> dict[str, str]:
     out = dict(_SETTING_DEFAULTS)
     with db.connect() as conn:
         for row in conn.execute("SELECT key,value FROM chat_setting").fetchall():
+            if row["key"] == "terminal_require_reauth":
+                continue  # legacy: reauth removed, never surface it again
             out[row["key"]] = row["value"]
     return out
 
 
 _NUMERIC_SETTINGS = {"chat_max_active": (1, 64), "terminal_max": (0, 64),
                      "chat_session_retention_days": (0, 3650)}
-_BOOL_SETTINGS = {"terminal_require_reauth", "notifications_enabled"}
+_BOOL_SETTINGS = {"notifications_enabled"}
 
 
 def set_settings(updates: dict[str, str]) -> dict[str, str]:

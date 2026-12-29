@@ -12,7 +12,6 @@ from ...config import SESSION_COOKIE
 from ...deps import (
     rate_limit,
     require_csrf,
-    require_reauth,
     require_session,
 )
 from ...services import config_service, harness_service, model_service, proxy_client
@@ -584,8 +583,6 @@ async def delete_session(sid: str, request: Request,
     password = (body.password if body else "") or ""
     # A signed-in administrator is not re-prompted: the session is the proof.
     # The password is still accepted for callers that have it.
-    if not require_reauth(request, password, allow_window=True):
-        raise HTTPException(403, "password confirmation required")
     # Stop any in-flight agent turn before removing the session. Foreign
     # (other-owner) rows are invisible: 404, and nothing is cancelled/deleted.
     owner = _owner_of(request)

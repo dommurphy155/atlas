@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { api, errorMessage } from "../lib/api";
-import { Modal, PasswordField } from "./ui";
+import { Modal } from "./ui";
 import { useToast } from "./Toast";
 
 /* Start/Restart proxy, offered where the "proxy unreachable" complaint
    is (Overview, Integrations, API Keys) instead of only buried in
-   System Settings. Same password-gated unit action System uses. */
+   System Settings. Same unit action System uses; no password reauth. */
 export default function ProxyAction({
   action,
   onDone,
@@ -16,7 +16,6 @@ export default function ProxyAction({
   primary?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const [pw, setPw] = useState("");
   const [busy, setBusy] = useState(false);
   const toast = useToast();
   const label = action === "start" ? "Start proxy" : "Restart proxy";
@@ -24,10 +23,9 @@ export default function ProxyAction({
   async function run() {
     setBusy(true);
     try {
-      await api.unitAction("proxy", action, pw);
+      await api.unitAction("proxy", action, "");
       toast(action === "start" ? "Proxy starting…" : "Proxy restarting…");
       setOpen(false);
-      setPw("");
       onDone?.();
     } catch (e: unknown) {
       toast(errorMessage(e), "bad");
@@ -41,7 +39,6 @@ export default function ProxyAction({
       <button
         className={`btn ${primary ? "btn-primary" : ""}`}
         onClick={() => {
-          setPw("");
           setOpen(true);
         }}
       >
@@ -58,7 +55,7 @@ export default function ProxyAction({
               </button>
               <button
                 className="btn btn-primary"
-                disabled={busy || !pw}
+                disabled={busy}
                 onClick={run}
               >
                 {busy ? "Working…" : label}
@@ -71,7 +68,6 @@ export default function ProxyAction({
               ? "The proxy starts and harnesses can route through Atlas again. The dashboard stays up."
               : "The proxy restarts. In-flight requests are dropped. The dashboard stays up."}
           </p>
-          <PasswordField value={pw} onChange={setPw} />
         </Modal>
       )}
     </>

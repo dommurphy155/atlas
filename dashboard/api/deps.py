@@ -12,7 +12,7 @@ from pathlib import Path
 from fastapi import HTTPException, Request
 
 from . import security
-from .config import LOCAL_TOKEN_PATH, REAUTH_WINDOW_SECONDS, SESSION_COOKIE, TRUSTED_PROXIES
+from .config import LOCAL_TOKEN_PATH, SESSION_COOKIE, TRUSTED_PROXIES
 
 CSRF_COOKIE = "atlas_csrf"
 CSRF_HEADER = "x-csrf-token"
@@ -258,87 +258,6 @@ def require_csrf(request: Request) -> None:
     if not security.csrf_valid(sid, cookie):
         raise HTTPException(status_code=403, detail="Invalid CSRF token")
 
-
-def _verify_admin_password(password: str) -> bool:
-    """Argon2 check against the admin row, with hash upgrade on success."""
-    admin = security.get_admin()
-    if not admin:
-        return False
-    ok, new_hash = security.verify_password(password, admin["password_hash"])
-    if not ok:
-        return False
-    if new_hash:
-        from . import db
-        with db.connect() as conn:
-            conn.execute(
-                "UPDATE admin SET password_hash = ? WHERE id = 1", (new_hash,)
-            )
-    return True
-
-
-def require_reauth(request: Request, password: str,
-                   allow_window: bool = False) -> bool:
-    """Step-up authentication for a sensitive operation. Fails closed.
-
-    The password is required unless the call site opts in with
-    ``allow_window=True``, which is reserved for genuinely low-risk actions: a
-    recent verification inside ``REAUTH_WINDOW_SECONDS`` then satisfies the
-    check, so an administrator who just signed in is not re-prompted. The
-    timestamp lives in the server-side session row, never in the client.
-
-    Each call is rate limited and audited, so this is not an unthrottled
-    password oracle.
-    """
-    if not password:
-        # Fail closed unless the call site explicitly opted into the window.
-        return allow_window and _reauth_recent(request)
-    return _verify_and_stamp(request, password)
-
-
-def require_reauth_strict(request: Request, password: str) -> bool:
-    """Always demand the password — for changing it, or revealing secrets.
-
-    The step-up window is deliberately ignored here: these are the operations
-    where a stolen session must not be enough on its own.
-    """
-    if not password:
-        return False
-    return _verify_and_stamp(request, password)
-
-
-def _verify_and_stamp(request: Request, password: str) -> bool:
-    rate_limit(request, 10, window=60)
-    ok = _verify_admin_password(password)
-    security.audit("reauth_ok" if ok else "reauth_failed", "",
-                   client_ip(request))
-    if not ok:
-        return False
-    _stamp_reauth(request)
-    return True
-
-
-def _stamp_reauth(request: Request) -> None:
-    sid = request.cookies.get(SESSION_COOKIE)
-    if not sid:
-        return
-    from . import db
-    with db.connect() as conn:
-        # Ids are stored as digests, so the lookup has to hash the cookie too.
-        conn.execute("UPDATE sessions SET reauth_at = ? WHERE id = ?",
-                     (db.now(), security._hash_token(sid)))
-
-
-def _reauth_recent(request: Request) -> bool:
-    sid = request.cookies.get(SESSION_COOKIE)
-    if not sid:
-        return False
-    from . import db
-    with db.connect() as conn:
-        row = conn.execute("SELECT reauth_at FROM sessions WHERE id = ?",
-                           (security._hash_token(sid),)).fetchone()
-    if not row or not row["reauth_at"]:
-        return False
-    return (db.now() - row["reauth_at"]) <= REAUTH_WINDOW_SECONDS
 
 
 def rate_bucket(request: Request, limit: int, window: int = 60,

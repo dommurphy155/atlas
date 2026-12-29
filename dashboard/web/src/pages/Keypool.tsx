@@ -7,7 +7,6 @@ import {
   Badge,
   Empty,
   Modal,
-  PasswordField,
   LoadError,
   StaleBanner,
   Bar,
@@ -68,7 +67,6 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
   const [filter, setFilter] = useState<"all" | "healthy" | "cooling" | "suspended" | "disabled">("all");
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [modal, setModal] = useState<null | "import" | "import-file" | "remove" | "toggle" | "bulk">(null);
-  const [pw, setPw] = useState("");
   const [bulk, setBulk] = useState("");
   const [filePath, setFilePath] = useState("");
   const [target, setTarget] = useState<KeyPoolKey | null>(null);
@@ -139,7 +137,6 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
       await fn();
       toast(okMsg);
       setModal(null);
-      setPw("");
       setBulk("");
       setSel(new Set());
       await load();
@@ -191,8 +188,7 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
               title={keyless ? `${selLabel} needs no API key` : undefined}
               onClick={() => {
                 setModal("import");
-                setPw("");
-              }}
+                }}
             >
               Add {selLabel} key
             </button>
@@ -202,7 +198,6 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
               title={keyless ? `${selLabel} needs no API key` : undefined}
               onClick={() => {
                 setModal("import-file");
-                setPw("");
                 setFilePath("");
               }}
             >
@@ -213,8 +208,7 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
               disabled={!sel.size || keyless}
               onClick={() => {
                 setModal("bulk");
-                setPw("");
-              }}
+                }}
             >
               Bulk ({sel.size})
             </button>
@@ -449,8 +443,7 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
                           onClick={() => {
                             setTarget(k);
                             setModal("toggle");
-                            setPw("");
-                          }}
+                            }}
                         >
                           {k.enabled ? "Disable" : "Enable"}
                         </button>
@@ -459,8 +452,7 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
                           onClick={() => {
                             setTarget(k);
                             setModal("remove");
-                            setPw("");
-                          }}
+                            }}
                         >
                           Remove
                         </button>
@@ -480,7 +472,7 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
               <>
                 No {selLabel} keys yet.{" "}
                 <button type="button" className="row-link"
-                  onClick={() => { setModal("import"); setPw(""); }}>
+                  onClick={() => { setModal("import"); }}>
                   Add a {selLabel} key
                 </button>
               </>
@@ -521,13 +513,13 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
               </button>
               <button
                 className="btn btn-primary"
-                disabled={busy || !bulk.trim() || !pw}
+                disabled={busy || !bulk.trim()}
                 onClick={() =>
                   act(
                     () =>
                       api.importKeys(
                         bulk.split(/[\s,]+/).filter(Boolean),
-                        pw,
+                        "",
                         selProvider,
                       ),
                     `${selLabel} key added`,
@@ -558,7 +550,6 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
               )}
             </div>
           </div>
-          <PasswordField value={pw} onChange={setPw} />
         </Modal>
       )}
 
@@ -573,10 +564,10 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
               </button>
               <button
                 className="btn btn-primary"
-                disabled={busy || !filePath.trim() || !pw}
+                disabled={busy || !filePath.trim()}
                 onClick={() =>
                   act(
-                    () => api.importKeyFile(filePath.trim(), pw, selProvider),
+                    () => api.importKeyFile(filePath.trim(), "", selProvider),
                     `${selLabel} keys imported from file`,
                   )
                 }
@@ -600,7 +591,6 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
               Duplicates are skipped — the file is appended, never overwritten.
             </div>
           </div>
-          <PasswordField value={pw} onChange={setPw} />
         </Modal>
       )}
 
@@ -615,10 +605,10 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
               </button>
               <button
                 className="btn btn-danger"
-                disabled={busy || !pw}
+                disabled={busy}
                 onClick={() =>
                   act(
-                    () => api.removeKey(target.fingerprint, pw, selProvider),
+                    () => api.removeKey(target.fingerprint, "", selProvider),
                     "Key removed",
                   )
                 }
@@ -632,7 +622,6 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
             This deletes the key from the key file and retires it. It cannot be
             undone without the original value.
           </p>
-          <PasswordField value={pw} onChange={setPw} />
         </Modal>
       )}
 
@@ -647,10 +636,10 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
               </button>
               <button
                 className="btn btn-primary"
-                disabled={busy || !pw}
+                disabled={busy}
                 onClick={() =>
                   act(
-                    () => api.toggleKey(target.fingerprint, !target.enabled, pw, selProvider),
+                    () => api.toggleKey(target.fingerprint, !target.enabled, "", selProvider),
                     target.enabled ? "Key disabled" : "Key enabled",
                   )
                 }
@@ -665,7 +654,6 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
               ? "The key is commented out of the key file. The running proxy keeps using it until restart."
               : "The key is uncommented and rejoins the pool on next proxy restart."}
           </p>
-          <PasswordField value={pw} onChange={setPw} />
         </Modal>
       )}
 
@@ -680,10 +668,10 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
               </button>
               <button
                 className="btn"
-                disabled={busy || !pw}
+                disabled={busy}
                 onClick={async () => {
                   await act(
-                    () => api.bulkToggle([...sel], false, pw, selProvider),
+                    () => api.bulkToggle([...sel], false, "", selProvider),
                     "Keys disabled",
                   );
                 }}
@@ -692,10 +680,10 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
               </button>
               <button
                 className="btn btn-primary"
-                disabled={busy || !pw}
+                disabled={busy}
                 onClick={async () => {
                   await act(
-                    () => api.bulkToggle([...sel], true, pw, selProvider),
+                    () => api.bulkToggle([...sel], true, "", selProvider),
                     "Keys enabled",
                   );
                 }}
@@ -709,7 +697,6 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
             Applies to {sel.size} selected keys. Takes effect on next proxy
             restart.
           </p>
-          <PasswordField value={pw} onChange={setPw} />
         </Modal>
       )}
     </>

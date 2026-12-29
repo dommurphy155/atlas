@@ -1,9 +1,8 @@
 import { useCallback } from "react";
-import { asApiError } from "../../lib/api";
 import { createDraft, emptySlot, type Slot } from "./slotState";
 import type { Tab } from "./types";
 
-/* New-chat and re-auth actions extracted from Chat.tsx so the workspace
+/* New-chat actions extracted from Chat.tsx so the workspace
    component stays composition/render only.
 
    A new chat is a local DRAFT, not a session: it opens a tab with the
@@ -16,14 +15,10 @@ type ChatActionsDeps = {
   setTabs: (f: (prev: Tab[]) => Tab[]) => void;
   setActiveTab: (id: string) => void;
   setSlotA: (s: Slot) => void;
-  ask: (opts: {
-    title: string; label?: string; placeholder?: string;
-    secret?: boolean; confirmOnly?: boolean; confirm?: string;
-  }) => Promise<string>;
 };
 
 export function useChatActions(deps: ChatActionsDeps) {
-  const { activeAgent, displayOf, setTabs, setActiveTab, setSlotA, ask } = deps;
+  const { activeAgent, displayOf, setTabs, setActiveTab, setSlotA } = deps;
 
   const newSession = useCallback(async (agentOverride?: string) => {
     const agent = agentOverride || activeAgent;
@@ -37,29 +32,13 @@ export function useChatActions(deps: ChatActionsDeps) {
     setSlotA({ ...emptySlot(), sid: draft.id });
   }, [activeAgent, displayOf, setTabs, setActiveTab, setSlotA]);
 
-  /* Terminal open/close and session delete are step-up gated server-side
-     (a recent password verification satisfies it). When the 15-minute window
-     has lapsed the API answers 403 "password confirmation required" — prompt
-     for the password here and retry once, instead of dead-ending on a toast. */
+  /* No password reauth once logged in (operator decision): terminal
+     open/close and session delete run on session + CSRF alone. Kept as
+     a pass-through so callers keep one shape. */
   const withReauth = useCallback(async <T,>(
     fn: (password: string) => Promise<T>,
-    promptTitle: string,
-  ): Promise<T> => {
-    try {
-      return await fn("");
-    } catch (e: unknown) {
-      const apiErr = asApiError(e);
-      if (apiErr.status !== 403 || !/password confirmation/i.test(apiErr.message)) throw apiErr;
-      const pw = await ask({
-        title: promptTitle,
-        label: "Confirm your password to continue.",
-        secret: true,
-        confirm: "Confirm",
-      });
-      if (!pw) throw new Error("cancelled");
-      return fn(pw);
-    }
-  }, [ask]);
+    _promptTitle: string,
+  ): Promise<T> => fn(""), []);
 
   return { newSession, withReauth };
 }

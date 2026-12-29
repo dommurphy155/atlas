@@ -5,7 +5,6 @@ import {
   Badge,
   Empty,
   Modal,
-  PasswordField,
   LoadError,
   fmt,
 } from "../components/ui";
@@ -118,9 +117,7 @@ export default function Models() {
   const [localUrl, setLocalUrl] = useState("");
   const [localModel, setLocalModel] = useState("");
   const [localKey, setLocalKey] = useState("");
-  const [localPw, setLocalPw] = useState("");
   const [localStatus, setLocalStatus] = useState("");
-  const [pw, setPw] = useState("");
   const [busy, setBusy] = useState(false);
   const [shownCount, setShownCount] = useState(25);
   const toast = useToast();
@@ -250,7 +247,7 @@ export default function Models() {
     try {
       const prevProvider = base?.active?.provider || base?.resolved?.provider;
       const prevModel = base?.active?.model || base?.resolved?.default_model;
-      await api.switchModel(pick.provider || provider, pick.id, pw);
+      await api.switchModel(pick.provider || provider, pick.id, "");
       toast(`Switched to ${pick.id} — proxy restarted`);
       setUndo(
         prevProvider && prevModel && prevModel !== pick.id
@@ -258,7 +255,6 @@ export default function Models() {
           : null,
       );
       setPick(null);
-      setPw("");
       await loadBase();
     } catch (e: unknown) {
       toast(errorMessage(e), "bad");
@@ -351,8 +347,7 @@ export default function Models() {
                 completion_price: 0, is_free: undo.model.endsWith(":free"),
                 score_hint: 0,
               });
-              setPw("");
-            }}
+              }}
           >
             Undo switch
           </button>
@@ -448,7 +443,7 @@ export default function Models() {
             <button className="btn" disabled={busy} onClick={async () => {
               setBusy(true); setLocalStatus("");
               try {
-                const r = await api.testLocal(localUrl, localKey || undefined, localPw || undefined);
+                const r = await api.testLocal(localUrl, localKey || undefined, undefined);
                 if (r.ok) {
                   setLocalStatus(`Connected — ${r.count ?? r.models.length} model(s) found.`);
                   if (!localModel && r.models[0]) setLocalModel(r.models[0].id);
@@ -459,13 +454,12 @@ export default function Models() {
             }}>Test connection</button>
           </div>
           <div className="row" style={{ flexWrap: "wrap", gap: 8, marginTop: 8 }}>
-            <PasswordField value={localPw} onChange={setLocalPw} />
             <button className="btn" disabled={busy || !localUrl || !localModel} onClick={async () => {
               setBusy(true);
               try {
-                await api.saveLocal(localUrl, localModel, localKey, localPw);
+                await api.saveLocal(localUrl, localModel, localKey, "");
                 toast(`Local model saved — ${localModel} via ${localUrl}`);
-                setLocalPw(""); await loadBase();
+                await loadBase();
               } catch (e: unknown) { toast(errorMessage(e), "bad"); }
               finally { setBusy(false); }
             }}>Save &amp; switch to local</button>
@@ -584,7 +578,7 @@ export default function Models() {
                     <td className="mdl-cell-switch">
                       {!active && (
                         <button className="btn btn-sm"
-                          onClick={() => { setPick(m); setPw(""); }}>
+                          onClick={() => { setPick(m); }}>
                           Switch
                         </button>
                       )}
@@ -627,7 +621,7 @@ export default function Models() {
               </button>
               <button
                 className="btn btn-primary"
-                disabled={busy || !pw}
+                disabled={busy}
                 onClick={doSwitch}
               >
                 {busy ? "Switching…" : "Switch & restart"}
@@ -639,7 +633,6 @@ export default function Models() {
             <strong>{pick.provider || provider}</strong> · <strong>{pick.id}</strong> —
             writes the routing file and restarts the proxy; in-flight requests drop.
           </p>
-          <PasswordField value={pw} onChange={setPw} />
         </Modal>
       )}
     </div>

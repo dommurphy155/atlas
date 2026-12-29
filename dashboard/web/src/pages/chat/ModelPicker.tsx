@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { api, errorMessage } from "../../lib/api";
-import { Modal, PasswordField, Badge } from "../../components/ui";
+import { Modal, Badge } from "../../components/ui";
 import { useToast } from "../../components/Toast";
 import {
   SCORE_EXPLAIN,
@@ -30,7 +30,6 @@ export default function ModelPicker({
   const [err, setErr] = useState("");
   const [q, setQ] = useState("");
   const [pick, setPick] = useState<CatalogueModel | null>(null);
-  const [pw, setPw] = useState("");
   const [busy, setBusy] = useState(false);
   const [undo, setUndo] = useState<{ provider: string; model: string } | null>(
     null,
@@ -98,11 +97,10 @@ export default function ModelPicker({
     setBusy(true);
     try {
       const prev = { provider: activeProvider, model: activeId };
-      await api.switchModel(target.provider, target.model, pw);
+      await api.switchModel(target.provider, target.model, "");
       toast(`Switched to ${target.model} — proxy restarted`);
       setUndo(prev.model && prev.model !== target.model ? prev : null);
       setPick(null);
-      setPw("");
       await load();
     } catch (e) {
       toast(errorMessage(e), "bad");
@@ -137,7 +135,7 @@ export default function ModelPicker({
                 </button>
                 <button
                   className="btn btn-primary"
-                  disabled={busy || !pw}
+                  disabled={busy}
                   onClick={() =>
                     void doSwitch({ provider: activeProvider, model: pick.id })
                   }
@@ -199,7 +197,6 @@ export default function ModelPicker({
                 the new model from the next message. You can switch back
                 any time.
               </p>
-              <PasswordField value={pw} onChange={setPw} />
             </>
           ) : (
             <>
@@ -242,8 +239,7 @@ export default function ModelPicker({
                         disabled={active}
                         onClick={() => {
                           setPick(m);
-                          setPw("");
-                        }}
+                          }}
                       >
                         <span className="model-picker-main">
                           <span className="mono model-picker-id">{m.id}</span>

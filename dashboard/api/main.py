@@ -525,12 +525,12 @@ async def _shutdown_async() -> None:
 # ---------------------------------------------------------------------------
 app.include_router(auth.router)        # /auth/* — login, logout, status (public)
 app.include_router(system.router)      # /overview, /system/* — session required
-app.include_router(keys.router)        # /keys/* — session + CSRF + reauth
-app.include_router(config.router)      # /config/* — session + CSRF + reauth
+app.include_router(keys.router)        # /keys/* — session + CSRF (no reauth once logged in)
+app.include_router(config.router)      # /config/* — session + CSRF (no reauth once logged in)
 app.include_router(monitor.router)     # /live, /logs — session required
 app.include_router(analytics.router)   # /analytics/* — session required
-app.include_router(security.router)    # /security/* — session + CSRF + reauth
-app.include_router(models.router)      # /models/* — session + CSRF + reauth
+app.include_router(security.router)    # /security/* — session + CSRF (no reauth once logged in)
+app.include_router(models.router)      # /models/* — session + CSRF (no reauth once logged in)
 app.include_router(harness.router)     # /harness/* — session + CSRF (no reauth: agent setup)
 app.include_router(appearance.router)  # /appearance — session + CSRF
 app.include_router(git.router)         # /git/* — session + CSRF (mutations audited)

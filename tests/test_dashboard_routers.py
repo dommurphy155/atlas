@@ -2,7 +2,7 @@
 
 Drives the real FastAPI app with a real session (see _chat_helpers).
 Service-layer behaviour is covered in test_dashboard_services.py; these
-tests pin the HTTP contract: session/CSRF gates, reauth, status codes,
+tests pin the HTTP contract: session/CSRF gates, status codes,
 and the audit side effects.
 """
 from __future__ import annotations
@@ -116,16 +116,11 @@ def test_security_overview_and_audit_verify(client):
 
 
 def test_password_change_flow(client):
-    # Wrong current -> 403.
-    bad = client.post("/api/security/password", json={"current": "nope-nope", "new": "New-Pass-Long-2"})
-    assert bad.status_code == 403
-    # Weak new -> 400.
-    weak = client.post("/api/security/password", json={"current": PW, "new": "short"})
+    # No current-password reauth once logged in: weak new -> 400 first.
+    weak = client.post("/api/security/password", json={"new": "short"})
     assert weak.status_code == 400
-    # Good change -> ok, other sessions revoked. (Reused-hash rejection is
-    # covered in test_password_reuse_rejected — this endpoint is limited to
-    # 3/min, so the three attempts above already spend the budget.)
-    good = client.post("/api/security/password", json={"current": PW, "new": "New-Pass-Long-2"})
+    # Good change with no current password -> ok, other sessions revoked.
+    good = client.post("/api/security/password", json={"new": "New-Pass-Long-2"})
     assert good.status_code == 200 and good.json()["ok"] is True
 
 

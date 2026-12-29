@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorMessage, type LocalHardwareResult, type LocalCatalogueResult, type LocalInstalledResult, type LocalJob, type LocalQuant, type LocalActionResult } from "../lib/api";
-import { Badge, PasswordField } from "../components/ui";
+import { Badge } from "../components/ui";
 import { useToast } from "../components/Toast";
 
 // ---------------------------------------------------------------------------
@@ -88,7 +88,6 @@ export default function ModelsLocalPanel({ customForm, onSwitched }: {
   const [context, setContext] = useState(32768);
   const [kvQuant, setKvQuant] = useState("q8_0");
   const [quantSel, setQuantSel] = useState<Record<string, string>>({});
-  const [pw, setPw] = useState("");
   const [job, setJob] = useState<LocalJob | null>(null);
   const [busy, setBusy] = useState("");
   const [actionError, setActionError] = useState("");
@@ -295,10 +294,9 @@ export default function ModelsLocalPanel({ customForm, onSwitched }: {
               {" · "}{runtimeRunning ? "running" : "stopped"}
               {runtime.update_available ? " · update available" : ""}
             </span>
-            <button className="btn btn-sm" disabled={!!busy || jobActive || !pw}
-              title={pw ? "" : "Password required below"}
+            <button className="btn btn-sm" disabled={!!busy || jobActive}
               onClick={() => void startJob("runtime-install",
-                () => api.localInstallRuntime(pw))}>
+                () => api.localInstallRuntime(""))}>
               {runtime.version ? "Update runtime" : "Install runtime"}
             </button>
             {(["start", "stop", "restart"] as const).map((a) => (
@@ -311,9 +309,8 @@ export default function ModelsLocalPanel({ customForm, onSwitched }: {
             <div className="form-error" style={{ marginBottom: 10 }}>{inst.error}</div>
           )}
 
-          {/* Password for install/delete/select (reauth-strict) */}
+          {/* No password reauth once logged in. */}
           <div className="row" style={{ flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
-            <PasswordField value={pw} onChange={setPw} />
             <span className="card-sub">
               required to install, delete or use a managed model
             </span>
@@ -399,12 +396,11 @@ export default function ModelsLocalPanel({ customForm, onSwitched }: {
                     <RamBar sizeBytes={m.size_bytes} ramBytes={h?.ram?.total_bytes}
                       label={m.preset_name} />
                     <span style={{ marginLeft: "auto" }} className="row tight">
-                      <button className="btn btn-sm" disabled={!!busy || !pw}
-                        title={pw ? "" : "Password required above"}
+                      <button className="btn btn-sm" disabled={!!busy}
                         onClick={async () => {
                           const r = await act(`Using ${m.preset_name}`,
-                            () => api.localSelect(m.preset_name, pw));
-                          if (r?.ok) { setPw(""); await onSwitched(); }
+                            () => api.localSelect(m.preset_name, ""));
+                          if (r?.ok) { await onSwitched(); }
                         }}>Use this model</button>
                       {m.loaded
                         ? <button className="btn btn-sm" disabled={!!busy}
@@ -425,10 +421,9 @@ export default function ModelsLocalPanel({ customForm, onSwitched }: {
                               error: r.passed ? undefined
                                 : "tool-call probe failed — see checks in job/log" };
                           })}>Probe tools</button>
-                      <button className="btn btn-sm" disabled={!!busy || !pw}
-                        title={pw ? "" : "Password required above"}
+                      <button className="btn btn-sm" disabled={!!busy}
                         onClick={() => void act(`Deleted ${m.preset_name}`,
-                          () => api.localDelete(m.preset_name, pw))}>Delete</button>
+                          () => api.localDelete(m.preset_name, ""))}>Delete</button>
                     </span>
                   </div>
                 ))}
@@ -551,12 +546,11 @@ export default function ModelsLocalPanel({ customForm, onSwitched }: {
                             ))}
                           </select>
                           <button className="btn btn-sm"
-                            disabled={!!busy || jobActive || !pw || !installable}
-                            title={!pw ? "Password required above"
-                              : e.gated ? "Gated licence — needs a Hugging Face token"
+                            disabled={!!busy || jobActive || !installable}
+                            title={e.gated ? "Gated licence — needs a Hugging Face token"
                               : rating === "too_big" ? "Too big for this hardware" : ""}
                             onClick={() => q && void startJob("install",
-                              () => api.localInstall(e.id, q.name, context, kvQuant, pw))}>
+                              () => api.localInstall(e.id, q.name, context, kvQuant, ""))}>
                             Install
                           </button>
                         </div>

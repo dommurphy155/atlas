@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useId, useRef } from "react";
+import { ReactNode, useEffect, useRef } from "react";
 import { trapTab, focusablesIn } from "../lib/keyboard";
 
 /* Shared primitives. Everything here is graphite + amber, hairline borders,
@@ -303,32 +303,6 @@ export function Modal({
         {children}
         {actions && <div className="modal-actions">{actions}</div>}
       </div>
-    </div>
-  );
-}
-
-/** Password re-auth field, used by every mutating action. */
-export function PasswordField({
-  value,
-  onChange,
-  label = "Confirm with your password",
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  label?: string;
-}) {
-  const inputId = useId();
-  return (
-    <div className="field">
-      <label htmlFor={inputId}>{label}</label>
-      <input
-        id={inputId}
-        className="input"
-        type="password"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        autoComplete="current-password"
-      />
     </div>
   );
 }

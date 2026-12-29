@@ -8,7 +8,7 @@ import {
   type ProvidersResult,
 } from "../lib/api";
 import type { CatalogueModel } from "../lib/modelCatalogue";
-import { Badge, Modal, PasswordField } from "./ui";
+import { Badge, Modal } from "./ui";
 import { useToast } from "./Toast";
 
 /* Overview v2 hero switcher (mockup 1) + the global TopBar pill.
@@ -124,7 +124,6 @@ export default function OverviewSwitcher({
     model: CatalogueModel;
     paid: boolean;
   } | null>(null);
-  const [pw, setPw] = useState("");
   const [busy, setBusy] = useState(false);
   const [undo, setUndo] = useState<{ provider: string; model: string } | null>(
     null,
@@ -258,11 +257,10 @@ export default function OverviewSwitcher({
         provider && model && model !== pick.model.id
           ? { provider, model }
           : null;
-      await api.switchModel(pick.provider, pick.model.id, pw);
+      await api.switchModel(pick.provider, pick.model.id, "");
       toast(`Switched to ${pick.model.id} — proxy restarted`);
       setUndo(prev);
       setPick(null);
-      setPw("");
       setOpen(false);
       setBase(null); // active provider may have changed; refetch on reopen
       onSwitched();
@@ -342,8 +340,7 @@ export default function OverviewSwitcher({
                   score_hint: 0,
                 },
               });
-              setPw("");
-            }}
+              }}
           >
             Undo — back to {undo.model}
           </button>
@@ -509,8 +506,7 @@ export default function OverviewSwitcher({
                                 model: m,
                                 paid: paidModel,
                               });
-                              setPw("");
-                            }}
+                              }}
                           >
                             Switch
                           </button>
@@ -548,7 +544,7 @@ export default function OverviewSwitcher({
               </button>
               <button
                 className="btn btn-primary"
-                disabled={busy || !pw}
+                disabled={busy}
                 onClick={() => void doSwitch()}
               >
                 {busy ? "Switching…" : "Switch & restart"}
@@ -573,7 +569,6 @@ export default function OverviewSwitcher({
             In-flight requests are dropped; every harness uses the new model
             from its next message. You can switch back (Undo) any time.
           </p>
-          <PasswordField value={pw} onChange={setPw} />
         </Modal>
       )}
     </div>

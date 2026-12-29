@@ -9,7 +9,6 @@ export default function Security() {
   const [d, setD] = useState<SecurityResult | null>(null);
   const [err, setErr] = useState("");
   const [modal, setModal] = useState<null | "password" | "revoke" | { revokeOne: string }>(null);
-  const [cur, setCur] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
@@ -31,7 +30,7 @@ export default function Security() {
     setBusy(true);
     try {
       if (modal === "password") {
-        const r = await api.changePassword(cur, next);
+        const r = await api.changePassword("", next);
         toast(
           `Password changed — ${r.revoked_sessions} other sessions revoked`,
         );
@@ -46,7 +45,6 @@ export default function Security() {
         toast(`Revoked ${r.revoked} session(s)`);
       }
       setModal(null);
-      setCur("");
       setNext("");
       await load();
     } catch (e: unknown) {
@@ -92,8 +90,7 @@ export default function Security() {
               className="btn btn-primary"
               onClick={() => {
                 setModal("password");
-                setCur("");
-                setNext("");
+                          setNext("");
               }}
             >
               Change password
@@ -313,7 +310,7 @@ export default function Security() {
                 className="btn btn-primary"
                 disabled={
                   busy ||
-                  (modal === "password" ? !cur || next.length < 8 || next !== confirm || next === cur : false)
+                  (modal === "password" ? next.length < 8 || next !== confirm : false)
                 }
                 onClick={submit}
               >
@@ -324,17 +321,6 @@ export default function Security() {
         >
           {modal === "password" ? (
             <>
-              <div className="field">
-                <label htmlFor="sec-current-password">Current password</label>
-                <input
-                  id="sec-current-password"
-                  className="input"
-                  type="password"
-                  value={cur}
-                  onChange={(e) => setCur(e.target.value)}
-                  autoComplete="current-password"
-                />
-              </div>
               <div className="field">
                 <label htmlFor="sec-new-password">New password</label>
                 <input
@@ -350,7 +336,6 @@ export default function Security() {
                   sessions are revoked.
                 </div>
                 {next && next.length < 8 && <div className="form-error">New password is {next.length}/8 characters minimum.</div>}
-                {next && next === cur && <div className="form-error">New password must differ from the current one.</div>}
               </div>
               <div className="field">
                 <label htmlFor="sec-confirm-password">Confirm new password</label>

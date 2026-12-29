@@ -9,7 +9,6 @@ from ...deps import (
     client_ip,
     rate_limit,
     require_csrf,
-    require_reauth_strict,
     require_session,
 )
 from ...services.chat import store
@@ -70,10 +69,10 @@ def set_settings(body: SettingsUpdate, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 20, window=60)
-    # Allowlist FIRST: unknown keys are rejected before any password work.
+    # Allowlist FIRST: unknown keys are rejected outright.
     _SETTINGS_KEYS = {
         "chat_max_active", "chat_default_agent", "chat_permission_mode",
-        "terminal_max", "terminal_shell", "terminal_require_reauth",
+        "terminal_max", "terminal_shell",
         "notifications_enabled",
     }
     unknown = set(body.values) - _SETTINGS_KEYS
@@ -90,7 +89,7 @@ def set_settings(body: SettingsUpdate, request: Request) -> dict:
                 values[key] = str(max(lo, min(int(values[key].strip()), hi)))
             except (TypeError, ValueError):
                 raise HTTPException(400, f"{key} must be an integer") from None
-    for key in ("terminal_require_reauth", "notifications_enabled"):
+    for key in ("notifications_enabled",):
         if key in values:
             v = values[key].strip().lower()
             if v not in ("true", "false"):
@@ -104,13 +103,8 @@ def set_settings(body: SettingsUpdate, request: Request) -> dict:
     for key, v in values.items():
         if len(v) > 256:
             raise HTTPException(400, f"{key} too long")
-    # Sensitive keys (terminal toggle, shell choice, agent autonomy) get ONE
-    # strict password proof for the whole request - never one re-verification
-    # per key (which also tripled the audit/rate-limit cost).
-    _SENSITIVE = {"terminal_require_reauth", "terminal_shell", "chat_permission_mode"}
-    if _SENSITIVE & set(values):
-        if not require_reauth_strict(request, body.password):
-            raise HTTPException(403, "password confirmation required")
+    # No password reauth once logged in (operator decision): session +
+    # CSRF is the proof for every setting, sensitive ones included.
     if "terminal_shell" in values and not _resolve_shell(values["terminal_shell"]):
         raise HTTPException(400, "unsupported shell")
     # Reject a nonsense permission mode rather than silently falling back: an

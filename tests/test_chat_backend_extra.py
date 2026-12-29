@@ -56,13 +56,13 @@ def store_env(tmp_path, monkeypatch):
 
 @pytest.fixture()
 def fresh(store_env, monkeypatch):
-    """A client whose session has never proved the password (no step-up)."""
+    """A signed-in client (no step-up exists any more)."""
     return signed_in_client("pw-Extra-Test123!", step_up=False)
 
 
 @pytest.fixture()
 def authed(store_env, monkeypatch):
-    """TestClient with a valid session cookie + CSRF pair, inside the window."""
+    """TestClient with a valid session cookie + CSRF pair."""
     return signed_in_client("pw-Extra-Test123!", step_up=True)
 
 
@@ -220,7 +220,7 @@ class TestStoreSettings:
         s = store_env.get_settings()
         assert s["chat_max_active"] == "8"
         assert s["terminal_max"] == "6"
-        assert s["terminal_require_reauth"] == "true"
+        assert "terminal_require_reauth" not in s
         assert s["chat_default_agent"] == "claude"
 
     def test_set_then_get(self, store_env):
@@ -639,14 +639,13 @@ class TestRouteAuthGuards:
         assert r.status_code == 200, r.text
         assert store_env.get_session(s["id"]) is None
 
-    def test_terminal_requires_fresh_password_not_window(self, authed):
-        """Audit fix: login-minted reauth window alone must NOT spawn a PTY."""
-        r = authed.post("/api/chat/terminals", json={"cwd": "/tmp"})
-        assert r.status_code == 403
-
-    def test_terminal_requires_password(self, fresh):
+    def test_terminal_opens_without_password_reauth(self, fresh):
+        """No reauth once logged in: session + CSRF opens a terminal."""
         r = fresh.post("/api/chat/terminals", json={"cwd": "/tmp"})
-        assert r.status_code == 403
+        assert r.status_code == 200, r.text
+        tid = r.json().get("id") or r.json().get("terminal", {}).get("id")
+        if tid:
+            fresh.request("DELETE", f"/api/chat/terminals/{tid}", json={})
 
     def test_unowned_terminal_is_not_adoptable(self, store_env):
         """A PTY with no recorded owner must not be subscribable by anyone."""
@@ -664,10 +663,10 @@ class TestRouteAuthGuards:
         assert term_svc.owned_by(mine["id"], "") is False
         term_svc.kill(mine["id"])
 
-    def test_settings_cannot_flip_terminal_reauth(self, fresh):
+    def test_terminal_reauth_setting_is_gone(self, fresh):
         r = fresh.post("/api/chat/settings",
                         json={"values": {"terminal_require_reauth": "false"}})
-        assert r.status_code == 403
+        assert r.status_code == 400  # unknown setting: reauth removed
 
     def test_empty_message_rejected(self, authed, store_env):
         s = store_env.create_session("claude")

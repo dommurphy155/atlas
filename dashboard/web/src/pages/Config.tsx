@@ -4,7 +4,6 @@ import {
   Card,
   PageHead,
   Modal,
-  PasswordField,
   LoadError,
 } from "../components/ui";
 import { useToast } from "../components/Toast";
@@ -48,7 +47,6 @@ export default function Config() {
   const [d, setD] = useState<ConfigResult | null>(null);
   const [env, setEnv] = useState<EnvResult | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
-  const [pw, setPw] = useState("");
   const [err, setErr] = useState("");
   const [preview, setPreview] = useState<EnvPreview | null>(null);
   const [busy, setBusy] = useState(false);
@@ -96,10 +94,9 @@ export default function Config() {
   async function apply() {
     setBusy(true);
     try {
-      const r = await api.writeEnv(values, pw);
+      const r = await api.writeEnv(values, "");
       toast(r.backup ? "Config saved (backup written)" : "Config saved");
       setPreview(null);
-      setPw("");
       await load();
     } catch (e: unknown) {
       toast(errorMessage(e), "bad");
@@ -123,7 +120,7 @@ export default function Config() {
               className="btn btn-primary"
               disabled={busy}
               onClick={doPreview}
-              title="Review changes first — password is only needed to apply"
+              title="Review changes before applying"
             >
               Preview changes
             </button>
@@ -208,10 +205,8 @@ export default function Config() {
           })}
         </div>
         <div style={{ marginTop: 8 }}>
-          <PasswordField value={pw} onChange={setPw} label="Password — only needed to apply, not to preview" />
           <div className="hint" role="status">
-            Preview is free to look at. Applying writes the settings file
-            (with a backup first), so that step asks for your password.
+            Applying writes the settings file, with a backup first.
           </div>
         </div>
       </Card>
@@ -259,8 +254,7 @@ export default function Config() {
               </button>
               <button
                 className="btn btn-primary"
-                disabled={busy || !pw || !!preview.errors.length || !preview.count}
-                title={pw ? undefined : "Enter your password on the page to apply"}
+                disabled={busy || !!preview.errors.length || !preview.count}
                 onClick={apply}
               >
                 {busy ? "Applying…" : "Apply & back up"}
@@ -312,7 +306,6 @@ export default function Config() {
           )}
           {!preview.errors.length && preview.count > 0 && (
             <div style={{ marginTop: 10 }}>
-              <PasswordField value={pw} onChange={setPw} label="Password to apply" />
             </div>
           )}
           <div className="hint" style={{ marginTop: 10 }}>
@@ -320,7 +313,7 @@ export default function Config() {
             {d.proxy?.reachable
               ? " The running proxy keeps its current values until you restart it — if a value above disagrees with “What the proxy is actually using”, that restart is why."
               : " The proxy is stopped, so these values load next time it starts."}
-            {!pw && " Enter your password on the page to enable Apply."}
+            
           </div>
         </Modal>
       )}

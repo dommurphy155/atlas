@@ -531,7 +531,7 @@ export const api = {
   testLocal: (base_url: string, api_key?: string, password?: string) =>
     req<{ ok: boolean; error?: string; count?: number; models: Array<{ id: string }> }>("/models/local/test", {
       method: "POST",
-      // Step-up reauth: password if entered, else the server's reauth
+      // No password reauth once logged in; password arg ignored server-side.
       // window from login decides.
       body: JSON.stringify({ base_url, api_key: api_key || null, password: password || "" }),
     }),

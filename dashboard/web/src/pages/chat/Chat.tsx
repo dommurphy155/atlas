@@ -479,7 +479,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   });
   useEffect(() => { reloadRef.current = reload; }, [reload]);
   const { newSession, withReauth } = useChatActions({
-    activeAgent, displayOf, setTabs, setActiveTab, setSlotA, ask,
+    activeAgent, displayOf, setTabs, setActiveTab, setSlotA,
   });
 
 

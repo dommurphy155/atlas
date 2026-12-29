@@ -1,7 +1,7 @@
 """Security & account routes — password, sessions, audit.
 
 Single-admin, local-only deployment: password-only auth (Argon2id at
-rest) with session + CSRF + step-up reauth + rate limits on mutations.
+rest) with session + CSRF + rate limits on mutations (no reauth).
 """
 from __future__ import annotations
 
@@ -36,7 +36,8 @@ def security_overview(request: Request) -> dict:
 
 
 class PasswordBody(BaseModel):
-    current: str
+    # Accepted for older clients, ignored: no reauth once logged in.
+    current: str = ""
     new: str
 
 
@@ -49,10 +50,7 @@ def change_password(body: PasswordBody, request: Request) -> dict:
     if not admin:
         raise HTTPException(403, "No administrator configured")
 
-    ok, _ = security.verify_password(body.current, admin["password_hash"])
-    if not ok:
-        security.audit("password_change_failed", "", client_ip(request))
-        raise HTTPException(403, "Current password is incorrect")
+    # No current-password reauth once logged in (operator decision).
 
     # Strength check
     ok, msg = security.password_strength_ok(body.new)
@@ -79,10 +77,6 @@ def change_password(body: PasswordBody, request: Request) -> dict:
 
     sid = request.cookies.get(SESSION_COOKIE)
     n = security.revoke_all_sessions(except_sid=sid or "")
-    # A credential change invalidates any standing step-up grant: the next
-    # sensitive action must prove the *new* password.
-    with db.connect() as conn:
-        conn.execute("UPDATE sessions SET reauth_at = 0")
     security.audit("password_changed", admin["username"], client_ip(request),
                    f"revoked={n}")
     return {"ok": True, "revoked_sessions": n}

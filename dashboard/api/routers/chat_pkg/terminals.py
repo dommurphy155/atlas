@@ -7,8 +7,6 @@ from pydantic import BaseModel
 from ...deps import (
     rate_limit,
     require_csrf,
-    require_reauth,
-    require_reauth_strict,
     require_session,
 )
 from ...services.chat import folders, store

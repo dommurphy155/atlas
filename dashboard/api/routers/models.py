@@ -9,8 +9,6 @@ from ..deps import (
     client_ip,
     rate_limit,
     require_csrf,
-    require_reauth,
-    require_reauth_strict,
     require_session,
 )
 from ..services import config_service, local_discovery_service, model_service
@@ -57,18 +55,13 @@ def get_local(request: Request) -> dict:
 def test_local(body: LocalBody, request: Request) -> dict:
     """Probe a caller-supplied local endpoint — an SSRF-shaped surface.
 
-    Step-up reauth (fresh password, or one proved inside the reauth
-    window at login; a passwordless local-session has no stamp and must
-    supply the password) plus the loopback/private/configured-only URL
-    guard in model_service. Link-local/metadata targets are blocked.
+    Session + CSRF (no password reauth once logged in) plus the
+    loopback/private/configured-only URL guard in model_service.
+    Link-local/metadata targets are blocked.
     """
     require_session(request)
     require_csrf(request)
     rate_limit(request, 20, window=60)
-    if not require_reauth(request, body.password, allow_window=True):
-        raise HTTPException(
-            403, "Reauthentication failed — enter your dashboard "
-                 "password and retry")
     configured = []
     try:
         settings = config_service.local_settings()
@@ -97,8 +90,6 @@ def save_local(body: LocalBody, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 5, window=60)
-    if not require_reauth_strict(request, body.password):
-        raise HTTPException(403, "Reauthentication failed")
     if not body.base_url.strip() or not body.model.strip():
         raise HTTPException(400, "Local URL and model are required")
     saved = config_service.save_local_settings(
@@ -112,7 +103,7 @@ def save_local(body: LocalBody, request: Request) -> dict:
 class SwitchBody(BaseModel):
     provider: str
     model: str
-    password: str
+    password: str = ""  # ignored: no reauth once logged in
 
 
 @router.post("/models/switch")
@@ -120,8 +111,6 @@ def switch(body: SwitchBody, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 5, window=60)  # max 5 model switches/min
-    if not require_reauth_strict(request, body.password):
-        raise HTTPException(403, "Reauthentication failed")
     if not body.model.strip():
         raise HTTPException(400, "Pick a model first")
     res = model_service.switch(body.provider, body.model.strip())
@@ -137,8 +126,7 @@ def switch(body: SwitchBody, request: Request) -> dict:
 # ---------------------------------------------------------------------------
 # Local model discovery (plan §6): hardware, catalogue+estimates, managed
 # runtime install/load/select/delete. All session-auth; mutations CSRF +
-# rate-limit + audit; install/delete/select reauth-strict, matching
-# POST /models/local above. Long work runs as jobs (poll GET jobs/{id});
+# rate-limit + audit; no password reauth once logged in. Long work runs as jobs (poll GET jobs/{id});
 # llama-server itself is its own service, never a dashboard child (§4.5).
 # ---------------------------------------------------------------------------
 _KV_QUANTS = {"f16", "q8_0", "q4_0"}
@@ -148,11 +136,6 @@ def _mutation(request: Request, limit: int = 20) -> None:
     require_session(request)
     require_csrf(request)
     rate_limit(request, limit, window=60)
-
-
-def _reauth(request: Request, password: str) -> None:
-    if not require_reauth_strict(request, password):
-        raise HTTPException(403, "Reauthentication failed")
 
 
 def _run(request: Request, event: str, detail: str, fn) -> dict:
@@ -200,7 +183,6 @@ class PasswordBody(BaseModel):
 @router.post("/models/local/runtime/install")
 def local_runtime_install(body: PasswordBody, request: Request) -> dict:
     _mutation(request, limit=5)
-    _reauth(request, body.password)
     return _run(request, "local_runtime_install_started", "llama.cpp",
                 local_discovery_service.install_runtime_job)
 
@@ -216,7 +198,6 @@ class InstallBody(BaseModel):
 @router.post("/models/local/install")
 def local_install(body: InstallBody, request: Request) -> dict:
     _mutation(request, limit=5)
-    _reauth(request, body.password)
     if not body.catalogue_id.strip() or not body.quant.strip():
         raise HTTPException(400, "catalogue_id and quant are required")
     if not 1024 <= body.context <= 1_048_576:
@@ -279,7 +260,6 @@ def local_unload(body: PresetBody, request: Request) -> dict:
 @router.post("/models/local/select")
 def local_select(body: PresetBody, request: Request) -> dict:
     _mutation(request, limit=5)
-    _reauth(request, body.password)
     preset = _preset(body)
     return _run(request, "local_model_selected", preset,
                 lambda: local_discovery_service.select_model(preset))
@@ -289,7 +269,6 @@ def local_select(body: PresetBody, request: Request) -> dict:
 def local_delete(preset_name: str, body: PasswordBody,
                  request: Request) -> dict:
     _mutation(request, limit=5)
-    _reauth(request, body.password)
     preset = preset_name.strip()
     if not preset or preset == "default":
         raise HTTPException(400, "preset_name is required")
@@ -330,9 +309,8 @@ class CatalogueUpdateBody(BaseModel):
 @router.post("/models/local/catalogue-update")
 def local_catalogue_update(body: CatalogueUpdateBody,
                            request: Request) -> dict:
-    # Supply-chain surface: reauth-strict like install/delete.
+    # Supply-chain surface: session + CSRF + rate-limit + audit.
     _mutation(request, limit=5)
-    _reauth(request, body.password)
     if not body.url.strip():
         raise HTTPException(400, "url is required")
     return _run(request, "local_catalogue_update", body.url.strip(),

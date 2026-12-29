@@ -9,8 +9,6 @@ from ..deps import (
     client_ip,
     rate_limit,
     require_csrf,
-    require_reauth,
-    require_reauth_strict,
     require_session,
 )
 from ..services import (
@@ -129,7 +127,7 @@ def update_info(request: Request) -> dict:
 
 
 class UpdateBody(BaseModel):
-    password: str
+    password: str = ""  # ignored: no reauth once logged in
 
 
 @router.post("/system/update")
@@ -139,8 +137,6 @@ def apply_update(body: UpdateBody, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 2, window=300)  # updates are slow and rare
-    if not require_reauth_strict(request, body.password):
-        raise HTTPException(403, "Reauthentication failed")
     res = system_service.apply_update()
     _lines = (res.get("output") or "").strip().splitlines()
     if not res.get("ok"):
@@ -153,7 +149,7 @@ def apply_update(body: UpdateBody, request: Request) -> dict:
 
 class PortBody(BaseModel):
     port: int
-    password: str
+    password: str = ""  # ignored: no reauth once logged in
 
 
 @router.post("/system/port")
@@ -162,8 +158,6 @@ def set_port(body: PortBody, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 3, window=60)
-    if not require_reauth_strict(request, body.password):
-        raise HTTPException(403, "Reauthentication failed")
     res = system_service.change_port(body.port)
     if not res.get("ok"):
         raise HTTPException(400, res.get("error", "invalid port"))
@@ -173,7 +167,7 @@ def set_port(body: PortBody, request: Request) -> dict:
 
 
 class ActionBody(BaseModel):
-    password: str
+    password: str = ""  # ignored: no reauth once logged in
 
 
 @router.post("/system/{unit}/{action}")
@@ -181,8 +175,6 @@ def unit_action(unit: str, action: str, body: ActionBody, request: Request) -> d
     require_session(request)
     require_csrf(request)
     rate_limit(request, 5, window=60)  # max 5 system actions/min
-    if not require_reauth_strict(request, body.password):
-        raise HTTPException(403, "Reauthentication failed")
     if unit not in ("proxy", "dashboard"):
         raise HTTPException(400, "Unknown unit")
     if action not in system_service.ALLOWED:
@@ -198,7 +190,7 @@ def unit_action(unit: str, action: str, body: ActionBody, request: Request) -> d
 
 
 class BackupBody(BaseModel):
-    # Optional: a backup is reversible, so the step-up window may satisfy it.
+    # Ignored: no reauth once logged in.
     password: str = ""
     label: str = ""
 
@@ -208,10 +200,6 @@ def make_backup(body: BackupBody, request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 3, window=60)  # max 3 backups/min
-    # A backup is reversible and writes nothing destructive: the step-up
-    # window is enough, so an admin who just signed in is not re-prompted.
-    if not require_reauth(request, body.password, allow_window=True):
-        raise HTTPException(403, "Reauthentication failed")
     res = system_service.backup_config(body.label.strip()[:32])
     security.audit("config_backed_up" if res.get("ok") else "config_backup_failed",
                    "", client_ip(request), res.get("backup", ""))

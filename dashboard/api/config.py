@@ -110,10 +110,8 @@ SESSION_COOKIE = "atlas_session"
 SESSION_IDLE_SECONDS = _env_int("DASHBOARD_SESSION_IDLE", "1800")       # 30 min
 SESSION_ABSOLUTE_SECONDS = _env_int("DASHBOARD_SESSION_ABS", "43200")   # 12 h
 
-# How long a successful password verification is trusted for step-up actions.
-# Sign in once, then ordinary administrative work does not re-prompt; changing
-# the password or revealing a credential still demands it every time.
-REAUTH_WINDOW_SECONDS = _env_int("DASHBOARD_REAUTH_WINDOW", "900")      # 15 min
+# No password reauth once logged in (operator decision): session + CSRF
+# is the proof for every dashboard action.
 
 # Frontend dist (served when built) — enables single-process prod deploy.
 WEB_DIST = Path(os.environ.get("DASHBOARD_WEB_DIST", str(REPO_ROOT / "dashboard" / "web" / "dist")))

@@ -98,12 +98,12 @@ def test_snapshot_manifest_refuses_home(tmp_path, monkeypatch):
         checkpoints._snapshot_manifest(str(tmp_path))
 
 
-def test_config_preview_needs_no_password():
+def test_config_needs_no_password():
     src = (REPO / "dashboard/api/routers/config.py").read_text()
     preview = src.split("def preview_env")[1].split("def write_env")[0]
     assert "require_reauth" not in preview
-    # Applying still requires it.
-    assert "require_reauth" in src.split("def write_env")[1]
+    # Applying needs no reauth either (removed everywhere).
+    assert "require_reauth" not in src.split("def write_env")[1]
 
 
 def test_keys_global_search_filters_before_pagination(monkeypatch):

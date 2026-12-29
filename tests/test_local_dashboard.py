@@ -1,5 +1,5 @@
 """Local model discovery dashboard: service layer (mocked localmodels)
-+ endpoint auth/CSRF/reauth shapes (plan §6).
++ endpoint auth/CSRF shapes (plan §6).
 
 The shared ``localmodels`` package is built in parallel, so these tests
 inject fake modules with the plan interfaces
@@ -374,7 +374,7 @@ def test_missing_backend_is_clear_error_not_crash(fake_localmodels,
 
 
 # ---------------------------------------------------------------------------
-# Endpoints: session / CSRF / reauth shapes
+# Endpoints: session / CSRF shapes (no reauth)
 # ---------------------------------------------------------------------------
 @pytest.fixture()
 def client(_db_env, fake_localmodels):
@@ -420,33 +420,21 @@ def test_catalogue_and_hardware_endpoint_payloads(client):
     assert bad.status_code == 400
 
 
-def test_install_select_delete_reauth_strict(client):
-    # Wrong / missing password -> 403, nothing started.
-    r = client.post("/api/models/local/install", json={
-        "catalogue_id": "small-7b", "quant": "Q4_K_M", "password": "wrong"})
-    assert r.status_code == 403
-    r = client.post("/api/models/local/select", json={
-        "preset_name": "small-7b-q4_k_m"})
-    assert r.status_code == 403
-    r = client.request("DELETE",
-                       "/api/models/local/installed/small-7b-q4_k_m",
-                       json={"password": "wrong"})
-    assert r.status_code == 403
-    r = client.post("/api/models/local/runtime/install",
-                    json={"password": "wrong"})
-    assert r.status_code == 403
-
-    # Correct password -> job / action proceeds.
+def test_install_select_delete_need_no_password(client):
+    # No reauth once logged in: install/select/delete/runtime proceed
+    # with no password field at all.
     r = client.post("/api/models/local/install", json={
         "catalogue_id": "small-7b", "quant": "Q4_K_M", "context": 32768,
-        "kv_quant": "q8_0", "password": PW})
+        "kv_quant": "q8_0"})
     assert r.status_code == 200, r.text
     job_id = r.json()["id"]
     r = client.get(f"/api/models/local/jobs/{job_id}")
     assert r.status_code == 200 and r.json()["job"]["id"] == job_id
+    r = client.post("/api/models/local/runtime/install", json={})
+    assert r.status_code == 200, r.text
     r = client.request("DELETE",
                        "/api/models/local/installed/small-7b-q4_k_m",
-                       json={"password": PW})
+                       json={})
     assert r.status_code == 200, r.text
     assert r.json()["ok"] is True
 

@@ -8,7 +8,6 @@ import {
   Empty,
   KV,
   Modal,
-  PasswordField,
   LoadError,
   StaleBanner,
   ago,
@@ -26,7 +25,6 @@ export default function System() {
   const [diagFailed, setDiagFailed] = useState(false);
   const [modal, setModal] =
     useState<null | { unit: string; action: string } | "backup" | "update" | "port">(null);
-  const [pw, setPw] = useState("");
   const [port, setPort] = useState("");
   const [busy, setBusy] = useState(false);
   const toast = useToast();
@@ -107,21 +105,20 @@ export default function System() {
     setBusy(true);
     try {
       if (modal === "backup") {
-        await api.backup(pw);
+        await api.backup("");
         toast("Backup written");
       } else if (modal === "update") {
-        const r = await api.applyUpdate(pw);
+        const r = await api.applyUpdate("");
         setDoc({ output: r.output, ok: r.ok, code: r.code });
         toast("Update finished — restart to apply");
       } else if (modal === "port") {
-        const r = await api.changePort(Number(port), pw);
+        const r = await api.changePort(Number(port), "");
         toast(`Port set to ${r.port} — restart the dashboard to apply`);
       } else {
-        await api.unitAction(modal.unit, modal.action, pw);
+        await api.unitAction(modal.unit, modal.action, "");
         toast(`${modal.unit} ${modal.action} issued`);
       }
       setModal(null);
-      setPw("");
       await load();
       await loadMore();
     } catch (e: unknown) {
@@ -189,8 +186,7 @@ export default function System() {
               className="btn"
               onClick={() => {
                 setModal("backup");
-                setPw("");
-              }}
+                }}
             >
               Back up config
             </button>
@@ -198,8 +194,7 @@ export default function System() {
               className="btn"
               onClick={() => {
                 setModal({ unit: "proxy", action: "restart" });
-                setPw("");
-              }}
+                }}
             >
               Restart proxy
             </button>
@@ -256,8 +251,7 @@ export default function System() {
                 title={(a === "start" && proxyRunning) ? `Proxy is already running via ${supervisor}` : (a !== "start" && !proxyRunning) ? "Proxy is not running" : undefined}
                 onClick={() => {
                   setModal({ unit: "proxy", action: a });
-                  setPw("");
-                }}
+                  }}
               >
                 {a} proxy
               </button>
@@ -284,8 +278,7 @@ export default function System() {
                 title={a === "start" && dash.active === "active" ? "Dashboard is already running" : undefined}
                 onClick={() => {
                   setModal({ unit: "dashboard", action: a });
-                  setPw("");
-                }}
+                  }}
               >
                 {a} dashboard
               </button>
@@ -354,8 +347,7 @@ export default function System() {
               disabled={busy || !upd?.available}
               onClick={() => {
                 setModal("update");
-                setPw("");
-              }}
+                }}
             >
               Update now
             </button>
@@ -364,8 +356,7 @@ export default function System() {
               onClick={() => {
                 setPort(String(diag?.port || ""));
                 setModal("port");
-                setPw("");
-              }}
+                }}
             >
               Change port
             </button>
@@ -442,7 +433,7 @@ export default function System() {
               </button>
               <button
                 className={`btn ${modal !== "backup" && modal !== "port" && modal !== "update" && modal.action === "stop" ? "btn-danger" : "btn-primary"}`}
-                disabled={busy || !pw || (modal === "port" && !port)}
+                disabled={busy || (modal === "port" && !port)}
                 onClick={run}
               >
                 {busy ? "Working…"
@@ -485,7 +476,6 @@ export default function System() {
               />
             </div>
           )}
-          <PasswordField value={pw} onChange={setPw} />
         </Modal>
       )}
     </>

@@ -148,10 +148,6 @@ def login(body: LoginBody, request: Request, response: Response) -> dict:
         row = conn.execute("SELECT csrf_token FROM sessions WHERE id = ?",
                            (security._hash_token(sid),)).fetchone()
         csrf = row["csrf_token"]
-        # Signing in proves the password now, so ordinary step-up actions inside
-        # the window do not ask for it again.
-        conn.execute("UPDATE sessions SET reauth_at = ? WHERE id = ?",
-                     (db.now(), security._hash_token(sid)))
     _set_cookies(response, sid, csrf)
     security.audit("login_success", admin["username"], ip)
     return {"ok": True, "csrf_token": csrf}
@@ -167,9 +163,7 @@ def local_session(request: Request, response: Response) -> dict:
     AND present X-Atlas-Local-Token matching the 0600 token file in the
     dashboard data dir (or the operator opted into loopback-only trust
     via ATLAS_ALLOW_LOCAL_SESSION=1) — see deps.local_session_allowed.
-    The minted session gets NO reauth stamp, so step-up actions
-    (password change, secret reveal, local-model test) still demand the
-    password exactly as before.
+    Like every session, it needs no password reauth for any action.
     """
     if not local_session_allowed(request):
         security.audit("local_session_denied", "", client_ip(request))
