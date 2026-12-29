@@ -18,6 +18,7 @@ import {
   GitBranch,
   BookOpen,
   Palette,
+  Heart,
   ChevronDown,
   type LucideIcon,
 } from "lucide-react";
@@ -140,6 +141,7 @@ export function destinationForPage(page: string): Destination {
    destination/route data above stays, so #/docs and palette search
    keep working for anyone who lands there directly. */
 export const DOCS_URL = "https://imitate-swell-hardener.ngrok-free.dev/docs";
+export const KOFI_URL = "https://ko-fi.com/O5B82DCUO1";
 
 export function sectionForPage(page: string): NavSection {
   const d = destinationForPage(page);
@@ -387,6 +389,11 @@ export default function Sidebar({
         })}
       </nav>
       <div className="sidebar-foot">
+        <a className="nav-item" href={KOFI_URL} target="_blank" rel="noopener noreferrer" title="Support Atlas on Ko-fi">
+          <Heart size={16} strokeWidth={1.75} aria-hidden="true" />
+          <span className="nav-label">Support Atlas</span>
+          <span className="nav-ext" aria-hidden="true">↗</span>
+        </a>
         <div className="user-chip">
           <div className="user-avatar">{user.charAt(0).toUpperCase()}</div>
           <div className="user-meta">
