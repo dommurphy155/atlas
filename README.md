@@ -12,11 +12,13 @@
 
 </div>
 
-Point Claude Code, Codex, Hermes — or any OpenAI/Anthropic-compatible agent — at Atlas once. Switch providers and models from one place, without editing every agent's config or juggling keys between tools.
+Point Claude Code, Codex, Hermes, OpenCode — or any OpenAI/Anthropic-compatible agent — at Atlas once. Switch providers and models from one place, without editing every agent's config or juggling keys between tools.
 
 ```
 Your agents  →  Atlas (127.0.0.1:8788)  →  Free · Paid · Local models
 ```
+
+![Atlas dashboard](assets/dashboard.png)
 
 ## Quickstart
 
@@ -76,6 +78,7 @@ Already running Ollama, LM Studio or `llama-server`? Connect it instead — Atla
 | **Claude Code** | `atlas setup claude` |
 | **Codex** | `atlas setup codex` |
 | **Hermes** | `atlas setup hermes` |
+| **OpenCode** | Dashboard → Agent setup (config merged, backup kept) |
 | **Anything compatible** | Point its base URL at Atlas with any dummy API key. |
 
 Every automated config change is backed up first and can be rolled back. Your existing settings stay untouched.
@@ -88,7 +91,19 @@ Optional, local, dark:
 atlas dashboard start   # then open http://localhost:8080
 ```
 
-Overview, key health, models & routing, live requests, analytics, logs, and a multi-agent chat workspace with real terminals — bound to localhost, behind a password.
+Overview with provider/model switching, API keys for every provider, models, live requests, analytics, logs, services, security, appearance themes, and agent setup — bound to localhost, behind a password. No password prompts once you're logged in. Works on phone, tablet and desktop.
+
+### Chat
+
+A full chat workspace for every agent, in the dashboard:
+
+- **Claude Code, Codex, Hermes and OpenCode** side by side — switch agent with one tap, logos and all
+- **Multi-Chat** — one group thread where Hermes orchestrates, Claude writes and Codex reviews
+- Real **terminals** in tabs, with a touch key bar (`^C` `^Z` `^D` Tab Esc arrows) on phone/tablet
+- Live thinking stream, model + permission pickers in the composer, collapsible session history
+- Starfield chat, full-bleed layout, keyboard-flush composer on iPad/phone
+
+![Atlas chat — new session](assets/chat.png)
 
 ## Common commands
 
@@ -133,6 +148,10 @@ Ports are chosen during install (proxy default `8788`, dashboard default `8080`)
 - **Open source.** MIT licensed — read it, fork it, run it yourself.
 
 ## Support
+
+Atlas is free. If it helps you, you can support it:
+
+[![Support Atlas on Ko-fi](https://img.shields.io/badge/Support%20Atlas-Ko--fi-72a4f2.svg)](https://ko-fi.com/O5B82DCUO1)
 
 - **Issues:** [GitHub Issues](https://github.com/dommurphy155/atlas/issues)
 - **Security:** see [SECURITY.md](SECURITY.md)
