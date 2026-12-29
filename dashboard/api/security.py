@@ -778,7 +778,7 @@ def _lockout_duration(fail_count: int) -> int:
 
 
 def login_locked(ip: str) -> bool:
-    """Exponential lockout: 5→15min, 10→1hr, 20→24hr."""
+    """Escalating lockout: 5→60s, 10→3min, 20→5min max."""
     return lockout_remaining(ip) > 0
 
 

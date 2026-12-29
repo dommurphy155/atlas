@@ -92,7 +92,7 @@ def login(body: LoginBody, request: Request, response: Response) -> dict:
             headers={"Retry-After": str(wait)},
         )
 
-    # Exponential lockout for password attempts (5 to 15m, 10 to 1h, 20 to 24h).
+    # Escalating lockout for password attempts (5→60s, 10→3m, 20→5m max).
     remaining = security.lockout_remaining(ip)
     if remaining > 0:
         raise HTTPException(

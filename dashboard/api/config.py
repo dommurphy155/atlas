@@ -158,9 +158,9 @@ PASSWORD_HISTORY = _env_int("DASHBOARD_PASSWORD_HISTORY", "5")
 
 # Lockout escalation: thresholds and durations (seconds).
 LOCKOUT_THRESHOLDS = {
-    1: _env_int("DASHBOARD_LOCKOUT_1", "900"),    #  5 fails → 15 min
-    2: _env_int("DASHBOARD_LOCKOUT_2", "3600"),   # 10 fails →  1 hr
-    3: _env_int("DASHBOARD_LOCKOUT_3", "86400"),  # 20 fails → 24 hr
+    1: _env_int("DASHBOARD_LOCKOUT_1", "60"),     #  5 fails → 60 sec
+    2: _env_int("DASHBOARD_LOCKOUT_2", "180"),    # 10 fails →  3 min
+    3: _env_int("DASHBOARD_LOCKOUT_3", "300"),    # 20 fails →  5 min (max)
 }
 LOCKOUT_LEVEL_COUNTS = {1: 5, 2: 10, 3: 20}
 
