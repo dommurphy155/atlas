@@ -13,6 +13,7 @@ import "./styles/chat-responsive.css";
 import "./styles/room.css";
 import "./styles/phone.css";
 import PwaPrompt from "./pwa/PwaPrompt";
+import { trackVisualViewport } from "./lib/viewport";
 import { registerServiceWorker } from "./pwa/register";
 import {
   applyAppearance,
@@ -27,6 +28,7 @@ applyAppearance(loadAppearance());
 void fetchAppearance();
 
 registerServiceWorker();
+trackVisualViewport();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

@@ -1520,3 +1520,8 @@ input[type="checkbox"] {
   to { background-position: -80% 0; }
 }
 @media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
+
+/* Boot/loading: quiet logo, gentle pulse. */
+.boot-logo { width: 84px; height: auto; animation: boot-pulse 1.6s ease-in-out infinite; filter: drop-shadow(0 0 14px rgba(96,140,255,.35)); }
+@keyframes boot-pulse { 0%,100% { opacity: .55; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .boot-logo { animation: none; } }

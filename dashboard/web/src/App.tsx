@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./lib/api";
+import atlasLogo from "./assets/atlas-logo.png";
 import Sidebar, { sectionForPage } from "./components/Sidebar";
 import PhoneNav from "./components/PhoneNav";
 import TopBar from "./components/TopBar";
@@ -205,7 +206,7 @@ export default function App() {
   if (phase === "loading")
     return (
       <div className="auth-wrap">
-        <div className="skeleton" style={{ width: 360, height: 240 }} />
+        <img className="boot-logo" src={atlasLogo} alt="Atlas" />
       </div>
     );
   if (phase === "setup") return <Setup onDone={boot} />;

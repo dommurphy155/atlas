@@ -709,7 +709,7 @@ html[data-awake="0"] *::after {
   .chat-tabbar-ctl { flex: none; }
   .chat-session { align-items: flex-start; }
 }
-.main-chat { height: 100dvh; }
+.main-chat { height: var(--vvh, 100dvh); }
 .chat-page { flex: 1 1 auto; min-height: 0; }
 .chat-body { flex: 1 1 auto; }
 @media (min-width: 901px) {
@@ -1518,3 +1518,19 @@ input[type="checkbox"] { width: 24px; height: 24px; flex: none; }
 @media (min-width: 1601px) {
   .chat-composer-box, .chat-composer-bar { max-width: 980px; margin-inline: auto; }
 }
+
+/* Keyboard open (iOS Safari): pin the whole shell to the visual
+   viewport so the composer sits flush on the keyboard — no dead gap,
+   any size/orientation. Phone bottom nav yields while typing. */
+body.kb-open .app-shell {
+  position: fixed;
+  left: 0; right: 0;
+  top: var(--vv-top, 0px);
+  height: var(--vvh, 100dvh);
+  min-height: 0;
+}
+body.kb-open .sidebar { height: var(--vvh, 100dvh); }
+body.kb-open .main-chat { height: var(--vvh, 100dvh); }
+body.kb-open .phone-nav { display: none; }
+body.kb-open .content-chat { padding-bottom: 0; }
+body.kb-open .chat-composer { padding-bottom: 8px; }

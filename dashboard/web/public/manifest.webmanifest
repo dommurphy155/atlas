@@ -1,5 +1,5 @@
 {
-  "background_color": "#050303",
+  "background_color": "#04060f",
   "categories": [
     "productivity",
     "utilities"
@@ -9,15 +9,21 @@
   "icons": [
     {
       "purpose": "any",
-      "sizes": "any",
-      "src": "icons/icon.svg",
-      "type": "image/svg+xml"
+      "sizes": "192x192",
+      "src": "icons/icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "icons/icon-512.png",
+      "type": "image/png"
     },
     {
       "purpose": "maskable",
-      "sizes": "any",
-      "src": "icons/maskable.svg",
-      "type": "image/svg+xml"
+      "sizes": "512x512",
+      "src": "icons/maskable-512.png",
+      "type": "image/png"
     }
   ],
   "id": ".",
@@ -27,5 +33,5 @@
   "scope": ".",
   "short_name": "Atlas",
   "start_url": ".",
-  "theme_color": "#050303"
+  "theme_color": "#04060f"
 }

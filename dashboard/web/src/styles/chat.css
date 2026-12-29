@@ -10,7 +10,7 @@
    `.main` is a flex column — it must pass height down to `.content`, which
    only grows the page when it hosts the workspace (via :has). */
 .main-chat {
-  height: 100dvh;
+  height: var(--vvh, 100dvh);
   min-height: 0;
   overflow: hidden;
 }
