@@ -1,20 +1,10 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePolling } from "../lib/usePolling";
 import { api, errorMessage, type HarnessesResult } from "../lib/api";
-import {
-  Card,
-  PageHead,
-  Badge,
-  Empty,
-  Modal,
-} from "../components/ui";
+import { Card, PageHead, Badge, Empty, Modal } from "../components/ui";
 import { useToast } from "../components/Toast";
 import ProxyAction from "../components/ProxyAction";
 import AgentIcon from "./chat/AgentIcon";
-import { useChatSocket, type Frame } from "./chat/useChatSocket";
-
-// xterm only loads when a login terminal is actually opened.
-const TerminalPane = lazy(() => import("./chat/TerminalPane"));
 
 type Routing = {
   points_at_proxy: boolean;
@@ -43,10 +33,6 @@ type H = {
   binary: string;
   runnable: boolean;
   routing?: Routing;
-  native_login?: {
-    agent: string; provider: string; connected: boolean;
-    installed: boolean; binary: string;
-  };
   verify_hint?: string;
   verify_detail?: string;
 };
@@ -80,12 +66,8 @@ export default function Harnesses() {
   const [apply, setApply] = useState<{ name: string; display: string } | null>(null);
   const [install, setInstall] = useState<InstallState | null>(null);
   // Per-harness Test results from THIS page session. Testing one
-  // harness must not badge all three verified (the old flow deep-
-  // reloaded every adapter after a single Test — swarm4).
+  // harness must not badge all of them verified.
   const [tested, setTested] = useState<Record<string, { ok: boolean; message: string }>>({});
-  const [login, setLogin] = useState<{
-    agent: string; display: string; provider: string; tid: string;
-  } | null>(null);
   const toast = useToast();
 
   async function load(deep = false) {
@@ -114,8 +96,6 @@ export default function Harnesses() {
 
   // Poll only while an install is in flight — the transcript streams into
   // install_state, so the page shows real progress instead of a spinner.
-  // Guarded by pane visibility + document state via usePolling semantics:
-  // a hidden pane must not hammer the endpoint or stack overlapping calls.
   const installRunning = !!install?.running;
   const tickRef = useRef<() => Promise<void>>(async () => {});
   tickRef.current = async () => {
@@ -176,21 +156,6 @@ export default function Harnesses() {
     }
   }
 
-  async function startNativeLogin(h: H) {
-    if (!h.native_login) return;
-    setBusy(true);
-    try {
-      const r = await api.nativeLoginStart(h.name);
-      try { sessionStorage.setItem("atlas.term-autofocus", r.tid); } catch { /* best-effort */ }
-      setLogin({ agent: h.name, display: h.display,
-                 provider: r.provider, tid: r.tid });
-    } catch (e: unknown) {
-      toast(errorMessage(e), "bad");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   if (err && !d)
     return (
       <>
@@ -205,8 +170,8 @@ export default function Harnesses() {
         </Card>
       </>
     );
-  // P0-4: never a blank panel. Labelled skeleton with a card per
-  // expected harness while detection runs; real rows replace them.
+  // Never a blank panel: labelled skeleton per expected harness while
+  // detection runs; real rows replace them.
   if (!d)
     return (
       <>
@@ -231,15 +196,14 @@ export default function Harnesses() {
   const s = d.summary || {};
   const proxyOk = d.proxy?.reachable;
 
-  // The next action depends on measured state, not on a hardcoded assumption:
+  // The next action depends on measured state, not a hardcoded assumption:
   // missing → Install & configure; present but not routing → Configure;
   // routing correctly → Test.
   const nextAction = (h: H) =>
     !h.installed ? "Install & configure" : !h.configured ? "Configure" : "Test";
 
-
-  // Accent budget: exactly ONE solid-amber action per view (the first
-  // harness that still needs configuring); the rest stay quiet outlines.
+  // Exactly ONE primary action per view (the first harness that still
+  // needs configuring); the rest stay quiet outlines.
   const primaryHarness =
     items.find((h) => h.installed && !h.configured)?.name ||
     items.find((h) => !h.installed)?.name ||
@@ -255,7 +219,7 @@ export default function Harnesses() {
             <button className="btn" disabled={busy || detecting} onClick={() => load(true)}>
               {detecting ? "Detecting…" : "Run tests"}
             </button>
-            <button className="btn" disabled={busy} onClick={() => showPlan(items[0]?.name)}>
+            <button className="btn" disabled={busy || !items.length} onClick={() => showPlan(items[0]?.name)}>
               Inspect first
             </button>
           </>
@@ -270,140 +234,100 @@ export default function Harnesses() {
         style={{ marginBottom: 12 }}
       >
         {items.length ? (
-          <div className="table-wrap">
-            <table className="table harness-table">
-              <thead>
-                <tr>
-                  <th>Harness</th>
-                  <th>State</th>
-                  <th>Detected</th>
-                  <th>Configuration</th>
-                  <th className="num">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((h) => (
-                  <tr key={h.name} className="harness-row">
-                    <td>
-                      <div style={{ fontWeight: 600, display: "flex", alignItems: "center", gap: 8 }}><AgentIcon agent={h.name} size={18} />{h.display}</div>
-                      <div className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
-                        {h.name}
-                      </div>
-                    </td>
-                    <td>
-                      <div className="row" style={{ gap: 4 }}>
-                        <Badge tone={h.installed ? "ok" : "bad"}>
-                          {h.installed ? "installed" : "missing"}
-                        </Badge>
-                        {h.installed && (
-                          <Badge tone={h.configured ? "ok" : "warn"}>
-                            {h.configured ? "configured" : "not configured"}
-                          </Badge>
-                        )}
-                        {tested[h.name] && (
-                          <Badge tone={tested[h.name].ok ? "ok" : "bad"}>
-                            {tested[h.name].ok ? "verified" : "test failed"}
-                          </Badge>
-                        )}
-                        {h.native_login && (
-                          <Badge tone={h.native_login.connected ? "ok" : "warn"}>
-                            {h.native_login.provider}{" "}
-                            {h.native_login.connected ? "connected" : "not connected"}
-                          </Badge>
-                        )}
-                      </div>
-                      {tested[h.name] && (
-                        <div style={{ fontSize: 11.5, marginTop: 4, color: tested[h.name].ok ? "var(--ok)" : "var(--bad)" }}>
-                          Test: {tested[h.name].message}
-                        </div>
-                      )}
-                    </td>
-                    <td
-                      className="mono"
-                      style={{ fontSize: 11, color: "var(--text-2)", maxWidth: 260 }}
+          <div className="agent-list">
+            {items.map((h) => (
+              <section key={h.name} className="agent-row" aria-label={h.display}>
+                <div className="agent-row-head">
+                  <div className="agent-row-name">
+                    <AgentIcon agent={h.name} size={20} />
+                    <span className="agent-row-display">{h.display}</span>
+                    <span className="agent-row-id mono">{h.name}</span>
+                  </div>
+                  <div className="agent-row-badges">
+                    <Badge tone={h.installed ? "ok" : "bad"}>
+                      {h.installed ? "installed" : "missing"}
+                    </Badge>
+                    {h.installed && (
+                      <Badge tone={h.configured ? "ok" : "warn"}>
+                        {h.configured ? "configured" : "not configured"}
+                      </Badge>
+                    )}
+                    {tested[h.name] && (
+                      <Badge tone={tested[h.name].ok ? "ok" : "bad"}>
+                        {tested[h.name].ok ? "verified" : "test failed"}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="agent-row-actions">
+                    <button
+                      className="btn btn-sm"
+                      disabled={busy}
+                      onClick={() => showPlan(h.name)}
                     >
+                      Plan
+                    </button>
+                    <button
+                      className={`btn btn-sm ${h.name === primaryHarness ? "btn-primary" : ""}`}
+                      disabled={busy || install?.running}
+                      onClick={() => {
+                        if (h.configured) runVerify(h.name);
+                        else setApply({ name: h.name, display: h.display });
+                      }}
+                    >
+                      {nextAction(h)}
+                    </button>
+                  </div>
+                </div>
+
+                <dl className="agent-row-detail">
+                  <div>
+                    <dt>Detected</dt>
+                    <dd className="mono">
                       {h.detected || "—"}
                       {!h.runnable && h.binary && (
-                        <div style={{ color: "var(--warn)", marginTop: 2 }}>
+                        <span className="agent-row-warn">
                           binary at {h.binary} (not on PATH)
-                        </div>
+                        </span>
                       )}
-                      {h.error && (
-                        <div style={{ color: "var(--bad)", marginTop: 2 }}>{h.error}</div>
-                      )}
-                    </td>
-                    <td
-                      className="mono"
-                      style={{ fontSize: 11.5, color: "var(--text-3)", maxWidth: 220 }}
-                    >
+                      {h.error && <span className="agent-row-error">{h.error}</span>}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Configuration</dt>
+                    <dd className="mono">
                       {h.config_path || "—"}
                       {h.routing?.endpoint ? (
-                        <div
-                          style={{
-                            marginTop: 2,
-                            color: h.routing.points_at_proxy
-                              ? "var(--ok)"
-                              : "var(--bad)",
-                          }}
-                        >
+                        <span style={{ color: h.routing.points_at_proxy ? "var(--ok)" : "var(--bad)" }}>
                           → {h.routing.endpoint}
-                        </div>
+                        </span>
                       ) : (
-                        <div style={{ marginTop: 2 }}>{h.detail}</div>
+                        h.detail ? <span>{h.detail}</span> : null
                       )}
                       {h.routing && (
-                        <div style={{ marginTop: 2, color: h.routing.points_at_proxy ? "var(--ok)" : "var(--warn)" }}>
+                        <span style={{ color: h.routing.points_at_proxy ? "var(--ok)" : "var(--warn)" }}>
                           {h.routing.points_at_proxy ? "wired to Atlas" : "not wired to Atlas"}
                           {h.routing.model ? ` · model ${h.routing.model}` : ""}
-                        </div>
+                        </span>
                       )}
                       {h.routing?.warnings?.length ? (
-                        <div style={{ marginTop: 2, color: "var(--warn)" }}>
+                        <span className="agent-row-warn">
                           {h.routing.warnings.join(" · ")}
-                        </div>
+                        </span>
                       ) : null}
-                    </td>
-                    <td className="num">
-                      <div className="row harness-actions" style={{ gap: 6, justifyContent: "flex-end" }}>
-                        {h.native_login && (
-                          <button
-                            className="btn btn-sm"
-                            disabled={busy || !h.installed || !!login}
-                            title={h.installed
-                              ? `Sign in to ${h.native_login.provider} for native free models — opens the login in an Atlas terminal`
-                              : `Install ${h.display} first`}
-                            onClick={() => startNativeLogin(h)}
-                          >
-                            {h.native_login.connected
-                              ? `Reconnect ${h.native_login.provider}`
-                              : `Connect ${h.native_login.provider}`}
-                          </button>
-                        )}
-                        <button
-                          className="btn btn-sm"
-                          disabled={busy}
-                          onClick={() => showPlan(h.name)}
-                        >
-                          Plan
-                        </button>
-                        <button
-                          className={`btn btn-sm ${h.name === primaryHarness ? "btn-primary" : ""}`}
-                          disabled={busy || install?.running}
-                          onClick={() => {
-                            if (h.configured) runVerify(h.name);
-                            else {
-                              setApply({ name: h.name, display: h.display });
-                            }
-                          }}
-                        >
-                          {nextAction(h)}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    </dd>
+                  </div>
+                </dl>
+
+                {tested[h.name] && (
+                  <div
+                    className="agent-row-test"
+                    style={{ color: tested[h.name].ok ? "var(--ok)" : "var(--bad)" }}
+                  >
+                    Test: {tested[h.name].message}
+                  </div>
+                )}
+              </section>
+            ))}
           </div>
         ) : (
           <Empty>No harnesses discovered in the codebase.</Empty>
@@ -440,16 +364,6 @@ export default function Harnesses() {
         </div>
       </Card>
 
-      {login && (
-        <NativeLoginModal
-          agent={login.agent}
-          display={login.display}
-          provider={login.provider}
-          tid={login.tid}
-          onClose={() => { setLogin(null); void load(); }}
-        />
-      )}
-
       {plan && (
         <Modal
           title={`Plan — ${plan.data.detected || plan.name}`}
@@ -478,26 +392,28 @@ export default function Harnesses() {
             <div className="form-error">{plan.data.error || plan.data.detected}</div>
           )}
           {plan.data.changes.length > 0 && (
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Action</th>
-                  <th>File</th>
-                </tr>
-              </thead>
-              <tbody>
-                {plan.data.changes.map((c) => (
-                  <tr key={c.path}>
-                    <td>
-                      <Badge tone={c.action === "create" ? "info" : "warn"}>{c.action}</Badge>
-                    </td>
-                    <td className="mono" style={{ fontSize: 11 }}>
-                      {c.path}
-                    </td>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Action</th>
+                    <th>File</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {plan.data.changes.map((c) => (
+                    <tr key={c.path}>
+                      <td>
+                        <Badge tone={c.action === "create" ? "info" : "warn"}>{c.action}</Badge>
+                      </td>
+                      <td className="mono" style={{ fontSize: 11, overflowWrap: "anywhere" }}>
+                        {c.path}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
           {plan.data.summary.length > 0 && (
             <pre className="logview" style={{ maxHeight: 160, overflow: "auto", marginTop: 10 }}>
@@ -576,109 +492,5 @@ function StatusBarLine({
         </>
       )}
     </div>
-  );
-}
-/* Native free-lane sign-in: the agent's own OAuth flow running in an
-   Atlas terminal, right here in Agent setup. The agent prints a link
-   and/or code; the user completes it in their browser; Atlas polls
-   the sign-in state and never sees the credential. */
-function NativeLoginModal({
-  agent,
-  display,
-  provider,
-  tid,
-  onClose,
-}: {
-  agent: string;
-  display: string;
-  provider: string;
-  tid: string;
-  onClose: () => void;
-}) {
-  const [connected, setConnected] = useState(false);
-  const toast = useToast();
-  const sinks = useRef<Map<string, (d: string, meta?: { seq?: number; offset?: number; snapshot?: boolean }) => void>>(new Map());
-  const onFrame = useCallback((f: Frame) => {
-    if (f.t === "terminal_output" && f.tid) {
-      sinks.current.get(f.tid)?.(typeof f.data === "string" ? f.data : "", {
-        seq: typeof f.seq === "number" ? f.seq : undefined,
-        offset: typeof f.offset === "number" ? f.offset : undefined,
-        snapshot: f.snapshot === true,
-      });
-    }
-    if (f.t === "terminal_exit" && f.tid) {
-      sinks.current.get(f.tid)?.(`\r\n[process exited: ${String(f.code ?? "")}]\r\n`);
-    }
-  }, []);
-  const { send, subscribe, unsubscribe } = useChatSocket(onFrame);
-  const registerOutput = useCallback(
-    (id: string, fn: (d: string, meta?: { seq?: number; offset?: number; snapshot?: boolean }) => void) => {
-      sinks.current.set(id, fn);
-      return () => { sinks.current.delete(id); };
-    },
-    [],
-  );
-
-  // Poll sign-in state while the terminal is open; the credential
-  // lands in the agent's own auth file when OAuth completes.
-  usePolling(async () => {
-    if (connected) return;
-    try {
-      const st = await api.nativeLoginStatus(agent);
-      if (st.connected) {
-        setConnected(true);
-        toast(`${provider} connected — native free models unlocked in ${display}`, "ok");
-      }
-    } catch { /* keep polling */ }
-  }, connected ? 0 : 2000);
-
-  async function close() {
-    try { await api.chatDeleteTerminal(tid, ""); } catch { /* already gone */ }
-    onClose();
-  }
-
-  return (
-    <Modal
-      wide
-      title={`Connect ${provider} — ${display} native free models`}
-      onClose={close}
-      actions={
-        <button className="btn btn-primary" onClick={close}>
-          {connected ? "Done" : "Close terminal"}
-        </button>
-      }
-    >
-      <p style={{ fontSize: 12.5, color: "var(--text-2)", marginBottom: 10 }}>
-        {connected
-          ? `${provider} is connected. Pick a native free model in a ${display} chat — Atlas routing for other chats is unchanged.`
-          : `Follow the terminal below: open the link it shows (or enter its code) and sign in to ${provider}. ` +
-            (agent === "hermes"
-              ? "Your Atlas routing config is restored automatically when setup finishes."
-              : "Pi's free Flint trains on your data — that warning stays on the model in the picker.")}
-      </p>
-      <div
-        style={{
-          display: "flex", flexDirection: "column",
-          height: "min(54vh, 500px)", minHeight: 280,
-          border: "1px solid var(--border)", borderRadius: "var(--r-2)",
-          overflow: "hidden", background: "var(--bg)",
-        }}
-      >
-        <Suspense fallback={<div className="hint" style={{ padding: 16 }}>Loading terminal…</div>}>
-          <TerminalPane
-            tid={tid}
-            send={send}
-            subscribe={subscribe}
-            unsubscribe={unsubscribe}
-            registerOutput={registerOutput}
-          />
-        </Suspense>
-      </div>
-      <div className="hint" style={{ marginTop: 8 }}>
-        {connected
-          ? "Connected ✓"
-          : "Waiting for sign-in… this updates itself when it lands."}
-      </div>
-    </Modal>
   );
 }

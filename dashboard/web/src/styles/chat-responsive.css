@@ -687,11 +687,6 @@ html[data-awake="0"] *::after {
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  /* Integrations rows stack into cards: name + badges on top, detected
-     path wrapped below, actions full-width. No clipped columns. */
-  .harness-row td { display: block; width: auto !important; max-width: none !important; }
-  .harness-row { display: block; padding: var(--s-2) 0; border-bottom: 1px solid var(--border-soft); }
-  .harness-row .harness-actions { justify-content: flex-start !important; margin-top: var(--s-2); }
 }
 /* Chat workspace fills the available height at every viewport. */
 .chat-page { min-height: 0; }
@@ -905,12 +900,8 @@ html[data-awake="0"] *::after {
    stacked tables must not retain a desktop header row, and the narrow
    sessions rail must keep its controls fully inside the card. */
 @media (max-width: 640px) {
-  .table-wrap:has(.harness-row) thead,
   .table-wrap:has(.model-row) thead { display: none; }
-  .table-wrap:has(.harness-row),
   .table-wrap:has(.model-row) { overflow-x: hidden; }
-  .harness-row .harness-actions { flex-wrap: wrap; }
-  .harness-row .harness-actions .btn { flex: 1 1 120px; justify-content: center; }
   .strip-value {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -922,16 +913,9 @@ html[data-awake="0"] *::after {
 }
 
 /* Phone tables, final form (evaluator-confirmed clipping):
-   - Integrations: rows stack (header hidden, actions full-width, nothing
-     requires horizontal scroll to reach Plan/Configure).
    - Config resolved values + Security audit detail wrap anywhere.
    - Security sessions: IP column sheds on phones. */
 @media (max-width: 640px) {
-  .harness-row { display: block; }
-  .harness-row td { display: block; width: auto !important; max-width: none !important; padding: 4px var(--s-2); }
-  .table .harness-row + .harness-row { border-top: 1px solid var(--border-soft); }
-  .harness-table thead { display: none; }
-  .harness-actions .btn { flex: 1; justify-content: center; }
   .kv-table td:last-child { overflow-wrap: anywhere; }
   .audit-detail { overflow-wrap: anywhere; }
 }

@@ -12,7 +12,7 @@ import {
 } from "../../lib/modelCatalogue";
 
 /* In-chat model picker. Two lanes:
-   - Agent-native free models (OpenCode/Pi/Hermes only): the agent's
+   - Agent-native free models (OpenCode only): the agent's
      own free tier, used inside that agent, per-session. Picking one
      never touches Atlas routing or restarts the proxy.
    - Atlas routing: one provider+model for every harness through the

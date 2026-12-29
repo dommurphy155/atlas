@@ -10,7 +10,6 @@ import asyncio
 import codecs
 import os
 import threading
-import time
 import uuid
 from typing import Any
 
@@ -152,30 +151,7 @@ def restamp_owner(old_owner: str, new_owner: str) -> int:
     return moved
 
 
-def _schedule_inputs(term: "Terminal",
-                     inputs: list[tuple[float, str]]) -> None:
-    """Type server-constructed keystrokes into a fresh PTY on a delay
-    (Agents-tab native login: launch the agent, then its login
-    command once the TUI is up). Stops if the terminal dies first."""
-    def _run() -> None:
-        start = time.monotonic()
-        for delay, data in inputs:
-            wait = start + max(0.0, delay) - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
-            if not term.alive:
-                return
-            try:
-                term.write(data.encode("utf-8", "replace"))
-            except Exception:  # noqa: BLE001 — PTY may have just closed
-                return
-    threading.Thread(target=_run, name=f"pty-input-{term.id}",
-                     daemon=True).start()
-
-
-def create(cwd: str = "", shell: str = "", owner: str = "",
-           initial_inputs: list[tuple[float, str]] | None = None,
-           ) -> dict[str, Any]:
+def create(cwd: str = "", shell: str = "", owner: str = "") -> dict[str, Any]:
     with _lock:
         _reap_dead_locked()
         cap = _settings_cap()
@@ -231,8 +207,6 @@ def create(cwd: str = "", shell: str = "", owner: str = "",
                 _terminals.pop(tid, None)
             term.kill()
             return {"ok": False, "error": "terminal could not start streaming"}
-    if initial_inputs:
-        _schedule_inputs(term, initial_inputs)
     return {"ok": True, "id": tid, "shell": chosen, "cwd": actual_cwd}
 
 

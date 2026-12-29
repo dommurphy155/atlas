@@ -12,9 +12,6 @@ from dashboard.api.services.chat import native_models, providers
 def test_parse_native():
     assert native_models.parse_native("native:opencode/big-pickle") == (
         "opencode", "big-pickle")
-    assert native_models.parse_native(
-        "native:nous/upstage/solar-mini-4-5:free") == (
-        "nous", "upstage/solar-mini-4-5:free")
     assert native_models.parse_native("kilo-auto/free") is None
     assert native_models.parse_native("") is None
     assert native_models.is_native_for("opencode", "native:opencode/x")
@@ -23,17 +20,17 @@ def test_parse_native():
 
 
 def test_catalogue_lanes():
-    for agent in ("opencode", "pi", "hermes"):
-        with patch.object(native_models, "_opencode_live", return_value=None):
-            native_models._CACHE.pop(agent, None)
-            cat = native_models.catalogue(agent)
-        assert cat["models"], agent
-        for m in cat["models"]:
-            assert native_models.is_native_for(agent, m["lane"])
-            assert "native free" in m["badges"]
-    assert native_models.catalogue("claude")["models"] == []
-    pi = native_models.catalogue("pi")["models"][0]
-    assert "trains on data" in pi["badges"]
+    # OpenCode only — Hermes/Pi native lanes were dropped (sign-in
+    # friction); Atlas routing covers them.
+    with patch.object(native_models, "_opencode_live", return_value=None):
+        native_models._CACHE.pop("opencode", None)
+        cat = native_models.catalogue("opencode")
+    assert cat["models"]
+    for m in cat["models"]:
+        assert native_models.is_native_for("opencode", m["lane"])
+        assert "native free" in m["badges"]
+    for agent in ("claude", "codex", "hermes", "pi"):
+        assert native_models.catalogue(agent)["models"] == [], agent
 
 
 def _argv(adapter, model):

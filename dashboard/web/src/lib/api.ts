@@ -338,7 +338,6 @@ export interface HarnessInfo {
   active: boolean; detected: string; config_path: string; detail: string; error: string;
   binary: string; runnable: boolean; routing?: { points_at_proxy: boolean; endpoint: string; expected: string; warnings: string[]; exists: boolean; [k: string]: unknown };
   verify_hint?: string; verify_detail?: string;
-  native_login?: NativeLoginStatus;
 }
 export interface HarnessesResult {
   harnesses: HarnessInfo[];
@@ -392,13 +391,6 @@ export interface HarnessPlan {
 }
 export interface HarnessApplyResult { ok: boolean; started?: boolean; state?: import("../pages/Harnesses").InstallState; code?: number; log?: string; harness?: string; error?: string; [k: string]: unknown }
 export interface HarnessVerifyResult { ok: boolean; message: string; harness: string }
-export interface NativeLoginStatus {
-  agent: string; provider: string; connected: boolean;
-  installed: boolean; binary: string;
-}
-export interface NativeLoginStart extends NativeLoginStatus {
-  ok: boolean; id: string; tid: string;
-}
 export interface DoctorResult { ok: boolean; code: number; output: string; argv?: string[] }
 export interface UpdateInfoResult { ok: boolean; method?: string; current?: string; available?: boolean; behind?: number; detail?: string; error?: string }
 export interface UpdateResult { ok: boolean; code: number; output: string; argv?: string[] }
@@ -659,15 +651,6 @@ export const api = {
   harnessVerify: (name: string) =>
     req<HarnessVerifyResult>(`/harness/${name}/verify`, { method: "POST" }),
   installState: () => req<import("../pages/Harnesses").InstallState>("/harness/install/state"),
-  // Native free-lane sign-in (Hermes Nous / Pi Radius): status poll +
-  // start the agent's own OAuth login in an Atlas terminal.
-  nativeLoginStatus: (name: string) =>
-    req<NativeLoginStatus>(`/harness/${name}/native-login`),
-  nativeLoginStart: (name: string) =>
-    req<NativeLoginStart>(`/harness/${name}/native-login/start`, {
-      method: "POST",
-    }),
-
   // CLI surfaces
   doctor: () => req<DoctorResult>("/system/doctor"),
   updateInfo: () => req<UpdateInfoResult>("/system/update"),

@@ -680,6 +680,101 @@ input[type="checkbox"] {
   background: var(--bg);
 }
 
+/* ---------- Agent setup list ----------
+   Rows, not a table: the old 5-column table squeezed paths into
+   ribbons and pushed Plan/Test off the right edge on iPad portrait.
+   Head wraps (name / badges / actions), detail is a 2-col grid that
+   stacks on phones. Nothing scrolls sideways at any width. */
+.agent-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-2);
+  background: var(--bg);
+  overflow: hidden;
+}
+.agent-row {
+  padding: var(--s-4);
+  min-width: 0;
+}
+.agent-row + .agent-row {
+  border-top: 1px solid var(--border-soft);
+}
+.agent-row-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-3);
+}
+.agent-row-name {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  margin-right: auto;
+}
+.agent-row-display {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.agent-row-id {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.agent-row-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.agent-row-badges .badge {
+  white-space: nowrap;
+}
+.agent-row-actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+.agent-row-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--s-3) var(--s-5);
+  margin: var(--s-3) 0 0;
+}
+.agent-row-detail dt {
+  font-size: var(--t-2xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--text-3);
+  margin-bottom: 3px;
+}
+.agent-row-detail dd {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.agent-row-detail dd > span {
+  display: block;
+}
+.agent-row-warn { color: var(--warn); }
+.agent-row-error { color: var(--bad); }
+.agent-row-test {
+  font-size: 11.5px;
+  margin-top: var(--s-2);
+}
+@media (max-width: 640px) {
+  .agent-row { padding: var(--s-3); }
+  .agent-row-detail { grid-template-columns: minmax(0, 1fr); }
+  .agent-row-actions { flex: 1 1 100%; }
+  .agent-row-actions .btn {
+    flex: 1;
+    justify-content: center;
+    min-height: 40px;
+  }
+}
+
 /* ---------- Badges ----------
    Text sits on the CARD surface, not on the tint. Tinting the background as
    well drops contrast to ~1.5:1 — measured, not guessed. The border and text

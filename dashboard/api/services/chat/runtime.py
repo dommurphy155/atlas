@@ -432,22 +432,6 @@ class Session:
         self._last_raw = ""
 
         try:
-            # Native free lanes that need the agent's own sign-in fail
-            # fast with instructions instead of a bare exit code
-            # (Pi Radius Flint without /login radius exited 1).
-            from . import native_models as _nm
-            _native = _nm.parse_native(turn.model or "")
-            if _native and _native[0] == "radius" and not _nm._pi_connected():
-                raise RuntimeError(
-                    "Pi native free model needs a Radius sign-in first: "
-                    "use Connect Radius in Agent setup, then retry. "
-                    "Atlas routing models work without it.")
-            if _native and _native[0] == "nous" and not _nm._hermes_connected():
-                raise RuntimeError(
-                    "Hermes native free model needs a Nous Portal "
-                    "sign-in first: use Connect Nous Portal in Agent "
-                    "setup, then retry. Atlas routing models work "
-                    "without it.")
             argv = await self._spawn(turn)
             if argv is None:
                 raise RuntimeError(f"{adapter.display} binary not found — install it in Agent setup (or run `atlas setup {adapter.name}`), then retry")
