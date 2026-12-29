@@ -4,10 +4,10 @@ import Conversation from "./Conversation";
 /* xterm only loads when a terminal tab is actually opened. */
 const TerminalPane = lazy(() => import("./TerminalPane"));
 import type { Agent, PermissionMode, Session, Tab } from "./types";
-import type { Slot } from "./slotState";
+import type { PaneKey, Slot } from "./slotState";
 
 export type PaneViewProps = {
-  slot: "a" | "b";
+  slot: PaneKey;
   session: Session | null;
   tab: Tab | undefined;
   data: Slot;

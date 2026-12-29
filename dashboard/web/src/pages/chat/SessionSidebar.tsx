@@ -32,7 +32,8 @@ export default function SessionSidebar({
   onRename,
   onDelete,
   splitPicker = false,
-  splitLeftId = "",
+  openPaneIds = [],
+  paneCount = 1,
   onPickRight,
   onCancelSplitPick,
   collapsed = false,
@@ -55,7 +56,9 @@ export default function SessionSidebar({
   onRename: (s: Session) => void;
   onDelete: (s: Session) => void;
   splitPicker?: boolean;
-  splitLeftId?: string;
+  /* Sessions already open in a pane: disabled in the picker. */
+  openPaneIds?: string[];
+  paneCount?: number;
   onPickRight?: (s: Session) => void;
   onCancelSplitPick?: () => void;
   /** Phone layout: strip collapsed to its header (conversation takes height). */
@@ -189,14 +192,17 @@ export default function SessionSidebar({
     >
       {splitPicker && (
         <div className="chat-split-pick" role="status">
-          <span>Choose the right pane</span>
+          <span>
+            Add pane {paneCount + 1} — pick any chat, switch agent above
+            for another agent's chats
+          </span>
           <button type="button" className="chat-link" onClick={onCancelSplitPick}>
             Cancel
           </button>
         </div>
       )}
       <div className="chat-sessions-head">
-        <span className="chat-sessions-title">{splitPicker ? "Open right" : "Chats"}</span>
+        <span className="chat-sessions-title">{splitPicker ? "Add pane" : "Chats"}</span>
         <button
           type="button"
           className="chat-sessions-toggle chat-squash"
@@ -338,7 +344,7 @@ export default function SessionSidebar({
                 onFocus={() => setFocusId(s.id)}
                 aria-current={activeId === s.id ? "true" : undefined}
                 aria-label={`${s.title}, ${statusLabel(s.status)}`}
-                disabled={splitPicker && s.id === splitLeftId}
+                disabled={splitPicker && openPaneIds.includes(s.id)}
                 onClick={() => (splitPicker ? onPickRight?.(s) : onSelect(s))}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {

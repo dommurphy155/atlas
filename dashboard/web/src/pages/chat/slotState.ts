@@ -6,6 +6,18 @@ export function nextTabSeq() {
   return tabSeq++;
 }
 
+/* Split panes: up to four sessions side by side (a = main/active tab,
+   b/c/d = added panes). Every slot-keyed hook speaks PaneKey so frames,
+   sends and loads route to whichever pane owns the session. */
+export type PaneKey = "a" | "b" | "c" | "d";
+export const PANE_KEYS: PaneKey[] = ["a", "b", "c", "d"];
+export const MAX_PANES = 4;
+/* Sensible visible maximum per screen: phones stack two, anything
+   wider can grid up to four (2x2 on iPad, four across on wide). */
+export function maxPanesForWidth(w: number): number {
+  return w <= 700 ? 2 : MAX_PANES;
+}
+
 export type Slot = {
   sid: string;
   messages: Message[];

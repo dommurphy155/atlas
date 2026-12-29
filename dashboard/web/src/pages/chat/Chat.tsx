@@ -1,5 +1,5 @@
-import { lazy, Suspense, useEffect, useRef, useState, useCallback } from "react";
-import { Bell, Maximize2, Minimize2, PanelLeft } from "lucide-react";
+import { Fragment, lazy, Suspense, useEffect, useRef, useState, useCallback } from "react";
+import { Bell, ChevronLeft, ChevronRight, Maximize2, Minimize2, PanelLeft, X } from "lucide-react";
 import { api, errorMessage } from "../../lib/api";
 import { usePolling } from "../../lib/usePolling";
 import { useToast } from "../../components/Toast";
@@ -26,6 +26,8 @@ import Shortcuts from "./Shortcuts";
 import { notifyEnabled, setNotifyEnabled } from "./notify";
 import { Agent, Session, Notification, Tab, PermissionMode } from "./types";
 import {
+  PaneKey,
+  PANE_KEYS,
   Slot,
   emptySlot,
   nextTabSeq,
@@ -46,10 +48,13 @@ import {
 type ChatState = {
   tabs: Tab[];
   activeTab: string;
-  split: boolean;
-  splitId: string;
+  /* Extra pane session ids (panes b/c/d). Legacy split/splitId from
+     the two-pane build migrates into a one-entry list on read. */
+  panes: string[];
+  split?: boolean;
+  splitId?: string;
   ratio: number;
-  focused: "a" | "b";
+  focused: PaneKey;
 };
 const CHAT_KEY = "atlas.chat.v1";
 
@@ -57,8 +62,7 @@ function readChatState(): ChatState {
   const fallback: ChatState = {
     tabs: [],
     activeTab: "",
-    split: false,
-    splitId: "",
+    panes: [],
     ratio: 0.5,
     focused: "a",
   };
@@ -83,15 +87,25 @@ function readChatState(): ChatState {
       typeof s.ratio === "number" && s.ratio >= 0.15 && s.ratio <= 0.85
         ? s.ratio
         : 0.5;
+    const activeTab = tabs.some((t) => t.id === s.activeTab)
+      ? s.activeTab
+      : tabs[0]?.id || "";
+    const rawPanes = Array.isArray(s.panes)
+      ? s.panes
+      : s.split && s.splitId
+        ? [s.splitId]
+        : [];
+    const panes = [...new Set(rawPanes)]
+      .filter((id) => id && id !== activeTab && tabs.some((t) => t.id === id))
+      .slice(0, 3);
     return {
       tabs,
-      activeTab: tabs.some((t) => t.id === s.activeTab)
-        ? s.activeTab
-        : tabs[0]?.id || "",
-      split: !!s.split && !!s.splitId && s.splitId !== s.activeTab,
-      splitId: s.splitId || "",
+      activeTab,
+      panes,
       ratio,
-      focused: s.focused === "b" ? "b" : "a",
+      focused: PANE_KEYS.includes(s.focused) && PANE_KEYS.indexOf(s.focused) <= panes.length
+        ? s.focused
+        : "a",
     };
   } catch {
     return fallback;
@@ -225,11 +239,12 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   const [activeAgent, setActiveAgent] = useState("");
   const [tabs, setTabs] = useState<Tab[]>(boot.tabs);
   const [activeTab, setActiveTab] = useState(boot.activeTab);
-  const [split, setSplit] = useState(boot.split);
-  const [splitId, setSplitId] = useState(boot.splitId);
+  const [extraPanes, setExtraPanes] = useState<string[]>(boot.panes);
+  const split = extraPanes.length > 0;
+  const paneCount = 1 + extraPanes.length;
   const [splitRatio, setSplitRatio] = useState(boot.ratio);
-  const [focusedPane, setFocusedPane] = useState<"a" | "b">(boot.focused);
-  const [paneErrors, setPaneErrors] = useState<Partial<Record<"a" | "b", string>>>({});
+  const [focusedPane, setFocusedPane] = useState<PaneKey>(boot.focused);
+  const [paneErrors, setPaneErrors] = useState<Partial<Record<PaneKey, string>>>({});
   const [splitPicker, setSplitPicker] = useState(false);
   // Phones: sessions strip collapses after selecting so the conversation
   // gets the height (user-confirmed crushed reading window).
@@ -277,7 +292,24 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     window.addEventListener("atlas:set-multi", onSet);
     return () => window.removeEventListener("atlas:set-multi", onSet);
   }, []);
-  const [slotA, setSlotA] = useState<Slot>(emptySlot);
+  const [slots, setSlots] = useState<Record<PaneKey, Slot>>({
+    a: emptySlot(), b: emptySlot(), c: emptySlot(), d: emptySlot(),
+  });
+  const slotA = slots.a;
+  /* Stable per-key setter factory: hooks take setSlot(key) and never
+     need to know how many panes exist. */
+  const setSlot = useCallback(
+    (key: PaneKey) =>
+      (next: Slot | ((prev: Slot) => Slot)) =>
+        setSlots((prev) => ({
+          ...prev,
+          [key]: typeof next === "function"
+            ? (next as (p: Slot) => Slot)(prev[key])
+            : next,
+        })),
+    [],
+  );
+  const setSlotA = setSlot("a");
   // Restored terminal tab: focus it (was BODY — first Tab landed
   // mid-chrome, skip link unreachable). Ctrl+] still escapes.
   useEffect(() => {
@@ -290,7 +322,6 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const [slotB, setSlotB] = useState<Slot>(emptySlot);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unread, setUnread] = useState(0);
   const [notifLoaded, setNotifLoaded] = useState(false);
@@ -354,14 +385,13 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   const lastMutationAt = useRef(0);
   const termSinks = useRef<Map<string, (d: string) => void>>(new Map());
   const subscribeRef = useRef<(sid: string, after: number) => void>(() => {});
-  const reloadRef = useRef<(sid: string, key: "a" | "b", atSeqOrAgent?: number | string, maybeAgent?: string) => Promise<void>>(async () => {});
+  const reloadRef = useRef<(sid: string, key: PaneKey, atSeqOrAgent?: number | string, maybeAgent?: string) => Promise<void>>(async () => {});
   const terminalInFlight = useRef(false);
   const seenNotifications = useRef<Set<string>>(new Set());
-  const slotRef = useRef<{ a: Slot; b: Slot }>({
-    a: emptySlot(),
-    b: emptySlot(),
+  const slotRef = useRef<Record<PaneKey, Slot>>({
+    a: emptySlot(), b: emptySlot(), c: emptySlot(), d: emptySlot(),
   });
-  useEffect(() => { slotRef.current = { a: slotA, b: slotB }; }, [slotA, slotB]);
+  useEffect(() => { slotRef.current = slots; }, [slots]);
 
   const ask = useCallback(
     (opts: Omit<NonNullable<typeof prompt>, "resolve">) =>
@@ -471,14 +501,14 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   } = useSessionList(displayOf);
   const apply = useFrameApply({
     termSinks, seenNotifications, setNotifications, setUnread, sessionsRef,
-    slotRef, setSlotA, setSlotB, setSessions, setTabs, loadSessions,
-    activeAgentRef, reload: (sid: string, key: "a" | "b", a?: number | string) => reloadRef.current(sid, key, a), streamBufHasContent, subscribe: (sid, after) => subscribeRef.current(sid, after),
+    slotRef, setSlot, setSessions, setTabs, loadSessions,
+    activeAgentRef, reload: (sid: string, key: PaneKey, a?: number | string) => reloadRef.current(sid, key, a), streamBufHasContent, subscribe: (sid, after) => subscribeRef.current(sid, after),
   });
 
   const { send, subscribe, unsubscribe } = useChatSocket(apply);
   useEffect(() => { subscribeRef.current = subscribe; }, [subscribe]);
   const { prefetch, loadIntoGuarded, loadInto, reload } = useSlotOps({
-    sessionsRef, setSlotA, setSlotB, setPaneErrors, slotRef, subscribe, unsubscribe, toast, setFocusedPane,
+    sessionsRef, setSlot, setPaneErrors, slotRef, subscribe, unsubscribe, setFocusedPane,
   });
   useEffect(() => { reloadRef.current = reload; }, [reload]);
   const { newSession, withReauth } = useChatActions({
@@ -486,22 +516,30 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   });
 
 
-  const { selectSession, closeTab, openSplitWith, toggleSplit } = useTabs({
-    tabs, setTabs, activeTab, setActiveTab, split, splitId, setSplitId,
-    setSplit, focusedPane, setFocusedPane, setSplitPicker, sessions,
-    slotRef, setSlotA, setSlotB, unsubscribe, loadInto, loadIntoGuarded,
+  const { selectSession, closeTab, addPane, closePane, movePane, toggleSplit } = useTabs({
+    tabs, setTabs, activeTab, setActiveTab, extraPanes, setExtraPanes,
+    focusedPane, setFocusedPane, setSplitPicker,
+    slotRef, setSlot, unsubscribe, loadInto, loadIntoGuarded,
     toast, withReauth, termSinks,
   });
   const { sendInto } = useSend({
-    slotRef, setSlotA, setSlotB, sessions, setSessions, setTabs,
-    setActiveTab, displayOf, subscribe, unsubscribe, loadInto, loadSessions,
+    slotRef, setSlot, sessions, setSessions, setTabs,
+    setActiveTab,
+    onIdSwap: (oldId, newId) =>
+      setExtraPanes((prev) => prev.map((id) => (id === oldId ? newId : id))),
+    displayOf, subscribe, unsubscribe, loadInto, loadSessions,
     activeAgent, lastMutationAt, toast,
   });
 
   const { newTerminalTab, renameSession, deleteSession, openFromNotification } = useSessionOps({
     tabsRef, setTabs, setActiveTab, setSessions, sessions, setActiveAgent,
     displayOf, selectSession, ask, withReauth, unsubscribe, slotRef,
-    setSlotA, setSlotB, splitId, setSplit, setSplitId, activeTab,
+    setSlot,
+    onSessionDeleted: (id) => {
+      const idx = [activeTab, ...extraPanes].indexOf(id);
+      if (idx >= 0 && extraPanes.length) closePane(PANE_KEYS[idx]);
+    },
+    activeTab,
     lastMutationAt, terminalInFlight, toast,
   });
   const loadIntoRef = useRef(loadInto);
@@ -538,14 +576,12 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
       const realActive = isDraftId(activeTab)
         ? realTabs[0]?.id || ""
         : activeTab;
-      const realSplit = split && !isDraftId(splitId);
       localStorage.setItem(
         CHAT_KEY,
         JSON.stringify({
           tabs: realTabs,
           activeTab: realActive,
-          split: realSplit,
-          splitId: realSplit ? splitId : "",
+          panes: extraPanes.filter((id) => !isDraftId(id)),
           ratio: splitRatio,
           focused: focusedPane,
         } satisfies ChatState),
@@ -553,63 +589,69 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     } catch {
       /* a blocked store costs persistence, not the session */
     }
-  }, [tabs, activeTab, split, splitId, splitRatio, focusedPane]);
+  }, [tabs, activeTab, extraPanes, splitRatio, focusedPane]);
 
-  /* A reload restores the panes once the session list for the active agent
-     has actually loaded (sessions.length alone raced the agent switch and
-     could restore 1 pane instead of 2 - evaluator-flaky). */
+  /* A reload restores every pane once the session list for the active
+     agent has actually loaded. Panes belonging to OTHER agents are not
+     in that list: their row is refetched by id (the tab persisted the
+     agent, which history rows need) and cached, so a cross-agent split
+     survives a reload instead of blanking. */
   const restored = useRef(false);
   useEffect(() => {
     if (restored.current || !activeAgent) return;
     if (!sessions.length && sessionsLoadedFor !== activeAgent) return;
-    // Only restore when the visible sessions belong to the current agent
-    // filter (a stale list from another agent must not consume the restore).
-    if (sessions.some((x) => x.id === activeTab) || sessions.some((x) => x.id === splitId) || !split) {
-      restored.current = true;
-    } else {
-      return;
-    }
-    const open = (id: string, slot: "a" | "b") => {
-      const s = sessions.find((x) => x.id === id);
-      if (s) void loadIntoRef.current(s, slot);
-      return !!s;
-    };
-    if (split && splitId) {
-      open(splitId, "b");
-      open(activeTab, "a");
-    } else if (activeTab && !open(activeTab, "a")) {
-      // Restored tab is gone (deleted / another agent's, list now
-      // loaded): never land on the no-composer dead end. Drop the
-      // dead tab and open the most recent real session, or a fresh
-      // draft when there are none.
-      const dead = tabsRef.current.find((t) => t.id === activeTab);
-      if (dead?.kind === "agent") {
-        setTabs((prev) => prev.filter((t) => t.id !== activeTab));
-        const recent = sessions[0];
-        if (recent) {
-          setTabs((prev) =>
-            prev.some((t) => t.id === recent.id)
-              ? prev
-              : [...prev, {
-                  kind: "agent" as const, id: recent.id,
-                  agent: recent.agent, label: recent.title,
-                  status: recent.status,
-                }]);
-          setActiveTab(recent.id);
-          void loadIntoRef.current(recent, "a");
-        } else {
-          void newSession();
-        }
+    restored.current = true;
+    const open = async (id: string, slot: PaneKey) => {
+      // Unsent drafts have no backend row: never refetch them as
+      // sessions (auto-open may create one before restore runs).
+      if (!id || isDraftId(id)) return true;
+      let row = sessions.find((x) => x.id === id) || sessionCache.current.get(id);
+      if (!row) {
+        const tab = tabsRef.current.find((t) => t.id === id);
+        if (tab?.kind !== "agent") return false;
+        try {
+          const r = await api.chatSession(id, tab.agent);
+          if (r.session) {
+            row = { ...r.session, display: displayOf(r.session.agent) };
+            sessionCache.current.set(id, row);
+          }
+        } catch { /* pane stays empty; tab close still works */ }
       }
+      if (row) void loadIntoRef.current(row, slot);
+      return !!row;
+    };
+    extraPanes.forEach((id, i) => { void open(id, PANE_KEYS[i + 1]); });
+    if (activeTab) {
+      void open(activeTab, "a").then((ok) => {
+        if (ok) return;
+        // Restored tab is gone (deleted / another agent's, list now
+        // loaded): never land on the no-composer dead end. Drop the
+        // dead tab and open the most recent real session, or a fresh
+        // draft when there are none.
+        const dead = tabsRef.current.find((t) => t.id === activeTab);
+        if (dead?.kind === "agent" && !extraPanes.length) {
+          setTabs((prev) => prev.filter((t) => t.id !== activeTab));
+          const recent = sessions[0];
+          if (recent) {
+            setTabs((prev) =>
+              prev.some((t) => t.id === recent.id)
+                ? prev
+                : [...prev, {
+                    kind: "agent" as const, id: recent.id,
+                    agent: recent.agent, label: recent.title,
+                    status: recent.status,
+                  }]);
+            setActiveTab(recent.id);
+            void loadIntoRef.current(recent, "a");
+          } else {
+            void newSession();
+          }
+        }
+      });
     }
-    // Intentionally keyed on sessions.length (restore-once per list
-    // shape), not the sessions array identity: re-running on every
-    // poll refresh would reload open panes constantly. loadInto is
-    // reached via loadIntoRef (effect-committed), so no suppression
-    // is needed for it; sessions/activeAgent remain length-gated by
-    // the restored.current guard above.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- restore-once keyed on list length; loadInto via ref
-  }, [sessions.length, sessionsLoadedFor, activeAgent, split, splitId, activeTab, newSession]);
+    // Restore-once: keyed on list shape, loadInto via ref.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessions.length, sessionsLoadedFor, activeAgent, newSession]);
 
   // Safety net only (Stage 4.4): sessions_changed push is primary. A
   // session used purely from the CLI has no WS presence, so a slow poll
@@ -627,7 +669,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     // eslint-disable-next-line react-hooks/exhaustive-deps -- list-length keyed warm-up; prefetch via ref
   }, [sessions.length, activeAgent]);
 
-  function streamBufHasContent(key: "a" | "b") {
+  function streamBufHasContent(key: PaneKey) {
     const cur = slotRef.current[key];
     return !!(cur.streaming || cur.events.length);
   }
@@ -642,17 +684,13 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   // A draft tab resolves through the draft registry, never the session
   // list: drafts must not appear in Sessions, but their pane still
   // renders the greeting + composer.
-  const activeSession =
-    sessions.find((s) => s.id === activeTab) ||
-    sessionCache.current.get(activeTab) ||
-    getDraft(activeTab);
-  const tabObj = tabs.find((t) => t.id === activeTab);
-  const splitSession = split
-    ? sessions.find((s) => s.id === splitId) ||
-      sessionCache.current.get(splitId) ||
-      getDraft(splitId)
-    : null;
-  const splitTab = split ? tabs.find((t) => t.id === splitId) : null;
+  const sessionFor = (id: string) =>
+    sessions.find((s) => s.id === id) ||
+    sessionCache.current.get(id) ||
+    getDraft(id) ||
+    null;
+  const activeSession = sessionFor(activeTab);
+  const paneIds = [activeTab, ...extraPanes];
 
   // Terminal tied to the chat: a new terminal opens in the folder of
   // the chat it was launched from (pane session, else active session).
@@ -736,7 +774,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
      then reload the authoritative copy), queue the resend, and roll
      back to the server transcript if the request fails. */
   const rewindMessage = async (
-    slot: "a" | "b", mid: string, text: string | null,
+    slot: PaneKey, mid: string, text: string | null,
   ) => {
     const cur = slotRef.current[slot];
     const sid = cur.sid;
@@ -750,7 +788,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
       if (targetIdx < 0) return;
     }
     const target = cur.messages[targetIdx];
-    const set = slot === "a" ? setSlotA : setSlotB;
+    const set = setSlot(slot);
     set((prev) =>
       prev.sid === sid
         ? {
@@ -790,13 +828,14 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     }
   };
 
-  const renderPane = (slot: "a" | "b") => {
-    const t = slot === "a" ? tabObj : splitTab;
+  const renderPane = (slot: PaneKey) => {
+    const paneId = paneIds[PANE_KEYS.indexOf(slot)] || "";
+    const t = tabs.find((x) => x.id === paneId);
     // Render from state, not slotRef: the ref is refreshed in an effect
     // AFTER commit, so reading it here painted every pane one update
     // behind. The ref remains for event handlers only.
-    const data = slot === "a" ? slotA : slotB;
-    const s = slot === "a" ? activeSession : splitSession;
+    const data = slots[slot];
+    const s = sessionFor(paneId);
     return (
       <PaneView
         slot={slot}
@@ -815,8 +854,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
           if (target) void loadInto(target, slot);
         }}
         onShowMore={() => {
-          const bump = slot === "a" ? setSlotA : setSlotB;
-          bump((prev) => ({ ...prev, shown: prev.shown + 40 }));
+          setSlot(slot)((prev) => ({ ...prev, shown: prev.shown + 40 }));
         }}
         onSend={(txt, atts) => sendInto(txt, slot, atts)}
         onCancel={() => { if (s && !s.draft) api.chatCancel(s.id).catch(() => {}); }}
@@ -1169,10 +1207,17 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
       <TabBar
         tabs={tabs}
         activeId={activeTab}
-        split={split}
-        splitId={splitId}
+        paneIds={paneIds}
         onActivate={(id) => {
+          // Already open in an added pane: focus it, never duplicate
+          // it into the main pane.
+          const paneIdx = paneIds.indexOf(id);
+          if (paneIdx > 0) {
+            setFocusedPane(PANE_KEYS[paneIdx]);
+            return;
+          }
           setActiveTab(id);
+          setFocusedPane("a");
           const t = tabs.find((x) => x.id === id);
           if (t?.kind === "agent") {
             const draft = getDraft(id);
@@ -1184,11 +1229,16 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
               setSlotA({ ...emptySlot(), sid: id });
               return;
             }
-            const s = sessions.find((x) => x.id === id);
-            if (s) loadInto(s, "a");
+            const sess = sessionFor(id);
+            if (sess) loadInto(sess, "a");
           }
         }}
-        onSplit={toggleSplit}
+        onSplit={() => {
+          // Picker lives in the sessions rail: make sure it is visible
+          // (phone starts collapsed; split rail is icon-width on iPad).
+          setSessionsCollapsed(false);
+          toggleSplit();
+        }}
         onClose={(id) => {
           clearDraft(id);
           closeTab(id);
@@ -1196,7 +1246,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
         onNewTab={() => void openTerminalFor()}
       />
 
-      <div className={`chat-body ${split ? "is-split" : ""}`}>
+      <div className={`chat-body ${split ? "is-split" : ""} ${splitPicker ? "split-picking" : ""} ${paneCount >= 3 ? "many-panes" : ""}`}>
         <SessionSidebar
           sessions={sessions}
           activeId={activeTab}
@@ -1210,10 +1260,11 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
           onRename={renameSession}
           onDelete={deleteSession}
           splitPicker={splitPicker}
-          splitLeftId={activeTab}
+          openPaneIds={paneIds}
+          paneCount={paneCount}
           onPickRight={(sess) => {
-            setSplitPicker(false);
-            openSplitWith(sess);
+            addPane(sess);
+            if (window.innerWidth <= 700) setSessionsCollapsed(true);
           }}
           onCancelSplitPick={() => setSplitPicker(false)}
           collapsed={sessionsCollapsed}
@@ -1224,69 +1275,108 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
           onLoadMore={() => void loadMoreSessions(activeAgent, PAGE_SIZE)}
         />
         <div
-          className="chat-main"
+          className={`chat-main panes-${paneCount}`}
           style={
-            split
+            paneCount === 2
               ? { gridTemplateColumns: `minmax(0, ${splitRatio}fr) 6px minmax(0, ${1 - splitRatio}fr)` }
               : undefined
           }
         >
-          <div
-            className={`chat-pane ${split && focusedPane === "a" ? "focused" : ""}`}
-            onMouseDown={() => split && setFocusedPane("a")}
-          >
-            {renderPane("a")}
-          </div>
-          {split && (
-            <>
-              <div
-                className="chat-split-bar"
-                role="separator"
-                aria-orientation="vertical"
-                aria-label="Resize split panes"
-                aria-valuenow={Math.round(splitRatio * 100)}
-                aria-valuemin={20}
-                aria-valuemax={80}
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowLeft") {
-                    e.preventDefault();
-                    setSplitRatio((r) => Math.max(0.2, r - 0.04));
-                  }
-                  if (e.key === "ArrowRight") {
-                    e.preventDefault();
-                    setSplitRatio((r) => Math.min(0.8, r + 0.04));
-                  }
-                }}
-                onMouseDown={(e) => {
-                  const bar = e.currentTarget;
-                  const parent = bar.parentElement;
-                  if (!parent) return;
-                  const move = (ev: MouseEvent) => {
-                    const rect = parent.getBoundingClientRect();
-                    const r = (ev.clientX - rect.left) / rect.width;
-                    setSplitRatio(Math.min(0.8, Math.max(0.2, r)));
-                  };
-                  const up = () => {
-                    window.removeEventListener("mousemove", move);
-                    window.removeEventListener("mouseup", up);
-                    document.body.style.cursor = "";
-                    document.body.style.userSelect = "";
-                  };
-                  document.body.style.cursor = "col-resize";
-                  document.body.style.userSelect = "none";
-                  window.addEventListener("mousemove", move);
-                  window.addEventListener("mouseup", up);
-                }}
-              />
-              <div
-                className={`chat-pane chat-pane-2 ${focusedPane === "b" ? "focused" : ""}`}
-                onMouseDown={() => setFocusedPane("b")}
-              >
-                {renderPane("b")}
-              </div>
-            </>
-          )}
+          {PANE_KEYS.slice(0, paneCount).map((key, i) => {
+            const sess = sessionFor(paneIds[i] || "");
+            const tab = tabs.find((x) => x.id === paneIds[i]);
+            return (
+              <Fragment key={key}>
+                {i === 1 && paneCount === 2 && (
+                  <div
+                    className="chat-split-bar"
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Resize split panes"
+                    aria-valuenow={Math.round(splitRatio * 100)}
+                    aria-valuemin={20}
+                    aria-valuemax={80}
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === "ArrowLeft") {
+                        e.preventDefault();
+                        setSplitRatio((r) => Math.max(0.2, r - 0.04));
+                      }
+                      if (e.key === "ArrowRight") {
+                        e.preventDefault();
+                        setSplitRatio((r) => Math.min(0.8, r + 0.04));
+                      }
+                    }}
+                    onMouseDown={(e) => {
+                      const bar = e.currentTarget;
+                      const parent = bar.parentElement;
+                      if (!parent) return;
+                      const move = (ev: MouseEvent) => {
+                        const rect = parent.getBoundingClientRect();
+                        const r = (ev.clientX - rect.left) / rect.width;
+                        setSplitRatio(Math.min(0.8, Math.max(0.2, r)));
+                      };
+                      const up = () => {
+                        window.removeEventListener("mousemove", move);
+                        window.removeEventListener("mouseup", up);
+                        document.body.style.cursor = "";
+                        document.body.style.userSelect = "";
+                      };
+                      document.body.style.cursor = "col-resize";
+                      document.body.style.userSelect = "none";
+                      window.addEventListener("mousemove", move);
+                      window.addEventListener("mouseup", up);
+                    }}
+                  />
+                )}
+                <div
+                  className={`chat-pane pane-${key} ${split && focusedPane === key ? "focused" : ""}`}
+                  onMouseDown={() => split && setFocusedPane(key)}
+                >
+                  {split && (
+                    <div className="chat-pane-bar">
+                      <AgentIcon agent={sess?.agent || tab?.agent || ""} size={13} />
+                      <span className="chat-pane-bar-title">
+                        {sess?.title || tab?.label || "Chat"}
+                      </span>
+                      <span className="chat-pane-bar-agent">
+                        {sess?.display || displayOf(sess?.agent || tab?.agent || "")}
+                      </span>
+                      <span className="chat-pane-bar-ctl">
+                        <button
+                          type="button"
+                          disabled={i === 0}
+                          onClick={() => movePane(key, -1)}
+                          aria-label="Move pane left"
+                          title="Move pane left"
+                        >
+                          <ChevronLeft size={14} strokeWidth={1.75} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={i === paneCount - 1}
+                          onClick={() => movePane(key, 1)}
+                          aria-label="Move pane right"
+                          title="Move pane right"
+                        >
+                          <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => closePane(key)}
+                          aria-label={`Close pane ${sess?.title || tab?.label || ""}`}
+                          title="Close pane"
+                        >
+                          <X size={14} strokeWidth={1.75} aria-hidden="true" />
+                        </button>
+                      </span>
+                    </div>
+                  )}
+                  {renderPane(key)}
+                </div>
+              </Fragment>
+            );
+          })}
         </div>
       </div>
 

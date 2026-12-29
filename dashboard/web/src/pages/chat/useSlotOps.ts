@@ -1,22 +1,20 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { api, errorMessage } from "../../lib/api";
 import type { ChatEvent, Message, Session } from "./types";
-import { emptySlot, loading, transcriptCache, type Slot } from "./slotState";
+import { emptySlot, loading, transcriptCache, PANE_KEYS, type PaneKey, type Slot } from "./slotState";
 
 export type SlotOpsDeps = {
   sessionsRef: MutableRefObject<Session[]>;
-  setSlotA: Dispatch<SetStateAction<Slot>>;
-  setSlotB: Dispatch<SetStateAction<Slot>>;
-  setPaneErrors: Dispatch<SetStateAction<Partial<Record<"a" | "b", string>>>>;
-  slotRef: MutableRefObject<{ a: Slot; b: Slot }>;
+  setSlot: (key: PaneKey) => Dispatch<SetStateAction<Slot>>;
+  setPaneErrors: Dispatch<SetStateAction<Partial<Record<PaneKey, string>>>>;
+  slotRef: MutableRefObject<Record<PaneKey, Slot>>;
   subscribe: (sid: string, after?: number) => void;
   unsubscribe: (sid: string) => void;
-  toast: (msg: string, tone?: "ok" | "warn" | "bad") => void;
-  setFocusedPane: (pane: "a" | "b") => void;
+  setFocusedPane: (pane: PaneKey) => void;
 };
 
 export function useSlotOps(d: SlotOpsDeps) {
-  const { sessionsRef, setSlotA, setSlotB, setPaneErrors, slotRef, subscribe, unsubscribe, toast, setFocusedPane } = d;
+  const { sessionsRef, setSlot, setPaneErrors, slotRef, subscribe, unsubscribe, setFocusedPane } = d;
   async function fetchTranscript(s: Session) {
     // Discovered transcripts live on disk, not in Atlas's DB, so the backend
     // needs the agent name to find them. `source` is what the list carries;
@@ -40,21 +38,20 @@ export function useSlotOps(d: SlotOpsDeps) {
     void fetchTranscript(s).catch(() => loading.delete(s.id));
   }
 
-  function loadIntoGuarded(s: Session, slot: "a" | "b"): boolean {
-    // One session can never occupy both panes: the normal row-click path
-    // used to duplicate it (silent split corruption). Refuse loudly.
-    const other = slot === "a" ? slotRef.current.b : slotRef.current.a;
-    if (other.sid === s.id) {
-      toast(`"${s.title}" is already open in the other pane.`, "warn");
-      setFocusedPane(slot);
+  function loadIntoGuarded(s: Session, slot: PaneKey): boolean {
+    // One session can never occupy two panes. If it is already open in
+    // another pane, focus that pane instead of duplicating/corrupting.
+    const other = PANE_KEYS.find((k) => k !== slot && slotRef.current[k].sid === s.id);
+    if (other) {
+      setFocusedPane(other);
       return false;
     }
     return true;
   }
 
-  async function loadInto(s: Session, slot: "a" | "b") {
+  async function loadInto(s: Session, slot: PaneKey) {
     if (!loadIntoGuarded(s, slot)) return;
-    const set = slot === "a" ? setSlotA : setSlotB;
+    const set = setSlot(slot);
     const prevSid = slotRef.current[slot].sid;
     if (prevSid && prevSid !== s.id) {
       // Detach the previous occupant so reconnects stop resubscribing it
@@ -97,7 +94,7 @@ export function useSlotOps(d: SlotOpsDeps) {
 
 
 
-  async function reload(sid: string, key: "a" | "b", atSeqOrAgent?: number | string, maybeAgent?: string) {
+  async function reload(sid: string, key: PaneKey, atSeqOrAgent?: number | string, maybeAgent?: string) {
     const atSeq = typeof atSeqOrAgent === "number" ? atSeqOrAgent : undefined;
     const agent = maybeAgent || (typeof atSeqOrAgent === "string" ? atSeqOrAgent : "");
     try {
@@ -110,7 +107,7 @@ export function useSlotOps(d: SlotOpsDeps) {
         messages: (r.messages || []) as Message[],
         events: (r.events || []) as ChatEvent[],
       });
-      const set = key === "a" ? setSlotA : setSlotB;
+      const set = setSlot(key);
       set((prev) => {
         const cur = prev;
         if (cur.sid !== sid) return prev;

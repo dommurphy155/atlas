@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import { Frame } from "./useChatSocket";
 import { Session, Notification, Tab } from "./types";
-import { Slot } from "./slotState";
+import { PANE_KEYS, PaneKey, Slot } from "./slotState";
 import { turnStarted, turnFinished, approvalNeeded } from "./notify";
 
 type FrameDeps = {
@@ -10,15 +10,14 @@ type FrameDeps = {
   setNotifications: (f: (prev: Notification[]) => Notification[]) => void;
   setUnread: (f: (prev: number) => number) => void;
   sessionsRef: { current: Session[] };
-  slotRef: { current: Record<"a" | "b", Slot> };
-  setSlotA: (f: (prev: Slot) => Slot) => void;
-  setSlotB: (f: (prev: Slot) => Slot) => void;
+  slotRef: { current: Record<PaneKey, Slot> };
+  setSlot: (key: PaneKey) => (f: (prev: Slot) => Slot) => void;
   setSessions: (f: (prev: Session[]) => Session[]) => void;
   setTabs: (f: (prev: Tab[]) => Tab[]) => void;
   loadSessions: (agent: string, quiet?: boolean) => Promise<void>;
   activeAgentRef: { current: string };
-  reload: (sid: string, key: "a" | "b", atSeqOrAgent?: number | string) => Promise<void>;
-  streamBufHasContent: (key: "a" | "b") => boolean;
+  reload: (sid: string, key: PaneKey, atSeqOrAgent?: number | string) => Promise<void>;
+  streamBufHasContent: (key: PaneKey) => boolean;
   subscribe: (sid: string, after: number) => void;
 };
 
@@ -32,7 +31,7 @@ const optStr = (v: unknown): string | undefined =>
 export function useFrameApply(deps: FrameDeps) {
   const {
     termSinks, seenNotifications, setNotifications, setUnread, sessionsRef,
-    slotRef, setSlotA, setSlotB, setSessions, setTabs, loadSessions,
+    slotRef, setSlot, setSessions, setTabs, loadSessions,
     activeAgentRef, reload, streamBufHasContent, subscribe,
   } = deps;
 
@@ -101,7 +100,7 @@ export function useFrameApply(deps: FrameDeps) {
       const targetSid = f.sid;
       if (!targetSid) return;
       const sessRow = sessionsRef.current.find((x) => x.id === targetSid);
-      (["a", "b"] as const).forEach((k) => {
+      PANE_KEYS.forEach((k) => {
         const cur = slotRef.current[k];
         if (cur.sid === targetSid) void reload(cur.sid, k, sessRow?.agent);
       });
@@ -114,10 +113,10 @@ export function useFrameApply(deps: FrameDeps) {
       // follows and re-arms busy.
       const targetSid = f.sid;
       if (!targetSid) return;
-      (["a", "b"] as const).forEach((k) => {
+      PANE_KEYS.forEach((k) => {
         const cur = slotRef.current[k];
         if (cur.sid !== targetSid) return;
-        const set = k === "a" ? setSlotA : setSlotB;
+        const set = setSlot(k);
         set((prev) => prev.sid === targetSid
           ? { ...prev, streaming: "", activity: "Thinking…", busy: true }
           : prev);
@@ -129,7 +128,7 @@ export function useFrameApply(deps: FrameDeps) {
       // Queue overflow on THIS socket: the hub may not know which streams
       // were dropped, so refetch every visible session pane (terminals
       // replay from their byte ring on resubscribe instead).
-      (["a", "b"] as const).forEach((k) => {
+      PANE_KEYS.forEach((k) => {
         const cur = slotRef.current[k];
         if (cur.sid) {
           const row = sessionsRef.current.find((x) => x.id === cur.sid);
@@ -142,15 +141,10 @@ export function useFrameApply(deps: FrameDeps) {
     const sid = f.sid || f.tid;
     if (!sid) return;
 
-    const key =
-      slotRef.current.a.sid === sid
-        ? "a"
-        : slotRef.current.b.sid === sid
-          ? "b"
-          : null;
+    const key = PANE_KEYS.find((k) => slotRef.current[k].sid === sid) ?? null;
     if (!key) return; // not a visible pane; the DB already has it
 
-    const set = key === "a" ? setSlotA : setSlotB;
+    const set = setSlot(key);
     // Replay-gap detection (Stage 4.1): a seq jump means frames were lost
     // between the retained ring window and this client. The persisted
     // transcript is the authority — refetch instead of rendering a hole.
@@ -313,7 +307,7 @@ export function useFrameApply(deps: FrameDeps) {
     // loadSessions/reload/subscribe are useCallback'd or ref-dispatched
     // by the parent) while satisfying the exhaustive-deps gate for real.
   }, [termSinks, seenNotifications, setNotifications, setUnread, sessionsRef,
-      slotRef, setSlotA, setSlotB, setSessions, setTabs, loadSessions,
+      slotRef, setSlot, setSessions, setTabs, loadSessions,
       activeAgentRef, reload, streamBufHasContent, subscribe]);
 
 

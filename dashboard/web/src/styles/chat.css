@@ -308,10 +308,82 @@
 }
 .chat-body.is-split .chat-main {
   display: grid;
-  /* columns set inline from splitRatio (minmax(0, Nfr) 6px minmax(0, Mfr)) */
+  /* 2 panes: columns set inline from splitRatio (minmax(0, Nfr) 6px
+     minmax(0, Mfr)) so the divider drags. 3 panes: main pane tall on
+     the left, the other two stacked right. 4 panes: 2x2 grid, four
+     across only on wide desktop where each stays usable. */
   gap: 0;
   min-width: 0;
 }
+.chat-main.panes-3 {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+}
+.chat-main.panes-3 .pane-a { grid-row: 1 / span 2; }
+.chat-main.panes-4 {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+}
+@media (min-width: 1500px) {
+  .chat-main.panes-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+  }
+}
+/* Pane bar: which session/agent this pane is + rearrange/close.
+   Only shown when split, so single-pane chat keeps its clean head. */
+.chat-pane-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--surface-2);
+  font-size: var(--t-sm);
+  min-height: 32px;
+  flex: none;
+}
+.chat-pane-bar-title {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.chat-pane-bar-agent {
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.chat-pane-bar-ctl {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 2px;
+  flex: none;
+}
+.chat-pane-bar-ctl button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--r-1);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.chat-pane-bar-ctl button:hover:not(:disabled) {
+  background: var(--accent-wash);
+  color: var(--text);
+}
+.chat-pane-bar-ctl button:disabled { opacity: 0.35; cursor: default; }
+.chat-main.panes-3 .chat-pane,
+.chat-main.panes-4 .chat-pane {
+  border-left: 1px solid var(--border-soft);
+  border-top: 1px solid var(--border-soft);
+}
+.chat-main.panes-3 .pane-a,
+.chat-main.panes-4 .pane-a { border-left: none; border-top: none; }
 .chat-split-bar {
   background: var(--border-soft);
   cursor: col-resize;
@@ -351,7 +423,7 @@
   flex-direction: column;
   overflow: hidden;
 }
-.chat-pane-2 {
+.chat-main.panes-2 .pane-b {
   border-left: 1px solid var(--border-soft);
 }
 
@@ -1428,7 +1500,7 @@
   }
   /* Split stays side-by-side down to the 700px stack point: each pane keeps
      a usable minimum width instead of compressing into a void. */
-  .chat-body.is-split .chat-main {
+  .chat-body.is-split .chat-main.panes-2 {
     grid-template-columns: minmax(240px, 1fr) 6px minmax(240px, 1fr);
   }
 }

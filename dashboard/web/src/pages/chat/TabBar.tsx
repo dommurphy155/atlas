@@ -8,8 +8,7 @@ import AgentIcon from "./AgentIcon";
 export default function TabBar({
   tabs,
   activeId,
-  split,
-  splitId,
+  paneIds,
   onActivate,
   onSplit,
   onClose,
@@ -17,8 +16,8 @@ export default function TabBar({
 }: {
   tabs: Tab[];
   activeId: string;
-  split: boolean;
-  splitId: string;
+  /* Session ids open in panes (main first); length = pane count. */
+  paneIds: string[];
   onActivate: (id: string) => void;
   onSplit: () => void;
   onClose: (id: string) => void;
@@ -70,7 +69,7 @@ export default function TabBar({
         }}>
         {tabs.map((t) => {
           const isActive = activeId === t.id;
-          const isSplit = split && splitId === t.id;
+          const isSplit = paneIds.length > 1 && paneIds.includes(t.id);
           return (
             <div
               key={t.id}
@@ -130,13 +129,20 @@ export default function TabBar({
       </div>
       <div className="chat-tabbar-ctl">
         <button
-          className={`chat-ctl ${split ? "on" : ""}`}
+          className={`chat-ctl ${paneIds.length > 1 ? "on" : ""}`}
           onClick={() => onSplit()}
-          title={split ? "Close split view" : "Split view — pick a second conversation"}
+          title={
+            paneIds.length >= 4
+              ? "Four panes max — close one to add another"
+              : paneIds.length > 1
+                ? `Add another pane (${paneIds.length}/4) — any agent`
+                : "Split view — add a second conversation, any agent"
+          }
           disabled={!activeId && !tabs.some((t) => t.kind === "agent")}
-          aria-label={split ? "Close split view" : "Split view"}
+          aria-label={paneIds.length > 1 ? "Add pane" : "Split view"}
         >
-          <Columns2 size={14} strokeWidth={1.75} /> <span>Split View</span>
+          <Columns2 size={14} strokeWidth={1.75} />{" "}
+          <span>{paneIds.length > 1 ? `Add pane ${paneIds.length}/4` : "Split View"}</span>
         </button>
       </div>
     </div>

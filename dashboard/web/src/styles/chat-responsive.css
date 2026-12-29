@@ -557,21 +557,34 @@ html[data-awake="0"] *::after {
 
 /* Chat split on narrow screens: segmented panes, never squeezed side-by-side */
 @media (max-width: 700px) {
+  /* Phones: panes stack, never squeezed side by side. Adding is
+     capped at 2 here (maxPanesForWidth); 3-4 panes opened on a wider
+     screen stack and scroll rather than vanishing. */
   .chat-body.is-split .chat-main {
     grid-template-columns: 1fr !important;
+    grid-template-rows: none;
+    grid-auto-rows: minmax(300px, 1fr);
+    overflow-y: auto;
+  }
+  .chat-body.is-split .chat-main.panes-2 {
     grid-template-rows: minmax(280px, 1fr) 6px minmax(280px, 1fr);
+    overflow-y: hidden;
   }
   .chat-body.is-split .chat-main > .chat-pane {
     grid-column: 1 !important;
     grid-row: auto !important;
     min-height: 280px;
-    overflow: auto;
+    overflow: hidden;
+    border-left: none;
   }
   .chat-split-bar {
     grid-column: 1 !important;
     cursor: row-resize;
     min-height: 6px;
   }
+  .chat-pane-bar { min-height: 40px; }
+  .chat-pane-bar-ctl button { width: 36px; height: 36px; }
+  .chat-pane-bar-agent { display: none; }
 }
 
 .palette-trigger {
@@ -927,6 +940,21 @@ html[data-awake="0"] *::after {
   .chat-body.is-split .chat-sessions .chat-session-search,
   .chat-body.is-split .chat-sessions .chat-new-session { display: none; }
   .chat-body.is-split .chat-sessions-title { display: none; }
+  /* Picking another pane needs the full rail back, list included. */
+  .chat-body.is-split.split-picking { grid-template-columns: 260px minmax(0, 1fr); }
+  .chat-body.is-split.split-picking .chat-sessions .chat-sessions-list,
+  .chat-body.is-split.split-picking .chat-sessions .chat-session-search,
+  .chat-body.is-split.split-picking .chat-sessions .chat-new-session { display: revert; }
+  .chat-body.is-split.split-picking .chat-sessions-title { display: revert; }
+}
+/* 3-4 panes: sessions rail yields its width to the panes (picker
+   still gets the full rail via split-picking above). */
+@media (max-width: 1400px) {
+  .chat-body.many-panes:not(.split-picking) { grid-template-columns: 44px minmax(0, 1fr); }
+  .chat-body.many-panes:not(.split-picking) .chat-sessions .chat-sessions-list,
+  .chat-body.many-panes:not(.split-picking) .chat-sessions .chat-session-search,
+  .chat-body.many-panes:not(.split-picking) .chat-sessions .chat-new-session,
+  .chat-body.many-panes:not(.split-picking) .chat-sessions-title { display: none; }
 }
 /* Narrow rail (portrait landscape pattern): title/toggle/New use the full
    160px without truncating the primary action. */

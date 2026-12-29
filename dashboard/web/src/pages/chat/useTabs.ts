@@ -1,27 +1,28 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { api, asApiError, errorMessage } from "../../lib/api";
 import type { Session, Tab } from "./types";
-import { emptySlot, nextTabSeq, type Slot } from "./slotState";
+import {
+  emptySlot, maxPanesForWidth, nextTabSeq, PANE_KEYS,
+  type PaneKey, type Slot,
+} from "./slotState";
 
 export type TabsDeps = {
   tabs: Tab[];
   setTabs: Dispatch<SetStateAction<Tab[]>>;
   activeTab: string;
   setActiveTab: (id: string) => void;
-  split: boolean;
-  splitId: string;
-  setSplitId: (id: string) => void;
-  setSplit: (v: boolean) => void;
-  focusedPane: "a" | "b";
-  setFocusedPane: (p: "a" | "b") => void;
+  /* Extra panes beyond the main one (pane a = activeTab). Pane keys
+     b/c/d map to extraPanes[0..2]; total panes = 1 + extraPanes.length. */
+  extraPanes: string[];
+  setExtraPanes: Dispatch<SetStateAction<string[]>>;
+  focusedPane: PaneKey;
+  setFocusedPane: (p: PaneKey) => void;
   setSplitPicker: (v: boolean) => void;
-  sessions: Session[];
-  slotRef: MutableRefObject<{ a: Slot; b: Slot }>;
-  setSlotA: Dispatch<SetStateAction<Slot>>;
-  setSlotB: Dispatch<SetStateAction<Slot>>;
+  slotRef: MutableRefObject<Record<PaneKey, Slot>>;
+  setSlot: (key: PaneKey) => Dispatch<SetStateAction<Slot>>;
   unsubscribe: (sid: string) => void;
-  loadInto: (s: Session, slot: "a" | "b") => Promise<void>;
-  loadIntoGuarded: (s: Session, slot: "a" | "b") => boolean;
+  loadInto: (s: Session, slot: PaneKey) => Promise<void>;
+  loadIntoGuarded: (s: Session, slot: PaneKey) => boolean;
   toast: (msg: string, tone?: "ok" | "warn" | "bad") => void;
   withReauth: <T>(fn: (password: string) => Promise<T>, promptTitle: string) => Promise<T>;
   termSinks: MutableRefObject<Map<string, (d: string) => void>>;
@@ -32,11 +33,15 @@ const closingTerminals = new Set<string>();
 
 export function useTabs(d: TabsDeps) {
   const {
-    tabs, setTabs, activeTab, setActiveTab, split, splitId, setSplitId,
-    setSplit, focusedPane, setFocusedPane, setSplitPicker, sessions,
-    slotRef, setSlotA, setSlotB, unsubscribe, loadInto, loadIntoGuarded,
+    tabs, setTabs, activeTab, setActiveTab, extraPanes, setExtraPanes,
+    focusedPane, setFocusedPane, setSplitPicker,
+    slotRef, setSlot, unsubscribe, loadInto, loadIntoGuarded,
     toast, withReauth, termSinks,
   } = d;
+
+  const paneIds = [activeTab, ...extraPanes].filter(Boolean);
+  const paneCount = Math.max(1, paneIds.length);
+
   function ensureTab(s: Session) {
     setTabs((prev) => {
       if (prev.find((t) => t.id === s.id)) return prev;
@@ -53,34 +58,73 @@ export function useTabs(d: TabsDeps) {
     });
   }
 
-  /* Clicking a session targets the FOCUSED pane. With split off that is
-     always the left pane; with split on, the pane you last clicked into.
-     `setFocusedPane` is called on pane click, so row clicks never surprise. */
+  /* Clicking a session targets the FOCUSED pane. With one pane that is
+     always pane a; with several, the pane you last clicked into. A
+     session already open in another pane just focuses that pane
+     (loadIntoGuarded), whatever agent it belongs to. */
   async function selectSession(s: Session) {
-    // Guard FIRST: if this session already occupies the other pane, abort
-    // entirely - no activeTab/splitId writes. (The evaluator reproduced the
-    // old corruption: toast shown, but splitId was still overwritten and
-    // the persisted split was silently lost on reload.)
-    const targetSlot = split ? focusedPane : "a";
+    const targetSlot = paneCount > 1 ? focusedPane : "a";
     if (!loadIntoGuarded(s, targetSlot)) return;
     ensureTab(s);
-    if (!split || focusedPane === "a") setActiveTab(s.id);
+    if (targetSlot === "a") setActiveTab(s.id);
+    else {
+      const idx = PANE_KEYS.indexOf(targetSlot) - 1;
+      setExtraPanes((prev) => prev.map((id, i) => (i === idx ? s.id : id)));
+    }
     await loadInto(s, targetSlot);
-    if (split && focusedPane === "b") setSplitId(s.id);
   }
 
+  /* Remove the pane at `index` (0 = main). Remaining panes shift left
+     with their slot contents, so a stream never lands in the wrong
+     conversation; closing the main pane promotes the next one. */
+  function closePaneAt(index: number) {
+    if (paneCount <= 1) return;
+    const ids = [activeTab, ...extraPanes];
+    const removed = ids[index];
+    if (removed) unsubscribe(removed);
+    const nextIds = ids.filter((_, i) => i !== index);
+    const slots = PANE_KEYS.map((k) => slotRef.current[k]);
+    const nextSlots = slots.filter((_, i) => i !== index);
+    PANE_KEYS.forEach((k, i) => setSlot(k)(nextSlots[i] ?? emptySlot()));
+    setActiveTab(nextIds[0] || "");
+    setExtraPanes(nextIds.slice(1));
+    setFocusedPane(PANE_KEYS[Math.min(index, nextIds.length - 1)] || "a");
+  }
+
+  function closePane(key: PaneKey) {
+    closePaneAt(PANE_KEYS.indexOf(key));
+  }
+
+  /* Rearrange: swap a pane with its neighbour (slots move with ids). */
+  function movePane(key: PaneKey, dir: -1 | 1) {
+    const i = PANE_KEYS.indexOf(key);
+    const j = i + dir;
+    if (j < 0 || j >= paneCount) return;
+    const ids = [activeTab, ...extraPanes];
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    const a = slotRef.current[PANE_KEYS[i]];
+    const b = slotRef.current[PANE_KEYS[j]];
+    setSlot(PANE_KEYS[i])(b);
+    setSlot(PANE_KEYS[j])(a);
+    setActiveTab(ids[0] || "");
+    setExtraPanes(ids.slice(1));
+    setFocusedPane(PANE_KEYS[j]);
+  }
 
   function removeTabLocal(id: string) {
     unsubscribe(id);
     setTabs((prev) => prev.filter((x) => x.id !== id));
-    if (split && splitId === id) {
-      closeSplit();
+    const idx = [activeTab, ...extraPanes].indexOf(id);
+    if (idx > 0) {
+      closePaneAt(idx);
+      return;
     }
     if (activeTab === id) {
-      setActiveTab("");
-      if (slotRef.current.a.sid === id) setSlotA(emptySlot());
-      if (slotRef.current.b.sid === id) {
-        setSlotB(emptySlot());
+      if (extraPanes.length) {
+        closePaneAt(0);
+      } else {
+        setActiveTab("");
+        if (slotRef.current.a.sid === id) setSlot("a")(emptySlot());
       }
     }
   }
@@ -122,58 +166,62 @@ export function useTabs(d: TabsDeps) {
     })();
   }
 
-  /* Split model (rebuilt): ONE split concept, chat sessions only.
-     - Entry: the "Split view" button (or a session row's "Open right" action)
-       opens a picker inline; choosing a session loads it into the right pane.
-       No click-history rituals, no hidden double-click gesture.
-     - Panes: left is the active tab, right is splitId. A session can never
-       occupy both (loadIntoGuarded). Focused pane receives row clicks.
-     - Divider: draggable + keyboard (arrow keys on the separator).
-     - Persistence: localStorage (tabs, splitId, ratio, focused pane). */
-  function openSplitWith(right: Session) {
-    const leftId = activeTab;
-    const left = sessions.find((x) => x.id === leftId) || sessions[0];
-    if (!left) {
-      toast("Open a conversation first, then split.", "warn");
+  /* Split model: up to four panes, any agents mixed. The main pane is
+     the active tab; added panes are extraPanes. Adding NEVER looks the
+     main session up in the current agent's list — that was the
+     cross-agent bug: switch pill to Hermes, pick its session, and the
+     "left pane" fallback resolved to that same Hermes session, so it
+     refused with "already the left pane". The only refusal now is a
+     session genuinely already open in a pane, or the screen cap. */
+  function addPane(session: Session) {
+    setSplitPicker(false);
+    if (paneIds.includes(session.id)) {
+      const idx = paneIds.indexOf(session.id);
+      setFocusedPane(PANE_KEYS[idx] || "a");
+      toast(`"${session.title}" is already open in a pane.`, "warn");
       return;
     }
-    if (right.id === left.id) {
-      toast(`"${right.title}" is already the left pane. Pick another session.`, "warn");
-      setSplitPicker(false);
+    const cap = maxPanesForWidth(window.innerWidth);
+    if (paneCount >= cap) {
+      toast(
+        cap < 4
+          ? `${cap} panes max on this screen — widen or rotate for more.`
+          : "Four panes max — close one to add another.",
+        "warn",
+      );
       return;
     }
-    ensureTab(right);
-    setActiveTab(left.id);
-    setSplitId(right.id);
-    setSplit(true);
-    setFocusedPane("b");
-    void loadInto(left, "a");
-    void loadInto(right, "b");
+    ensureTab(session);
+    const key = PANE_KEYS[paneCount];
+    setExtraPanes((prev) => [...prev, session.id]);
+    setFocusedPane(key);
+    void loadInto(session, key);
   }
 
-  function closeSplit() {
-    if (slotRef.current.b.sid) unsubscribe(slotRef.current.b.sid);
-    setSplit(false);
-    setSplitId("");
-    setSlotB(emptySlot());
-    setFocusedPane("a");
-  }
-
+  /* Split View button: open the picker to add a pane (switch agent
+     pills while it is open to pick from another agent). At the cap,
+     say so instead of a silent dead click. Closing panes is the × on
+     each pane bar. */
   function toggleSplit() {
-    if (split) {
-      closeSplit();
+    const cap = maxPanesForWidth(window.innerWidth);
+    if (paneCount >= cap) {
+      toast(
+        cap < 4
+          ? `${cap} panes max on this screen — widen or rotate for more.`
+          : "Four panes max — close one to add another.",
+        "warn",
+      );
       return;
     }
-    // No second session available -> say so instead of a silent dead click.
-    const leftId = activeTab;
-    const candidates = sessions.filter((x) => x.id !== leftId);
-    if (!candidates.length) {
-      toast("Open a second conversation to split the view.", "warn");
+    if (!activeTab) {
+      toast("Open a conversation first, then split.", "warn");
       return;
     }
     setSplitPicker(true);
   }
 
-
-  return { ensureTab, selectSession, removeTabLocal, closeTab, openSplitWith, closeSplit, toggleSplit };
+  return {
+    ensureTab, selectSession, removeTabLocal, closeTab,
+    addPane, closePane, movePane, toggleSplit, paneCount,
+  };
 }

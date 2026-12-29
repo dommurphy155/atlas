@@ -3,7 +3,7 @@ import { api, errorMessage } from "../../lib/api";
 import { Session, Tab } from "./types";
 import { markerFor, type Attachment } from "./attachments";
 import {
-  Slot, nextTabSeq, getDraft, clearDraft, restoreDraft,
+  PaneKey, Slot, nextTabSeq, getDraft, clearDraft, restoreDraft,
 } from "./slotState";
 
 /* Title helper: first prompt becomes the session name (single-spaced,
@@ -13,17 +13,18 @@ export function titleFromPrompt(prompt: string): string {
 }
 
 type SendDeps = {
-  slotRef: { current: Record<"a" | "b", Slot> };
-  setSlotA: (f: (prev: Slot) => Slot) => void;
-  setSlotB: (f: (prev: Slot) => Slot) => void;
+  slotRef: { current: Record<PaneKey, Slot> };
+  setSlot: (key: PaneKey) => (f: (prev: Slot) => Slot) => void;
   sessions: Session[];
   setSessions: (f: (prev: Session[]) => Session[]) => void;
   setTabs: (f: (prev: Tab[]) => Tab[]) => void;
   setActiveTab: Dispatch<SetStateAction<string>>;
+  /* Pane id list follows draft-materialise / history-adopt id swaps. */
+  onIdSwap?: (oldId: string, newId: string) => void;
   displayOf: (agent: string) => string;
   subscribe: (sid: string, after?: number) => void;
   unsubscribe: (sid: string) => void;
-  loadInto: (s: Session, slot: "a" | "b") => Promise<void>;
+  loadInto: (s: Session, slot: PaneKey) => Promise<void>;
   loadSessions: (agent: string) => Promise<void>;
   activeAgent: string;
   lastMutationAt: { current: number };
@@ -46,17 +47,17 @@ export function nextLocalId(): string {
    the list (the backend also filters message-less rows out of it). */
 export function useSend(deps: SendDeps) {
   const {
-    slotRef, setSlotA, setSlotB, sessions, setSessions, setTabs,
-    setActiveTab, displayOf, subscribe, unsubscribe, loadInto, loadSessions,
+    slotRef, setSlot, sessions, setSessions, setTabs,
+    setActiveTab, onIdSwap, displayOf, subscribe, unsubscribe, loadInto, loadSessions,
     activeAgent, lastMutationAt, toast,
   } = deps;
 
-  const sendInto = useCallback(async (text: string, slot: "a" | "b",
+  const sendInto = useCallback(async (text: string, slot: PaneKey,
                                       attachments: Attachment[] = []) => {
       const cur = slotRef.current[slot];
       const sid = cur.sid;
       if (!sid) return;
-      const set = slot === "a" ? setSlotA : setSlotB;
+      const set = setSlot(slot);
       // The optimistic bubble carries its own id so a failed send can remove
       // exactly this message from exactly this slot, even if the user switched
       // panes while the request was in flight.
@@ -128,6 +129,7 @@ export function useSend(deps: SendDeps) {
           // Follow the swap only if this draft is still the active tab;
           // never steal focus back from a tab opened meanwhile.
           setActiveTab((prev) => (prev === sid ? targetSid : prev));
+          onIdSwap?.(sid, targetSid);
           set((prev) =>
             prev.sid === sid
               ? {
@@ -225,7 +227,8 @@ export function useSend(deps: SendDeps) {
                 status: s.status,
               },
             ]);
-            setActiveTab(s.id);
+            if (slot === "a") setActiveTab(s.id);
+            onIdSwap?.(sid, s.id);
             await loadInto(s, slot);
           } else {
             await loadSessions(activeAgent);
@@ -249,6 +252,7 @@ export function useSend(deps: SendDeps) {
             ),
           );
           setActiveTab((prev) => (prev === targetSid ? sid : prev));
+          onIdSwap?.(targetSid, sid);
           set((prev) =>
             prev.sid === targetSid
               ? {
@@ -283,7 +287,7 @@ export function useSend(deps: SendDeps) {
         }
         toast(`Send failed: ${errorMessage(e)}`, "bad");
       }
-  }, [slotRef, setSlotA, setSlotB, sessions, setSessions, setTabs, setActiveTab, displayOf, subscribe, unsubscribe, loadInto, loadSessions, activeAgent, lastMutationAt, toast]);
+  }, [slotRef, setSlot, sessions, setSessions, setTabs, setActiveTab, onIdSwap, displayOf, subscribe, unsubscribe, loadInto, loadSessions, activeAgent, onIdSwap, lastMutationAt, toast]);
 
   return { sendInto };
 }

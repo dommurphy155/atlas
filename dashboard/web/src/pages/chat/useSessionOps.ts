@@ -1,6 +1,6 @@
 import { api, errorMessage } from "../../lib/api";
 import { Session, Tab } from "./types";
-import { Slot, emptySlot, transcriptCache, nextTabSeq } from "./slotState";
+import { PANE_KEYS, PaneKey, Slot, emptySlot, transcriptCache, nextTabSeq } from "./slotState";
 
 type SessionOpsDeps = {
   tabsRef: { current: Tab[] };
@@ -14,12 +14,10 @@ type SessionOpsDeps = {
   ask: (opts: { title: string; label?: string; placeholder?: string; secret?: boolean; confirmOnly?: boolean; confirm?: string }) => Promise<string>;
   withReauth: <T>(fn: (password: string) => Promise<T>, title: string) => Promise<T>;
   unsubscribe: (sid: string) => void;
-  slotRef: { current: Record<"a" | "b", Slot> };
-  setSlotA: (s: Slot) => void;
-  setSlotB: (s: Slot) => void;
-  splitId: string;
-  setSplit: (v: boolean) => void;
-  setSplitId: (id: string) => void;
+  slotRef: { current: Record<PaneKey, Slot> };
+  setSlot: (key: PaneKey) => (s: Slot) => void;
+  /* Removing a deleted session from whichever pane held it. */
+  onSessionDeleted: (id: string) => void;
   activeTab: string;
   lastMutationAt: { current: number };
   terminalInFlight: { current: boolean };
@@ -32,7 +30,7 @@ export function useSessionOps(deps: SessionOpsDeps) {
   const {
     tabsRef, setTabs, setActiveTab, setSessions, sessions, setActiveAgent,
     displayOf, selectSession, ask, withReauth, unsubscribe, slotRef,
-    setSlotA, setSlotB, splitId, setSplit, setSplitId, activeTab,
+    setSlot, onSessionDeleted, activeTab,
     lastMutationAt, terminalInFlight, toast,
   } = deps;
 
@@ -107,12 +105,9 @@ export function useSessionOps(deps: SessionOpsDeps) {
       lastMutationAt.current = Date.now();
       unsubscribe(s.id);
       transcriptCache.delete(s.id);
-      if (slotRef.current.a.sid === s.id) setSlotA(emptySlot());
-      if (slotRef.current.b.sid === s.id) setSlotB(emptySlot());
-      if (splitId === s.id) {
-        setSplit(false);
-        setSplitId("");
-      }
+      for (const k of PANE_KEYS)
+        if (slotRef.current[k].sid === s.id) setSlot(k)(emptySlot());
+      onSessionDeleted(s.id);
       if (activeTab === s.id) setActiveTab("");
       setSessions((prev) => prev.filter((x) => x.id !== s.id));
       setTabs((prev) => prev.filter((x) => x.id !== s.id));
