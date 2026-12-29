@@ -4,26 +4,38 @@ import atlasLogo from "./assets/atlas-logo.png";
 import Sidebar, { sectionForPage } from "./components/Sidebar";
 import PhoneNav from "./components/PhoneNav";
 import TopBar from "./components/TopBar";
-import Palette from "./components/Palette";
 import PaneBoundary from "./components/PaneBoundary";
 import Overview from "./pages/Overview";
-import Keypool from "./pages/Keypool";
-import Models from "./pages/Models";
-import Live from "./pages/Live";
-import Analytics from "./pages/Analytics";
-import Config from "./pages/Config";
-import Appearance from "./pages/Appearance";
-import System from "./pages/System";
-import Logs from "./pages/Logs";
-import Security from "./pages/Security";
-import Setup from "./pages/Setup";
-import Login from "./pages/Login";
-import Harnesses from "./pages/Harnesses";
-import Git from "./pages/Git";
+/* Every non-landing page is its own chunk, loaded on first visit.
+   Overview stays eager: it is the landing page. */
+const Keypool = lazy(() => import("./pages/Keypool"));
+const Models = lazy(() => import("./pages/Models"));
+const Live = lazy(() => import("./pages/Live"));
+const Analytics = lazy(() => import("./pages/Analytics"));
+const Config = lazy(() => import("./pages/Config"));
+const Appearance = lazy(() => import("./pages/Appearance"));
+const System = lazy(() => import("./pages/System"));
+const Logs = lazy(() => import("./pages/Logs"));
+const Security = lazy(() => import("./pages/Security"));
+const Setup = lazy(() => import("./pages/Setup"));
+const Login = lazy(() => import("./pages/Login"));
+const Harnesses = lazy(() => import("./pages/Harnesses"));
+const Git = lazy(() => import("./pages/Git"));
 /* Chat (xterm + markdown) is the heavy chunk: load it on first visit. */
 const Chat = lazy(() => import("./pages/chat/Chat"));
 /* Docs is a big static text page: load it on first visit too. */
 const DocsPage = lazy(() => import("./pages/DocsPage"));
+const Palette = lazy(() => import("./components/Palette"));
+
+function Lazy({ children }: { children: React.ReactNode }) {
+  return (
+    <Suspense
+      fallback={<div className="skeleton" style={{ height: 420 }} aria-busy="true" />}
+    >
+      {children}
+    </Suspense>
+  );
+}
 import { ToastProvider } from "./components/Toast";
 import { ActiveCtx, usePageAwake } from "./lib/usePolling";
 import { useWorkspace } from "./lib/workspace";
@@ -35,46 +47,34 @@ function Page({ page, go, user }: { page: string; go: (p: string) => void; user:
     case "overview":
       return <Overview go={go} />;
     case "keypool":
-      return <Keypool go={go} />;
+      return <Lazy><Keypool go={go} /></Lazy>;
     case "models":
-      return <Models />;
+      return <Lazy><Models /></Lazy>;
     case "harnesses":
-      return <Harnesses />;
+      return <Lazy><Harnesses /></Lazy>;
     case "live":
-      return <Live go={go} />;
+      return <Lazy><Live go={go} /></Lazy>;
     case "analytics":
-      return <Analytics go={go} />;
+      return <Lazy><Analytics go={go} /></Lazy>;
     case "config":
-      return <Config />;
+      return <Lazy><Config /></Lazy>;
     case "appearance":
-      return <Appearance />;
+      return <Lazy><Appearance /></Lazy>;
     case "system":
-      return <System />;
+      return <Lazy><System /></Lazy>;
     case "logs":
-      return <Logs go={go} />;
+      return <Lazy><Logs go={go} /></Lazy>;
     case "security":
-      return <Security />;
+      return <Lazy><Security /></Lazy>;
     case "git":
-      return <Git />;
+      return <Lazy><Git /></Lazy>;
     case "docs":
       return (
-        <Suspense
-          fallback={
-            <div className="skeleton" style={{ height: 420 }} aria-busy="true" />
-          }
-        >
-          <DocsPage go={go} />
-        </Suspense>
+        <Lazy><DocsPage go={go} /></Lazy>
       );
     case "chat":
       return (
-        <Suspense
-          fallback={
-            <div className="skeleton" style={{ height: 420 }} aria-busy="true" />
-          }
-        >
-          <Chat go={go} user={user} />
-        </Suspense>
+        <Lazy><Chat go={go} user={user} /></Lazy>
       );
     default:
       return null;
@@ -209,8 +209,8 @@ export default function App() {
         <img className="boot-logo" src={atlasLogo} alt="Atlas" />
       </div>
     );
-  if (phase === "setup") return <Setup onDone={boot} />;
-  if (phase === "login") return <Login onDone={boot} />;
+  if (phase === "setup") return <Lazy><Setup onDone={boot} /></Lazy>;
+  if (phase === "login") return <Lazy><Login onDone={boot} /></Lazy>;
 
   /* Visited pages stay mounted (state survives); only the current page is
      visible/focusable. Hidden panes are inert + aria-hidden. */
@@ -293,7 +293,7 @@ export default function App() {
           go("chat");
         }}
       />
-      <Palette open={palette} onClose={() => setPalette(false)} onGo={go} />
+      {palette && (<Lazy><Palette open={palette} onClose={() => setPalette(false)} onGo={go} /></Lazy>)}
     </ToastProvider>
   );
 }

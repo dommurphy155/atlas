@@ -1,6 +1,8 @@
+import { lazy, Suspense } from "react";
 import { MessageSquare } from "lucide-react";
 import Conversation from "./Conversation";
-import TerminalPane from "./TerminalPane";
+/* xterm only loads when a terminal tab is actually opened. */
+const TerminalPane = lazy(() => import("./TerminalPane"));
 import type { Agent, PermissionMode, Session, Tab } from "./types";
 import type { Slot } from "./slotState";
 
@@ -79,6 +81,7 @@ export default function PaneView(p: PaneViewProps) {
             </span>
           )}
         </div>
+        <Suspense fallback={<div className="skeleton" style={{ height: 300 }} aria-busy="true" />}>
         <TerminalPane
           key={t.id}
           tid={t.id}
@@ -87,6 +90,7 @@ export default function PaneView(p: PaneViewProps) {
           unsubscribe={p.unsubscribe}
           registerOutput={p.registerOutput}
         />
+        </Suspense>
       </div>
     );
   }

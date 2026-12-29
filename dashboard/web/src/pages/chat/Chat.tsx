@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useCallback } from "react";
 import { Bell, Maximize2, Minimize2, PanelLeft } from "lucide-react";
 import { api, errorMessage } from "../../lib/api";
 import { usePolling } from "../../lib/usePolling";
@@ -20,7 +20,8 @@ import { useSessionOps } from "./useSessionOps";
 import { useFrameApply } from "./useFrameApply";
 import { useChatActions } from "./useChatActions";
 import PaneView from "./PaneView";
-import RoomWorkspace from "./room/RoomWorkspace";
+/* Multi-Chat room loads on first switch to it. */
+const RoomWorkspace = lazy(() => import("./room/RoomWorkspace"));
 import Shortcuts from "./Shortcuts";
 import { notifyEnabled, setNotifyEnabled } from "./notify";
 import { Agent, Session, Notification, Tab, PermissionMode } from "./types";
@@ -1143,7 +1144,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
       )}
 
       {multiActive ? (
-        <RoomWorkspace user={user} proxyDown={proxyDown} />
+        <Suspense fallback={<div className="skeleton" style={{ height: 420 }} aria-busy="true" />}><RoomWorkspace user={user} proxyDown={proxyDown} /></Suspense>
       ) : (
         <>
 
