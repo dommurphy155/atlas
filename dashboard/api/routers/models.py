@@ -5,7 +5,14 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from .. import security
-from ..deps import client_ip, rate_limit, require_csrf, require_reauth_strict, require_session
+from ..deps import (
+    client_ip,
+    rate_limit,
+    require_csrf,
+    require_reauth,
+    require_reauth_strict,
+    require_session,
+)
 from ..services import config_service, local_discovery_service, model_service
 from ..services.local_discovery_service import LocalDiscoveryError
 
@@ -48,10 +55,40 @@ def get_local(request: Request) -> dict:
 
 @router.post("/models/local/test")
 def test_local(body: LocalBody, request: Request) -> dict:
+    """Probe a caller-supplied local endpoint — an SSRF-shaped surface.
+
+    Step-up reauth (fresh password, or one proved inside the reauth
+    window at login; a passwordless local-session has no stamp and must
+    supply the password) plus the loopback/private/configured-only URL
+    guard in model_service. Link-local/metadata targets are blocked.
+    """
     require_session(request)
     require_csrf(request)
     rate_limit(request, 20, window=60)
-    return model_service.test_local(body.base_url, body.api_key)
+    if not require_reauth(request, body.password, allow_window=True):
+        raise HTTPException(
+            403, "Reauthentication failed — enter your dashboard "
+                 "password and retry")
+    configured = []
+    try:
+        settings = config_service.local_settings()
+        configured = [settings.get("base_url") or ""]
+        for slot in ("custom", "managed"):
+            if isinstance(settings.get(slot), dict):
+                configured.append(settings[slot].get("base_url") or "")
+    except Exception:  # noqa: BLE001 — no config: localhost/private only
+        configured = []
+    try:
+        url = model_service.validate_local_base_url(body.base_url, configured)
+    except ValueError as exc:
+        security.audit("local_model_test_blocked", "", client_ip(request),
+                       str(exc))
+        raise HTTPException(400, str(exc)) from None
+    from urllib.parse import urlparse
+    parsed = urlparse(url)
+    security.audit("local_model_test", "", client_ip(request),
+                   f"{parsed.scheme}://{parsed.hostname}:{parsed.port or ''}")
+    return model_service.test_local(url, body.api_key, configured)
 
 
 @router.post("/models/local")

@@ -402,7 +402,43 @@ async def security_txt():
 # ---------------------------------------------------------------------------
 # Startup / shutdown
 # ---------------------------------------------------------------------------
+def _harden_file_permissions() -> None:
+    """Private-by-default files: umask 0077 + tighten existing logs.
+
+    Dashboard/proxy/runtime logs can carry prompts, paths and key-shaped
+    strings; created under a default 0022 umask they were world-readable
+    on a shared box. The umask covers everything this process creates
+    from now on (DB/WAL, backups, attachments, token); existing log
+    files are chmodded 0600. The systemd unit also sets UMask=0077 so
+    the append-mode dashboard.log is private from its first byte.
+    """
+    import os
+    try:
+        os.umask(0o077)
+    except (AttributeError, OSError):  # Windows: ACLs, no umask
+        pass
+    for path in (_config.PROXY_LOG, _config.RUNTIME_LOG,
+                 _config.DASHBOARD_LOG):
+        try:
+            if path.is_file() and not path.is_symlink():
+                os.chmod(path, 0o600)
+        except OSError:
+            pass
+
+
 def _startup() -> None:
+    _harden_file_permissions()
+    # Local-session token for the TUI (0600 in the data dir). Failure is
+    # loud but not fatal: password login still works, and the endpoint
+    # fails closed without a readable token file.
+    try:
+        from .deps import ensure_local_token
+        ensure_local_token()
+    except Exception:  # noqa: BLE001
+        import logging
+        logging.warning(
+            "local-session token unavailable; TUI local login disabled "
+            "until the data dir is writable", exc_info=True)
     db.init_db()
     log_service.bootstrap()
     log_service.poll()

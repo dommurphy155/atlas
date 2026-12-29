@@ -89,6 +89,12 @@ PUBLIC_TLS = _env_bool("DASHBOARD_PUBLIC_TLS", "0")
 
 DATA_DIR = Path(os.environ.get("DASHBOARD_DATA_DIR", str(Path(os.environ["ATLAS_DATA_DIR"]) / "dashboard" if os.environ.get("ATLAS_DATA_DIR") else REPO_ROOT / "data" / "dashboard")))
 DB_PATH = Path(os.environ.get("DASHBOARD_DB", str(DATA_DIR / "atlas.db")))
+# Passwordless local-session (TUI) token: generated on startup, 0600, in the
+# dashboard data dir beside the DB (data/dashboard/local_token by default).
+# Only a client that can read this file may mint a local session; loopback
+# alone is NOT enough (a tunnel/nginx on this host also peers from loopback).
+LOCAL_TOKEN_PATH = Path(os.environ.get(
+    "DASHBOARD_LOCAL_TOKEN_FILE", str(DATA_DIR / "local_token")))
 
 # Proxy base — the admin API reads live state from the running proxy over HTTP.
 # ATLAS_PROXY_URL wins when set explicitly; otherwise derive from the same
@@ -117,6 +123,10 @@ ATLAS_ROOT = REPO_ROOT
 PROXY_LOG = Path(os.environ.get("ATLAS_PROXY_LOG", str(REPO_ROOT / "proxy" / "logs" / "atlas-proxy.log")))
 PROXY_LOG_DIR = PROXY_LOG.parent
 RUNTIME_LOG = Path(os.environ.get("ATLAS_RUNTIME_LOG", str(REPO_ROOT / "data" / "run.log")))
+DASHBOARD_LOG = Path(os.environ.get("ATLAS_DASHBOARD_LOG", str(
+    Path(os.environ["ATLAS_DATA_DIR"]) / "dashboard.log"
+    if os.environ.get("ATLAS_DATA_DIR")
+    else REPO_ROOT / "data" / "dashboard.log")))
 def _resolve_env_file() -> Path:
     """ATLAS_ENV_FILE > ATLAS_DATA_DIR/.env (npm) > <repo>/.env (GitHub).
 
@@ -194,4 +204,4 @@ SECURITY_CONTACT = os.environ.get("DASHBOARD_SECURITY_CONTACT", "security@atlas.
 
 
 def ensure_data_dir() -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    DATA_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)

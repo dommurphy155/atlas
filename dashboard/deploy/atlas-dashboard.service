@@ -12,6 +12,9 @@ WorkingDirectory=/root/atlas
 ExecStart=/root/atlas/.venv/bin/python -m dashboard.api.main
 Restart=always
 RestartSec=3
+# Logs/DB/token private from creation (dashboard.log is append-opened by
+# systemd before the process can set its own umask).
+UMask=0077
 
 # Bind to loopback: nginx is the only way in, TLS terminates there.
 # Set DASHBOARD_HOST=0.0.0.0 only for a trusted LAN, never for the internet.

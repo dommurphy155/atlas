@@ -443,7 +443,7 @@ export default function Models() {
               <button className="btn" disabled={busy} onClick={async () => {
                 setBusy(true); setLocalStatus("");
                 try {
-                  const r = await api.testLocal(localUrl, localKey || undefined);
+                  const r = await api.testLocal(localUrl, localKey || undefined, localPw || undefined);
                   if (r.ok) {
                     setLocalStatus(`Connected — ${r.count ?? r.models.length} model(s) found.`);
                     if (!localModel && r.models[0]) setLocalModel(r.models[0].id);

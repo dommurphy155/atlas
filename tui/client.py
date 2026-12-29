@@ -1,18 +1,60 @@
 """Local dashboard API client for the Atlas TUI.
 
 Talks to the dashboard HTTP API on loopback (default 127.0.0.1:8080) with
-the same session cookie + CSRF double-submit the web UI uses. Credentials
-Loopback needs no password: the dashboard mints a local-trust session for
-direct 127.0.0.1 connections (proxied/public requests are denied server
--side). Credentials (ATLAS_TUI_USERNAME / ATLAS_TUI_PASSWORD, else login
-form) are only a fallback for a remote ATLAS_TUI_URL.
+the same session cookie + CSRF double-submit the web UI uses. Loopback
+needs no password, but it does need proof of local file access: the
+dashboard mints a local session only for a direct loopback caller
+presenting X-Atlas-Local-Token matching the 0600 token file in the
+dashboard data dir (proxied/tunnelled requests are denied server-side).
+Credentials (ATLAS_TUI_USERNAME / ATLAS_TUI_PASSWORD, else login form)
+are only a fallback for a remote ATLAS_TUI_URL — the token is never
+sent to a non-loopback URL.
 """
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
+
+
+def _local_token() -> str:
+    """Read the dashboard's local-session token file, if present.
+
+    Mirrors dashboard.api.config: DASHBOARD_LOCAL_TOKEN_FILE wins, then
+    DASHBOARD_DATA_DIR/local_token, ATLAS_DATA_DIR/dashboard/local_token,
+    else <repo>/data/dashboard/local_token (repo data/local_token also
+    checked for hand-placed tokens).
+    """
+    candidates: list[Path] = []
+    explicit = os.environ.get("DASHBOARD_LOCAL_TOKEN_FILE") or \
+        os.environ.get("ATLAS_LOCAL_TOKEN_FILE")
+    if explicit:
+        candidates.append(Path(explicit))
+    if os.environ.get("DASHBOARD_DATA_DIR"):
+        candidates.append(Path(os.environ["DASHBOARD_DATA_DIR"]) / "local_token")
+    if os.environ.get("ATLAS_DATA_DIR"):
+        candidates.append(
+            Path(os.environ["ATLAS_DATA_DIR"]) / "dashboard" / "local_token")
+    repo = Path(__file__).resolve().parent.parent
+    candidates.append(repo / "data" / "dashboard" / "local_token")
+    candidates.append(repo / "data" / "local_token")
+    for path in candidates:
+        try:
+            token = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if token:
+            return token
+    return ""
+
+
+def _is_loopback_url(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return host in ("localhost", "::1") or host.startswith("127.") \
+        or host.endswith(".localhost")
 
 
 class AtlasClient:
@@ -37,9 +79,15 @@ class AtlasClient:
         return data
 
     def local_login(self) -> bool:
-        """Passwordless loopback session; False if server denies (remote)."""
+        """Token-backed loopback session; False if server denies (remote)."""
         try:
-            r = self._http.post("/api/auth/local-session", json={})
+            headers = {}
+            if _is_loopback_url(getattr(self, "base_url", "")):
+                token = _local_token()
+                if token:
+                    headers["X-Atlas-Local-Token"] = token
+            r = self._http.post("/api/auth/local-session", json={},
+                                headers=headers)
             if r.status_code != 200:
                 return False
             data = r.json()

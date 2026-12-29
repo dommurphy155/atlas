@@ -11,8 +11,14 @@ from ..config import (
     SESSION_ABSOLUTE_SECONDS,
     SESSION_COOKIE,
 )
-from ..deps import (CSRF_COOKIE, client_ip, is_direct_loopback, rate_bucket,
-                    rate_limit, require_session)
+from ..deps import (
+    CSRF_COOKIE,
+    client_ip,
+    local_session_allowed,
+    rate_bucket,
+    rate_limit,
+    require_session,
+)
 
 router = APIRouter(prefix="/api", tags=["auth"])
 
@@ -153,19 +159,21 @@ def login(body: LoginBody, request: Request, response: Response) -> dict:
 
 @router.post("/auth/local-session")
 def local_session(request: Request, response: Response) -> dict:
-    """Passwordless session for direct loopback clients (the TUI).
+    """Passwordless session for local clients holding the token (the TUI).
 
-    Local shell access already implies full control of this machine, so
-    demanding the dashboard password in a terminal on the box is theatre.
-    Only direct loopback qualifies: proxied requests (nginx public URL)
-    carry forwarding headers and are denied — see deps.is_direct_loopback
-    for the threat model. The minted session gets NO reauth stamp, so
-    step-up actions (password change, secret reveal) still demand the
+    Loopback alone is not a credential: nginx and the Atlas tunnel also
+    peer from 127.0.0.1, and any local process could reach this port.
+    The caller must be direct loopback with NO tunnel/forwarding markers
+    AND present X-Atlas-Local-Token matching the 0600 token file in the
+    dashboard data dir (or the operator opted into loopback-only trust
+    via ATLAS_ALLOW_LOCAL_SESSION=1) — see deps.local_session_allowed.
+    The minted session gets NO reauth stamp, so step-up actions
+    (password change, secret reveal, local-model test) still demand the
     password exactly as before.
     """
-    if not is_direct_loopback(request):
+    if not local_session_allowed(request):
         security.audit("local_session_denied", "", client_ip(request))
-        raise HTTPException(403, "Local session is loopback-only")
+        raise HTTPException(403, "Local session denied")
     rate_limit(request, 10, window=60)
     admin = security.get_admin()
     if not admin:

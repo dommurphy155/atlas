@@ -12,8 +12,12 @@ runtime layer, exactly as `atlas switch` does.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
+import socket
 import sys
 from typing import Any
+from collections.abc import Iterable
+from urllib.parse import urlparse
 
 from ..config import ATLAS_ROOT
 
@@ -134,8 +138,120 @@ def catalogue(provider: str, refresh: bool = False,
     }
 
 
-def test_local(base_url: str, api_key: str | None = None) -> dict[str, Any]:
+# ---------------------------------------------------------------------------
+# Local-endpoint SSRF guard for the test probe.
+#
+# A session holder must not turn the dashboard into a port scanner / cloud
+# metadata reader: the probe target has to be loopback, RFC1918/ULA/CGNAT
+# (Tailscale) private, localhost, or the already-configured local endpoint
+# (whose hostname must still resolve only to such addresses). Link-local
+# and well-known metadata addresses are blocked even if "configured".
+# ---------------------------------------------------------------------------
+_ALLOWED_LOCAL_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+    "100.64.0.0/10", "::1/128", "fc00::/7",
+))
+_METADATA_IPS = {ipaddress.ip_address(a) for a in (
+    "169.254.169.254", "169.254.170.2", "100.100.100.100",
+    "fd00:ec2::254",
+)}
+_METADATA_HOSTS = {"metadata.google.internal", "metadata", "instance-data"}
+
+
+def _ip_allowed(ip) -> bool:
+    if getattr(ip, "ipv4_mapped", None) is not None:
+        ip = ip.ipv4_mapped
+    # NB: no is_reserved check — ::1 counts as reserved in ipaddress.
+    if ip in _METADATA_IPS or ip.is_link_local or ip.is_multicast \
+            or ip.is_unspecified:
+        return False
+    return any(ip in net for net in _ALLOWED_LOCAL_NETS
+               if ip.version == net.version)
+
+
+def _parse_local_url(base_url: str):
+    raw = (base_url or "").strip()
+    if not raw or any(c.isspace() or ord(c) < 0x20 for c in raw):
+        raise ValueError("Local URL is required")
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Local URL must be http(s)://host[:port]")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("Local URL must not carry credentials, query or fragment")
+    try:
+        _ = parsed.port
+    except ValueError:
+        raise ValueError("Local URL has an invalid port") from None
+    return raw, parsed
+
+
+def validate_local_base_url(base_url: str,
+                            configured: Iterable[str] = ()) -> str:
+    """Return the URL if it is a permissible local probe target.
+
+    Raises ValueError otherwise. Hostnames other than localhost are only
+    allowed when scheme/host/port exactly match a configured local
+    endpoint AND every resolved address is loopback/private (never
+    link-local/metadata/public) — a configured name must not become a
+    DNS-rebinding route to the metadata service.
+    """
+    raw, parsed = _parse_local_url(base_url)
+    host = parsed.hostname.lower().rstrip(".")
+    if host in _METADATA_HOSTS:
+        raise ValueError("Local URL host is blocked (metadata endpoint)")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if _ip_allowed(ip):
+            return raw
+        raise ValueError(
+            "Local URL must be a loopback/private address "
+            "(link-local, metadata and public addresses are blocked)")
+    if host == "localhost" or host.endswith(".localhost"):
+        return raw
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    configured_match = False
+    for candidate in configured or ():
+        try:
+            _, other = _parse_local_url(candidate)
+        except ValueError:
+            continue
+        other_port = other.port or (443 if other.scheme == "https" else 80)
+        if (other.scheme == parsed.scheme
+                and (other.hostname or "").lower().rstrip(".") == host
+                and other_port == port):
+            configured_match = True
+            break
+    if not configured_match:
+        raise ValueError(
+            "Local URL host must be localhost, a loopback/private IP, "
+            "or the configured local endpoint")
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except OSError:
+        raise ValueError("Configured local endpoint does not resolve") from None
+    resolved = []
+    for info in infos:
+        try:
+            resolved.append(ipaddress.ip_address(info[4][0]))
+        except ValueError:
+            raise ValueError("Configured local endpoint resolves oddly") from None
+    if not resolved or not all(_ip_allowed(a) for a in resolved):
+        raise ValueError(
+            "Configured local endpoint must resolve only to "
+            "loopback/private addresses")
+    return raw
+
+
+def test_local(base_url: str, api_key: str | None = None,
+               configured: Iterable[str] = ()) -> dict[str, Any]:
     """Probe a local endpoint (GET /v1/models) without saving anything."""
+    try:
+        base_url = validate_local_base_url(base_url, configured)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc), "models": []}
     m = _models_mod()
     # Never send the stored key to a caller-supplied URL: omitting
     # api_key must mean "no key", not "use the saved one" (that would

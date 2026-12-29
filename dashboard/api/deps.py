@@ -3,15 +3,20 @@ from __future__ import annotations
 
 import hmac
 import ipaddress
+import os
 import secrets
+import stat
+import tempfile
+from pathlib import Path
 
 from fastapi import HTTPException, Request
 
 from . import security
-from .config import REAUTH_WINDOW_SECONDS, SESSION_COOKIE, TRUSTED_PROXIES
+from .config import LOCAL_TOKEN_PATH, REAUTH_WINDOW_SECONDS, SESSION_COOKIE, TRUSTED_PROXIES
 
 CSRF_COOKIE = "atlas_csrf"
 CSRF_HEADER = "x-csrf-token"
+LOCAL_TOKEN_HEADER = "x-atlas-local-token"
 
 
 def _is_trusted_proxy(ip_str: str) -> bool:
@@ -29,6 +34,13 @@ def _is_trusted_proxy(ip_str: str) -> bool:
     return False
 
 
+def _is_loopback_peer(peer: str) -> bool:
+    try:
+        return ipaddress.ip_address(peer).is_loopback
+    except ValueError:
+        return False
+
+
 def client_ip(request: Request) -> str:
     """Real client IP, validated against the trusted proxy chain.
 
@@ -37,11 +49,29 @@ def client_ip(request: Request) -> str:
     local client forge the header, which defeated lockout, rate limiting and
     audit integrity. X-Forwarded-For is walked right-to-left and only trusted
     when every hop closer than the real client is a known proxy.
+
+    X-Atlas-Client-IP is stamped by the Atlas tunnel process on this host,
+    so it is honoured ONLY from a loopback peer — a remote caller setting
+    it directly gets their socket address. It is also ignored when generic
+    forwarding headers are present: that is the nginx path, where nginx
+    overwrites X-Forwarded-For/X-Real-IP but would pass a client-supplied
+    X-Atlas-* header through untouched, so the generic chain (which nginx
+    does control) wins there. The tunnel must strip inbound X-Atlas-*
+    headers before stamping its own.
     """
     peer = request.client.host if request.client else "unknown"
     peer_trusted = _is_trusted_proxy(peer)
 
     forwarded = request.headers.get("x-forwarded-for", "").strip()
+    real = request.headers.get("x-real-ip", "").strip()
+    atlas_ip = request.headers.get("x-atlas-client-ip", "").strip()
+    if atlas_ip and not forwarded and not real and _is_loopback_peer(peer):
+        try:
+            if "%" not in atlas_ip:  # no zone ids in a session identity
+                return str(ipaddress.ip_address(atlas_ip))
+        except ValueError:
+            pass  # malformed: fall through to the socket peer
+
     if forwarded and peer_trusted:
         chain = [h.strip() for h in forwarded.split(",") if h.strip()]
         for hop in reversed(chain):
@@ -49,7 +79,6 @@ def client_ip(request: Request) -> str:
                 return hop
         return chain[0] if chain else peer
 
-    real = request.headers.get("x-real-ip", "").strip()
     if real and peer_trusted:
         return real
 
@@ -58,31 +87,125 @@ def client_ip(request: Request) -> str:
     return peer
 
 
-PROXY_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded", "via",
-                 "x-forwarded-host", "x-forwarded-proto")
+PROXY_HEADERS = (
+    "x-forwarded-for", "x-real-ip", "forwarded", "via",
+    "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port",
+    "x-forwarded-server", "x-original-forwarded-for", "x-client-ip",
+    "true-client-ip", "cf-connecting-ip", "x-cluster-client-ip",
+    # Atlas tunnel markers: the tunnel peers from loopback like nginx,
+    # so its stamps must deny local trust exactly like forwarding headers.
+    "x-atlas-tunnel", "x-atlas-client-ip",
+)
+
+
+def _has_proxy_header(request: Request) -> bool:
+    try:
+        names = {str(k).lower() for k in request.headers.keys()}
+    except Exception:  # noqa: BLE001 — odd test doubles: fall back to get()
+        names = set()
+    if names:
+        return any(n in PROXY_HEADERS or n.startswith("x-forwarded-")
+                   for n in names)
+    return any(request.headers.get(h) for h in PROXY_HEADERS)
 
 
 def is_direct_loopback(request: Request) -> bool:
     """True only for a direct loopback connection, never a proxied one.
 
-    Threat model for local-trust session bootstrap (TUI): anyone who can
-    open a TCP connection to 127.0.0.1 already has local code execution /
-    shell on this machine, so a dashboard password adds nothing. BUT the
-    public dashboard is served by nginx on this same host proxying to
-    127.0.0.1 — those requests also arrive from a loopback peer. They are
-    distinguishable: nginx stamps X-Forwarded-For / X-Real-IP (and any
-    sane reverse proxy stamps some forwarding header). Presence of ANY
-    proxy header therefore denies local trust, even from loopback. A
-    remote attacker cannot remove headers nginx adds; a local attacker
-    who can forge a direct connection already owns the box.
+    The public dashboard is served by nginx / the Atlas tunnel on this
+    same host proxying to 127.0.0.1 — those requests also arrive from a
+    loopback peer. They are distinguishable: nginx stamps forwarding
+    headers, the tunnel stamps X-Atlas-Tunnel / X-Atlas-Client-IP.
+    Presence of ANY such header therefore denies local trust, even from
+    loopback. A remote attacker cannot remove headers the proxy adds.
+    NOTE: this alone no longer mints a session — see local_session_allowed.
     """
     peer = request.client.host if request.client else ""
+    return _is_loopback_peer(peer) and not _has_proxy_header(request)
+
+
+# ---------------------------------------------------------------------------
+# Local-session token (TUI bootstrap)
+#
+# Loopback peer alone used to be enough. That is not a credential: any
+# local process (sandboxed agent, SSRF in another local service, a tunnel
+# that forgets a marker header) could mint a full admin session. Now the
+# caller must also prove it can read a 0600 token file in the dashboard
+# data dir (generated on startup; the TUI reads it), OR the operator has
+# explicitly opted back into loopback-only trust with
+# ATLAS_ALLOW_LOCAL_SESSION=1 in the DASHBOARD's environment (default
+# off; never enable it when the dashboard is served via a tunnel).
+# Tunnel/forwarding markers deny unconditionally, token or not.
+# ---------------------------------------------------------------------------
+def ensure_local_token(path: Path | None = None) -> str:
+    """Return the local-session token, generating it 0600 if absent.
+
+    An existing token (>=32 chars) is kept and re-tightened to 0600; a
+    missing/empty/short one is replaced atomically. A symlinked token
+    path is refused outright (fail closed) rather than followed.
+    """
+    token_path = Path(path) if path is not None else LOCAL_TOKEN_PATH
+    token_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
-        if not ipaddress.ip_address(peer).is_loopback:
-            return False
-    except ValueError:
+        os.chmod(token_path.parent, 0o700)
+    except OSError:
+        pass
+    try:
+        st = token_path.lstat()
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise OSError(f"local token path is not a regular file: {token_path}")
+        existing = token_path.read_text(encoding="utf-8").strip()
+        if len(existing) >= 32:
+            try:
+                os.chmod(token_path, 0o600)
+            except OSError:
+                pass
+            return existing
+    token = secrets.token_urlsafe(32)
+    fd, tmp = tempfile.mkstemp(dir=str(token_path.parent),
+                               prefix=".local_token.", suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(token + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, token_path)
+        try:
+            os.chmod(token_path, 0o600)
+        except OSError:
+            pass
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return token
+
+
+def local_token_valid(request: Request) -> bool:
+    supplied = (request.headers.get(LOCAL_TOKEN_HEADER) or "").strip()
+    if not supplied:
         return False
-    return not any(request.headers.get(h) for h in PROXY_HEADERS)
+    try:
+        expected = ensure_local_token()
+    except Exception:  # noqa: BLE001 — unreadable token file: fail closed
+        return False
+    return hmac.compare_digest(supplied.encode(), expected.encode())
+
+
+def local_session_allowed(request: Request) -> bool:
+    """Direct loopback, no tunnel/proxy markers, AND (token | opt-in)."""
+    if not is_direct_loopback(request):
+        return False
+    if local_token_valid(request):
+        return True
+    return os.environ.get("ATLAS_ALLOW_LOCAL_SESSION", "").strip().lower() \
+        in ("1", "true", "yes", "on")
 
 
 def csrf_token_for(request: Request) -> str:
