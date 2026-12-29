@@ -1534,3 +1534,22 @@ body.kb-open .main-chat { height: var(--vvh, 100dvh); }
 body.kb-open .phone-nav { display: none; }
 body.kb-open .content-chat { padding-bottom: 0; }
 body.kb-open .chat-composer { padding-bottom: 8px; }
+
+/* Chat redesign responsive: pills scroll as one row on small screens,
+   meta right side yields, composer keeps attach/model/permission/mic/send. */
+.chat-chrome-row .chat-meta { order: 4; flex: 1 1 100%; }
+@media (max-width: 900px) {
+  .chat-agent-pills { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .chat-agent-pills::-webkit-scrollbar { height: 0; }
+  .chat-agent-pill { padding: 7px 11px; font-size: 12.5px; }
+}
+@media (max-width: 640px) {
+  .chat-meta-right { display: none; }
+  .chat-composer { padding: 6px 10px 12px; }
+  .chat-quick .chat-model-btn { max-width: 34vw; }
+  .chat-model-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chat-quick .perm-btn > span { max-width: 26vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+/* Squashed chats column: 52px rail, squash toggle only (prototype). */
+.chat-body:has(.chat-sessions.collapsed) { grid-template-columns: 52px minmax(0, 1fr); }
+.chat-sessions.collapsed .chat-sessions-head { justify-content: center; padding: 14px 10px 10px; }

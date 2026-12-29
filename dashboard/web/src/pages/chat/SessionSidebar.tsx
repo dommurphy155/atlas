@@ -1,19 +1,24 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { rovingIndex } from "../../lib/keyboard";
-import { CheckCircle2, XCircle, Plus, Pencil, PanelLeft } from "lucide-react";
-import { Session, statusColor, statusLabel, relTime, absTime, shortDate, isoTime } from "./types";
+import { XCircle, Pencil, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { Session, statusLabel, relTime, absTime, shortDate, isoTime } from "./types";
 import AgentIcon from "./AgentIcon";
 
-function StatusGlyph({ status }: { status: string }) {
-  if (status === "done") return <CheckCircle2 size={14} color="var(--ok)" />;
-  if (status === "failed") return <XCircle size={14} color="var(--bad)" />;
-  return (
-    <span className="chat-dot" style={{ background: statusColor(status) }} />
-  );
+/* Recents grouping (chat redesign): Today / Yesterday / Earlier,
+   browser-local days, by last activity. */
+type RecentGroup = "Today" | "Yesterday" | "Earlier";
+function recentGroup(s: Session): RecentGroup {
+  const ts = s.activity_at || s.updated_at || s.created_at || 0;
+  if (!ts) return "Earlier";
+  const d = new Date(ts * 1000);
+  const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((startOf(new Date()) - startOf(d)) / 86400000);
+  return days <= 0 ? "Today" : days === 1 ? "Yesterday" : "Earlier";
 }
 
-// Session list — rich cards with status glyph, title, meta, activity bar,
-// Done/Failed badge. Create / switch / rename / delete / search.
+// Session list — clean recents grouped Today/Yesterday/Earlier
+// (collapsible), squashable chats column, New chat on top.
+// Create / switch / rename / delete / search.
 export default function SessionSidebar({
   sessions,
   activeId,
@@ -62,6 +67,9 @@ export default function SessionSidebar({
   onLoadMore?: () => void;
 }) {
   const [focusId, setFocusId] = useState("");
+  /* Collapsed recent groups; undefined = default (Today open, older
+     groups closed when Today has chats — prototype behaviour). */
+  const [closedGroups, setClosedGroups] = useState<Partial<Record<RecentGroup, boolean>>>({});
   // P0-6: skeletons must say what they are, and a load that drags
   // must say so instead of looking broken forever.
   const [slowLoad, setSlowLoad] = useState(false);
@@ -112,13 +120,27 @@ export default function SessionSidebar({
     ];
   })();
 
+  /* Group open/closed: search results stay a flat list; otherwise
+     Today starts open and older groups start closed (prototype),
+     unless there is nothing today or the active chat lives there —
+     the open conversation must never hide inside a closed group. */
+  const isSearching = !!query.trim();
+  const hasToday = shown.some((s) => recentGroup(s) === "Today");
+  const activeGroup = shown.find((s) => s.id === activeId)
+    ? recentGroup(shown.find((s) => s.id === activeId)!)
+    : null;
+  const groupClosed = (g: RecentGroup) =>
+    !isSearching && g !== activeGroup &&
+    (closedGroups[g] ?? (g !== "Today" && hasToday));
+  const visible = shown.filter((s) => !groupClosed(recentGroup(s)));
+
   /* Roving tabindex: the whole list is ONE Tab stop (was 3 per session —
      156 Tabs to the composer). Arrows move, Right reaches rename/delete,
      Left returns. */
   const rovingId =
-    shown.some((x) => x.id === focusId) ? focusId
-    : shown.some((x) => x.id === activeId) ? activeId
-    : shown[0]?.id || "";
+    visible.some((x) => x.id === focusId) ? focusId
+    : visible.some((x) => x.id === activeId) ? activeId
+    : visible[0]?.id || "";
   const onListKey = (e: React.KeyboardEvent) => {
     const list = listRef.current;
     if (!list) return;
@@ -174,29 +196,32 @@ export default function SessionSidebar({
         </div>
       )}
       <div className="chat-sessions-head">
-        <span className="chat-sessions-title">{splitPicker ? "Open right" : "Sessions"}</span>
+        <span className="chat-sessions-title">{splitPicker ? "Open right" : "Chats"}</span>
         <button
           type="button"
-          className="chat-sessions-toggle"
+          className="chat-sessions-toggle chat-squash"
           onClick={onToggleCollapse}
           aria-expanded={!collapsed}
-          aria-label={collapsed ? "Show sessions panel" : "Collapse sessions panel"}
-          title={collapsed ? "Show sessions panel" : "Collapse sessions panel"}
+          aria-label={collapsed ? "Expand chats" : "Collapse chats"}
+          title={collapsed ? "Expand chats" : "Collapse chats"}
         >
-          <PanelLeft size={16} strokeWidth={1.75} aria-hidden="true" />
-        </button>
-        <button className="chat-new-session" onClick={onNew}>
-          <Plus size={13} strokeWidth={1.75} /> New Session
+          {collapsed
+            ? <ChevronRight size={16} strokeWidth={1.75} aria-hidden="true" />
+            : <ChevronLeft size={16} strokeWidth={1.75} aria-hidden="true" />}
         </button>
       </div>
       {!collapsed && (
         <>
+      <button type="button" className="chat-new-session chat-new-chat" onClick={onNew}>
+        <Pencil size={14} strokeWidth={1.75} aria-hidden="true" />
+        <span>New chat</span>
+      </button>
       <div className="chat-session-searchwrap">
         <input
           id="chat-session-search"
           className="chat-session-search"
-          placeholder="Search title and content…"
-          aria-label="Search sessions by title and content"
+          placeholder="Search chats"
+          aria-label="Search chats by title and content"
           type="search"
           value={query}
           onChange={(e) => onQuery(e.target.value)}
@@ -235,13 +260,13 @@ export default function SessionSidebar({
             : `${shown.length} result${shown.length === 1 ? "" : "s"} for “${query.trim()}”`}
         </div>
       )}
-      <div className="chat-sessions-list" ref={listRef} role="listbox" aria-label="Sessions. Arrow keys move, right arrow for rename and delete." onKeyDown={onListKey}>
+      <div className="chat-sessions-list" ref={listRef} role="listbox" aria-label="Chats. Arrow keys move, right arrow for rename and delete." onKeyDown={onListKey}>
         {loading && shown.length === 0 && (
-          <div aria-label="Loading sessions" role="status">
+          <div aria-label="Loading chats" role="status">
             <div className="chat-empty-sm" style={{ paddingBottom: 6 }}>
               {slowLoad
-                ? "Still loading sessions — this is taking a while. The agent may be starting, or the connection dropped; sessions will appear here when it answers."
-                : "Loading sessions…"}
+                ? "Still loading chats — this is taking a while. The agent may be starting, or the connection dropped; chats will appear here when it answers."
+                : "Loading chats…"}
             </div>
             {[0, 1, 2].map((i) => (
               <div key={i} className="skeleton" style={{ height: 54, marginBottom: 6 }} aria-hidden="true" />
@@ -252,22 +277,29 @@ export default function SessionSidebar({
           <div className="chat-empty-sm">
             {query.trim() ? (
               <>
-                No sessions match “{query.trim()}” in title or content.{" "}
+                No chats match “{query.trim()}” in title or content.{" "}
                 <button type="button" className="chat-link" onClick={() => onQuery("")}>
                   Clear search
                 </button>
               </>
             ) : (
               <>
-                No sessions for this agent yet.{" "}
+                No chats for this agent yet.{" "}
                 <button type="button" className="chat-link" onClick={onNew}>
-                  Start a new session
+                  Start a new chat
                 </button>
               </>
             )}
           </div>
         )}
-        {shown.map((s) => {
+        {(() => {
+          let lastGroup = "";
+          return shown.map((s) => {
+          const g = recentGroup(s);
+          const showHeader = !isSearching && g !== lastGroup;
+          lastGroup = g;
+          const isClosed = groupClosed(g);
+          if (isClosed && !showHeader) return null;
           const badge =
             s.status === "done"
               ? "Done"
@@ -275,8 +307,26 @@ export default function SessionSidebar({
                 ? "Failed"
                 : "";
           return (
+            <Fragment key={s.id}>
+            {showHeader && (
+              <button
+                type="button"
+                className={`chat-recent-group ${isClosed ? "closed" : ""}`}
+                aria-expanded={!isClosed}
+                onClick={() =>
+                  setClosedGroups((prev) => ({ ...prev, [g]: !isClosed }))}
+              >
+                <span>{g}</span>
+                <ChevronDown
+                  size={13}
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                  className={`chat-recent-chev ${isClosed ? "" : "open"}`}
+                />
+              </button>
+            )}
+            {!isClosed && (
             <div
-              key={s.id}
               className={`chat-session ${activeId === s.id ? "on" : ""}`}
               onMouseEnter={() => onPrefetch?.(s)}
               onFocusCapture={() => onPrefetch?.(s)}
@@ -298,9 +348,6 @@ export default function SessionSidebar({
                   }
                 }}
               >
-              <div className="chat-session-tl">
-                <StatusGlyph status={s.status} />
-              </div>
               <div className="chat-session-body">
                 <div className="chat-session-title">
                   <AgentIcon agent={s.agent} size={13} />
@@ -310,22 +357,21 @@ export default function SessionSidebar({
                   {(() => {
                     const act = s.activity_at || s.updated_at || s.created_at || 0;
                     const when = act ? (
-                      <time dateTime={isoTime(act)} title={absTime(act)}>
-                        {relTime(act)} · {shortDate(act)}
+                      <time dateTime={isoTime(act)} title={`${absTime(act)} · ${shortDate(act)}`}>
+                        {relTime(act)}
                       </time>
                     ) : null;
                     return (
                       <>
-                        <span>
-                          {!badge && statusLabel(s.status)}
-                          {s.source === "history" && (
-                            <span className="chat-hist-tag" title="From local harness history">
-                              {" "}· history{s.project ? ` · ${s.project}` : ""}
-                            </span>
-                          )}
-                          {s.resumable === false && " · read-only"}
-                        </span>
+                        <span>{s.display || s.agent}</span>
                         {when && <span className="chat-session-when"> · {when}</span>}
+                        {s.status === "active" && <span> · working</span>}
+                        {s.source === "history" && (
+                          <span className="chat-hist-tag" title="From local harness history">
+                            {" "}· history{s.project ? ` · ${s.project}` : ""}
+                          </span>
+                        )}
+                        {s.resumable === false && " · read-only"}
                       </>
                     );
                   })()}
@@ -371,8 +417,11 @@ export default function SessionSidebar({
                 </button>
               </div>
             </div>
+            )}
+            </Fragment>
           );
-        })}
+          });
+        })()}
         {hasMore && <div ref={sentinelRef} aria-hidden="true" style={{ height: 1 }} />}
         {loadingMore && (
           <div className="chat-sessions-more" role="status" aria-label="Loading older sessions">

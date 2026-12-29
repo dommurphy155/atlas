@@ -4,6 +4,10 @@
 // - Codex: the OpenAI knot symbol.
 // - Hermes: Dominic's gold winged caduceus artwork (assets/hermesMark.ts (data URI),
 //   luminance-to-alpha so the black background blends seamlessly).
+// - OpenCode: white frame + grey core on its near-black tile (prototype mark).
+// Logos keep their real colours in every appearance theme: every mark
+// carries .agent-logo, guarded by `filter: none !important` in chat.css —
+// a theme must never recolour/filter a brand logo.
 // Paths sourced from @lobehub/icons-static-svg (Codex/Claude) at build time
 // and inlined here — no runtime dependency, no icon font, no emoji.
 import { Terminal } from "lucide-react";
@@ -20,9 +24,10 @@ export const AGENT_BRAND: Record<
   // Hermes: matte gold sampled from Dominic's caduceus artwork
   // (dominant opaque tone #f0c020, darkened/desaturated so it sits
   // flat on the near-black background instead of glowing).
-  claude: { color: "#c46a4d", nameColor: "#c97a52", label: "Claude" },
+  claude: { color: "#c46a4d", nameColor: "#c97a52", label: "Claude Code" },
   codex: { color: "#f4ede3", nameColor: "#f4ede3", label: "Codex" },
   hermes: { color: "#d9a520", nameColor: "#d9a520", label: "Hermes" },
+  opencode: { color: "#ffffff", nameColor: "#f5f5f7", label: "OpenCode" },
 };
 
 export default function AgentIcon({
@@ -39,9 +44,20 @@ export default function AgentIcon({
   const color = brand ? AGENT_BRAND[a]?.color : undefined;
   if (a === "claude" || a === "codex") {
     return (
-      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false"
+      <svg className="agent-logo" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false"
         fill={color || "currentColor"} fillRule="evenodd" clipRule="evenodd">
         <path d={a === "claude" ? CLAUDE_PATH : CODEX_PATH} />
+      </svg>
+    );
+  }
+  if (a === "opencode") {
+    // Real OpenCode mark: white frame, grey core, near-black tile —
+    // fixed brand colours, identical in every theme.
+    return (
+      <svg className="agent-logo" width={size} height={size} viewBox="0 0 512 512" aria-hidden="true" focusable="false">
+        <rect width="512" height="512" rx="96" fill="#131010" />
+        <path d="M320 224V352H192V224H320Z" fill="#5A5858" />
+        <path fillRule="evenodd" clipRule="evenodd" d="M384 416H128V96H384V416ZM320 160H192V352H320V160Z" fill="#ffffff" />
       </svg>
     );
   }
@@ -49,8 +65,8 @@ export default function AgentIcon({
     // Dominic's gold caduceus artwork, black removed to transparency so
     // it blends on the near-black surfaces at any size.
     return (
-      <img src={hermesMark} width={size} height={size} alt="" aria-hidden="true"
-        draggable={false} style={{ display: "block", objectFit: "contain" }} />
+      <img className="agent-logo" src={hermesMark} width={size} height={size} alt="" aria-hidden="true"
+        draggable={false} style={{ display: "block", objectFit: "contain", filter: "none" }} />
     );
   }
   return <Terminal size={size} strokeWidth={1.75} aria-hidden="true" />;

@@ -135,6 +135,12 @@ export function destinationForPage(page: string): Destination {
   );
 }
 
+/* Docs lives on the onboarding site (chat redesign): the sidebar entry
+   opens it in a new tab instead of the in-dashboard Docs page. The
+   destination/route data above stays, so #/docs and palette search
+   keep working for anyone who lands there directly. */
+export const DOCS_URL = "https://imitate-swell-hardener.ngrok-free.dev/docs";
+
 export function sectionForPage(page: string): NavSection {
   const d = destinationForPage(page);
   return d.sections.find((s) => s.id === page) ?? d.sections[0];
@@ -175,6 +181,33 @@ export default function Sidebar({
       );
     }
   }, [current]);
+
+  /* Control-centre section groups (Home / Providers & models / …)
+     toggle with a chevron, prototype-style. Persisted; Settings and
+     Monitoring start closed. The group holding the active page is
+     always shown open, whatever the stored preference says. */
+  const [closedGroups, setClosedGroups] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem("atlas.nav.closedGroups");
+      if (raw) return JSON.parse(raw) as Record<string, boolean>;
+    } catch { /* fall through to defaults */ }
+    return { Settings: true, Monitoring: true };
+  });
+  const toggleGroup = (group: string) =>
+    setClosedGroups((prev) => {
+      const next = { ...prev, [group]: !prev[group] };
+      try { localStorage.setItem("atlas.nav.closedGroups", JSON.stringify(next)); }
+      catch { /* persistence is best-effort */ }
+      return next;
+    });
+  const groupOpen = (group: string) => !closedGroups[group];
+  /* Landing on a page inside a closed group opens that group (hash
+     route, palette) — closing it again by hand still works. */
+  useEffect(() => {
+    setClosedGroups((prev) =>
+      prev[current.group] ? { ...prev, [current.group]: false } : prev,
+    );
+  }, [current.group]);
 
   const onGroupHeader = (d: Destination) => {
     /* Header click ONLY expands/collapses the dropdown — never navigates.
@@ -219,10 +252,12 @@ export default function Sidebar({
     }
     const items = Array.from(
       nav.querySelectorAll<HTMLElement>(
-        ".nav-item, .nav-sub.open .nav-sub-item",
+        ".nav-section-toggle, .nav-item, .nav-sub.open .nav-sub-item",
       ),
     );
-    const idx = items.indexOf(target.closest<HTMLElement>("button") as HTMLElement);
+    const idx = items.indexOf(
+      target.closest<HTMLElement>("button, a") as HTMLElement,
+    );
     const next = rovingIndex(e.key, idx, items.length, "vertical");
     if (next >= 0) {
       e.preventDefault();
@@ -248,9 +283,40 @@ export default function Sidebar({
           const active = current.id === d.id;
           const grouped = d.sections.length > 1;
           const isOpen = grouped && !!expanded[d.id];
+          const isGroupOpen = groupOpen(d.group);
           return (
             <div key={d.id}>
-              {showGroup && <div className="nav-section">{d.group}</div>}
+              {showGroup && (
+                <button
+                  type="button"
+                  className={`nav-section nav-section-toggle ${isGroupOpen ? "" : "closed"}`}
+                  aria-expanded={isGroupOpen}
+                  onClick={() => toggleGroup(d.group)}
+                >
+                  <span>{d.group}</span>
+                  <ChevronDown
+                    size={13}
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                    className={`nav-section-chev ${isGroupOpen ? "open" : ""}`}
+                  />
+                </button>
+              )}
+              {isGroupOpen && d.id === "docs" ? (
+                <a
+                  className="nav-item"
+                  href={DOCS_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  tabIndex={(navFocus || current.id) === d.id ? 0 : -1}
+                  onFocus={() => setNavFocus(d.id)}
+                >
+                  <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
+                  <span className="nav-label">{d.label}</span>
+                  <span className="nav-ext" aria-hidden="true">↗</span>
+                </a>
+              ) : isGroupOpen ? (
+              <>
               <button
                 type="button"
                 className={`nav-item ${active ? "active" : ""} ${
@@ -271,10 +337,6 @@ export default function Sidebar({
               >
                 <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
                 <span className="nav-label">{d.label}</span>
-                {d.primary && <span className="nav-badge">Primary</span>}
-                {grouped && (
-                  <span className="nav-group-hint">{d.sections.length} pages</span>
-                )}
                 {grouped && (
                   <ChevronDown
                     size={14}
@@ -318,6 +380,8 @@ export default function Sidebar({
                   </div>
                 </div>
               )}
+              </>
+              ) : null}
             </div>
           );
         })}

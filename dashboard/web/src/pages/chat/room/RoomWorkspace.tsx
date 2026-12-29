@@ -1,5 +1,5 @@
 import {
-  useCallback, useEffect, useMemo, useRef, useState,
+  useCallback, useEffect, useMemo, useRef, useState, type ReactNode,
 } from "react";
 import {
   Archive, ArrowRight, Check, ChevronDown, CircleStop, GitCompareArrows,
@@ -25,16 +25,19 @@ import {
   isAttentionStatus, parseMentionsClient, statusLabel,
 } from "./roomTypes";
 
-/* Multi-Chat room (spec §2.11): roster rail + shared timeline of cards +
-   inspector (board / changes / approvals / digest). Chat is for intent,
-   cards are for work. Everything renders from the room API; when the
-   dispatcher partition is not live yet the backend says so and the UI
-   shows that honestly instead of inventing agent activity. */
+/* Multi-Chat room as a group chat: one shared thread (Hermes
+   orchestrates, Claude is the sole writer, Codex reviews read-only),
+   participants strip with stacked logos + role labels, typing/working
+   indicators from live member status, @mention directing, one shared
+   composer. Roster rail keeps per-agent controls; inspector keeps
+   board / changes / approvals / digest. Presentation only — every
+   state hook, API call and the room websocket below is unchanged, and
+   nothing renders agent activity the backend did not report. */
 
 const PUNCHLINES = [
   "Three harnesses walk into a repo.",
   "Hermes plans. Claude writes. Codex judges.",
-  "One writer, one reviewer, no group-chat chaos.",
+  "One group chat. One writer, one reviewer.",
   "Say the goal. Watch the team argue productively.",
   "Delegation, but make it observable.",
   "The floor is sequential. The standards are not.",
@@ -173,6 +176,14 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
     return fromRoom ?? memberOf(agent)?.permission_mode
       ?? identityOf(agent).defaultMode;
   }, [room, memberOf]);
+
+  // Live presence for the group thread: agents the backend currently
+  // reports as thinking/working/queued/delegated get a typing row.
+  const activeAgents = members.filter(({ identity, member }) =>
+    identity.agent !== "dominic" && isActiveStatus(member.status));
+  const typingKey = activeAgents
+    .map(({ identity, member }) => `${identity.agent}:${member.status}`)
+    .join(",");
 
   const loadRooms = useCallback(async () => {
     try {
@@ -316,7 +327,7 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
   useEffect(() => {
     const el = timelineRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [timeline.length, activeId]);
+  }, [timeline.length, activeId, typingKey]);
 
   useEffect(() => {
     const t = setInterval(() => setNowTick(Date.now()), 1000);
@@ -422,7 +433,8 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
     opts.push({
       agent: "all",
       identity: {
-        agent: "all", name: "@all", role: "Everyone — 3 activations",
+        agent: "all", name: "@all", shortRole: "Everyone",
+        role: "Everyone — 3 activations",
         personality: "Hermes, Claude and Codex each get this message.",
         defaultMode: "ask" as PermissionMode,
       },
@@ -437,6 +449,15 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
     requestAnimationFrame(() => composerRef.current?.focus());
   };
 
+  // Participants strip directing: tap a participant to @mention them in
+  // the shared composer (same server mention grammar as typing it).
+  const mentionAgent = (agent: string) => {
+    if (!new RegExp(`(^|\\s)@${agent}\\b`).test(composer)) {
+      setComposer(`@${agent} ${composer}`.trimEnd() + (composer ? "" : " "));
+    }
+    requestAnimationFrame(() => composerRef.current?.focus());
+  };
+
   const budget = detail?.budget;
   const steps = budget?.steps ?? 0;
   const soft = budget?.soft_steps ?? room?.budgets?.coordination_soft ?? 12;
@@ -448,8 +469,11 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
   const listedRooms = searchResults ?? rooms;
   const pendingApprovals = approvals.filter(
     (a) => !a.status || a.status === "pending");
-  const anyActive = members.some(({ identity, member }) =>
-    identity.agent !== "dominic" && isActiveStatus(member.status));
+  const anyActive = activeAgents.length > 0;
+  // Latest message per author carries that agent's live status pill;
+  // older messages keep just their time (status is now, not then).
+  const lastByAuthor = new Map<string, string>();
+  for (const item of timeline) lastByAuthor.set(item.author, item.id);
 
   const renderRosterCard = (
     identity: (typeof IDENTITIES)[number], member: RoomMember,
@@ -474,7 +498,9 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
             <span className="room-roster-name"
               style={{ color: AGENT_BRAND[identity.agent]?.nameColor }}>
               {isHuman ? (user ? user[0].toUpperCase() + user.slice(1) : identity.name) : identity.name}
-              {identity.agent === "hermes" && <span className="room-lead">lead</span>}
+              {identity.shortRole && identity.agent !== "dominic" && (
+                <span className="room-lead">{identity.shortRole}</span>
+              )}
             </span>
             <span className="room-roster-role">{identity.role}</span>
           </div>
@@ -683,24 +709,33 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
     );
   };
 
-  const timelineCard = (item: TimelineItem) => {
+  const timelineCard = (
+    item: TimelineItem,
+    opts: { grouped?: boolean; latest?: boolean } = {},
+  ) => {
     const identity = identityOf(item.author);
     const task = taskOf(item);
     const json = parseBodyJson(item.body);
     const when = item.ts ? absTime(item.ts) : "";
+    const isHuman = item.author === "dominic";
+    const member = memberOf(item.author);
     const head = (
       <div className="room-msg-head">
-        <Mark agent={item.author} size={18} />
         <span className="room-msg-name"
           style={{ color: AGENT_BRAND[item.author]?.nameColor }}>
-          {item.author === "dominic" ? (user ? user[0].toUpperCase() + user.slice(1) : "Dominic") : identity.name}
+          {isHuman ? (user ? user[0].toUpperCase() + user.slice(1) : "Dominic") : identity.name}
         </span>
-        {identity.role && <span className="room-msg-role">{identity.role}</span>}
-        {memberOf(item.author)?.model && item.author !== "dominic" && (
-          <span className="room-msg-model">{memberOf(item.author)?.model}</span>
+        {identity.shortRole && (
+          <span className="room-msg-role">{identity.shortRole}</span>
+        )}
+        {member?.model && !isHuman && (
+          <span className="room-msg-model">{member.model}</span>
+        )}
+        {opts.latest && !isHuman && item.author !== "system" && member?.status && (
+          <StatusPill status={member.status} />
         )}
         {when && <time>{when}</time>}
-        {item.author !== "dominic" && item.author !== "system" && (
+        {!isHuman && item.author !== "system" && (
           <button type="button" className="room-icon-btn subtle"
             title={`Reply to ${identity.name}`}
             aria-label={`Reply to ${identity.name}`}
@@ -711,6 +746,21 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
             <Reply size={13} />
           </button>
         )}
+      </div>
+    );
+    // One group thread: agents left (avatar + name/role/time above the
+    // bubble), the user right in a blue/purple bubble. Consecutive
+    // messages from one author group under a single head.
+    const row = (bubble: ReactNode) => (
+      <div key={item.id}
+        className={`room-row ${isHuman ? "human" : "agent"}${opts.grouped ? " grouped" : ""}`}>
+        <span className="room-row-avatar" aria-hidden="true">
+          <Mark agent={item.author} size={20} />
+        </span>
+        <div className="room-row-main">
+          {head}
+          {bubble}
+        </div>
       </div>
     );
 
@@ -727,8 +777,8 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
       const from = task?.from_agent || str(json?.from) || item.author;
       const to = task?.to_agent || str(json?.to) || "";
       const expanded = task ? expandedTasks.has(task.id) : false;
-      return (
-        <article key={item.id} className="room-card delegation">
+      return row(
+        <article className="room-card room-bubble delegation">
           <div className="room-card-kicker">Delegation</div>
           <div className="room-delegation-flow">
             <Mark agent={from} size={20} />
@@ -778,15 +828,14 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
               {expanded && handoverBlock(task)}
             </>
           )}
-        </article>
+        </article>,
       );
     }
 
     if (item.kind === "plan") {
       const lines = item.body.split("\n").filter((l) => l.trim());
-      return (
-        <article key={item.id} className="room-card plan">
-          {head}
+      return row(
+        <article className="room-card room-bubble plan">
           <div className="room-card-kicker"><ListChecks size={13} /> Plan</div>
           <ul className="room-plan-list">
             {lines.map((line, i) => {
@@ -800,20 +849,19 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
               );
             })}
           </ul>
-        </article>
+        </article>,
       );
     }
 
     if (item.kind === "tool_group") {
       const firstLine = item.body.split("\n")[0];
-      return (
-        <article key={item.id} className="room-card tool-group">
-          {head}
+      return row(
+        <article className="room-card room-bubble tool-group">
           <details>
             <summary>{firstLine || "Tool activity"}</summary>
             <pre>{item.body}</pre>
           </details>
-        </article>
+        </article>,
       );
     }
 
@@ -821,24 +869,22 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
       const match = pendingApprovals.find(
         (a) => a.id === str(json?.approval_id) || a.id === str(json?.id)
           || (item.task_id && a.task_id === item.task_id));
-      return (
-        <article key={item.id} className="room-card approval-card">
-          {head}
+      return row(
+        <article className="room-card room-bubble approval-card">
           <p className="room-card-body">
             {str(json?.action) || str(json?.command) || item.body}
           </p>
           {match ? approvalCard(match, true)
             : <div className="room-card-note">Approval resolved or expired.</div>}
-        </article>
+        </article>,
       );
     }
 
     if (item.kind === "result") {
       const cp = checkpoints.find((c) => c.task_id && c.task_id === item.task_id);
       const verdict = task?.verdict ?? {};
-      return (
-        <article key={item.id} className="room-card result">
-          {head}
+      return row(
+        <article className="room-card room-bubble result">
           <div className="room-card-kicker">
             {str(verdict.verdict) ? `Verdict: ${str(verdict.verdict)}` : "Result"}
             {cp && <span> · checkpoint {cp.ref?.slice(0, 8) || cp.id.slice(0, 8)}</span>}
@@ -847,9 +893,9 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
             <Markdown text={str(json?.summary) || item.body} />
           ) : (
             <div className="room-result-rows">
-              {(humaniseResultJson(json) ?? []).map((row) => (
-                <div key={row.label} className="room-handover-row">
-                  <span>{row.label}</span><span>{row.value}</span>
+              {(humaniseResultJson(json) ?? []).map((r) => (
+                <div key={r.label} className="room-handover-row">
+                  <span>{r.label}</span><span>{r.value}</span>
                 </div>
               ))}
               <details>
@@ -880,14 +926,12 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
             )}
           </div>
           {task && expandedTasks.has(task.id) && handoverBlock(task)}
-        </article>
+        </article>,
       );
     }
 
-    return (
-      <article key={item.id}
-        className={`room-msg ${item.author === "dominic" ? "human" : ""}`}>
-        {head}
+    return row(
+      <article className={`room-msg room-bubble ${isHuman ? "human" : ""}`}>
         <Markdown text={item.body} />
         {item.mentions && item.mentions.length > 0 && (
           <div className="room-mention-chips">
@@ -898,7 +942,7 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
             ))}
           </div>
         )}
-      </article>
+      </article>,
     );
   };
 
@@ -1193,35 +1237,65 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
           </div>
         </header>
 
-        <div className="room-roster-strip" aria-label="Team status">
-          {members.map(({ identity, member }) => (
-            <span key={identity.agent} className="room-strip-item">
-              <Mark agent={identity.agent} size={16} />
-              <span>{identity.agent === "dominic"
-                ? (user ? user[0].toUpperCase() + user.slice(1) : "Dominic")
-                : identity.name}</span>
-              <StatusPill status={identity.agent === "dominic"
+        <div className="room-participants" aria-label="Participants">
+          <div className="room-participant-stack" aria-hidden="true">
+            {members.map(({ identity }) => (
+              <span key={identity.agent} className="room-stack-avatar">
+                <Mark agent={identity.agent} size={20} />
+              </span>
+            ))}
+          </div>
+          <div className="room-participant-list">
+            {members.map(({ identity, member }) => {
+              const isHuman = identity.agent === "dominic";
+              const status = isHuman
                 ? (pendingApprovals.length ? "needs_you" : "idle")
-                : member.status} />
-            </span>
-          ))}
+                : member.status;
+              const label = (
+                <>
+                  <span className="room-participant-name">
+                    {isHuman
+                      ? (user ? user[0].toUpperCase() + user.slice(1) : identity.name)
+                      : identity.name}
+                  </span>
+                  <span className="room-participant-role">{identity.shortRole}</span>
+                  <StatusPill status={status} />
+                </>
+              );
+              return isHuman ? (
+                <span key={identity.agent} className="room-participant human">
+                  {label}
+                </span>
+              ) : (
+                <button key={identity.agent} type="button"
+                  className="room-participant"
+                  title={`Direct this at @${identity.agent}`}
+                  aria-label={`Mention ${identity.name}, ${identity.shortRole}`}
+                  onClick={() => mentionAgent(identity.agent)}>
+                  {label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="room-timeline" ref={timelineRef}>
           {timeline.length === 0 ? (
             <div className="room-greeting">
-              <div className="room-greeting-marks">
-                <AgentIcon agent="hermes" size={44} />
-                <AgentIcon agent="claude" size={44} />
-                <AgentIcon agent="codex" size={44} />
+              <div className="room-greeting-marks" aria-hidden="true">
+                {["hermes", "claude", "codex"].map((a) => (
+                  <span key={a} className="room-stack-avatar large">
+                    <AgentIcon agent={a} size={30} />
+                  </span>
+                ))}
               </div>
               <h2>{punchline}</h2>
               <p>
-                Talk to <strong>Hermes</strong> by default — it plans and
-                delegates. <strong>@claude</strong> writes the code,{" "}
-                <strong>@codex</strong> reviews it read-only,{" "}
-                <strong>@all</strong> wakes everyone. Work shows up as
-                cards: delegations, plans, approvals, checkpoints.
+                One group chat: <strong>Hermes</strong> orchestrates by
+                default, <strong>@claude</strong> is the sole writer,{" "}
+                <strong>@codex</strong> reviews read-only,{" "}
+                <strong>@all</strong> wakes everyone. Tap a participant
+                above or type @ to direct a message.
               </p>
               <div className="room-greeting-chips">
                 {[
@@ -1244,7 +1318,52 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
               const prev = timeline[i - 1];
               return !(prev && prev.author === item.author
                 && prev.body.trim() === item.body.trim());
-            }).map(timelineCard)}
+            }).map((item, i, arr) => timelineCard(item, {
+              grouped: i > 0 && arr[i - 1].author === item.author
+                && item.kind === "text" && arr[i - 1].kind === "text",
+              latest: lastByAuthor.get(item.author) === item.id,
+            }))}
+          {activeAgents.map(({ identity, member }) => {
+            const verb = member.verb || member.current_verb
+              || member.activity || "";
+            const elapsed = member.elapsed_s
+              ?? (member.started_at
+                ? Math.floor(nowTick / 1000) - member.started_at : undefined);
+            const doing = {
+              thinking: "is thinking", working: "is working",
+              active: "is working", queued: "is queued",
+              delegated: "has delegated",
+            }[(member.status || "").toLowerCase()] ?? "is working";
+            return (
+              <div key={`typing-${identity.agent}`}
+                className="room-row agent room-typing" role="status"
+                aria-label={`${identity.name} ${doing}`}>
+                <span className="room-row-avatar" aria-hidden="true">
+                  <Mark agent={identity.agent} size={20} />
+                </span>
+                <div className="room-row-main">
+                  <div className="room-msg-head">
+                    <span className="room-msg-name"
+                      style={{ color: AGENT_BRAND[identity.agent]?.nameColor }}>
+                      {identity.name}
+                    </span>
+                    <span className="room-msg-role">{identity.shortRole}</span>
+                    <StatusPill status={member.status} />
+                  </div>
+                  <div className="room-bubble room-typing-bubble">
+                    <span className="room-typing-dots" aria-hidden="true">
+                      <span /><span /><span />
+                    </span>
+                    <span className="room-typing-label">
+                      {identity.name} {doing}
+                      {verb ? ` — ${verb}` : ""}
+                      {elapsed !== undefined ? ` · ${fmtElapsed(elapsed)}` : ""}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
         </div>
 
         {pendingApprovals.length > 0 && (
@@ -1296,7 +1415,7 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
                     : <Mark agent={opt.agent} size={20} />}
                   <span className="room-mention-text">
                     <strong>@{opt.agent}</strong>
-                    <small>{opt.identity.role} — {opt.identity.personality}</small>
+                    <small>{opt.identity.shortRole} — {opt.identity.personality}</small>
                   </span>
                   {opt.agent !== "all" && (
                     <StatusPill status={memberOf(opt.agent)?.status} />
@@ -1310,7 +1429,7 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
               ref={composerRef}
               value={composer}
               rows={2}
-              placeholder="Message the room — Hermes leads, @claude writes, @codex reviews"
+              placeholder="Message the room…"
               aria-label="Message the room"
               onChange={(e) => {
                 setComposer(e.target.value);

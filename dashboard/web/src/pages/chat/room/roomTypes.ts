@@ -151,6 +151,8 @@ export interface RoomCheckpoint {
 export interface Identity {
   agent: string;
   name: string;
+  /** Group-chat label: Orchestrator / Writer / Reviewer / You. */
+  shortRole: string;
   role: string;
   personality: string;
   defaultMode: PermissionMode;
@@ -159,6 +161,7 @@ export interface Identity {
 export const IDENTITIES: Identity[] = [
   {
     agent: "dominic",
+    shortRole: "You",
     name: "Dominic",
     role: "Human — intent & approvals",
     personality: "Sets the goal, approves the risky bits, holds the kill switch.",
@@ -166,6 +169,7 @@ export const IDENTITIES: Identity[] = [
   },
   {
     agent: "hermes",
+    shortRole: "Orchestrator",
     name: "Hermes",
     role: "Lead — orchestrator",
     personality: "Analytical, conversational. Plans, delegates, reports outcomes.",
@@ -173,6 +177,7 @@ export const IDENTITIES: Identity[] = [
   },
   {
     agent: "claude",
+    shortRole: "Writer",
     name: "Claude",
     role: "Coder — single writer",
     personality: "Focused, technical. Scope, files, tests, what was not verified.",
@@ -180,6 +185,7 @@ export const IDENTITIES: Identity[] = [
   },
   {
     agent: "codex",
+    shortRole: "Reviewer",
     name: "Codex",
     role: "Reviewer — read-only",
     personality: "Critical, evidence-driven. Verdict first, findings by severity.",
@@ -190,6 +196,7 @@ export const IDENTITIES: Identity[] = [
 export const identityOf = (agent: string): Identity =>
   IDENTITIES.find((i) => i.agent === agent) ?? {
     agent,
+    shortRole: "",
     name: agent || "System",
     role: "",
     personality: "",

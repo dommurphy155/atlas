@@ -4,7 +4,8 @@ import { api, errorMessage } from "../../lib/api";
 import { usePolling } from "../../lib/usePolling";
 import { useToast } from "../../components/Toast";
 import ProxyAction from "../../components/ProxyAction";
-import AgentPicker from "./AgentPicker";
+import AgentIcon from "./AgentIcon";
+import { rovingIndex } from "../../lib/keyboard";
 import TabBar from "./TabBar";
 import SessionSidebar from "./SessionSidebar";
 import NotificationCentre from "./NotificationCentre";
@@ -93,6 +94,111 @@ function readChatState(): ChatState {
   } catch {
     return fallback;
   }
+}
+
+/* Agent pills at the top of chat (chat redesign): Claude Code / Codex /
+   Hermes / OpenCode in that order, then any other installed harness,
+   then Multi-Chat. Real logos, never recoloured by theme (.agent-logo
+   guard in chat.css). Switching is the existing switchAgent/multi
+   behaviour — this is only the chrome. */
+const AGENT_ORDER = ["claude", "codex", "hermes", "opencode"];
+function AgentPills({
+  agents, active, onSelect, multiActive, onMulti, proxyDown, loading, error, onRetry,
+}: {
+  agents: Agent[];
+  active: string;
+  onSelect: (name: string) => void;
+  multiActive: boolean;
+  onMulti: () => void;
+  proxyDown: boolean;
+  loading: boolean;
+  error: string;
+  onRetry: () => void;
+}) {
+  const ordered = [...agents].sort((a, b) => {
+    const ia = AGENT_ORDER.indexOf(a.name);
+    const ib = AGENT_ORDER.indexOf(b.name);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  const rowRef = useRef<HTMLDivElement>(null);
+  // The active pill must never sit clipped off-screen.
+  useEffect(() => {
+    rowRef.current
+      ?.querySelector<HTMLElement>(".chat-agent-pill.on")
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [active, multiActive, agents.length]);
+  return (
+    <div
+      className="chat-agents chat-agent-pills"
+      ref={rowRef}
+      role="group"
+      aria-label="Agent"
+      onKeyDown={(e) => {
+        const pills = Array.from(
+          e.currentTarget.querySelectorAll<HTMLElement>(".chat-agent-pill"),
+        );
+        const idx = pills.indexOf(document.activeElement as HTMLElement);
+        const next = rovingIndex(e.key, idx, pills.length, "horizontal");
+        if (next >= 0) { e.preventDefault(); pills[next]?.focus(); }
+      }}
+    >
+      {loading && agents.length === 0 && [0, 1, 2, 3].map((i) => (
+        <span key={i} className="chat-agent-pill skeleton-chip" aria-hidden="true">
+          <span className="skeleton" style={{ width: 86, height: 16 }} />
+        </span>
+      ))}
+      {error && agents.length === 0 && !loading && (
+        <span className="chat-agent-pill" role="alert" title={error}>
+          <span className="chat-agent-name">Couldn’t load agents</span>
+          <button type="button" className="chat-link" onClick={onRetry}>Retry</button>
+        </span>
+      )}
+      {ordered.map((a) => {
+        const state = a.configured
+          ? proxyDown
+            ? "Routed to Atlas, but the proxy is stopped — replies will fail until it is started"
+            : "Routed to Atlas"
+          : a.installed
+            ? "Installed — not yet configured for Atlas"
+            : "Not installed";
+        const dot = proxyDown && a.configured
+          ? "var(--text-3)"
+          : a.configured
+            ? "var(--ok)"
+            : a.installed
+              ? "var(--warn)"
+              : "var(--bad)";
+        const on = !multiActive && active === a.name;
+        return (
+          <button
+            key={a.name}
+            type="button"
+            className={`chat-agent-pill ${on ? "on" : ""}`}
+            onClick={() => onSelect(a.name)}
+            aria-pressed={on}
+            tabIndex={on ? 0 : -1}
+            aria-label={`${a.display} — ${state}`}
+            title={state}
+          >
+            <AgentIcon agent={a.name} size={16} />
+            <span className="chat-agent-name">{a.display}</span>
+            <span className="chat-dot" style={{ background: dot }} aria-hidden="true" />
+          </button>
+        );
+      })}
+      <button
+        type="button"
+        className={`chat-agent-pill chat-agent-pill-multi ${multiActive ? "on" : ""}`}
+        onClick={onMulti}
+        aria-pressed={multiActive}
+        tabIndex={multiActive || !active ? 0 : -1}
+        aria-label="Multi-Chat — Hermes, Claude and Codex in one room"
+        title="Multi-Chat: Hermes leads, Claude writes, Codex reviews"
+      >
+        <span className="chat-agent-name">Multi-Chat</span>
+      </button>
+    </div>
+  );
 }
 
 export default function Chat({ go, user }: { go: (p: string) => void; user?: string }) {
@@ -912,11 +1018,11 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
       <div className="chat-pagehead">
         {!multiActive && (
           <button className="chat-bell chat-sessions-fab" onClick={() => setSessionsCollapsed((v) => !v)}
-            aria-expanded={!sessionsCollapsed} aria-label={sessionsCollapsed ? "Show sessions" : "Hide sessions"} title="Sessions">
+            aria-expanded={!sessionsCollapsed} aria-label={sessionsCollapsed ? "Show chats" : "Hide chats"} title="Chats">
             <PanelLeft size={18} strokeWidth={1.75} />
           </button>
         )}
-        <h1 className="chat-h1">{multiActive ? "Multi-Chat" : "Chat"}</h1>
+        <h1 className="chat-h1 sr-only">{multiActive ? "Multi-Chat" : "Chat"}</h1>
         <div className="chat-pagehead-right">
           <button
             className="chat-bell"
@@ -969,9 +1075,9 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
         </div>
       </div>
 
-      <AgentPicker
+      <AgentPills
         agents={agents}
-        active={multiActive ? "" : activeAgent}
+        active={activeAgent}
         onSelect={switchAgent}
         multiActive={multiActive}
         onMulti={() => setMultiActive(true)}
@@ -980,6 +1086,19 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
         error={agentsError}
         onRetry={() => void loadAgents()}
       />
+      <div className="chat-meta" aria-hidden="true">
+        <span className="chat-meta-left">
+          <strong>{multiActive ? "Multi-Chat" : activeSession?.title || "New chat"}</strong>
+          {!multiActive && activeSession?.cwd ? ` · ${activeSession.cwd}` : ""}
+        </span>
+        <span className="chat-meta-right">
+          {multiActive
+            ? "One room, every agent"
+            : activeSession
+              ? `${displayOf(activeSession.agent)}${activeSession.model ? ` · ${activeSession.model}` : ""}`
+              : displayOf(activeAgent)}
+        </span>
+      </div>
       </div>
 
       {proxyDown && (

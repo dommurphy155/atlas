@@ -1525,3 +1525,18 @@ input[type="checkbox"] {
 .boot-logo { width: 84px; height: auto; animation: boot-pulse 1.6s ease-in-out infinite; filter: drop-shadow(0 0 14px rgba(96,140,255,.35)); }
 @keyframes boot-pulse { 0%,100% { opacity: .55; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .boot-logo { animation: none; } }
+
+/* Control-centre nav groups toggle with chevrons (chat redesign). */
+.nav-section-toggle {
+  width: 100%; display: flex; justify-content: space-between; align-items: center;
+  background: none; border: 0; cursor: pointer; text-align: left;
+  font-family: inherit;
+}
+.nav-section-toggle:hover { color: var(--text-2); }
+.nav-section-chev { transition: transform .18s; transform: rotate(-90deg); flex: none; }
+.nav-section-chev.open { transform: none; }
+a.nav-item { text-decoration: none; box-sizing: border-box; }
+.nav-ext { color: var(--text-3); font-size: var(--t-xs); flex: none; }
+@media (prefers-reduced-motion: reduce) {
+  .nav-section-chev { transition: none; }
+}

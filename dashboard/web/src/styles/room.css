@@ -654,3 +654,151 @@
   .room-shell.with-inspector .room-header-main .folder-btn { display: none; }
   .room-shell.with-inspector .room-title-input { max-width: 300px; }
 }
+
+/* ==========================================================================
+   Group chat (2026-12-29): one shared thread. Participants strip with
+   stacked real logos + Orchestrator/Writer/Reviewer labels, agent
+   bubbles left with avatar+name+role+time/status, user bubble right in
+   blue/purple, per-agent typing rows, one shared composer.
+   Brand logos are never recoloured or filtered here.
+   ========================================================================== */
+.room-participants {
+  display: flex; align-items: center; gap: 14px; flex: none;
+  padding: 9px 14px; border-bottom: 1px solid var(--border-soft);
+  overflow-x: auto; scrollbar-width: none;
+}
+.room-participants::-webkit-scrollbar { display: none; }
+.room-participant-stack { display: inline-flex; flex: none; padding-left: 2px; }
+.room-stack-avatar {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 34px; height: 34px; border-radius: 999px; flex: none;
+  background: var(--surface-2);
+  border: 2px solid var(--surface);
+  margin-left: -10px;
+}
+.room-stack-avatar:first-child { margin-left: 0; }
+.room-stack-avatar.large { width: 58px; height: 58px; margin-left: -16px; }
+.room-stack-avatar.large:first-child { margin-left: 0; }
+.room-stack-avatar svg, .room-stack-avatar img,
+.room-row-avatar svg, .room-row-avatar img {
+  filter: none; /* real logos, never recoloured/filtered */
+}
+.room-participant-list { display: flex; gap: 8px; align-items: center; }
+.room-participant {
+  display: inline-flex; align-items: center; gap: 7px; flex: none;
+  background: var(--surface-2); border: 1px solid var(--border-soft);
+  border-radius: 999px; padding: 5px 11px;
+  color: var(--text); font: inherit; font-size: var(--t-sm);
+}
+button.room-participant { cursor: pointer; }
+button.room-participant:hover { border-color: var(--accent-line); }
+button.room-participant:focus-visible {
+  outline: 2px solid var(--accent-line); outline-offset: 2px;
+}
+.room-participant-name { font-weight: 650; }
+.room-participant-role { color: var(--text-3); }
+.room-participant .room-pill { padding: 1px 7px; }
+
+/* --- single group thread --- */
+.room-timeline { gap: 10px; }
+.room-row {
+  display: flex; gap: 10px; align-items: flex-start;
+  width: 100%; max-width: 900px; margin-inline: auto;
+}
+.room-row.human { flex-direction: row-reverse; }
+.room-row.grouped { margin-top: -4px; }
+.room-row-avatar {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 34px; height: 34px; border-radius: 999px; flex: none;
+  background: var(--surface-2); border: 1px solid var(--border-soft);
+  margin-top: 14px;
+}
+.room-row.grouped .room-row-avatar { visibility: hidden; }
+.room-row-main {
+  display: flex; flex-direction: column; align-items: flex-start;
+  min-width: 0; flex: 1;
+}
+.room-row.human .room-row-main { align-items: flex-end; }
+.room-row .room-msg-head { margin: 0 2px 4px; }
+.room-row.human .room-msg-head { flex-direction: row-reverse; }
+.room-row.grouped .room-msg-name,
+.room-row.grouped .room-msg-role,
+.room-row.grouped .room-msg-model,
+.room-row.grouped .room-msg-head .room-pill,
+.room-row.grouped .room-msg-head .room-icon-btn { display: none; }
+.room-row.grouped .room-msg-head { margin-bottom: 2px; }
+.room-msg-role {
+  background: var(--surface-3); border: 1px solid var(--border-soft);
+  border-radius: 999px; padding: 1px 8px;
+  font-size: 11px; font-weight: 650; color: var(--text-2);
+}
+.room-row .room-bubble {
+  width: auto; max-width: min(760px, 92%);
+  border-radius: 18px; border-top-left-radius: 6px;
+  padding: 11px 14px; overflow-wrap: anywhere;
+}
+.room-row.human .room-bubble {
+  border-radius: 18px; border-top-right-radius: 6px;
+  max-width: min(640px, 88%);
+  background: linear-gradient(135deg, #2f6bff 0%, #6a4cff 58%, #8b3dff 100%);
+  border-color: transparent; color: #fff;
+}
+.room-row.human .room-bubble a { color: #fff; text-decoration: underline; }
+.room-row.human .room-bubble code {
+  background: rgba(255, 255, 255, .18); color: #fff;
+}
+.room-row.human .room-mention-chip {
+  color: #fff; border-color: rgba(255, 255, 255, .55);
+  background: rgba(255, 255, 255, .14);
+}
+.room-avatar {
+  background: linear-gradient(135deg, #2f6bff, #8b3dff); color: #fff;
+}
+.room-system-note {
+  background: var(--surface-2); border: 1px solid var(--border-soft);
+  border-radius: 999px; padding: 4px 14px;
+}
+.room-greeting-marks { gap: 0; }
+
+/* --- typing / working, per agent (live member status only) --- */
+.room-typing-bubble {
+  display: inline-flex; align-items: center; gap: 10px;
+  background: var(--surface-2); border: 1px solid var(--border-soft);
+  color: var(--text-2); font-size: var(--t-sm);
+}
+.room-typing-dots { display: inline-flex; gap: 4px; flex: none; }
+.room-typing-dots span {
+  width: 7px; height: 7px; border-radius: 999px;
+  background: var(--text-3); animation: room-typing 1.2s infinite ease-in-out;
+}
+.room-typing-dots span:nth-child(2) { animation-delay: .15s; }
+.room-typing-dots span:nth-child(3) { animation-delay: .3s; }
+@keyframes room-typing {
+  0%, 60%, 100% { transform: translateY(0); opacity: .45; }
+  30% { transform: translateY(-4px); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .room-typing-dots span { animation: none; opacity: .7; }
+}
+
+/* --- one shared composer --- */
+.room-composer-box { border-radius: 22px; padding: 8px 8px 8px 16px; }
+.room-composer-box textarea { min-height: 38px; }
+.room-send {
+  background: linear-gradient(135deg, #2f6bff, #8b3dff); color: #fff;
+  width: 40px; height: 40px;
+}
+.room-mention-menu { border-radius: 16px; }
+.room-mention-all { gap: 0; }
+.room-mention-all > * { margin-left: -6px; }
+.room-mention-all > *:first-child { margin-left: 0; }
+
+@media (max-width: 640px) {
+  .room-participants { padding: 8px 10px; gap: 10px; }
+  .room-stack-avatar { width: 30px; height: 30px; }
+  .room-row { gap: 7px; }
+  .room-row-avatar { width: 30px; height: 30px; }
+  .room-row .room-bubble { max-width: 94%; }
+  .room-row.human .room-bubble { max-width: 90%; }
+  .room-msg-model { display: none; }
+}

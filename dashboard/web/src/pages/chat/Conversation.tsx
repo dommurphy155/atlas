@@ -6,10 +6,10 @@ import {
   Copy,
   Mic,
   MoreHorizontal,
-  Paperclip,
+  Plus,
+  ArrowUp,
   Pencil,
   RefreshCw,
-  Send,
   Square,
   SquareTerminal,
   ArrowLeftRight,
@@ -490,19 +490,7 @@ export default function Conversation({
   const voiceBase = useRef("");
   const [usage, setUsage] = useState<SessionUsage | null>(null);
   const [sessionMenu, setSessionMenu] = useState(false);
-  const [agentMenu, setAgentMenu] = useState(false);
   const [moreMenu, setMoreMenu] = useState(false);
-  // <=640px Attach/Voice also move into More (bar cannot fit them);
-  // the menu only lists what is actually hidden at this width.
-  const [phoneBar, setPhoneBar] = useState(
-    () => typeof window !== "undefined" && window.matchMedia("(max-width: 640px)").matches,
-  );
-  useEffect(() => {
-    const mq = window.matchMedia("(max-width: 640px)");
-    const on = () => setPhoneBar(mq.matches);
-    mq.addEventListener("change", on);
-    return () => mq.removeEventListener("change", on);
-  }, []);
   const quickFade = useScrollFade<HTMLDivElement>([session.agent]);
   const scroller = useRef<HTMLDivElement>(null);
   const ta = useRef<HTMLTextAreaElement>(null);
@@ -844,7 +832,6 @@ export default function Conversation({
         >
           {statusLabel(session.status)}
         </span>
-        <ModelPicker sessionModel={session.model} />
         {usage?.has_usage ? (
           <span
             className="chat-usage mono"
@@ -874,7 +861,7 @@ export default function Conversation({
           <div className="chat-menu-wrap">
             <button
               className="chat-hbtn chat-hbtn-ic"
-              onClick={() => { setAgentMenu(false); setMoreMenu(false); setSessionMenu((v) => !v); }}
+              onClick={() => { setMoreMenu(false); setSessionMenu((v) => !v); }}
               aria-label="Session options"
               aria-haspopup="menu"
               aria-expanded={sessionMenu}
@@ -1053,32 +1040,51 @@ export default function Conversation({
                 ? "This transcript can't be continued"
                 : session.source === "history"
                   ? "Continue this conversation…"
-                  : "Type your message…  / for agents, skills, plugins"
+                  : `Message ${session.display || session.agent}…  (/ for agents, skills, plugins)`
             }
           />
-          <div className="chat-composer-bar">
-            <div className={`chat-quick ${quickFade.fadeClass}`} ref={quickFade.ref} onScroll={quickFade.onScroll}>
+          {moreMenu && (
+            <div className="chat-composer-overflow" role="group" aria-label="More composer actions">
               <FolderPicker
                 cwd={session.cwd || ""}
                 onChange={onFolderChange}
                 disabled={readOnly}
               />
-              <PermissionsButton
-                agent={session.agent}
-                mode={normalizeMode(session.permission_mode)}
-                onChange={onPermissionChange}
-                disabled={readOnly}
-              />
               <EffortSelect session={session} disabled={readOnly} />
               <button
                 type="button"
-                className="chat-quick-phone-secondary"
+                className="chat-overflow-btn"
+                onClick={() => { setMoreMenu(false); onQuickTerminal(); }}
+                title="Open a new terminal"
+              >
+                <SquareTerminal size={14} strokeWidth={1.75} /> <span>Terminal</span>
+              </button>
+              {otherAgents.map((a) => (
+                <button
+                  key={a.name}
+                  type="button"
+                  className="chat-overflow-btn"
+                  disabled={!a.installed}
+                  title={a.configured ? "routed" : a.installed ? "not configured" : "not installed"}
+                  onClick={() => { setMoreMenu(false); onSwitchAgent(a.name); }}
+                >
+                  <ArrowLeftRight size={14} strokeWidth={1.75} />
+                  <span>Switch to {a.display}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="chat-composer-bar">
+            <div className={`chat-quick ${quickFade.fadeClass}`} ref={quickFade.ref} onScroll={quickFade.onScroll}>
+              <button
+                type="button"
+                className="chat-attach-btn"
                 onClick={() => fileInput.current?.click()}
                 disabled={readOnly}
                 title={`Attach image or video. ${capabilityNote(session.agent)}`}
                 aria-label="Attach image or video"
               >
-                <Paperclip size={14} strokeWidth={1.75} /> <span>Attach</span>
+                <Plus size={17} strokeWidth={1.75} aria-hidden="true" />
               </button>
               <input
                 ref={fileInput}
@@ -1092,11 +1098,30 @@ export default function Conversation({
                   if (files.length) void addFiles(files);
                 }}
               />
+              <ModelPicker sessionModel={session.model} />
+              <PermissionsButton
+                agent={session.agent}
+                mode={normalizeMode(session.permission_mode)}
+                onChange={onPermissionChange}
+                disabled={readOnly}
+              />
+              <button
+                type="button"
+                className="chat-overflow-toggle"
+                onClick={() => setMoreMenu((v) => !v)}
+                aria-expanded={moreMenu}
+                title="More: folder, effort, terminal, switch agent"
+                aria-label="More composer actions: folder, effort, terminal and switch agent"
+              >
+                <MoreHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="chat-composer-right">
               <button
                 type="button"
                 onClick={toggleVoice}
                 disabled={readOnly || !!voiceReason}
-                className={`chat-quick-phone-secondary ${listening ? "chat-mic-live" : ""}`}
+                className={`chat-mic-btn ${listening ? "chat-mic-live" : ""}`}
                 title={
                   voiceReason ||
                   (listening
@@ -1107,123 +1132,9 @@ export default function Conversation({
                 aria-pressed={listening}
               >
                 {listening
-                  ? <Square size={14} strokeWidth={1.75} />
-                  : <Mic size={14} strokeWidth={1.75} />}
-                <span>{listening ? "Stop" : "Voice"}</span>
+                  ? <Square size={15} strokeWidth={1.75} aria-hidden="true" />
+                  : <Mic size={16} strokeWidth={1.75} aria-hidden="true" />}
               </button>
-              <button
-                className="chat-quick-secondary"
-                onClick={onQuickTerminal}
-                title="Open a new terminal"
-                aria-label="Open a new terminal"
-              >
-                <SquareTerminal size={14} strokeWidth={1.75} /> <span>Terminal</span>
-              </button>
-              <div className="chat-menu-wrap chat-quick-secondary">
-                <button
-                  onClick={() => { setSessionMenu(false); setMoreMenu(false); setAgentMenu((v) => !v); }}
-                  title={`Currently ${session.display || session.agent}. Tap to start a new session with another agent (Claude / Codex / Hermes)`}
-                  aria-label={`Switch agent. Currently ${session.display || session.agent}; tap to choose another`}
-                  aria-haspopup="menu"
-                  aria-expanded={agentMenu}
-                >
-                  <ArrowLeftRight size={14} strokeWidth={1.75} /> <span>Switch</span>
-                </button>
-                <Menu
-                  open={agentMenu}
-                  onClose={() => setAgentMenu(false)}
-                  placement="up"
-                  items={
-                    otherAgents.length
-                      ? otherAgents.map((a) => ({
-                          label: a.display,
-                          hint: a.configured
-                            ? "routed"
-                            : a.installed
-                              ? "not configured"
-                              : "not installed",
-                          disabled: !a.installed,
-                          onClick: () => onSwitchAgent(a.name),
-                        }))
-                      : [
-                          {
-                            label: "No other agents installed",
-                            disabled: true,
-                            onClick: () => {},
-                          },
-                        ]
-                  }
-                />
-              </div>
-              {/* Small screens: Terminal + Switch agent live here instead
-                  of scrolling silently off-screen (critic item 3). */}
-              <div className="chat-menu-wrap chat-quick-more">
-                <button
-                  type="button"
-                  onClick={() => { setSessionMenu(false); setAgentMenu(false); setMoreMenu((v) => !v); }}
-                  title="More composer actions"
-                  aria-label="More composer actions: terminal and switch agent"
-                  aria-haspopup="menu"
-                  aria-expanded={moreMenu}
-                >
-                  <MoreHorizontal size={16} strokeWidth={1.75} />
-                  <span className="chat-quick-more-label">More</span>
-                </button>
-                <Menu
-                  open={moreMenu}
-                  onClose={() => setMoreMenu(false)}
-                  placement="up"
-                  items={[
-                    ...(phoneBar
-                      ? [
-                          {
-                            label: "Attach image or video",
-                            icon: <Paperclip size={14} strokeWidth={1.75} />,
-                            disabled: readOnly,
-                            onClick: () => fileInput.current?.click(),
-                          },
-                          {
-                            label: listening ? "Stop dictation" : "Dictate with your voice",
-                            icon: <Mic size={14} strokeWidth={1.75} />,
-                            disabled: readOnly || !!voiceReason,
-                            hint: voiceReason || undefined,
-                            onClick: toggleVoice,
-                          },
-                        ]
-                      : []),
-                    {
-                      label: "Open terminal",
-                      icon: <SquareTerminal size={14} strokeWidth={1.75} />,
-                      onClick: onQuickTerminal,
-                    },
-                    ...(otherAgents.length
-                      ? otherAgents.map((a) => ({
-                          label: `Switch agent · ${a.display}`,
-                          icon: <ArrowLeftRight size={14} strokeWidth={1.75} />,
-                          hint: a.configured
-                            ? "routed"
-                            : a.installed
-                              ? "not configured"
-                              : "not installed",
-                          disabled: !a.installed,
-                          onClick: () => onSwitchAgent(a.name),
-                        }))
-                      : [
-                          {
-                            label: "No other agents installed",
-                            disabled: true,
-                            onClick: () => {},
-                          },
-                        ]),
-                  ]}
-                />
-              </div>
-            </div>
-            <div className="chat-composer-right">
-              <span className="chat-composer-agent">
-                <AgentIcon agent={session.agent} size={14} />
-                {session.display || session.agent}
-              </span>
               {busy ? (
                 <button
                   className="chat-send stop"
@@ -1241,7 +1152,7 @@ export default function Conversation({
                   aria-label={proxyDown ? "Send (proxy stopped — start it first)" : "Send message"}
                   title={readOnly ? "This transcript is read-only" : proxyDown ? "Proxy stopped — start it from the banner above" : "Send"}
                 >
-                  <Send size={16} strokeWidth={1.75} />
+                  <ArrowUp size={17} strokeWidth={2} aria-hidden="true" />
                 </button>
               )}
             </div>
