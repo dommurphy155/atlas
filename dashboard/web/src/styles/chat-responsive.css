@@ -1207,10 +1207,12 @@ html[data-awake="0"] *::after {
   font-size: 12.5px; cursor: pointer; min-height: 36px;
 }
 .chat-greeting-action:hover { color: var(--text); border-color: var(--accent-line); }
-/* Keyboard-up / composer focused: greeting yields the screen. */
+/* Composer focused: greeting compacts a touch but the agent mark and
+   clock pill STAY — the composer is autofocused on every new chat, so
+   hiding them here made every logo vanish the moment a session opened
+   (Dominic, 2026-12-29: only Claude's stuck, when focus was elsewhere).
+   Short/phone keyboard viewports already yield via the max-height rules. */
 .chat-conv:focus-within .chat-greeting { padding-top: 12px; }
-.chat-conv:focus-within .chat-greeting-mark,
-.chat-conv:focus-within .chat-greeting-pill { display: none; }
 @media (max-width: 640px) {
   .chat-pagehead { min-height: 40px; }
   .chat-h1 { font-size: 15px; }
