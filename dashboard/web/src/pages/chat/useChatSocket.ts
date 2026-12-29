@@ -186,12 +186,17 @@ export function useChatSocket(onFrame: Handler) {
   }, []);
 
   const subscribe = useCallback(
-    (sid: string, after = 0) => {
+    (sid: string, after = 0, reset = false) => {
       // Never move the resume cursor BACKWARDS: callers routinely pass 0 on
       // pane load, which used to clobber the last-seen seq and replay the
       // whole server ring (duplicated terminal output on remount).
+      // `reset` is the one exception: a FRESH terminal pane has rendered
+      // nothing, so it must ask for the full snapshot even though a
+      // previous pane left a cursor behind. Reconnect replay (onopen)
+      // does not reset — it resumes from the cursor, and the pane trims
+      // any snapshot overlap by (offset, seq).
       const prev = wanted.current.get(sid) ?? 0;
-      const cursor = Math.max(prev, after);
+      const cursor = reset ? after : Math.max(prev, after);
       wanted.current.set(sid, cursor);
       send({ t: "subscribe", sid, after: cursor });
     },

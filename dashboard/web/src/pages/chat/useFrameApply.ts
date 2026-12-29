@@ -5,7 +5,7 @@ import { Slot } from "./slotState";
 import { turnStarted, turnFinished, approvalNeeded } from "./notify";
 
 type FrameDeps = {
-  termSinks: { current: Map<string, (d: string) => void> };
+  termSinks: { current: Map<string, (d: string, meta?: { seq?: number; offset?: number; snapshot?: boolean }) => void> };
   seenNotifications: { current: Set<string> };
   setNotifications: (f: (prev: Notification[]) => Notification[]) => void;
   setUnread: (f: (prev: number) => number) => void;
@@ -38,10 +38,13 @@ export function useFrameApply(deps: FrameDeps) {
 
   const apply = useCallback((f: Frame) => {
     if (f.t === "terminal_output" && f.tid) {
-      // Raw bytes, unsequenced by design. Duplicates are prevented by the
-      // subscription lifecycle (a pane subscribes once per mount and the
-      // hub replays a snapshot to the FRESH xterm only), not by seq math.
-      termSinks.current.get(f.tid)?.(str(f.data));
+      // Raw bytes with (offset, seq=end): the pane trims replay overlap
+      // (reconnect snapshots) against what it already rendered.
+      termSinks.current.get(f.tid)?.(str(f.data), {
+        seq: typeof f.seq === "number" ? f.seq : undefined,
+        offset: typeof f.offset === "number" ? f.offset : undefined,
+        snapshot: f.snapshot === true,
+      });
       return;
     }
     if (f.t === "terminal_exit" && f.tid) {

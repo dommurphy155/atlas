@@ -13,9 +13,9 @@ export type PaneViewProps = {
   agents: Agent[];
   activeAgent: string;
   send: (f: Record<string, unknown>) => void;
-  subscribe: (sid: string, after?: number) => void;
+  subscribe: (sid: string, after?: number, reset?: boolean) => void;
   unsubscribe: (sid: string) => void;
-  registerOutput: (tid: string, fn: (d: string) => void) => () => void;
+  registerOutput: (tid: string, fn: (d: string, meta?: { seq?: number; offset?: number; snapshot?: boolean }) => void) => () => void;
   onRetry: () => void;
   onShowMore: () => void;
   onSend: (text: string,

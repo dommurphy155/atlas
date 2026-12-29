@@ -15,9 +15,9 @@ export default function TerminalPane({
 }: {
   tid: string;
   send: (f: Frame) => void;
-  subscribe: (sid: string) => void;
-  unsubscribe: (sid: string) => void;
-  registerOutput: (tid: string, fn: (data: string) => void) => () => void;
+  subscribe: (sid: string, after?: number, reset?: boolean) => void;
+  unsubscribe: (sid: string, after?: number, reset?: boolean) => void;
+  registerOutput: (tid: string, fn: (data: string, meta?: { seq?: number; offset?: number; snapshot?: boolean }) => void) => () => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
@@ -73,7 +73,34 @@ export default function TerminalPane({
       trimPending();
     };
 
-    const write = (data: string) => {
+    // Char offset already rendered into THIS xterm. Every reconnect
+    // re-subscribes and the hub answers with a snapshot; without
+    // trimming the overlap, the whole scrollback echoed again mid-line
+    // (Yog: pwd/cd appearing twice). Frames carry (offset, seq=end).
+    let receivedEnd = 0;
+    const write = (
+      data: string,
+      meta?: { seq?: number; offset?: number; snapshot?: boolean },
+    ) => {
+      if (meta && typeof meta.seq === "number") {
+        const offset = meta.offset ?? meta.seq - [...data].length;
+        if (meta.snapshot && meta.seq < receivedEnd) {
+          // New epoch (server restart / ring forgotten): cursor from
+          // the old stream would drop every new byte. Reset.
+          receivedEnd = 0;
+          pending.length = 0;
+          pendingBytes = 0;
+          if (opened) { try { term.reset(); } catch { /* best-effort */ } }
+        }
+        if (meta.seq <= receivedEnd) return; // fully already rendered
+        if (offset < receivedEnd) {
+          // Partial overlap: drop the already-rendered prefix. Slice by
+          // code points to match the server's char offsets.
+          data = [...data].slice(receivedEnd - offset).join("");
+        }
+        receivedEnd = meta.seq;
+        if (!data) return;
+      }
       if (!opened) {
         buffer(data);
         return;
@@ -114,6 +141,7 @@ export default function TerminalPane({
     off = registerOutput(tid, write);
 
     const open = () => {
+      if (opened) return true; // never subscribe twice from one pane
       const el = hostRef.current;
       if (!el || !el.clientWidth || !el.clientHeight) return false;
       try {
@@ -122,7 +150,9 @@ export default function TerminalPane({
       } catch {
         return false; // still no layout; the observer will call us again
       }
-      subscribe(tid);
+      // Fresh pane, nothing rendered: reset the resume cursor so the
+      // hub sends the full snapshot. Reconnects resume from cursor.
+      subscribe(tid, 0, true);
       scheduleFlush();
       // Focus only a terminal the user just created (flag set by
       // newTerminalTab). Restored/reloaded terminals never steal the

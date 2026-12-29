@@ -12,8 +12,9 @@ re-fetch, and the client dedupes on ``id``. That makes delivery at-least-once
 and idempotent: a replayed frame is never rendered twice, and a dropped frame
 is recoverable rather than silently lost.
 
-Terminal frames are raw PTY bytes and stay unsequenced — they are a byte
-stream, not events, and the client writes them straight to xterm.
+Terminal frames are raw PTY bytes carrying a char (offset, seq=end) pair —
+the client trims any replay overlap before writing to xterm, so a
+reconnect snapshot never echoes already-rendered output.
 """
 from __future__ import annotations
 
@@ -91,8 +92,8 @@ class _Ring:
 class ByteRing:
     """Bounded text buffer for one terminal's raw PTY output.
 
-    Terminal bytes are a byte stream, not chat events: they get NO seq on
-    the wire (the client writes them straight to xterm), but the hub keeps
+    Terminal bytes are a byte stream, not chat events: frames carry a char
+    (offset, seq=end) pair for client-side dedupe, and the hub keeps
     the last N chunks so a (re)subscribe can replay recent output. Replay
     is explicit via :meth:`snapshot` — a remounted pane always asks for a
     fresh snapshot instead of resuming from a stale cursor.
@@ -103,23 +104,49 @@ class ByteRing:
         self.max_chars = max_chars
         self._chunks: deque[str] = deque()
         self._chars = 0
+        # Monotonic char offset of everything ever appended. Frames carry
+        # (offset, seq=end) so a client that already rendered part of a
+        # replayed snapshot can trim the overlap instead of echoing the
+        # whole history again (the duplicate-terminal-output bug: every
+        # WS reconnect re-subscribed and the full ring was rewritten into
+        # the live xterm).
+        self._end = 0
 
-    def append(self, text: str) -> None:
+    def append(self, text: str) -> tuple[int, int]:
+        """Append; return (start_offset, end_offset) for this chunk."""
+        start = self._end
         if not text:
-            return
+            return start, start
         self._chunks.append(text)
         self._chars += len(text)
+        self._end += len(text)
         while len(self._chunks) > self.cap or self._chars > self.max_chars:
             if not self._chunks:
                 break
             self._chars -= len(self._chunks.popleft())
+        return start, self._end
 
     def snapshot(self) -> str:
         return "".join(self._chunks)
 
+    def snapshot_range(self, after: int = 0) -> tuple[str, int, int]:
+        """(text, start_offset, end_offset) for bytes after ``after``.
+
+        ``after`` beyond the current end means the client's cursor is
+        from a previous epoch (server restart / ring forgotten): return
+        the full ring so the client can reset. ``after`` inside the
+        retained window returns only the unseen tail.
+        """
+        text = self.snapshot()
+        start = self._end - len(text)
+        if after <= start or after > self._end:
+            return text, start, self._end
+        return text[after - start:], after, self._end
+
     def clear(self) -> None:
         self._chunks.clear()
         self._chars = 0
+        self._end = 0
 
 
 class _BoundedQueue(asyncio.Queue):
@@ -307,14 +334,23 @@ class EventHub:
         """
         after = max(0, int(after or 0))
         with self._sync:
+            already = stream_id in client.subs
             client.subs.add(stream_id)
             if stream_id == "__topics__":
                 return
             if is_terminal:
-                snap = self._byte_ring_locked(stream_id).snapshot()
-                if snap:
+                # Duplicate subscribe on the same socket (double mount,
+                # effect re-run): live frames are already flowing, a
+                # second snapshot would echo the whole scrollback.
+                if already:
+                    return
+                text, start, end = self._byte_ring_locked(
+                    stream_id).snapshot_range(after)
+                if text:
                     client.offer({"t": "terminal_output", "tid": stream_id,
-                                  "sid": stream_id, "data": snap})
+                                  "sid": stream_id, "data": text,
+                                  "offset": start, "seq": end,
+                                  "snapshot": True})
                 return
             ring = self._ring_locked(stream_id)
             pending = ring.since(after)
@@ -402,10 +438,12 @@ class EventHub:
 
     def publish_terminal_bytes(self, tid: str, text: str) -> None:
         """Append raw PTY bytes to the stream's byte ring and fan out
-        unsequenced ``terminal_output`` frames to subscribers."""
-        frame = {"t": "terminal_output", "tid": tid, "sid": tid, "data": text}
+        ``terminal_output`` frames carrying (offset, seq=end) so clients
+        can dedupe replays against what they already rendered."""
         with self._sync:
-            self._byte_ring_locked(tid).append(text)
+            start, end = self._byte_ring_locked(tid).append(text)
+            frame = {"t": "terminal_output", "tid": tid, "sid": tid,
+                     "data": text, "offset": start, "seq": end}
             for cl in self.clients:
                 if tid in cl.subs:
                     cl.offer(frame)
