@@ -91,3 +91,47 @@ def install_state(request: Request) -> dict:
     require_session(request)
     rate_limit(request, 120, window=60)  # frontend polls at 1.5s while installing
     return harness_service.install_state()
+
+# ---------------------------------------------------------------------------
+# Native free-lane sign-in (Hermes Nous Portal / Pi Radius)
+# ---------------------------------------------------------------------------
+# The login itself is the agent's own OAuth flow, run inside an Atlas
+# terminal in the Agents tab: the server constructs the keystrokes
+# (native_models.login_inputs), the user follows the link/code the
+# agent prints, and the credential lands in the agent's own auth file.
+# Atlas never sees or stores the credential. Hermes' config.yaml is
+# snapshotted/restored around `setup --portal` so Atlas routing for
+# every other chat is untouched.
+@router.get("/harness/{harness}/native-login")
+def native_login_status(harness: str, request: Request) -> dict:
+    require_session(request)
+    rate_limit(request, 120, window=60)  # UI polls while login terminal open
+    from ..services.chat import native_models
+    status = native_models.login_status(harness)
+    if status is None:
+        raise HTTPException(404, "No native login for this harness")
+    return status
+
+
+@router.post("/harness/{harness}/native-login/start")
+async def native_login_start(harness: str, request: Request) -> dict:
+    require_session(request)
+    require_csrf(request)
+    rate_limit(request, 10, window=60)
+    from ..services.chat import native_models
+    from ..services.chat import terminal as term_svc
+    from .chat_pkg.sessions import _owner_of
+    status = native_models.login_status(harness)
+    if status is None:
+        raise HTTPException(404, "No native login for this harness")
+    inputs = native_models.login_inputs(harness)
+    if inputs is None:
+        raise HTTPException(
+            409, f"{harness} is not installed yet — install it first, "
+                 "then connect.")
+    res = term_svc.create(owner=_owner_of(request),
+                          initial_inputs=inputs)
+    if not res.get("ok"):
+        raise HTTPException(409, res.get("error", "terminal failed"))
+    security.audit("native_login_started", "", client_ip(request), harness)
+    return {**status, "ok": True, "id": res["id"], "tid": res["id"]}

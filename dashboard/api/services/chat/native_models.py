@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import time
 import urllib.request
 from pathlib import Path
@@ -164,6 +165,79 @@ def _pi_connected() -> bool:
     return False
 
 
+# --- native sign-in (Agents tab login flow) -------------------------------
+LOGIN_PROVIDERS = {
+    "hermes": "Nous Portal",
+    "pi": "Radius",
+}
+
+
+def connected(agent: str) -> bool:
+    """Live sign-in state — never cached (a login completed in the
+    Agents-tab terminal must show up in the picker immediately)."""
+    agent = (agent or "").lower()
+    if agent == "hermes":
+        return _hermes_connected()
+    if agent == "pi":
+        return _pi_connected()
+    return True
+
+
+def login_status(agent: str) -> dict[str, Any] | None:
+    """Sign-in state for agents with a native login, else None."""
+    agent = (agent or "").lower()
+    if agent not in LOGIN_PROVIDERS:
+        return None
+    from . import providers
+    binary = providers.which(agent) or ""
+    return {
+        "agent": agent,
+        "provider": LOGIN_PROVIDERS[agent],
+        "connected": connected(agent),
+        "installed": bool(binary),
+        "binary": binary,
+    }
+
+
+def login_inputs(agent: str) -> list[tuple[float, str]] | None:
+    """(delay_seconds, keystrokes) that drive the agent's own login
+    inside an Atlas terminal. Server-constructed only — the client
+    never supplies a command. Returns None when the binary is missing.
+
+    Hermes: ``hermes setup --portal`` rewrites model.provider to nous
+    in the real config, which would break Atlas routing for every
+    other chat. So snapshot config.yaml first and restore it when the
+    setup exits (trap covers Ctrl+C); the OAuth credential lands in
+    auth.json, which the restore never touches. The native lane reads
+    it through its overlay symlink, Atlas chats keep their routing.
+
+    Pi: launch the TUI, give it a moment to start, then type the
+    ``/login radius`` slash command for the user.
+    """
+    agent = (agent or "").lower()
+    status = login_status(agent)
+    if not status or not status["binary"]:
+        return None
+    exe = shlex.quote(status["binary"])
+    if agent == "hermes":
+        cmd = (
+            'cfg="${HERMES_HOME:-$HOME/.hermes}/config.yaml"; '
+            'bak="$(mktemp)"; had=0; '
+            'if [ -f "$cfg" ]; then cp -p "$cfg" "$bak" && had=1; fi; '
+            'restore_cfg() { if [ "$had" = 1 ]; then cp -p "$bak" "$cfg"; '
+            'else rm -f "$cfg"; fi; rm -f "$bak"; }; '
+            'trap restore_cfg EXIT INT TERM; '
+            f'{exe} setup --portal; rc=$?; '
+            'trap - EXIT INT TERM; restore_cfg; '
+            'echo; echo "Atlas routing config restored — Nous sign-in '
+            '(if completed) is saved for native free chats."; '
+            'echo "You can close this terminal."'
+        )
+        return [(0.4, cmd + "\r")]
+    # pi
+    return [(0.4, exe + "\r"), (3.0, "/login radius\r")]
+
+
 def catalogue(agent: str) -> dict[str, Any]:
     """Native free models for one agent, or an empty lane."""
     agent = (agent or "").lower()
@@ -172,11 +246,12 @@ def catalogue(agent: str) -> dict[str, Any]:
                 "connected": True, "connect_hint": ""}
     cached = _CACHE.get(agent)
     if cached and time.time() - cached[0] < _CACHE_TTL:
-        return cached[1]
+        # Model list may be cached; sign-in state never is.
+        return {**cached[1], "connected": connected(agent)}
 
     models: list[dict[str, Any]] = []
     source = "seed"
-    connected = True
+    is_connected = True
     connect_hint = ""
 
     if agent == "opencode":
@@ -189,10 +264,11 @@ def catalogue(agent: str) -> dict[str, Any]:
                                      "limited time"])
                       for mid, name, note in _OPENCODE_SEED]
     elif agent == "pi":
-        connected = _pi_connected()
-        connect_hint = ("Run `pi` in a terminal, then `/login radius`, "
-                        "then pick Flint here. Atlas routing keeps "
-                        "working either way.")
+        is_connected = _pi_connected()
+        connect_hint = ("Connect Radius in Agent setup (one click — "
+                        "the login opens in an Atlas terminal), then "
+                        "pick Flint here. Atlas routing keeps working "
+                        "either way.")
         models = [_entry(
             "pi", "recursive/flint", "(Free) Flint (trains on data)",
             note="Trains on your data. Radius sign-in required; "
@@ -200,11 +276,12 @@ def catalogue(agent: str) -> dict[str, Any]:
             badges=["native free", "sign-in required", "trains on data"],
             context="262K")]
     elif agent == "hermes":
-        connected = _hermes_connected()
-        connect_hint = ("Run `hermes setup --portal` in a terminal to "
-                        "sign in to Nous Portal (free plan). Atlas "
-                        "routing keeps working either way — the native "
-                        "lane only applies to chats where you pick it.")
+        is_connected = _hermes_connected()
+        connect_hint = ("Connect Nous Portal in Agent setup (one "
+                        "click — the login opens in an Atlas terminal). "
+                        "Atlas routing keeps working either way — the "
+                        "native lane only applies to chats where you "
+                        "pick it.")
         models = [_entry(
             "hermes", "upstage/solar-mini-4-5:free",
             "Upstage Solar Mini 4.5 (free)",
@@ -218,7 +295,7 @@ def catalogue(agent: str) -> dict[str, Any]:
         "lane": LANE_LABEL[agent],
         "models": models,
         "source": source,
-        "connected": connected,
+        "connected": is_connected,
         "connect_hint": connect_hint,
     }
     _CACHE[agent] = (time.time(), result)

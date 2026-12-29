@@ -80,6 +80,16 @@ def overview(deep: bool = False) -> dict[str, Any]:
     from . import proxy_client, runtime_service
 
     items = [status(h, deep=deep) for h in list_harnesses()]
+    # Native free-lane sign-in (Hermes Nous / Pi Radius) rides along so
+    # the Agents tab can badge + offer Connect without a second call.
+    try:
+        from .chat import native_models
+        for item in items:
+            login = native_models.login_status(item.get("name", ""))
+            if login:
+                item["native_login"] = login
+    except Exception:  # noqa: BLE001 — badge is best-effort
+        pass
     health = proxy_client.health()
     return {
         "harnesses": items,

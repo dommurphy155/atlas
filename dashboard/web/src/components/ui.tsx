@@ -259,11 +259,13 @@ export function Modal({
   onClose,
   children,
   actions,
+  wide = false,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   actions?: ReactNode;
+  wide?: boolean;
 }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -293,6 +295,7 @@ export function Modal({
     <div className="modal-scrim" onClick={onClose}>
       <div
         className="modal"
+        style={wide ? { maxWidth: 880 } : undefined}
         role="dialog"
         aria-modal="true"
         aria-label={title}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { usePolling } from "../lib/usePolling";
 import { api, errorMessage, type HarnessesResult } from "../lib/api";
 import {
@@ -11,6 +11,10 @@ import {
 import { useToast } from "../components/Toast";
 import ProxyAction from "../components/ProxyAction";
 import AgentIcon from "./chat/AgentIcon";
+import { useChatSocket, type Frame } from "./chat/useChatSocket";
+
+// xterm only loads when a login terminal is actually opened.
+const TerminalPane = lazy(() => import("./chat/TerminalPane"));
 
 type Routing = {
   points_at_proxy: boolean;
@@ -39,6 +43,10 @@ type H = {
   binary: string;
   runnable: boolean;
   routing?: Routing;
+  native_login?: {
+    agent: string; provider: string; connected: boolean;
+    installed: boolean; binary: string;
+  };
   verify_hint?: string;
   verify_detail?: string;
 };
@@ -75,6 +83,9 @@ export default function Harnesses() {
   // harness must not badge all three verified (the old flow deep-
   // reloaded every adapter after a single Test — swarm4).
   const [tested, setTested] = useState<Record<string, { ok: boolean; message: string }>>({});
+  const [login, setLogin] = useState<{
+    agent: string; display: string; provider: string; tid: string;
+  } | null>(null);
   const toast = useToast();
 
   async function load(deep = false) {
@@ -158,6 +169,21 @@ export default function Harnesses() {
       setTested((prev) => ({ ...prev, [name]: { ok: !!r.ok, message: r.message } }));
       toast(r.ok ? `Verified: ${r.message}` : r.message, r.ok ? "ok" : "bad");
       await load();
+    } catch (e: unknown) {
+      toast(errorMessage(e), "bad");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function startNativeLogin(h: H) {
+    if (!h.native_login) return;
+    setBusy(true);
+    try {
+      const r = await api.nativeLoginStart(h.name);
+      try { sessionStorage.setItem("atlas.term-autofocus", r.tid); } catch { /* best-effort */ }
+      setLogin({ agent: h.name, display: h.display,
+                 provider: r.provider, tid: r.tid });
     } catch (e: unknown) {
       toast(errorMessage(e), "bad");
     } finally {
@@ -279,6 +305,12 @@ export default function Harnesses() {
                             {tested[h.name].ok ? "verified" : "test failed"}
                           </Badge>
                         )}
+                        {h.native_login && (
+                          <Badge tone={h.native_login.connected ? "ok" : "warn"}>
+                            {h.native_login.provider}{" "}
+                            {h.native_login.connected ? "connected" : "not connected"}
+                          </Badge>
+                        )}
                       </div>
                       {tested[h.name] && (
                         <div style={{ fontSize: 11.5, marginTop: 4, color: tested[h.name].ok ? "var(--ok)" : "var(--bad)" }}>
@@ -333,6 +365,20 @@ export default function Harnesses() {
                     </td>
                     <td className="num">
                       <div className="row harness-actions" style={{ gap: 6, justifyContent: "flex-end" }}>
+                        {h.native_login && (
+                          <button
+                            className="btn btn-sm"
+                            disabled={busy || !h.installed || !!login}
+                            title={h.installed
+                              ? `Sign in to ${h.native_login.provider} for native free models — opens the login in an Atlas terminal`
+                              : `Install ${h.display} first`}
+                            onClick={() => startNativeLogin(h)}
+                          >
+                            {h.native_login.connected
+                              ? `Reconnect ${h.native_login.provider}`
+                              : `Connect ${h.native_login.provider}`}
+                          </button>
+                        )}
                         <button
                           className="btn btn-sm"
                           disabled={busy}
@@ -393,6 +439,16 @@ export default function Harnesses() {
           setting in the file is preserved.
         </div>
       </Card>
+
+      {login && (
+        <NativeLoginModal
+          agent={login.agent}
+          display={login.display}
+          provider={login.provider}
+          tid={login.tid}
+          onClose={() => { setLogin(null); void load(); }}
+        />
+      )}
 
       {plan && (
         <Modal
@@ -520,5 +576,109 @@ function StatusBarLine({
         </>
       )}
     </div>
+  );
+}
+/* Native free-lane sign-in: the agent's own OAuth flow running in an
+   Atlas terminal, right here in Agent setup. The agent prints a link
+   and/or code; the user completes it in their browser; Atlas polls
+   the sign-in state and never sees the credential. */
+function NativeLoginModal({
+  agent,
+  display,
+  provider,
+  tid,
+  onClose,
+}: {
+  agent: string;
+  display: string;
+  provider: string;
+  tid: string;
+  onClose: () => void;
+}) {
+  const [connected, setConnected] = useState(false);
+  const toast = useToast();
+  const sinks = useRef<Map<string, (d: string, meta?: { seq?: number; offset?: number; snapshot?: boolean }) => void>>(new Map());
+  const onFrame = useCallback((f: Frame) => {
+    if (f.t === "terminal_output" && f.tid) {
+      sinks.current.get(f.tid)?.(typeof f.data === "string" ? f.data : "", {
+        seq: typeof f.seq === "number" ? f.seq : undefined,
+        offset: typeof f.offset === "number" ? f.offset : undefined,
+        snapshot: f.snapshot === true,
+      });
+    }
+    if (f.t === "terminal_exit" && f.tid) {
+      sinks.current.get(f.tid)?.(`\r\n[process exited: ${String(f.code ?? "")}]\r\n`);
+    }
+  }, []);
+  const { send, subscribe, unsubscribe } = useChatSocket(onFrame);
+  const registerOutput = useCallback(
+    (id: string, fn: (d: string, meta?: { seq?: number; offset?: number; snapshot?: boolean }) => void) => {
+      sinks.current.set(id, fn);
+      return () => { sinks.current.delete(id); };
+    },
+    [],
+  );
+
+  // Poll sign-in state while the terminal is open; the credential
+  // lands in the agent's own auth file when OAuth completes.
+  usePolling(async () => {
+    if (connected) return;
+    try {
+      const st = await api.nativeLoginStatus(agent);
+      if (st.connected) {
+        setConnected(true);
+        toast(`${provider} connected — native free models unlocked in ${display}`, "ok");
+      }
+    } catch { /* keep polling */ }
+  }, connected ? 0 : 2000);
+
+  async function close() {
+    try { await api.chatDeleteTerminal(tid, ""); } catch { /* already gone */ }
+    onClose();
+  }
+
+  return (
+    <Modal
+      wide
+      title={`Connect ${provider} — ${display} native free models`}
+      onClose={close}
+      actions={
+        <button className="btn btn-primary" onClick={close}>
+          {connected ? "Done" : "Close terminal"}
+        </button>
+      }
+    >
+      <p style={{ fontSize: 12.5, color: "var(--text-2)", marginBottom: 10 }}>
+        {connected
+          ? `${provider} is connected. Pick a native free model in a ${display} chat — Atlas routing for other chats is unchanged.`
+          : `Follow the terminal below: open the link it shows (or enter its code) and sign in to ${provider}. ` +
+            (agent === "hermes"
+              ? "Your Atlas routing config is restored automatically when setup finishes."
+              : "Pi's free Flint trains on your data — that warning stays on the model in the picker.")}
+      </p>
+      <div
+        style={{
+          display: "flex", flexDirection: "column",
+          height: "min(54vh, 500px)", minHeight: 280,
+          border: "1px solid var(--border)", borderRadius: "var(--r-2)",
+          overflow: "hidden", background: "var(--bg)",
+        }}
+      >
+        <Suspense fallback={<div className="hint" style={{ padding: 16 }}>Loading terminal…</div>}>
+          <TerminalPane
+            tid={tid}
+            send={send}
+            subscribe={subscribe}
+            unsubscribe={unsubscribe}
+            registerOutput={registerOutput}
+          />
+        </Suspense>
+      </div>
+      <div className="hint" style={{ marginTop: 8 }}>
+        {connected
+          ? "Connected ✓"
+          : "Waiting for sign-in… this updates itself when it lands."}
+      </div>
+    </Modal>
   );
 }

@@ -440,13 +440,14 @@ class Session:
             if _native and _native[0] == "radius" and not _nm._pi_connected():
                 raise RuntimeError(
                     "Pi native free model needs a Radius sign-in first: "
-                    "run `pi` in a terminal, then `/login radius`, then "
-                    "retry. Atlas routing models work without it.")
+                    "use Connect Radius in Agent setup, then retry. "
+                    "Atlas routing models work without it.")
             if _native and _native[0] == "nous" and not _nm._hermes_connected():
                 raise RuntimeError(
                     "Hermes native free model needs a Nous Portal "
-                    "sign-in first: run `hermes setup --portal`, then "
-                    "retry. Atlas routing models work without it.")
+                    "sign-in first: use Connect Nous Portal in Agent "
+                    "setup, then retry. Atlas routing models work "
+                    "without it.")
             argv = await self._spawn(turn)
             if argv is None:
                 raise RuntimeError(f"{adapter.display} binary not found — install it in Agent setup (or run `atlas setup {adapter.name}`), then retry")
