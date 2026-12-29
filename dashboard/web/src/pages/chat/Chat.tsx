@@ -34,6 +34,7 @@ import {
   clearDraft,
   isDraftId,
   setDraftMode,
+  setDraftModel,
   setDraftCwd,
 } from "./slotState";
 
@@ -864,6 +865,23 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
           if (s.source !== "history") {
             api.chatSetPermissionMode(s.id, mode).catch((e) => {
               toast(`Permission change failed: ${String(e)}`, "bad");
+              void loadSessions(activeAgent, true);
+            });
+          }
+        }}
+        onModelChange={(model: string) => {
+          if (!s) return;
+          if (s.draft) {
+            setDraftModel(s.id, model);
+            setDraftTick((n) => n + 1);
+            return;
+          }
+          setSessions((prev) =>
+            prev.map((x) => (x.id === s.id ? { ...x, model } : x)),
+          );
+          if (s.source !== "history") {
+            api.chatSetModel(s.id, model).catch((e) => {
+              toast(`Model change failed: ${String(e)}`, "bad");
               void loadSessions(activeAgent, true);
             });
           }

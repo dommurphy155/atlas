@@ -11,7 +11,7 @@ from ...deps import (
     require_csrf,
     require_session,
 )
-from ...services.chat import store
+from ...services.chat import native_models, store
 from .sessions import _owner_of
 from .terminals import _resolve_shell
 
@@ -152,3 +152,12 @@ def session_usage(sid: str, request: Request) -> dict:
     return {"usage": store.session_usage(sid)}
 
 
+
+
+@router.get("/native-models")
+def native_models_route(request: Request, agent: str = "") -> dict:
+    """Agent-native free models (OpenCode/Pi/Hermes), discovered live
+    where possible. Empty lane for agents without one."""
+    require_session(request)
+    rate_limit(request, 60, window=60)
+    return native_models.catalogue(agent)

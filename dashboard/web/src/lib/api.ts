@@ -689,11 +689,11 @@ export const api = {
                              permission_mode: permissionMode, effort }),
     }),
   chatSend: (sid: string, content: string, permissionMode = "", cwd = "",
-             attachmentIds: string[] = [], effort = "") =>
+             attachmentIds: string[] = [], effort = "", model = "") =>
     req<{ ok: boolean; queued?: boolean; session_id?: string; adopted?: boolean }>(`/chat/sessions/${sid}/message`, {
       method: "POST",
       body: JSON.stringify({ content, permission_mode: permissionMode, cwd,
-                             attachment_ids: attachmentIds, effort }),
+                             attachment_ids: attachmentIds, effort, model }),
     }, SEND_TIMEOUT),
   // Composer attachment upload: JSON base64 (CSRF middleware requires
   // application/json mutations; no multipart dependency). Generous
@@ -736,6 +736,17 @@ export const api = {
     req<OkResult>(`/chat/sessions/${sid}`, {
       method: "PATCH",
       body: JSON.stringify({ permission_mode: permissionMode }),
+    }),
+  chatNativeModels: (agent: string) =>
+    req<{ agent: string; lane: string; source: string; connected: boolean;
+          connect_hint: string;
+          models: { id: string; lane: string; name: string; note: string;
+                    badges: string[]; context: string }[] }>(
+      `/chat/native-models?agent=${encodeURIComponent(agent)}`),
+  chatSetModel: (sid: string, model: string) =>
+    req<OkResult>(`/chat/sessions/${sid}`, {
+      method: "PATCH",
+      body: JSON.stringify({ model }),
     }),
   chatSetEffort: (sid: string, effort: string) =>
     req<OkResult>(`/chat/sessions/${sid}`, {

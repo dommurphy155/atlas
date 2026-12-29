@@ -109,6 +109,13 @@ export function setDraftCwd(id: string, cwd: string): void {
   if (d) d.cwd = cwd;
 }
 
+/* Native model lane picked on an unsent draft ("" = Atlas routing):
+   rides the draft and materialises as the session model on send. */
+export function setDraftModel(id: string, model: string): void {
+  const d = drafts.get(id);
+  if (d) d.model = model;
+}
+
 export const emptySlot = (): Slot => ({
   sid: "",
   messages: [],

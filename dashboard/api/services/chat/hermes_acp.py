@@ -62,7 +62,11 @@ def new_ctx(turn: Turn, mode: str,
         "outbox": [],
         "prompt": turn.prompt,
         "attachments": turn.attachments,
-        "model": turn.model or "",
+        # Native lane string -> bare model id for set_model; the
+        # provider switch itself lives in the HERMES_HOME overlay.
+        "model": (turn.model or "").split("/", 1)[1]
+                 if (turn.model or "").startswith("native:nous/")
+                 else (turn.model or ""),
         "ref": turn.ref or "",
         "cwd": turn.cwd or "",
         "acp_mode": ACP_MODES.get(mode, "default"),

@@ -75,6 +75,8 @@ class Message(BaseModel):
     # Ids only — the server resolves + owner-checks them.
     attachment_ids: list[str] = Field(default_factory=list, max_length=8)
     effort: str = Field(default="", max_length=16)
+    # Native lane picked while draft/history ("" = leave as-is).
+    model: str = Field(default="", max_length=200)
 
 
 class Rename(BaseModel):
@@ -84,6 +86,9 @@ class Rename(BaseModel):
     permission_mode: str | None = Field(default=None, max_length=32)
     cwd: str | None = Field(default=None, max_length=4096)
     effort: str | None = Field(default=None, max_length=16)
+    # Per-session model lane: "" = Atlas routing, or
+    # "native:<provider>/<id>" for the agent's own free models.
+    model: str | None = Field(default=None, max_length=200)
 
 
 class ApprovalDecision(BaseModel):
@@ -431,7 +436,18 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
     # (swarm3). The message is NOT stored, so resending after Start
     # cannot duplicate it. Agents with their own auth are untouched,
     # and a broken probe never blocks a send.
+    if body.model.strip():
+        from ...services.chat import native_models
+        lane = body.model.strip()
+        if providers._safe_arg(lane) and native_models.is_native_for(
+                sess_row.get("agent", ""), lane) \
+                and sess_row.get("model", "") != lane:
+            await asyncio.to_thread(store.update_session, target_id, model=lane)
+            sess_row = {**sess_row, "model": lane}
     def _proxy_down_for_agent() -> bool:
+        # Native lane bypasses the Atlas proxy entirely.
+        if (sess_row.get("model") or "").startswith("native:"):
+            return False
         try:
             adapter = harness_service._adapter(sess_row.get("agent", ""))
             if not adapter.config_state().get("points_at_proxy"):
@@ -537,6 +553,16 @@ async def rename_session(sid: str, body: Rename, request: Request) -> dict:
         fields["cwd"] = _valid_cwd(body.cwd)
     if body.effort is not None:
         fields["effort"] = store.normalize_effort(body.effort)
+    if body.model is not None:
+        from ...services.chat import native_models
+        lane = body.model.strip()
+        if lane:
+            row = store.get_session(sid) or {}
+            if not providers._safe_arg(lane) or not native_models.is_native_for(
+                    row.get("agent", ""), lane):
+                raise HTTPException(
+                    400, "model lane does not belong to this agent")
+        fields["model"] = lane
     if not fields:
         raise HTTPException(400, "nothing to update")
     store.update_session(sid, **fields)

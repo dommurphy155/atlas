@@ -441,6 +441,7 @@ export default function Conversation({
   onQuickTerminal,
   onSwitchAgent,
   onPermissionChange,
+  onModelChange,
   onFolderChange,
   onEditMessage,
   onRetryMessage,
@@ -464,6 +465,7 @@ export default function Conversation({
   onQuickTerminal: () => void;
   onSwitchAgent: (agent: string) => void;
   onPermissionChange: (mode: PermissionMode) => void;
+  onModelChange: (model: string) => void;
   onFolderChange: (path: string) => void;
   onEditMessage: (mid: string, text: string) => Promise<void>;
   onRetryMessage: (mid: string) => Promise<void>;
@@ -1096,7 +1098,8 @@ export default function Conversation({
                   if (files.length) void addFiles(files);
                 }}
               />
-              <ModelPicker sessionModel={session.model} />
+              <ModelPicker agent={session.agent} sessionModel={session.model}
+                onModelChange={onModelChange} />
               <PermissionsButton
                 agent={session.agent}
                 mode={normalizeMode(session.permission_mode)}
