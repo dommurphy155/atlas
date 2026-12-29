@@ -52,6 +52,26 @@ const KEYS = {
   density: ["density"],
 } as const;
 
+type ColourKey =
+  | "background" | "surface" | "text" | "border"
+  | "diffAdd" | "diffDel" | "diffAddBg" | "diffDelBg"
+  | "bubble" | "codeBg" | "success" | "warning" | "error" | "info";
+
+/* Diff presets: [added text, added bg, removed text, removed bg].
+   null preset = back to the theme's own +/- colours. */
+const DIFF_PRESETS: {
+  label: string;
+  value: [string, string, string, string] | null;
+}[] = [
+  { label: "Theme", value: null },
+  { label: "Green / red", value: ["#4ade80", "#12291a", "#f87171", "#2d1518"] },
+  { label: "Grey", value: ["#d4d4d4", "#262626", "#8a8a8a", "#171717"] },
+  { label: "Blue / amber", value: ["#60a5fa", "#12233d", "#fbbf24", "#2e2410"] },
+  { label: "Purple / pink", value: ["#c084fc", "#241335", "#f472b6", "#2d1220"] },
+  { label: "Teal / orange", value: ["#2dd4bf", "#0c2b28", "#fb923c", "#2e1c0e"] },
+  { label: "High contrast", value: ["#00ff88", "#00331a", "#ff3355", "#330011"] },
+];
+
 /* ---- Themes ---------------------------------------------------------- */
 
 type ThemeCard = {
@@ -169,16 +189,25 @@ const FONTS = [
   { id: "inter", label: "Inter", stack: 'Inter, "Geist Variable", sans-serif' },
   { id: "mono", label: "Mono", stack: '"Geist Mono Variable", ui-monospace, monospace' },
   { id: "system", label: "System", stack: "system-ui, -apple-system, sans-serif" },
+  { id: "serif", label: "Serif", stack: '"Newsreader Variable", Georgia, serif' },
 ];
 const CURSORS = [
   { id: "default", label: "Default" },
   { id: "pointer", label: "Pointer" },
   { id: "crosshair", label: "Crosshair" },
   { id: "block", label: "Block" },
+  { id: "text", label: "Text" },
+  { id: "grab", label: "Grab" },
 ];
 const DENSITIES = [
   { id: "compact", label: "Compact" },
   { id: "comfortable", label: "Comfortable" },
+  { id: "spacious", label: "Spacious" },
+];
+const MOTIONS = [
+  { id: "full", label: "Full" },
+  { id: "reduced", label: "Reduced" },
+  { id: "off", label: "Off" },
 ];
 
 /* Slider ranges adapt to the unit lib/appearance uses: a 0–1/0.85–1.25
@@ -299,7 +328,52 @@ export default function Appearance() {
     </div>
   );
 
-  const pad = density === "compact" ? 6 : 12;
+  const pad = density === "compact" ? 6 : density === "spacious" ? 16 : 12;
+  const colour = (k: ColourKey): string | null => {
+    const v = read(state, [k]);
+    return typeof v === "string" && v ? v : null;
+  };
+  const radius = Number(read(state, ["radius"]) ?? 1);
+  const sidebarWidth = Number(read(state, ["sidebarWidth"]) ?? 248) || 248;
+  const motion = String(read(state, ["motion"]) ?? "full").toLowerCase();
+  const diffPresetActive = (v: [string, string, string, string] | null) =>
+    v === null
+      ? !colour("diffAdd") && !colour("diffDel") && !colour("diffAddBg") && !colour("diffDelBg")
+      : colour("diffAdd") === v[0] && colour("diffDel") === v[2];
+
+  const colourRow = (k: ColourKey, label: string, fallback: string) => {
+    const v = colour(k);
+    return (
+      <div className="ap-colour" key={k}>
+        <label className="ap-colour-pick" title={`Pick ${label.toLowerCase()} colour`}>
+          <input
+            type="color"
+            aria-label={`${label} colour`}
+            value={v ?? fallback}
+            onChange={(e) => set([k], e.target.value)}
+          />
+          <span
+            className="ap-colour-chip"
+            style={{ background: v ?? fallback, opacity: v ? 1 : 0.45 }}
+            aria-hidden="true"
+          />
+        </label>
+        <span className="ap-colour-label">
+          {label}
+          <span className="ap-colour-state">{v ? v : "theme"}</span>
+        </span>
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost"
+          disabled={!v}
+          aria-label={`Reset ${label} to theme`}
+          onClick={() => set([k], null)}
+        >
+          Reset
+        </button>
+      </div>
+    );
+  };
 
   return (
     <>
@@ -333,12 +407,21 @@ export default function Appearance() {
         .ap-pv-item.active{background:var(--accent-wash);color:var(--accent);font-weight:600}
         .ap-pv-main{flex:1;display:flex;flex-direction:column;min-width:0}
         .ap-pv-stat{background:var(--surface);border:1px solid var(--border-soft);border-radius:var(--r-2)}
+        .ap-colours{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:6px 18px}
+        .ap-colour{display:flex;align-items:center;gap:10px;min-height:44px}
+        .ap-colour-pick{position:relative;width:36px;height:36px;flex:none;cursor:pointer}
+        .ap-colour-pick input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
+        .ap-colour-chip{display:block;width:36px;height:36px;border-radius:50%;border:2px solid var(--border)}
+        .ap-colour-label{flex:1;font-size:var(--t-sm);color:var(--text);display:flex;flex-direction:column}
+        .ap-colour-state{font-size:var(--t-xs);color:var(--text-3);font-family:var(--font-mono)}
+        .ap-diff-pv{font-family:var(--font-mono);font-size:var(--t-xs);border:1px solid var(--border-soft);border-radius:var(--r-2);overflow:hidden;margin-top:10px}
+        .ap-diff-pv div{padding:5px 10px;white-space:pre;overflow-x:auto}
         .ap-pv-composer{margin-top:auto;display:flex;gap:8px;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-2)}
       `}</style>
 
       <PageHead
         title="Appearance"
-        sub="Theme, accent, type and motion — every change applies instantly and is saved on this device"
+        sub="Theme, colours, diff +/-, type, layout and motion — every change applies instantly. Agent/provider logos are never recoloured."
         actions={
           <button
             type="button"
@@ -441,6 +524,61 @@ export default function Appearance() {
             </div>
           </Card>
 
+          <Card title="File edits (+ / −)" sub="colours for added and removed lines in diffs and tool calls" style={{ marginBottom: 12 }}>
+            <div className="field">
+              <span className="ap-label" id="ap-diff-preset">Preset</span>
+              <div className="ap-seg" role="radiogroup" aria-labelledby="ap-diff-preset">
+                {DIFF_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    role="radio"
+                    aria-checked={diffPresetActive(preset.value)}
+                    className={`ap-seg-btn ${diffPresetActive(preset.value) ? "active" : ""}`}
+                    onKeyDown={rove}
+                    onClick={() =>
+                      update({
+                        ...state,
+                        diffAdd: preset.value?.[0] ?? null,
+                        diffAddBg: preset.value?.[1] ?? null,
+                        diffDel: preset.value?.[2] ?? null,
+                        diffDelBg: preset.value?.[3] ?? null,
+                      } as AppearanceState)
+                    }
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="ap-colours">
+              {colourRow("diffAdd", "Added (+)", "#4ade80")}
+              {colourRow("diffAddBg", "Added background", "#12291a")}
+              {colourRow("diffDel", "Removed (−)", "#f87171")}
+              {colourRow("diffDelBg", "Removed background", "#2d1518")}
+            </div>
+            <div className="ap-diff-pv" aria-hidden="true">
+              <div style={{ background: "var(--diff-add-bg)", color: "var(--diff-add)" }}>+ const atlas = "yours";</div>
+              <div style={{ background: "var(--diff-del-bg)", color: "var(--diff-del)" }}>− const atlas = "theirs";</div>
+              <div style={{ color: "var(--text-3)" }}>  unchanged context line</div>
+            </div>
+          </Card>
+
+          <Card title="Custom colours" sub="override any surface — reset hands it back to the theme" style={{ marginBottom: 12 }}>
+            <div className="ap-colours">
+              {colourRow("background", "Background", "#04060f")}
+              {colourRow("surface", "Panels / cards", "#0a0f24")}
+              {colourRow("text", "Text", "#eef2ff")}
+              {colourRow("border", "Borders", "#2b3565")}
+              {colourRow("bubble", "Your chat bubble", "#6d7cff")}
+              {colourRow("codeBg", "Code / tool blocks", "#04060f")}
+              {colourRow("success", "Success", "#6ee7a0")}
+              {colourRow("warning", "Warning", "#f5c86b")}
+              {colourRow("error", "Error", "#ff7a7a")}
+              {colourRow("info", "Info", "#6cc7ff")}
+            </div>
+          </Card>
+
           <Card title="Type, cursor & motion" style={{ marginBottom: 12 }}>
             {seg("Font", FONTS, font, (id) => set(KEYS.font, id))}
             {slider(
@@ -461,6 +599,23 @@ export default function Appearance() {
               (v) => set(KEYS.glow, v),
             )}
             {seg("Density", DENSITIES, density, (id) => set(KEYS.density, id))}
+            {seg("Motion", MOTIONS, motion, (id) => set(["motion"], id))}
+            {slider(
+              "ap-radius",
+              "Corner roundness",
+              "0% is square everywhere, 100% is the theme default, 200% is pill-soft.",
+              radius,
+              { min: 0, max: 2, step: 0.05, fmt: (v: number) => `${Math.round(v * 100)}%` },
+              (v) => set(["radius"], v),
+            )}
+            {slider(
+              "ap-sidebar",
+              "Sidebar width",
+              "Desktop/iPad sidebar. Phones keep their own layout.",
+              sidebarWidth,
+              { min: 200, max: 340, step: 4, fmt: (v: number) => `${Math.round(v)}px` },
+              (v) => set(["sidebarWidth"], v),
+            )}
           </Card>
         </div>
 
@@ -524,6 +679,10 @@ export default function Appearance() {
                 </div>
                 <div style={{ color: "var(--text-2)" }}>
                   The quick brown fox routes through your free models.
+                </div>
+                <div className="ap-diff-pv" style={{ marginTop: 0 }}>
+                  <div style={{ background: "var(--diff-add-bg)", color: "var(--diff-add)" }}>+ added line</div>
+                  <div style={{ background: "var(--diff-del-bg)", color: "var(--diff-del)" }}>− removed line</div>
                 </div>
                 <div className="ap-pv-composer" style={{ padding: `${pad - 2}px ${pad}px` }}>
                   <span style={{ color: "var(--text-3)", flex: 1 }}>Message Atlas…</span>

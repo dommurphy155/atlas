@@ -31,6 +31,11 @@ DEFAULTS = {
     "cursor": "default",
     "glow": 0.6,
     "density": "comfortable",
+    "background": None, "surface": None, "text": None, "border": None,
+    "diffAdd": None, "diffDel": None, "diffAddBg": None, "diffDelBg": None,
+    "bubble": None, "codeBg": None, "success": None, "warning": None,
+    "error": None, "info": None,
+    "radius": 1, "sidebarWidth": 248, "motion": "full",
 }
 
 
@@ -66,7 +71,7 @@ def test_post_persists_and_partial_update_preserves(client):
     r = client.post("/api/appearance", json={"appearance": full})
     assert r.status_code == 200, r.text
     # Accent normalised to lowercase; the rest round-trips as sent.
-    assert r.json() == {"appearance": {**full, "accent": "#a1b2c3"}}
+    assert r.json() == {"appearance": {**DEFAULTS, **full, "accent": "#a1b2c3"}}
 
     # Persisted, not in-memory: a fresh read (and the service) agree.
     assert client.get("/api/appearance").json() == r.json()
@@ -147,3 +152,26 @@ def test_auth_and_csrf_gates(client, anon):
     client.headers.pop("x-csrf-token", None)
     assert client.post("/api/appearance",
                        json={"appearance": {}}).status_code == 403
+
+
+def test_custom_colours_diff_and_layout(client):
+    payload = {"diffAdd": "#00FF88", "diffDel": "#ff3355",
+               "diffAddBg": "#00331a", "diffDelBg": "#330011",
+               "background": "#101010", "bubble": "#4455ff",
+               "radius": 1.5, "sidebarWidth": 300, "motion": "off",
+               "font": "serif", "cursor": "grab"}
+    r = client.post("/api/appearance", json={"appearance": payload})
+    assert r.status_code == 200, r.text
+    saved = r.json()["appearance"]
+    assert saved["diffAdd"] == "#00ff88"  # normalised lowercase
+    assert saved["diffDelBg"] == "#330011"
+    assert saved["radius"] == 1.5 and saved["sidebarWidth"] == 300
+    assert saved["motion"] == "off"
+    # Clearing one colour back to theme leaves the rest.
+    r = client.post("/api/appearance", json={"appearance": {"diffAdd": None}})
+    assert r.json()["appearance"]["diffAdd"] is None
+    assert r.json()["appearance"]["diffDel"] == "#ff3355"
+    for bad in ({"diffAdd": "green"}, {"radius": 2.5},
+                {"sidebarWidth": 100}, {"motion": "wild"}):
+        r = client.post("/api/appearance", json={"appearance": bad})
+        assert r.status_code == 422, (bad, r.text)

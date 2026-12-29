@@ -18,13 +18,36 @@ export interface Appearance {
   theme: ThemeId;
   /** Hex colour ("#rrggbb") overriding the theme accent, or null. */
   accent: string | null;
-  font: "geist" | "inter" | "mono" | "system";
+  font: "geist" | "inter" | "mono" | "system" | "serif";
   /** Multiplier on the type scale, clamped 0.85–1.2 (matches backend validation). */
   textSize: number;
-  cursor: "default" | "pointer" | "crosshair" | "block";
+  cursor: "default" | "pointer" | "crosshair" | "block" | "text" | "grab";
   /** Glow intensity 0–1 (0 = none; some themes cap it, e.g. mono). */
   glow: number;
-  density: "compact" | "comfortable";
+  density: "compact" | "comfortable" | "spacious";
+  /** Custom colour overrides ("#rrggbb"), null = theme's own. Logos are
+      never recoloured by any of these. */
+  background: string | null;
+  surface: string | null;
+  text: string | null;
+  border: string | null;
+  /** File-edit diff: +/- sign+text colour and line background. */
+  diffAdd: string | null;
+  diffDel: string | null;
+  diffAddBg: string | null;
+  diffDelBg: string | null;
+  /** Your chat bubble tint; code/tool block background. */
+  bubble: string | null;
+  codeBg: string | null;
+  success: string | null;
+  warning: string | null;
+  error: string | null;
+  info: string | null;
+  /** Corner-radius multiplier 0–2 (0 = square, 1 = theme default). */
+  radius: number;
+  /** Sidebar width px, clamped 200–340. */
+  sidebarWidth: number;
+  motion: "full" | "reduced" | "off";
 }
 
 export const DEFAULT_APPEARANCE: Appearance = {
@@ -35,7 +58,31 @@ export const DEFAULT_APPEARANCE: Appearance = {
   cursor: "default",
   glow: 0.6,
   density: "comfortable",
+  background: null,
+  surface: null,
+  text: null,
+  border: null,
+  diffAdd: null,
+  diffDel: null,
+  diffAddBg: null,
+  diffDelBg: null,
+  bubble: null,
+  codeBg: null,
+  success: null,
+  warning: null,
+  error: null,
+  info: null,
+  radius: 1,
+  sidebarWidth: 248,
+  motion: "full",
 };
+
+export const COLOUR_FIELDS = [
+  "background", "surface", "text", "border",
+  "diffAdd", "diffDel", "diffAddBg", "diffDelBg",
+  "bubble", "codeBg", "success", "warning", "error", "info",
+] as const;
+export type ColourField = (typeof COLOUR_FIELDS)[number];
 
 export interface ThemeMeta {
   id: ThemeId;
@@ -74,14 +121,17 @@ export const THEMES: ThemeMeta[] = [
 
 const STORAGE_KEY = "atlas-appearance";
 const THEME_IDS: ThemeId[] = ["atlas", "classic", "mono", "terminal"];
-const FONTS: Appearance["font"][] = ["geist", "inter", "mono", "system"];
+const FONTS: Appearance["font"][] = ["geist", "inter", "mono", "system", "serif"];
 const CURSORS: Appearance["cursor"][] = [
   "default",
   "pointer",
   "crosshair",
   "block",
+  "text",
+  "grab",
 ];
-const DENSITIES: Appearance["density"][] = ["compact", "comfortable"];
+const DENSITIES: Appearance["density"][] = ["compact", "comfortable", "spacious"];
+const MOTIONS: Appearance["motion"][] = ["full", "reduced", "off"];
 
 export const TEXT_SIZE_MIN = 0.85;
 export const TEXT_SIZE_MAX = 1.2;
@@ -133,6 +183,23 @@ export function normalizeAppearance(input: unknown): Appearance {
     cursor: oneOf(raw.cursor, CURSORS, DEFAULT_APPEARANCE.cursor),
     glow: clamp(finiteNumber(raw.glow, DEFAULT_APPEARANCE.glow), 0, 1),
     density: oneOf(raw.density, DENSITIES, DEFAULT_APPEARANCE.density),
+    background: normaliseAccent(raw.background),
+    surface: normaliseAccent(raw.surface),
+    text: normaliseAccent(raw.text),
+    border: normaliseAccent(raw.border),
+    diffAdd: normaliseAccent(raw.diffAdd),
+    diffDel: normaliseAccent(raw.diffDel),
+    diffAddBg: normaliseAccent(raw.diffAddBg),
+    diffDelBg: normaliseAccent(raw.diffDelBg),
+    bubble: normaliseAccent(raw.bubble),
+    codeBg: normaliseAccent(raw.codeBg),
+    success: normaliseAccent(raw.success),
+    warning: normaliseAccent(raw.warning),
+    error: normaliseAccent(raw.error),
+    info: normaliseAccent(raw.info),
+    radius: clamp(finiteNumber(raw.radius, 1), 0, 2),
+    sidebarWidth: Math.round(clamp(finiteNumber(raw.sidebarWidth, 248), 200, 340)),
+    motion: oneOf(raw.motion, MOTIONS, DEFAULT_APPEARANCE.motion),
   };
 }
 
@@ -147,7 +214,11 @@ function hasAppearanceFields(input: unknown): boolean {
     "textSize" in raw ||
     "cursor" in raw ||
     "glow" in raw ||
-    "density" in raw
+    "density" in raw ||
+    COLOUR_FIELDS.some((f) => f in raw) ||
+    "radius" in raw ||
+    "sidebarWidth" in raw ||
+    "motion" in raw
   );
 }
 
@@ -190,7 +261,45 @@ export function applyAppearance(input: Appearance): Appearance {
   root.dataset.font = a.font;
   root.dataset.cursor = a.cursor;
   root.dataset.density = a.density;
+  root.dataset.motion = a.motion;
   root.style.setProperty("--text-scale", String(a.textSize));
+  root.style.setProperty("--radius-scale", String(a.radius));
+  root.style.setProperty("--sidebar-w", `${a.sidebarWidth}px`);
+  /* Custom colours: set inline so they win over every theme; removing
+     the inline value hands the token back to the theme. Derived shades
+     use color-mix so one picked colour stays coherent. */
+  const setVar = (name: string, value: string | null) => {
+    if (value) root.style.setProperty(name, value);
+    else root.style.removeProperty(name);
+  };
+  const mix = (c: string, pct: number, other: string) =>
+    `color-mix(in srgb, ${c} ${pct}%, ${other})`;
+  setVar("--bg", a.background);
+  setVar("--ink", a.background);
+  setVar("--sidebar", a.background ? mix(a.background, 92, "#000") : null);
+  setVar("--surface", a.surface);
+  setVar("--surface-2", a.surface ? mix(a.surface, 90, "#fff") : null);
+  setVar("--surface-3", a.surface ? mix(a.surface, 80, "#fff") : null);
+  setVar("--text", a.text);
+  setVar("--text-2", a.text ? mix(a.text, 78, "transparent") : null);
+  setVar("--text-3", a.text ? mix(a.text, 58, "transparent") : null);
+  setVar("--text-disabled", a.text ? mix(a.text, 42, "transparent") : null);
+  setVar("--border", a.border);
+  setVar("--border-soft", a.border ? mix(a.border, 55, "transparent") : null);
+  setVar("--diff-add", a.diffAdd);
+  setVar("--diff-del", a.diffDel);
+  setVar("--diff-add-bg", a.diffAddBg);
+  setVar("--diff-del-bg", a.diffDelBg);
+  setVar("--bubble", a.bubble);
+  setVar("--code-bg", a.codeBg);
+  setVar("--ok", a.success);
+  setVar("--ok-wash", a.success ? mix(a.success, 12, "transparent") : null);
+  setVar("--warn", a.warning);
+  setVar("--warn-wash", a.warning ? mix(a.warning, 12, "transparent") : null);
+  setVar("--bad", a.error);
+  setVar("--bad-wash", a.error ? mix(a.error, 12, "transparent") : null);
+  setVar("--info", a.info);
+  setVar("--info-wash", a.info ? mix(a.info, 12, "transparent") : null);
   root.style.setProperty("--glow", String(a.glow));
   if (a.accent) {
     root.dataset.accent = "custom";

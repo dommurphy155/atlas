@@ -767,8 +767,8 @@
    theme-aware via accent tokens (never recolours agent logos). */
 .chat-msg.user .chat-bubble {
   background: linear-gradient(135deg,
-    color-mix(in srgb, var(--accent) 34%, var(--surface-2)) 0%,
-    color-mix(in srgb, var(--accent) 18%, var(--surface-2)) 55%,
+    color-mix(in srgb, var(--bubble) 34%, var(--surface-2)) 0%,
+    color-mix(in srgb, var(--bubble) 18%, var(--surface-2)) 55%,
     color-mix(in srgb, var(--accent-dim) 26%, var(--surface-2)) 100%);
   border-color: var(--accent-line);
   border-radius: 20px 20px 6px 20px;
@@ -994,7 +994,7 @@
 }
 .chat-code {
   position: relative;
-  background: var(--bg);
+  background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: var(--r-2);
   padding: 10px 12px;
@@ -2203,8 +2203,8 @@
 }
 .chat-diff-counts { font-size: var(--t-xs); margin-left: auto; flex: none; }
 .chat-act-head .chat-diff-counts { margin-left: 0; }
-.chat-diff-plus { color: var(--ok); }
-.chat-diff-minus { color: var(--bad); }
+.chat-diff-plus { color: var(--diff-add); }
+.chat-diff-minus { color: var(--diff-del); }
 .chat-diff-body {
   font-size: var(--t-xs);
   line-height: 1.55;
@@ -2216,8 +2216,8 @@
   padding: 0 10px 0 0;
   white-space: pre;
 }
-.chat-diff-line.add { background: var(--ok-wash); }
-.chat-diff-line.del { background: var(--bad-wash); }
+.chat-diff-line.add { background: var(--diff-add-bg); }
+.chat-diff-line.del { background: var(--diff-del-bg); }
 .chat-diff-line.hunk { color: var(--text-3); background: var(--surface-2); }
 .chat-diff-sign {
   flex: none;
@@ -2226,11 +2226,11 @@
   color: var(--text-3);
   user-select: none;
 }
-.chat-diff-line.add .chat-diff-sign { color: var(--ok); }
-.chat-diff-line.del .chat-diff-sign { color: var(--bad); }
+.chat-diff-line.add .chat-diff-sign { color: var(--diff-add); }
+.chat-diff-line.del .chat-diff-sign { color: var(--diff-del); }
 .chat-diff-text { color: var(--text-2); }
-.chat-diff-line.add .chat-diff-text,
-.chat-diff-line.del .chat-diff-text { color: var(--text); }
+.chat-diff-line.add .chat-diff-text { color: color-mix(in srgb, var(--diff-add) 35%, var(--text)); }
+.chat-diff-line.del .chat-diff-text { color: color-mix(in srgb, var(--diff-del) 35%, var(--text)); }
 .chat-diff-more {
   display: block;
   width: 100%;

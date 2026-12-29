@@ -17,6 +17,7 @@
   /* Appearance inputs (overridden inline on <html> by applyAppearance). */
   --text-scale: 1;
   --glow: 0.6;
+  --radius-scale: 1;
   /* Per-theme glow ceiling; effective glow = --glow * --glow-cap.
      Mono caps at 0 (no glow ever), classic stays an ember, not neon. */
   --glow-cap: 1;
@@ -58,9 +59,9 @@
   --on-accent: #070b24;
 
   /* Radius — tight. This is an instrument, not a mobile app. */
-  --r-1: 6px;
-  --r-2: 9px;
-  --r-3: 12px;
+  --r-1: calc(6px * var(--radius-scale));
+  --r-2: calc(9px * var(--radius-scale));
+  --r-3: calc(12px * var(--radius-scale));
   --r-pill: 999px;
 
   /* Spacing — 4px base, 2px half-step. Compact density rescales these. */
@@ -208,9 +209,9 @@ html[data-theme="mono"] {
   --ink: #000000;
   --on-accent: #000000;
 
-  --r-1: 4px;
-  --r-2: 6px;
-  --r-3: 8px;
+  --r-1: calc(4px * var(--radius-scale));
+  --r-2: calc(6px * var(--radius-scale));
+  --r-3: calc(8px * var(--radius-scale));
 }
 
 /* --- Terminal: black / phosphor green, monospace, square corners --- */
@@ -249,9 +250,9 @@ html[data-theme="terminal"] {
   --ink: #000000;
   --on-accent: #001a06;
 
-  --r-1: 2px;
-  --r-2: 3px;
-  --r-3: 4px;
+  --r-1: calc(2px * var(--radius-scale));
+  --r-2: calc(3px * var(--radius-scale));
+  --r-3: calc(4px * var(--radius-scale));
 
   /* Mono throughout — unless the user explicitly picks another font
      (the data-font rules below come later and win at equal weight). */
@@ -271,6 +272,17 @@ html[data-theme="terminal"] {
   --accent-wash: var(--accent-wash-base);
   --accent-line: var(--accent-line-base);
 }
+/* Diff / bubble / code defaults follow the theme semantics; custom
+   Appearance colours override these inline on <html>. */
+:root {
+  --diff-add: var(--ok);
+  --diff-del: var(--bad);
+  --diff-add-bg: var(--ok-wash);
+  --diff-del-bg: var(--bad-wash);
+  --bubble: var(--accent);
+  --code-bg: var(--bg);
+}
+
 html[data-accent="custom"] {
   --accent-dim: color-mix(in srgb, var(--accent) 82%, #000);
   --accent-hover: color-mix(in srgb, var(--accent) 86%, #fff);
@@ -458,6 +470,32 @@ html[data-cursor="block"] textarea {
   /* Glow halo on focus, scaled by the same --glow-amt (0 = none). */
   box-shadow: 0 0 calc(var(--glow-amt) * 14px)
     color-mix(in srgb, var(--accent) calc(var(--glow-amt) * 45%), transparent);
+}
+
+html[data-font="serif"] {
+  --font-sans: "Newsreader Variable", Newsreader, Georgia, serif;
+}
+html[data-density="spacious"] {
+  --s-2: 10px;
+  --s-3: 16px;
+  --s-4: 20px;
+  --s-5: 26px;
+  --pad-row-y: 11px;
+  --pad-row-x: 16px;
+  --pad-card: 22px;
+  --control-h: 42px;
+  --lh-normal: 1.65;
+}
+/* Motion setting: reduced calms, off stills. Glow is static paint. */
+html[data-motion="reduced"] * {
+  animation-duration: 0.01ms !important;
+  transition-duration: 60ms !important;
+}
+html[data-motion="off"] *,
+html[data-motion="off"] *::before,
+html[data-motion="off"] *::after {
+  animation: none !important;
+  transition: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

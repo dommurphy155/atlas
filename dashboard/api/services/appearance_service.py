@@ -30,6 +30,23 @@ DEFAULTS: dict[str, Any] = {
     "cursor": "default",
     "glow": 0.6,
     "density": "comfortable",
+    "background": None,
+    "surface": None,
+    "text": None,
+    "border": None,
+    "diffAdd": None,
+    "diffDel": None,
+    "diffAddBg": None,
+    "diffDelBg": None,
+    "bubble": None,
+    "codeBg": None,
+    "success": None,
+    "warning": None,
+    "error": None,
+    "info": None,
+    "radius": 1,
+    "sidebarWidth": 248,
+    "motion": "full",
 }
 
 # Superset of the web UI's current ids (dashboard/web/src/lib/appearance.ts:
@@ -48,11 +65,17 @@ _ENUMS = {
     "font": FONTS,
     "cursor": CURSORS,
     "density": DENSITIES,
+    "motion": ("full", "reduced", "off"),
 }
 _RANGES = {
     "textSize": (0.85, 1.2),
     "glow": (0.0, 1.0),
+    "radius": (0.0, 2.0),
+    "sidebarWidth": (200, 340),
 }
+_COLOURS = ("accent", "background", "surface", "text", "border",
+            "diffAdd", "diffDel", "diffAddBg", "diffDelBg",
+            "bubble", "codeBg", "success", "warning", "error", "info")
 _ACCENT_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 _SCHEMA = """
@@ -81,11 +104,11 @@ def _clean_field(key: str, value: Any) -> Any:
                 f"Unknown {key}: {value!r}. "
                 f"Known: {', '.join(_ENUMS[key])}")
         return cleaned
-    if key == "accent":
+    if key in _COLOURS:
         if value is None:
             return None
         if not isinstance(value, str) or not _ACCENT_RE.match(value.strip()):
-            raise ValueError("accent must be null or a #rrggbb hex colour")
+            raise ValueError(f"{key} must be null or a #rrggbb hex colour")
         return value.strip().lower()
     if key in _RANGES:
         # bool is an int subclass — True is not a textSize of 1.
