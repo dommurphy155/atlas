@@ -62,9 +62,17 @@ async def _topics_ticker() -> None:
 
     from .routers import monitor as _monitor
     logged = False
+    tick = 0
     while True:
         await asyncio.sleep(2.0)
+        tick += 1
         try:
+            if tick % 30 == 0:  # ~60s: reap idle harness processes
+                from .services.chat import runtime as _rt
+                await _rt.reap_idle()
+            from .services.chat.events import hub
+            if not hub.has_topic_subscribers():
+                continue  # nobody listening: build no snapshots at all
             # Sync pushes (log tail reads, snapshot building) run in a
             # worker thread: on the event loop they stalled every request
             # and WebSocket for their duration, every 2 seconds.

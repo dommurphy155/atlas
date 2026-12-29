@@ -272,19 +272,38 @@ def create_session(ip: str = "", ua: str = "") -> str:
     # write_lock: the count-then-revoke-then-insert sequence must be atomic,
     # or two concurrent logins can both pass the cap check and exceed it.
     with db.write_lock() as conn:
-        # Enforce max concurrent sessions
+        # Prune dead sessions first: expired OR idle past the idle
+        # limit. They previously counted toward the cap forever (only
+        # expiry was checked), so stale/sandbox logins filled the cap
+        # and the next login revoked the oldest REAL session.
+        conn.execute(
+            "UPDATE sessions SET revoked = 1 WHERE revoked = 0 AND "
+            "(expires_at <= ? OR last_seen <= ?)",
+            (ts, ts - SESSION_IDLE_SECONDS),
+        )
         active = conn.execute(
-            "SELECT COUNT(*) AS n FROM sessions WHERE revoked = 0 AND expires_at > ?",
-            (ts,),
+            "SELECT COUNT(*) AS n FROM sessions WHERE revoked = 0",
         ).fetchone()["n"]
         if active >= MAX_CONCURRENT_SESSIONS:
             to_revoke = active - MAX_CONCURRENT_SESSIONS + 1
-            conn.execute(
-                "UPDATE sessions SET revoked = 1 WHERE id IN "
-                "(SELECT id FROM sessions WHERE revoked = 0 AND expires_at > ? "
-                " ORDER BY last_seen ASC LIMIT ?)",
-                (ts, to_revoke),
-            )
+            # Eviction order: (1) sessions from the same IP+UA as this
+            # login (a client re-logging in replaces its own stale
+            # rows, e.g. sandbox/test churn), then (2) oldest sessions
+            # idle at least 10 minutes. A session seen in the last
+            # 10 minutes is actively in use and is NEVER evicted to
+            # satisfy the cap; if nothing is evictable the cap is
+            # exceeded temporarily rather than kicking the active user.
+            rows = conn.execute(
+                "SELECT id FROM sessions WHERE revoked = 0 AND "
+                "(ip = ? AND user_agent = ? OR last_seen <= ?) "
+                "ORDER BY (ip = ? AND user_agent = ?) DESC, "
+                "last_seen ASC LIMIT ?",
+                (ip, ua[:300], ts - 600, ip, ua[:300], to_revoke),
+            ).fetchall()
+            for row in rows:
+                conn.execute(
+                    "UPDATE sessions SET revoked = 1 WHERE id = ?",
+                    (row["id"],))
         conn.execute(
             "INSERT INTO sessions (id, created_at, last_seen, expires_at, ip, user_agent, revoked, csrf_token) "
             "VALUES (?,?,?,?,?,?,0,?)",

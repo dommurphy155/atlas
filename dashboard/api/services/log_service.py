@@ -312,10 +312,14 @@ class LogTail:
             if eb:
                 msg = (f"req={eb.group(4)} upstream_error_body "
                        f"status={eb.group(5)} {summarize_error_body(eb.group(6))}")
+            level = normalize_level(m.group(4), msg)
             self._raw.append({
                 "ts": _wallclock(_secs(m.group(1), m.group(2), m.group(3))),
-                "level": normalize_level(m.group(4), msg),
+                "level": level,
                 "msg": msg,
+                # Collapse key computed ONCE on ingest, not for all
+                # 5,000 raw lines on every raw_lines() call/tick.
+                "_ck": (level, _collapse_key(msg)),
             })
         parsed = parse_line(line)
         if parsed is None:
@@ -507,7 +511,7 @@ class LogTail:
         # 400 and a 500 with the same template are different events.
         by_key: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
         for r in items:
-            key = (r["level"], _collapse_key(r["msg"]))
+            key = r.get("_ck") or (r["level"], _collapse_key(r["msg"]))
             hit = by_key.get(key)
             if hit is not None:
                 hit["count"] += 1
@@ -515,7 +519,8 @@ class LogTail:
                 hit["msg"] = r["msg"]
                 by_key.move_to_end(key)
             else:
-                by_key[key] = {**r, "count": 1, "first_ts": r["ts"]}
+                row = {k: v for k, v in r.items() if k != "_ck"}
+                by_key[key] = {**row, "count": 1, "first_ts": r["ts"]}
         collapsed = list(by_key.values())
         return collapsed[-limit:]
 

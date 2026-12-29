@@ -53,6 +53,11 @@ STREAM_LIMIT = 16 * 1024 * 1024
 # read the card, short enough that an unattended turn fails safe and
 # keeps moving (the agent is told the action was denied, not hung).
 APPROVAL_TIMEOUT = 240.0
+# Persistent harness processes (Claude stream-json, Codex app-server,
+# Hermes ACP) hold ~200MB each sitting idle between turns. Reap after
+# this long with no turn; next send respawns with --resume/thread
+# resume from the persisted agent_ref, so conversation is preserved.
+HARNESS_IDLE_SECONDS = float(os.environ.get("ATLAS_HARNESS_IDLE_SECONDS", "2700"))
 
 
 def _kill_tree(proc, sig: int) -> None:
@@ -142,6 +147,7 @@ class Session:
         # Events parsed while awaiting a handshake response; drained by
         # send() before the read loop so ordering is preserved.
         self._queued_events: list[providers.Event] = []
+        self._last_active = time.monotonic()
 
     # -- process lifecycle -------------------------------------------------
     async def _spawn(self, turn: providers.Turn,
@@ -325,6 +331,7 @@ class Session:
         seeded fresh session carries surviving history there while
         the bubble stays the user's edited text)."""
         started = time.time()
+        self._last_active = time.monotonic()
         if self._closed:
             return {"ok": False, "error": "session closed"}
         if len(prompt.encode("utf-8", "replace")) > providers.MAX_PROMPT_BYTES:
@@ -622,6 +629,7 @@ class Session:
                 except Exception:  # noqa: BLE001
                     log.exception("chat close failed sid=%s", self.id)
             self.busy = False
+            self._last_active = time.monotonic()
             if rc is not None and rc != 0 and status == "done":
                 status = "failed"
             if status == "done" and error_text:
@@ -1507,6 +1515,36 @@ def busy_ids() -> list[str]:
 def is_busy(session_id: str) -> bool:
     s = _sessions.get(session_id)
     return bool(s and s.busy)
+
+
+async def reap_idle(now: float | None = None,
+                    idle_seconds: float | None = None) -> list[str]:
+    """Close harness processes idle past the limit. Returns reaped ids.
+
+    Busy sessions and pending approvals are never touched. The Session
+    object and persisted agent_ref survive, so the next send respawns
+    and resumes the same conversation.
+    """
+    limit = HARNESS_IDLE_SECONDS if idle_seconds is None else idle_seconds
+    if limit <= 0:
+        return []
+    now = time.monotonic() if now is None else now
+    reaped = []
+    for sid, s in list(_sessions.items()):
+        if (s.busy or s.pending_approvals or s.proc is None
+                or s.proc.returncode is not None
+                or now - s._last_active < limit):
+            continue
+        await s.close()
+        s._codex_ready = False
+        s._codex_thread = ""
+        s._hermes_ctx = None
+        s._transport = ""
+        s._queued_events = []
+        reaped.append(sid)
+        log.info("reaped idle harness sid=%s idle=%.0fs", sid,
+                 now - s._last_active)
+    return reaped
 
 
 async def close_all() -> None:

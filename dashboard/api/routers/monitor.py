@@ -17,6 +17,8 @@ def _push_live() -> None:
     """
     try:
         from ..services.chat.events import hub
+        if not hub.has_topic_subscribers():
+            return
         hub.publish_topic("live", {
             "requests": log_service.TAIL.requests(limit=120),
             "summary": log_service.TAIL.summary(),
@@ -50,6 +52,8 @@ def _push_logs() -> None:
     """Publish the newest log lines to topic subscribers (Stage 4.7)."""
     try:
         from ..services.chat.events import hub
+        if not hub.has_topic_subscribers():
+            return
         hub.publish_topic("logs", {
             "lines": log_service.TAIL.raw_lines(limit=250),
         })

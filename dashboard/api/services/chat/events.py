@@ -362,6 +362,10 @@ class EventHub:
     # Same fan-out as publish_event, but frames carry a ``topic`` the
     # client routes on. Additive: existing publish_event consumers are
     # unaffected, and REST/polling remains the authority + fallback.
+    def has_topic_subscribers(self) -> bool:
+        with self._sync:
+            return any("__topics__" in cl.subs for cl in self.clients)
+
     def publish_topic(self, topic: str, payload: dict) -> None:
         """Fan a dashboard topic frame out to topic subscribers only.
 
