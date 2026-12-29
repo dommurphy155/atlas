@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Check,
   ChevronDown,
@@ -10,6 +11,7 @@ import {
   ArrowUp,
   Pencil,
   RefreshCw,
+  SendHorizontal,
   Square,
   SquareTerminal,
   ArrowLeftRight,
@@ -91,12 +93,12 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-/* One message bubble + its action row (copy / edit / retry).
-   Desktop: actions fade in on hover or keyboard focus. Touch: always
-   visible, >=40px targets, and long-press on a user bubble opens the
-   editor (cancelled by movement/scroll or an active text selection,
-   so it never fights selecting or scrolling). Right-click on a user
-   bubble also opens the editor unless text is selected. */
+/* One message bubble + its action row (copy underneath both roles,
+   edit for the user, retry for the agent). Holding a message down
+   (touch long-press, or right-click) opens a floating menu instead:
+   user = Edit message / Copy / Resend, agent = Copy full reply /
+   Retry. Cancelled by movement/scroll or an active text selection,
+   so it never fights selecting or scrolling. */
 function MessageRow({
   msg,
   agent,
@@ -118,12 +120,14 @@ function MessageRow({
   const isUser = msg.role === "user";
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(text);
-  const [confirming, setConfirming] = useState<"edit" | "retry" | null>(null);
+  const [confirming, setConfirming] = useState<"edit" | "retry" | "resend" | null>(null);
   const [copied, setCopied] = useState(false);
   const [acting, setActing] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [pressing, setPressing] = useState(false);
   const pressTimer = useRef(0);
   const pressAt = useRef<{ x: number; y: number } | null>(null);
-  const longPressed = useRef(false);
+  const menuRef = useRef<HTMLDivElement>(null);
   const editTa = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -176,30 +180,85 @@ function MessageRow({
     }
   }
 
+  async function doResend() {
+    if (laterCount > CONFIRM_LATER_THRESHOLD && confirming !== "resend") {
+      setConfirming("resend");
+      return;
+    }
+    setActing(true);
+    try {
+      await onEdit(msg.id, text);
+      setConfirming(null);
+    } finally {
+      setActing(false);
+    }
+  }
+
+  function doCopy() {
+    void copyText(text).then((ok) => {
+      if (ok) {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1500);
+      }
+    });
+  }
+
   function clearPress() {
     window.clearTimeout(pressTimer.current);
     pressAt.current = null;
+    setPressing(false);
   }
+
+  function openMenu(x: number, y: number) {
+    window.getSelection()?.removeAllRanges();
+    try { navigator.vibrate?.(10); } catch { /* unsupported */ }
+    setMenu({ x, y });
+  }
+
+  // Floating menu dismiss: tap/click anywhere else, Escape, or scroll.
+  useEffect(() => {
+    if (!menu) return;
+    const onDown = (e: PointerEvent) => {
+      if (!menuRef.current?.contains(e.target as Node)) setMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenu(null);
+    };
+    const onScroll = () => setMenu(null);
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [menu]);
 
   return (
     <div
-      className={`chat-msg ${msg.role}`}
+      className={`chat-msg ${msg.role} ${pressing ? "pressing" : ""}`}
       onContextMenu={(e) => {
-        if (!isUser || !canModify || editing) return;
+        if (editing) return;
         if (window.getSelection()?.toString()) return; // keep native menu
         e.preventDefault();
-        openEdit();
+        openMenu(e.clientX, e.clientY);
       }}
       onPointerDown={(e) => {
-        if (e.pointerType !== "touch" || !isUser || !canModify || editing)
-          return;
-        longPressed.current = false;
+        if (e.pointerType === "mouse" || editing) return;
+        if ((e.target as HTMLElement).closest(
+          "button, a, input, textarea, select")) return;
         pressAt.current = { x: e.clientX, y: e.clientY };
+        setPressing(true);
         pressTimer.current = window.setTimeout(() => {
-          if (window.getSelection()?.toString()) return;
-          longPressed.current = true;
-          openEdit();
-        }, 550);
+          if (window.getSelection()?.toString()) {
+            setPressing(false);
+            return;
+          }
+          const at = pressAt.current;
+          clearPress();
+          if (at) openMenu(at.x, at.y);
+        }, 500);
       }}
       onPointerMove={(e) => {
         const at = pressAt.current;
@@ -311,14 +370,7 @@ function MessageRow({
               className="chat-msg-act"
               title="Copy message"
               aria-label="Copy message"
-              onClick={() => {
-                void copyText(text).then((ok) => {
-                  if (ok) {
-                    setCopied(true);
-                    window.setTimeout(() => setCopied(false), 1500);
-                  }
-                });
-              }}
+              onClick={doCopy}
             >
               {copied
                 ? <Check size={14} strokeWidth={1.75} />
@@ -381,7 +433,91 @@ function MessageRow({
             </button>
           </div>
         )}
+        {confirming === "resend" && !editing && (
+          <div className="chat-edit-confirm" role="alert">
+            <span>
+              Resending removes {laterCount} later messages and sends
+              this again from here.
+            </span>
+            <button
+              type="button"
+              className="chat-edit-save"
+              disabled={acting}
+              onClick={() => void doResend()}
+            >
+              Remove and resend
+            </button>
+            <button
+              type="button"
+              className="chat-edit-cancel"
+              onClick={() => setConfirming(null)}
+            >
+              Keep
+            </button>
+          </div>
+        )}
       </div>
+      {menu && createPortal(
+        <div
+          ref={menuRef}
+          className="chat-msg-menu"
+          role="menu"
+          aria-label={isUser ? "Message actions" : "Reply actions"}
+          style={{
+            left: Math.min(
+              Math.max(8, isUser ? menu.x - 212 : menu.x - 8),
+              window.innerWidth - 228),
+            top: menu.y > window.innerHeight - 220
+              ? Math.max(8, menu.y - (isUser && canModify ? 168 : 120))
+              : menu.y + 10,
+          }}
+        >
+          {isUser && canModify && (
+            <button
+              type="button"
+              role="menuitem"
+              className="chat-msg-menu-item"
+              onClick={() => { setMenu(null); openEdit(); }}
+            >
+              <Pencil size={15} strokeWidth={1.75} /> Edit message
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            className="chat-msg-menu-item"
+            onClick={() => { setMenu(null); doCopy(); }}
+          >
+            {copied
+              ? <Check size={15} strokeWidth={1.75} />
+              : <Copy size={15} strokeWidth={1.75} />}
+            {isUser ? "Copy" : "Copy full reply"}
+          </button>
+          {isUser && canModify && (
+            <button
+              type="button"
+              role="menuitem"
+              className="chat-msg-menu-item"
+              disabled={acting}
+              onClick={() => { setMenu(null); void doResend(); }}
+            >
+              <SendHorizontal size={15} strokeWidth={1.75} /> Resend
+            </button>
+          )}
+          {!isUser && canModify && hasPrecedingUser && (
+            <button
+              type="button"
+              role="menuitem"
+              className="chat-msg-menu-item"
+              disabled={acting}
+              onClick={() => { setMenu(null); void doRetry(); }}
+            >
+              <RefreshCw size={15} strokeWidth={1.75} /> Retry
+            </button>
+          )}
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }

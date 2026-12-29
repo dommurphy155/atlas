@@ -762,9 +762,74 @@
   word-break: break-word;
   border: 1px solid var(--border-soft);
 }
+/* User bubble: a proper message pill, not a panel — soft accent
+   gradient, big radius with a small tail corner bottom-right,
+   theme-aware via accent tokens (never recolours agent logos). */
 .chat-msg.user .chat-bubble {
-  background: var(--accent-wash);
+  background: linear-gradient(135deg,
+    color-mix(in srgb, var(--accent) 34%, var(--surface-2)) 0%,
+    color-mix(in srgb, var(--accent) 18%, var(--surface-2)) 55%,
+    color-mix(in srgb, var(--accent-dim) 26%, var(--surface-2)) 100%);
   border-color: var(--accent-line);
+  border-radius: 20px 20px 6px 20px;
+  padding: 10px 15px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  -webkit-touch-callout: none;
+}
+.chat-msg.assistant .chat-bubble {
+  -webkit-touch-callout: none;
+}
+/* Long-press feedback: bubble dips slightly while held, menu pops. */
+.chat-msg .chat-bubble {
+  transition: transform 140ms ease;
+}
+.chat-msg.pressing .chat-bubble {
+  transform: scale(0.98);
+}
+.chat-msg-menu {
+  position: fixed;
+  z-index: var(--z-dropdown);
+  width: 220px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: color-mix(in srgb, var(--surface-2) 92%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-pop);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  animation: chat-msg-menu-in 140ms var(--ease);
+}
+@keyframes chat-msg-menu-in {
+  from { opacity: 0; transform: translateY(4px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+.chat-msg-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--t-base);
+  text-align: left;
+  cursor: pointer;
+}
+.chat-msg-menu-item:hover,
+.chat-msg-menu-item:focus-visible {
+  background: var(--accent-wash);
+  outline: none;
+}
+.chat-msg-menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 /* Assistant replies are prose, not a chat bubble: the avatar anchors them and
    the text sits on the surface. This is calmer and reads like a document. */
@@ -850,7 +915,7 @@
 .chat-edit-box {
   width: min(560px, 82vw);
   padding: 10px;
-  border-radius: var(--r-3);
+  border-radius: 20px 20px 6px 20px;
   background: var(--surface-2);
   border: 1px solid var(--accent-line);
 }
