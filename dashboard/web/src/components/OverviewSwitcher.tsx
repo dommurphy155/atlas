@@ -56,7 +56,9 @@ export function CurrentModelPill() {
         })
         .catch(() => {});
     void load();
-    const t = setInterval(load, 30000);
+    // Skip hidden tabs: every poll pays tunnel latency + counts
+    // against the ngrok request quota. 60s is plenty for a badge/pill.
+    const t = setInterval(() => { if (!document.hidden) void load(); }, 60000);
     return () => {
       live = false;
       clearInterval(t);
