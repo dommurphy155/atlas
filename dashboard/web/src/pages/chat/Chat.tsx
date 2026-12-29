@@ -1,5 +1,5 @@
 import { Fragment, lazy, Suspense, useEffect, useRef, useState, useCallback } from "react";
-import { Bell, ChevronLeft, ChevronRight, Maximize2, Minimize2, PanelLeft, X } from "lucide-react";
+import { Bell, ChevronLeft, ChevronRight, PanelLeft, X } from "lucide-react";
 import { api, errorMessage } from "../../lib/api";
 import { usePolling } from "../../lib/usePolling";
 import { useToast } from "../../components/Toast";
@@ -253,25 +253,6 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   const [sessionsCollapsed, setSessionsCollapsed] = useState(
     () => typeof window !== "undefined" && window.innerWidth <= 700,
   );
-  const [expanded, setExpanded] = useState(false);
-  const pageRef = useRef<HTMLDivElement>(null);
-  /* Expand = real fullscreen where the browser allows it (iPad Safari
-     included), CSS-fixed workspace as fallback. State syncs from
-     fullscreenchange so Esc/browser UI exit stays truthful. */
-  useEffect(() => {
-    const onFs = () => setExpanded(!!document.fullscreenElement);
-    document.addEventListener("fullscreenchange", onFs);
-    return () => document.removeEventListener("fullscreenchange", onFs);
-  }, []);
-  const toggleExpanded = async () => {
-    try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else if (pageRef.current?.requestFullscreen) await pageRef.current.requestFullscreen();
-      else setExpanded((v) => !v);
-    } catch {
-      setExpanded((v) => !v);
-    }
-  };
   // Multi-Chat room (spec §2.11): first tab beside individual harness
   // chats. Persisted so a reload lands back in the room.
   const [multiActive, setMultiActive] = useState(
@@ -1000,15 +981,6 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     return () => window.removeEventListener("keydown", onKey);
   }, [splitPicker]);
 
-  useEffect(() => {
-    if (!expanded) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !document.fullscreenElement) setExpanded(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [expanded]);
-
   // Session search: title matches are instant/local; content search is
   // debounced against the backend (owned sessions' stored messages).
   useEffect(() => {
@@ -1096,8 +1068,8 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   }, [shortcutsOpen, newSession]);
 
   return (
-    <div ref={pageRef} className={`chat-page ${expanded ? "expanded" : ""} ${multiActive ? "chat-page-multi" : ""}`}>
-      {/* One chrome row (swarm3): title + agent chips + bell/expand
+    <div className={`chat-page ${multiActive ? "chat-page-multi" : ""}`}>
+      {/* One chrome row (swarm3): title + agent chips + bell
           share a line on desktop instead of stacking three bands
           before any content. Phone keeps the stacked layout. */}
       <div className="chat-chrome-row">
@@ -1110,16 +1082,6 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
         )}
         <h1 className="chat-h1 sr-only">{multiActive ? "Multi-Chat" : "Chat"}</h1>
         <div className="chat-pagehead-right">
-          <button
-            className="chat-ctl"
-            onClick={() => void toggleExpanded()}
-            aria-expanded={expanded}
-            aria-label={expanded ? "Exit expanded workspace" : "Expand workspace"}
-            title={expanded ? "Exit expanded workspace (Esc)" : "Expand workspace"}
-          >
-            {expanded ? <Minimize2 size={15} aria-hidden="true" strokeWidth={1.75} /> : <Maximize2 size={15} aria-hidden="true" strokeWidth={1.75} />}
-            {expanded && <span>Exit</span>}
-          </button>
           <button
             className="chat-bell"
             onClick={() => setNotifOpen((v) => !v)}

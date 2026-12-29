@@ -34,15 +34,6 @@
   flex: 1;
   min-height: 0;
 }
-.chat-page.expanded {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-expanded);
-  background: var(--bg);
-  padding: 16px;
-  height: auto;
-}
-
 /* Page head */
 .chat-pagehead {
   display: flex;
@@ -416,6 +407,7 @@
   overflow: hidden;
 }
 .chat-pane {
+  container-type: inline-size;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -2179,12 +2171,15 @@
 
 /* Diff viewer */
 .chat-diff {
-  margin: 6px 0 2px 22px;
+  margin: 0;
   border: 1px solid var(--border-soft);
   border-radius: var(--r-2);
   background: var(--surface);
   overflow: hidden;
-  max-width: 860px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 .chat-diff-head {
   display: flex;
@@ -2195,6 +2190,8 @@
   background: var(--surface-2);
 }
 .chat-diff-path {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: var(--t-xs);
   color: var(--text-2);
   overflow: hidden;

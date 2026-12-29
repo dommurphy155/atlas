@@ -248,3 +248,77 @@
   .phone-sheet { max-width: 100%; }
   .modal, .palette { width: calc(100vw - 24px); max-width: calc(100vw - 24px); }
 }
+
+/* Smart-resize chrome (2026-12-29): headers/footers scale fluidly with
+   the display instead of only at fixed breakpoints. Every bar can
+   shrink (min-width:0), truncate its flexible middle, wrap its actions,
+   or scroll its pill row — controls never clip off-screen. */
+.topbar {
+  gap: clamp(6px, 1.5vw, 16px);
+  padding-inline: clamp(10px, 2.5vw, 24px);
+  min-width: 0;
+}
+.crumb { flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.crumb strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar-right { flex: 0 1 auto; min-width: 0; }
+.topbar-model-pill {
+  flex: 0 1 auto; min-width: 0;
+  max-width: clamp(120px, 28vw, 320px);
+}
+.topbar-model-pill > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-trigger { flex: 0 1 auto; min-width: 0; }
+.palette-trigger-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page-head { flex-wrap: wrap; min-width: 0; }
+.page-head > div:first-child { flex: 1 1 220px; min-width: 0; }
+.page-title, .page-sub { overflow-wrap: anywhere; }
+.page-actions { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+.sidebar-foot { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.sidebar-foot > * { min-width: 0; max-width: 100%; }
+.chat-chrome-row, .chat-tabbar, .chat-conv-head,
+.room-header, .room-composer { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.chat-chrome-row .chat-agents { min-width: 0; }
+.chat-agent-pills {
+  flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+  max-width: 100%; min-width: 0;
+}
+.chat-agent-pills::-webkit-scrollbar { height: 0; }
+.chat-agent-pill {
+  flex: none;
+  padding: clamp(5px, 0.8vw, 8px) clamp(8px, 1.2vw, 13px);
+  font-size: clamp(12px, 1.1vw, 13.5px);
+}
+.chat-tabbar { flex-wrap: nowrap; }
+.chat-tabs-scroll { flex: 1 1 0; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.chat-tabs-scroll::-webkit-scrollbar { height: 0; }
+.chat-tabbar-ctl { flex: none; }
+.chat-composer, .room-composer {
+  padding-inline: clamp(8px, 2vw, 18px);
+  max-width: 100%; box-sizing: border-box;
+}
+.chat-composer-box, .room-composer-box { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.chat-composer-bar { min-width: 0; gap: clamp(4px, 1vw, 8px); }
+.chat-composer-bar .chat-quick { flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.room-header { flex-wrap: wrap; }
+.room-header-main, .room-header-right { min-width: 0; max-width: 100%; }
+@media (max-width: 640px) {
+  .phone-nav-item { font-size: clamp(10px, 3vw, 11px); }
+  .chat-composer-bar > * { flex: none; }
+  .chat-composer-bar .chat-quick { flex: 1 1 auto; }
+}
+@media (max-height: 500px) {
+  .topbar { min-height: calc(44px + var(--safe-top)); }
+  .page-head { margin-bottom: clamp(8px, 2vh, 20px); }
+  .chat-composer, .room-composer { padding-block: 4px 8px; }
+}
+@media (max-width: 640px) {
+  .crumb { flex: 1 1 0; }
+  .crumb > span, .crumb > strong {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .topbar-right { flex: none; }
+}
+@media (max-width: 360px) {
+  .palette-trigger-text { display: none; }
+  .topbar { padding-inline: 8px; gap: 4px; }
+  .topbar-right { gap: 4px; }
+}

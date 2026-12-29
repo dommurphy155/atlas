@@ -25,7 +25,13 @@
   border-radius: var(--r-2);
   background: var(--surface);
   overflow: hidden;
-  margin-left: 35px;
+  /* Flush with the message column's left edge at every width; the
+     box scales with the pane instead of keeping an avatar indent. */
+  margin-left: 0;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 .chat-act.open {
   border-color: var(--border);
@@ -38,6 +44,8 @@
   align-items: center;
   gap: var(--s-1);
   width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   padding: 5px var(--s-2);
   background: none;
   border: none;
@@ -72,6 +80,11 @@
 .chat-act-label {
   color: var(--text);
   font-weight: 550;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .chat-act-arg {
   flex: 1;
@@ -91,13 +104,14 @@
   display: flex;
   gap: var(--s-2);
   align-items: flex-start;
+  min-width: 0;
 }
 .chat-act-row + .chat-act-row {
   margin-top: var(--s-1);
 }
 .chat-act-k {
-  flex: none;
-  width: 64px;
+  flex: 0 1 64px;
+  width: clamp(48px, 18%, 64px);
   color: var(--text-3);
   font-size: var(--t-2xs);
   text-transform: uppercase;
@@ -121,7 +135,11 @@
   border: 1px solid var(--border-soft);
   border-radius: var(--r-2);
   background: var(--surface);
-  margin-left: 35px;
+  margin-left: 0;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   overflow: hidden;
 }
 .chat-stack.open {
@@ -1043,7 +1061,7 @@ html[data-awake="0"] *::after {
   .chat-pagehead { gap: 8px; min-height: 44px; }
   .chat-h1 { font-size: 18px; }
   .chat-pagehead-right { gap: 6px; }
-  /* Keyboard-shortcuts button is desktop-only value; bell + expand stay. */
+  /* Keyboard-shortcuts button is desktop-only value; bell stays. */
   .chat-pagehead-right .chat-bell:first-child { display: none; }
   .chat-bell, .chat-ctl { width: 44px; height: 44px; min-width: 44px; min-height: 44px; justify-content: center; padding: 0; }
   .chat-agent-chip { padding: 8px 11px; font-size: 12.5px; min-height: 44px; gap: 6px; }
@@ -1085,7 +1103,6 @@ html[data-awake="0"] *::after {
   .effort-wrap select { min-height: 42px; }
   .chat-composer-agent { display: none; }
   .chat-send { width: 42px; height: 42px; }
-  .chat-act, .chat-stack { margin-left: 0; }
   .chat-msg-main { max-width: 88%; }
 }
 
@@ -1320,7 +1337,7 @@ html[data-awake="0"] *::after {
 
 /* Chrome merge: title + agent chips + actions one row (desktop/tablet).
    The agents strip is the flexible middle and scrolls internally;
-   title and bell/expand never clip. Phone keeps stacked rows. */
+   title and bell never clip. Phone keeps stacked rows. */
 .chat-chrome-row { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 @media (min-width: 641px) {
   .chat-chrome-row {
@@ -1330,7 +1347,7 @@ html[data-awake="0"] *::after {
   .chat-chrome-row .chat-pagehead-right { margin-left: 0; }
   .chat-chrome-row .chat-agents { flex: 1 1 auto; min-width: 0; order: 2; }
   .chat-chrome-row .chat-pagehead { order: 1; }
-  /* bell/expand sit after the chips: pagehead is title+actions in DOM,
+  /* bell sits after the chips: pagehead is title+actions in DOM,
      so visually split it — title left, actions right of chips. */
   .chat-chrome-row .chat-h1 { order: 1; }
 }
@@ -1405,7 +1422,6 @@ html[data-awake="0"] *::after {
   .chat-pagehead { min-height:44px; flex:none; }
   .chat-h1 { display:none; } /* bottom nav already names the page */
   .chat-pagehead-right .chat-bell:first-child { display:none; } /* shortcuts */
-  .chat-pagehead-right .chat-ctl { display:none; } /* expand: no room, no value */
   .chat-agents { flex:1 1 auto; min-width:0; }
   .chat-agent-chip { min-height:44px; padding:6px 9px; font-size:12.5px; }
   /* Single column: conversation owns full width; sessions overlay. */
@@ -1574,10 +1590,9 @@ body.kb-open .chat-composer { padding-bottom: 8px; }
 .chat-body:has(.chat-sessions.collapsed) { grid-template-columns: 52px minmax(0, 1fr); }
 .chat-sessions.collapsed .chat-sessions-head { justify-content: center; padding: 14px 10px 10px; }
 
-/* Chat top bar (2026-12-29): agents fit on row 1 with expand + bell
+/* Chat top bar (2026-12-29): agents fit on row 1 with bell
    far right; meta (title · compressed folder) is a thin row 2.
    Keyboard-shortcuts button lives in the composer bar now. */
-.chat-page:fullscreen { background: var(--bg); padding: 14px; }
 @media (min-width: 641px) {
   .chat-chrome-row { flex-wrap: wrap; gap: 5px 10px; }
   .chat-chrome-row .chat-agents {
@@ -1631,9 +1646,20 @@ body.kb-open .chat-composer { padding-bottom: 8px; }
 }
 .chat-sessions { background: color-mix(in srgb, var(--bg) 55%, transparent); }
 .chat-conv, .chat-messages { background: transparent; }
-.chat-page.expanded { padding: 0; }
-.chat-page:fullscreen { padding: 0; }
 @media (max-width: 700px) {
   .chat-chrome-row, .chat-tabbar { padding-inline: 10px; }
   .chat-proxy-banner { margin-inline: 10px; }
+}
+
+/* Tool-call boxes in narrow split panes: labels/values wrap inside the
+   flush box rather than forcing it wider than the pane. */
+@container (max-width: 420px) {
+  .chat-act-row { flex-direction: column; gap: 2px; }
+  .chat-act-k { width: auto; flex: none; }
+  .chat-act-v { width: 100%; }
+}
+@media (max-width: 480px) {
+  .chat-act-row { flex-direction: column; gap: 2px; }
+  .chat-act-k { width: auto; flex: none; }
+  .chat-act-v { width: 100%; }
 }

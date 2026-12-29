@@ -124,12 +124,11 @@
   --safe-top: calc(env(safe-area-inset-top, 0px) + min(12px, env(safe-area-inset-top, 0px)));
 
   /* Semantic z-index scale — never an arbitrary 999. Monotonic:
-     sticky 10 < dropdown 20 < expanded 28 < palette 32 < scrim 40
+     sticky 10 < dropdown 20 < palette 32 < scrim 40
      < drawer 41 < modal 50 < toast 60. Every overlay that must be seen
-     (modal, toast) sits above every backdrop (scrim, expanded workspace). */
+     (modal, toast) sits above every backdrop (scrim). */
   --z-sticky: 10;
   --z-dropdown: 20;
-  --z-expanded: 28;
   --z-palette: 32;
   --z-scrim: 40;
   --z-drawer: 41; /* mobile sidebar drawer: above its scrim, below modal */
