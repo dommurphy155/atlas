@@ -51,6 +51,8 @@ export function capabilityNote(agent: string): string {
       return "Images go to Codex as native localImage input. Video is sent as extracted frames.";
     case "hermes":
       return "Images go to Hermes as native ACP image blocks. Video is sent as extracted frames.";
+    case "opencode":
+      return "Images go to OpenCode as file attachments. Video is sent as extracted frames.";
     default:
       return "Images attach natively where the harness supports them. Video is sent as extracted frames.";
   }

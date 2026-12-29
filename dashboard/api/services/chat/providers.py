@@ -40,7 +40,8 @@ def _extra_paths() -> list[str]:
     lookup, so this stays a best-effort list rather than a config surface.
     """
     home = os.path.expanduser("~")
-    paths = [os.path.join(home, ".local", "bin")]
+    paths = [os.path.join(home, ".local", "bin"),
+             os.path.join(home, ".opencode", "bin")]
     if sys.platform == "darwin":
         paths += ["/opt/homebrew/bin", "/usr/local/bin"]
     elif os.name == "nt":
@@ -204,7 +205,8 @@ def _mode(turn: "Turn") -> str:
         return "approve_for_me"
 
 
-def child_env(agent: str = "", mode: str = "", effort: str = "") -> dict[str, str]:
+def child_env(agent: str = "", mode: str = "", effort: str = "",
+              model: str = "") -> dict[str, str]:
     """Environment for agent processes.
 
     Agents need a realistic environment (USER, TMPDIR, XDG_*, TZ, …) — a
@@ -289,6 +291,25 @@ def child_env(agent: str = "", mode: str = "", effort: str = "") -> dict[str, st
             env.pop("OPENAI_API_KEY", None)
     else:
         env.pop("OPENAI_API_KEY", None)
+    if (agent or "").lower() == "opencode":
+        # Per-turn inline config (merged over the user's opencode.json):
+        # guarantees the atlas provider + the exact selected model exist
+        # even if `atlas setup opencode` was never run or the model was
+        # picked in the dashboard after setup. No secrets: dummy key.
+        try:
+            from ...config import PROXY_BASE
+            base = PROXY_BASE.rstrip("/") + "/v1"
+        except Exception:  # noqa: BLE001
+            base = "http://127.0.0.1:8788/v1"
+        mid = (model or "").strip()
+        if mid.startswith("atlas/"):
+            mid = mid[len("atlas/"):]
+        models = {mid: {"name": mid}} if mid else {}
+        env["OPENCODE_CONFIG_CONTENT"] = json.dumps({
+            "provider": {"atlas": {
+                "npm": "@ai-sdk/openai-compatible", "name": "Atlas",
+                "options": {"baseURL": base, "apiKey": ATLAS_DUMMY_KEY},
+                "models": models}}})
     return env
 
 
@@ -467,6 +488,7 @@ class Adapter:
     # True when the CLI is one-shot per invocation: stdin must be closed at
     # once, or the process waits for an EOF that never comes.
     one_shot = False
+    stdin_prompt = False
 
     def available(self) -> str | None:
         return which(self.executable)
@@ -1445,6 +1467,120 @@ class HermesAdapter(Adapter):
         return [Event("text_delta", text=text + "\n")]
 
 
+
+# ---------------------------------------------------------------------------
+# OpenCode
+# ---------------------------------------------------------------------------
+class OpenCodeAdapter(Adapter):
+    """One-shot `opencode run --format json` per turn.
+
+    Events are newline JSON: step_start / reasoning / text / tool_use /
+    step_finish / error, each carrying ``sessionID`` and a ``part``.
+    Resume is ``-s <sessionID>``; the prompt goes on stdin (run reads
+    stdin when it is not a TTY), so it never lands in argv/cmdline.
+    Permission modes: ``ask`` leaves OpenCode's ask rules in force
+    (headless asks auto-reject, surfaced as tool errors — no approval
+    channel exists in run mode); approve_for_me/full pass ``--auto``.
+    """
+
+    name = "opencode"
+    display = "OpenCode"
+    executable = "opencode"
+    one_shot = True
+    stdin_prompt = True
+
+    def resume_hint(self) -> str:
+        return "opencode run -s <sessionID> to continue"
+
+    def argv(self, turn: Turn) -> list[str] | None:
+        exe = self.available()
+        if not exe:
+            return None
+        if turn.ref and not _safe_arg(turn.ref):
+            return None
+        model = (turn.model or "").strip()
+        if model and not _safe_arg(model):
+            return None
+        cmd = [exe, "run", "--format", "json", "--thinking"]
+        if _mode(turn) in ("approve_for_me", "full"):
+            cmd.append("--auto")
+        if model:
+            cmd += ["-m", model if model.startswith("atlas/")
+                    else f"atlas/{model}"]
+        if turn.ref:
+            cmd += ["-s", turn.ref]
+            if turn.fork:
+                cmd.append("--fork")
+        for att in turn.attachments or []:
+            path = att.get("path") if isinstance(att, dict) else ""
+            if path and os.path.isfile(path):
+                cmd += ["-f", path]
+        return cmd
+
+    def parse(self, line: str) -> list[Event]:
+        obj = _json(line)
+        if obj is None:
+            text = line.strip()
+            return [Event("raw", text=text[:2000])] if text else []
+        ref = str(obj.get("sessionID") or "")
+        part = obj.get("part") if isinstance(obj.get("part"), dict) else {}
+        kind = obj.get("type")
+        if kind == "step_start":
+            return [Event("status", status="active", ref=ref)]
+        if kind == "reasoning":
+            piece = part.get("text") or ""
+            return [Event("thinking", text=piece, ref=ref)] if piece else []
+        if kind == "text":
+            piece = part.get("text") or ""
+            return [Event("text_delta", text=piece, ref=ref)] if piece else []
+        if kind == "tool_use":
+            state = part.get("state") if isinstance(part.get("state"), dict) else {}
+            tool = str(part.get("tool") or "tool")
+            call_id = str(part.get("callID") or part.get("id") or tool)
+            events = [Event("tool_use", name=tool, text=call_id,
+                            meta=_input_summary(tool, state.get("input")),
+                            ref=ref)]
+            status = str(state.get("status") or "")
+            if status in ("completed", "error"):
+                out = state.get("output") or state.get("error") or ""
+                if not isinstance(out, str):
+                    out = json.dumps(out)[:MAX_TEXT_CHUNK]
+                events.append(Event(
+                    "tool_result", text=call_id, name=tool,
+                    status="error" if status == "error" else "ok",
+                    meta=_clip(out), ref=ref))
+            return events
+        if kind == "step_finish":
+            tokens = part.get("tokens") if isinstance(part.get("tokens"), dict) else {}
+            cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
+            usage = {
+                "input_tokens": tokens.get("input"),
+                "output_tokens": tokens.get("output"),
+                "cache_read_input_tokens": cache.get("read"),
+                "cache_creation_input_tokens": cache.get("write"),
+            }
+            reason = str(part.get("reason") or "")
+            if reason and reason not in ("stop", "tool-calls"):
+                return [Event("done", status="failed", ref=ref,
+                              text=f"OpenCode step finished: {reason}",
+                              meta=_usage_meta(usage, part.get("cost")))]
+            # A tool-calls step is mid-turn; the final stop step ends it.
+            if reason == "tool-calls":
+                return [Event("status", status="active", ref=ref)]
+            return [Event("done", status="done", ref=ref,
+                          meta=_usage_meta(usage, part.get("cost")))]
+        if kind == "error":
+            err = obj.get("error")
+            if isinstance(err, dict):
+                data = err.get("data") if isinstance(err.get("data"), dict) else {}
+                msg = str(data.get("message") or err.get("name") or "OpenCode error")
+            else:
+                msg = str(err or "OpenCode error")
+            return [Event("error", text=msg[:2000], ref=ref),
+                    Event("done", status="failed", ref=ref, text=msg[:2000])]
+        return [Event("raw", text=line.rstrip("\n")[:2000], ref=ref)]
+
+
 # ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
@@ -1452,6 +1588,7 @@ _ADAPTERS: dict[str, Adapter] = {
     "claude": ClaudeAdapter(),
     "codex": CodexAdapter(),
     "hermes": HermesAdapter(),
+    "opencode": OpenCodeAdapter(),
 }
 
 
@@ -1464,7 +1601,7 @@ def names() -> list[str]:
 
 
 __all__ = ["Adapter", "Event", "Turn", "get", "names", "which", "child_env",
-           "ClaudeAdapter", "CodexAdapter", "HermesAdapter",
+           "ClaudeAdapter", "CodexAdapter", "HermesAdapter", "OpenCodeAdapter",
            "codex_policy", "codex_sandbox_policy", "codex_thread_params",
            "codex_turn_params", "codex_approval_result",
            "hermes_acp_available", "hermes_approval_record"]

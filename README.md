@@ -78,7 +78,7 @@ Already running Ollama, LM Studio or `llama-server`? Connect it instead — Atla
 | **Claude Code** | `atlas setup claude` |
 | **Codex** | `atlas setup codex` |
 | **Hermes** | `atlas setup hermes` |
-| **OpenCode** | Dashboard → Agent setup (config merged, backup kept) |
+| **OpenCode** | `atlas setup opencode` |
 | **Anything compatible** | Point its base URL at Atlas with any dummy API key. |
 
 Every automated config change is backed up first and can be rolled back. Your existing settings stay untouched.

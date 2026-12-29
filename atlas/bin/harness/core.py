@@ -767,7 +767,7 @@ def _backup(changes: list[FileChange]) -> list[Path]:
 # The dashboard reads this to discover what to show, so adding an adapter is
 # one entry here plus its module; nothing else needs touching.
 # ---------------------------------------------------------------------------
-HARNESS_IDS = ("claude", "codex", "hermes")
+HARNESS_IDS = ("claude", "codex", "hermes", "opencode")
 
 
 def available_harnesses() -> list[str]:
@@ -786,6 +786,9 @@ def _load_adapter(harness: str) -> HarnessAdapter:
     if harness in ("hermes", "hermes-agent"):
         from .hermes import HermesAdapter
         return HermesAdapter()
+    if harness in ("opencode", "open-code"):
+        from .opencode import OpenCodeAdapter
+        return OpenCodeAdapter()
     raise SetupError(
         f"unknown harness '{harness}'. Supported: {', '.join(HARNESS_IDS)}."
     )
