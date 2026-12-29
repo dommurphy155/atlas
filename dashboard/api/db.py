@@ -106,6 +106,8 @@ _MIGRATIONS: list[str] = [
     # mutable password_hash (see store.owner_key) so password changes and
     # Argon2 rehashes can never orphan chat rows.
     "ALTER TABLE admin ADD COLUMN owner_key TEXT NOT NULL DEFAULT ''",
+    # v5: admin email identity — login accepts email OR username.
+    "ALTER TABLE admin ADD COLUMN email TEXT",
 ]
 
 

@@ -142,7 +142,7 @@ def admin_exists() -> bool:
 
 
 def create_admin(username: str, password: str,
-                 ip: str = "", ua: str = "") -> tuple[bool, str]:
+                 ip: str = "", ua: str = "", email: str = "") -> tuple[bool, str]:
     """Atomic one-time admin creation.
 
     First password set claims the admin slot (PK ``CHECK(id = 1)`` is the
@@ -159,12 +159,44 @@ def create_admin(username: str, password: str,
         # The owner key is minted once here and never derived from the
         # (mutable) password hash again — see owner_key() below.
         conn.execute(
-            "INSERT INTO admin (id, username, password_hash, owner_key, "
-            "created_at, password_changed_at) VALUES (1, ?, ?, ?, ?, ?)",
-            (username, pw_hash, _mint_owner_key(username, pw_hash), ts, ts),
+            "INSERT INTO admin (id, username, email, password_hash, owner_key, "
+            "created_at, password_changed_at) VALUES (1, ?, ?, ?, ?, ?, ?)",
+            (username, (email or "").strip().lower() or None, pw_hash,
+             _mint_owner_key(username, pw_hash), ts, ts),
         )
         _queue_audit("admin_created", username, ip, "initial administrator provisioned")
     flush_pending_audit()
+    return True, "ok"
+
+
+def set_admin_identity(username: str = "", email: str = "") -> bool:
+    """Set/update the stored login identity (username and/or email) on the
+    existing admin row. Used by onboarding (account email) and console setup."""
+    sets, vals = [], []
+    if username.strip():
+        sets.append("username = ?"); vals.append(username.strip())
+    if email.strip():
+        sets.append("email = ?"); vals.append(email.strip().lower())
+    if not sets:
+        return False
+    with db.write_lock() as conn:
+        cur = conn.execute(f"UPDATE admin SET {', '.join(sets)} WHERE id = 1", vals)
+        return cur.rowcount > 0
+
+
+def set_admin_password(password: str, email: str = "") -> tuple[bool, str]:
+    """Create the admin, or replace its password+email (onboarding setup:
+    the account password becomes the dashboard password). Console/agent
+    only — never exposed over HTTP."""
+    if not admin_exists():
+        return create_admin("admin", password, email=email)
+    ts = db.now()
+    with db.write_lock() as conn:
+        conn.execute(
+            "UPDATE admin SET password_hash = ?, password_changed_at = ?, "
+            "email = COALESCE(NULLIF(?, ''), email) WHERE id = 1",
+            (hash_password(password), ts, (email or "").strip().lower()),
+        )
     return True, "ok"
 
 

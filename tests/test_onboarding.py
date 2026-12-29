@@ -38,7 +38,7 @@ def test_ensure_admin_creates_then_keeps(tmp_path, monkeypatch):
     monkeypatch.setenv("DASHBOARD_DATA_DIR", str(tmp_path / "data"))
     # Fresh repo root view: dashboard_setup resolves the DB via the child
     # process cwd=repo + DASHBOARD_DATA_DIR env inheritance.
-    ok, msg = dash.ensure_admin(REPO, VENV_PY, _prompter(["pw-Long-Enough-1", "pw-Long-Enough-1"]))
+    ok, msg = dash.ensure_admin(REPO, VENV_PY, _prompter(["dominic", "dominic@example.com", "pw-Long-Enough-1", "pw-Long-Enough-1"]))
     assert ok, msg
     # Second call: existing admin kept, no prompt consumed.
     def boom(_label):
@@ -49,9 +49,9 @@ def test_ensure_admin_creates_then_keeps(tmp_path, monkeypatch):
 
 def test_ensure_admin_rejects_mismatch_and_short(tmp_path, monkeypatch):
     monkeypatch.setenv("DASHBOARD_DATA_DIR", str(tmp_path / "data2"))
-    ok, msg = dash.ensure_admin(REPO, VENV_PY, _prompter(["pw-Long-Enough-1", "pw-Different-1"]))
+    ok, msg = dash.ensure_admin(REPO, VENV_PY, _prompter(["", "", "pw-Long-Enough-1", "pw-Different-1"]))
     assert not ok and "match" in msg
-    ok, msg = dash.ensure_admin(REPO, VENV_PY, _prompter(["short", "short"]))
+    ok, msg = dash.ensure_admin(REPO, VENV_PY, _prompter(["", "", "short", "short"]))
     assert not ok and "at least" in msg
 
 

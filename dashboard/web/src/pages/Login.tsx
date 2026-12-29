@@ -10,6 +10,7 @@ function fmtCountdown(s: number): string {
 }
 
 export default function Login({ onDone }: { onDone: () => void }) {
+  const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
   const [err, setErr] = useState("");
@@ -57,7 +58,7 @@ export default function Login({ onDone }: { onDone: () => void }) {
     setErr("");
     setBusy(true);
     try {
-      await api.login({ password });
+      await api.login({ identifier: identifier.trim(), password });
       try { sessionStorage.removeItem("atlas.sessionEnded"); } catch { /* ignore */ }
       onDone();
     } catch (e: unknown) {
@@ -67,7 +68,7 @@ export default function Login({ onDone }: { onDone: () => void }) {
         setErr("Too many attempts. Sign-in is paused to slow down guessing.");
       } else {
         setErr(errorMessage(e) === "Invalid credentials"
-          ? "That password doesn't match. Check caps lock, or use Show to see what you typed."
+          ? "That email/username and password don't match. Check caps lock, or use Show to see what you typed."
           : errorMessage(e));
       }
     } finally {
@@ -96,7 +97,7 @@ export default function Login({ onDone }: { onDone: () => void }) {
       >
         <h1 className="auth-title">Welcome back</h1>
         <div className="auth-sub">
-          Enter your dashboard password to continue to your dashboard.
+          Enter your email or username and password to continue.
         </div>
         {sessionEnded && !err && (
           <div className="form-error" role="status">
@@ -113,6 +114,22 @@ export default function Login({ onDone }: { onDone: () => void }) {
           </div>
         )}
         <div className="field">
+          <label htmlFor="login-identifier">Email or username</label>
+          <input
+            id="login-identifier"
+            className="input"
+            type="text"
+            autoComplete="username"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            placeholder="you@example.com or admin"
+            value={identifier}
+            onChange={(e) => { setIdentifier(e.target.value); if (err && lockedFor <= 0) setErr(""); }}
+            autoFocus
+          />
+        </div>
+        <div className="field">
           <label htmlFor="login-password">Password</label>
           <div className="password-row">
             <input
@@ -122,7 +139,6 @@ export default function Login({ onDone }: { onDone: () => void }) {
               autoComplete="current-password"
               value={password}
               onChange={(e) => { setPassword(e.target.value); if (err && lockedFor <= 0) setErr(""); }}
-              autoFocus
             />
             <button
               type="button"
@@ -139,7 +155,7 @@ export default function Login({ onDone }: { onDone: () => void }) {
         <button
           className="btn auth-signin"
           type="submit"
-          disabled={busy || !password || lockedFor > 0}
+          disabled={busy || !identifier.trim() || !password || lockedFor > 0}
         >
           {busy
             ? "Signing in…"
@@ -157,7 +173,7 @@ export default function Login({ onDone }: { onDone: () => void }) {
         </button>
         {forgotOpen && (
           <div className="hint auth-forgot-body">
-            There is no email reset — Atlas never had your email. On the
+            There is no email reset link. On the
             machine running Atlas, run{" "}
             <span className="mono">atlas dashboard change-password</span>{" "}
             in a terminal, then sign in with the new password. Anyone with
@@ -167,7 +183,7 @@ export default function Login({ onDone }: { onDone: () => void }) {
         )}
         <div className="auth-note">
           <ShieldCheck size={18} aria-hidden="true" />
-          <span>Single-admin dashboard.<br />No username needed.</span>
+          <span>Single-admin dashboard.<br />Sign in with your email or username.</span>
         </div>
       </form>
       </div>

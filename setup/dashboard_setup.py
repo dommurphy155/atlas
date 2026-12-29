@@ -117,7 +117,8 @@ def port_in_use(host: str, port: int, timeout: float = 1.0) -> bool:
 # ---------------------------------------------------------------------------
 # Admin creation
 # ---------------------------------------------------------------------------
-def _create_admin(repo: Path, venv_py: Path, password: str) -> tuple[bool, str]:
+def _create_admin(repo: Path, venv_py: Path, password: str,
+                  username: str = "admin", email: str = "") -> tuple[bool, str]:
     """Create the admin row. Returns (ok, message).
 
     Runs in a subprocess so a failure can never take the installer down, and so
@@ -129,7 +130,7 @@ def _create_admin(repo: Path, venv_py: Path, password: str) -> tuple[bool, str]:
         "from dashboard.api import db, security\n"
         "db.init_db()\n"
         "pw = sys.stdin.readline().rstrip('\\n')\n"
-        "ok, msg = security.create_admin('admin', pw)\n"
+        f"ok, msg = security.create_admin({username!r}, pw, email={email!r})\n"
         "print('OK' if ok else 'ERR:' + msg)\n"
     )
     try:
@@ -161,6 +162,10 @@ def ensure_admin(repo: Path, venv_py: Path, prompt_fn) -> tuple[bool, str]:
     """
     if admin_exists(repo, venv_py):
         return True, "already exists"
+    username = (prompt_fn("Username [admin]: ") or "").strip() or "admin"
+    email = (prompt_fn("Email (for sign-in, optional): ") or "").strip().lower()
+    if email and "@" not in email:
+        return False, "that email does not look right"
     pw1 = prompt_fn("Set dashboard password: ")
     if not pw1:
         return False, "no password entered"
@@ -184,7 +189,7 @@ def ensure_admin(repo: Path, venv_py: Path, prompt_fn) -> tuple[bool, str]:
             pass
     if not ok:
         return False, msg
-    return _create_admin(repo, venv_py, pw1)
+    return _create_admin(repo, venv_py, pw1, username, email)
 
 
 def admin_exists(repo: Path, venv_py: Path) -> bool:

@@ -59,9 +59,9 @@ def test_auth_unauthenticated_mutations_rejected(anon):
 
 
 def test_login_wrong_then_right_password(client, anon):
-    bad = anon.post("/api/auth/login", json={"password": "wrong-password"})
+    bad = anon.post("/api/auth/login", json={"identifier": "admin", "password": "wrong-password"})
     assert bad.status_code == 401
-    ok = anon.post("/api/auth/login", json={"password": PW})
+    ok = anon.post("/api/auth/login", json={"identifier": "admin", "password": PW})
     assert ok.status_code == 200 and ok.json()["ok"] is True
     assert "csrf_token" in ok.json()
     assert anon.cookies.get("atlas_session")
@@ -75,12 +75,25 @@ def test_login_when_not_configured(anon, monkeypatch):
     assert r.status_code == 409
 
 
-def test_login_password_only_then_session_works(client, anon):
-    """Password-only auth: correct password logs straight in (no 428/second factor)."""
-    r = anon.post("/api/auth/login", json={"password": PW})
+def test_login_identifier_then_session_works(client, anon):
+    """Email-or-username + password logs straight in (no 428/second factor)."""
+    r = anon.post("/api/auth/login", json={"identifier": "admin", "password": PW})
     assert r.status_code == 200 and r.json()["ok"] is True
     assert "428" not in str(r.status_code)
     assert anon.get("/api/auth/me").status_code == 200
+
+
+def test_login_accepts_email_or_username(client, anon):
+    from dashboard.api import security
+    assert security.set_admin_identity(email="person@example.com")
+    ok = anon.post("/api/auth/login",
+                   json={"identifier": "Person@Example.com", "password": PW})
+    assert ok.status_code == 200 and ok.json()["ok"] is True
+    bad = anon.post("/api/auth/login",
+                    json={"identifier": "other@example.com", "password": PW})
+    assert bad.status_code == 401
+    nopw_only = anon.post("/api/auth/login", json={"password": PW})
+    assert nopw_only.status_code == 401
 
 
 def test_logout_clears_and_revokes(client):
@@ -156,11 +169,11 @@ def test_system_readonly_endpoints(client, monkeypatch):
 def test_unit_action_validation(client, monkeypatch):
     import dashboard.api.services.system_service as ss
     monkeypatch.setattr(ss, "proxy_action", lambda a: {"ok": True, "message": "done"})
-    bad_unit = client.post("/api/system/nope/restart", json={"password": PW})
+    bad_unit = client.post("/api/system/nope/restart", json={"identifier": "admin", "password": PW})
     assert bad_unit.status_code == 400
-    bad_action = client.post("/api/system/proxy/explode", json={"password": PW})
+    bad_action = client.post("/api/system/proxy/explode", json={"identifier": "admin", "password": PW})
     assert bad_action.status_code == 400
-    ok = client.post("/api/system/proxy/restart", json={"password": PW})
+    ok = client.post("/api/system/proxy/restart", json={"identifier": "admin", "password": PW})
     assert ok.status_code == 200 and ok.json()["message"] == "done"
 
 

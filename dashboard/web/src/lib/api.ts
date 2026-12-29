@@ -448,7 +448,7 @@ export interface HarnessUsageResult { harnesses: HarnessUsage[]; source: string 
 export const api = {
   status: () => req<AuthStatus>("/auth/status"),
   me: () => req<Me>("/auth/me"),
-  login: (b: { password: string }) =>
+  login: (b: { identifier: string; password: string }) =>
     req<LoginResult>("/auth/login", { method: "POST", body: JSON.stringify(b) }),
   logout: () => req<{ ok: boolean }>("/auth/logout", { method: "POST" }),
 

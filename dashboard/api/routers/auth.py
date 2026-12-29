@@ -73,6 +73,11 @@ def setup_complete(request: Request) -> dict:
 # Login / logout
 # ---------------------------------------------------------------------------
 class LoginBody(BaseModel):
+    # Login identifier: email OR username (username/email aliases for
+    # older clients, e.g. the TUI sends username).
+    identifier: str = ""
+    username: str = ""
+    email: str = ""
     password: str
 
 
@@ -105,8 +110,14 @@ def login(body: LoginBody, request: Request, response: Response) -> dict:
     if not admin:
         raise HTTPException(409, "Not configured")
 
+    ident = (body.identifier or body.username or body.email or "").strip().lower()
+    ident_ok = bool(ident) and ident in {
+        (admin.get("username") or "").strip().lower(),
+        (admin.get("email") or "").strip().lower(),
+    }
     ok, new_hash = security.verify_password(body.password, admin["password_hash"])
-    security.record_login(ip, "", ok)
+    ok = ok and ident_ok
+    security.record_login(ip, ident[:120], ok)
     if not ok:
         security.rate_limit_check(bucket, RATE_LIMIT_LOGIN, 60)
         security.audit("login_failed", "", ip)
@@ -202,6 +213,7 @@ def me(request: Request) -> dict:
     admin = security.get_admin() or {}
     return {
         "username": admin.get("username", "admin"),
+        "email": admin.get("email") or "",
         # session_id intentionally omitted — no info leak to frontend
         "session": {
             k: sess[k] for k in ("created_at", "expires_at", "ip") if k in sess
