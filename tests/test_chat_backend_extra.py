@@ -606,34 +606,20 @@ class TestRouteAuthGuards:
         r = authed.post("/api/chat/sessions", json={"agent": "claude"})
         assert r.status_code == 403
 
-    def test_delete_session_requires_password(self, fresh, store_env):
+    def test_delete_session_needs_no_password(self, fresh, store_env):
+        # No reauth once logged in: delete runs on session + CSRF alone.
         s = store_env.create_session("claude")
         r = fresh.request("DELETE", f"/api/chat/sessions/{s['id']}", json={})
-        assert r.status_code == 403
-        assert store_env.get_session(s["id"]) is not None
-
-    def test_delete_session_wrong_password_is_403(self, fresh, store_env):
-        s = store_env.create_session("claude")
-        r = fresh.request("DELETE", f"/api/chat/sessions/{s['id']}",
-                          json={"password": "wrong"})
-        assert r.status_code == 403
-
-    def test_delete_session_with_password_succeeds(self, authed, store_env):
-        # The password travels in the JSON body, never the query string.
-        s = store_env.create_session("claude")
-        r = authed.request("DELETE", f"/api/chat/sessions/{s['id']}",
-                           json={"password": "pw-Extra-Test123!"})
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
         assert store_env.get_session(s["id"]) is None
 
-    def test_recent_signin_satisfies_step_up_where_opted_in(self, authed):
-        """A low-risk action that opted into the window does not re-prompt."""
+    def test_backup_needs_no_password(self, authed):
+        """Backup needs no password reauth once logged in."""
         r = authed.post("/api/system/backup", json={"label": "t"})
         assert r.status_code == 200, r.text
 
-    def test_delete_session_needs_no_password_in_the_window(self, authed, store_env):
-        """Deleting a chat session is destructive but not step-up: the signed-in
-        session is the proof, so the window is enough and no password is asked."""
+    def test_delete_session_needs_no_password_authed(self, authed, store_env):
+        """Deleting a chat session: signed-in session is the proof."""
         s = store_env.create_session("claude")
         r = authed.request("DELETE", f"/api/chat/sessions/{s['id']}", json={})
         assert r.status_code == 200, r.text
