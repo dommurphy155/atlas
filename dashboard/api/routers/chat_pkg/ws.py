@@ -17,7 +17,7 @@ REVALIDATE_SECONDS = 30
 MAX_FRAME_CHARS = 262144        # inbound WS frame cap
 MAX_TERMINAL_INPUT = 65536
 
-RUNNABLE_AGENTS = ("claude", "codex", "hermes")
+RUNNABLE_AGENTS = ("claude", "codex", "hermes", "pi")
 
 
 

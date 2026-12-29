@@ -17,7 +17,7 @@ from .terminals import _resolve_shell
 
 REVALIDATE_SECONDS = 30
 
-RUNNABLE_AGENTS = ("claude", "codex", "hermes")
+RUNNABLE_AGENTS = ("claude", "codex", "hermes", "pi")
 
 
 

@@ -208,7 +208,7 @@ def overview() -> dict[str, Any]:
 
 
 _HARNESS_DISPLAY = {"claude": "Claude Code", "codex": "Codex",
-                    "hermes": "Hermes"}
+                    "hermes": "Hermes", "pi": "Pi"}
 
 
 def harness_usage(owner: str) -> dict[str, Any]:

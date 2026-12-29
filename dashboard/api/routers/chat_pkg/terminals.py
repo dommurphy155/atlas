@@ -15,7 +15,7 @@ from ...services.chat.platform import get_platform
 from .sessions import _owner_of
 
 REVALIDATE_SECONDS = 30
-RUNNABLE_AGENTS = ("claude", "codex", "hermes")
+RUNNABLE_AGENTS = ("claude", "codex", "hermes", "pi")
 
 
 

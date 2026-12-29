@@ -195,6 +195,7 @@ def _update_state(new_proxy_port: int | None = None,
         "codex": {"configured": False, "active_proxy_port": None},
         "claude": {"configured": False, "active_proxy_port": None},
         "hermes": {"configured": False, "active_proxy_port": None},
+        "pi": {"configured": False, "active_proxy_port": None},
     })
     if new_proxy_port is not None:
         state["proxy"]["active_port"] = new_proxy_port

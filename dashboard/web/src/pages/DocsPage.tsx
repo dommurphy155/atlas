@@ -59,7 +59,7 @@ const SECTIONS: Section[] = [
       {
         kind: "list",
         items: [
-          "Choose your agents — Claude Code, Codex, Hermes, OpenCode. Pick as many as you use (Providers · Agent setup).",
+          "Choose your agents — Claude Code, Codex, Hermes, OpenCode, Pi. Pick as many as you use (Providers · Agent setup).",
           "Choose your providers — free, no-key, paid and local lanes are kept cleanly separated (Providers · Models).",
           "Add any API keys under Providers · API Keys. You can change everything later — nothing here is a lock-in.",
         ],
@@ -90,6 +90,7 @@ const SECTIONS: Section[] = [
           { title: "Codex", text: "OpenAI's powerful coding agent, routed through the same Atlas endpoint as everything else." },
           { title: "Hermes", text: "Fast, flexible and open source. Works alongside your other agents on one proxy." },
           { title: "OpenCode", text: "Free models, terminal-native. Use it as your daily driver with Atlas as the backup lane." },
+          { title: "Pi", text: "Earendil's minimal terminal agent. Four tools, tiny prompt, routed through Atlas like the rest." },
         ],
       },
       {
@@ -147,7 +148,7 @@ const SECTIONS: Section[] = [
       {
         kind: "flow",
         items: [
-          "Claude Code · Codex · Hermes · OpenCode",
+          "Claude Code · Codex · Hermes · OpenCode · Pi",
           "Atlas proxy · 127.0.0.1:8788",
           "Free · No-key · Paid · Local providers",
         ],
@@ -202,7 +203,7 @@ const SECTIONS: Section[] = [
         items: [
           { q: "Is Atlas free?", a: "Atlas itself is yours to run. Free provider lanes cost nothing within their limits, local models run on your hardware, and paid lanes bill your own provider account per use — clearly labelled, never mixed into free lanes." },
           { q: "Do I need an API key?", a: "Not to start. Kilo needs no key and local models need no account. Free tiers such as OpenRouter and NVIDIA use a free key you add under Providers · API Keys." },
-          { q: "Does Atlas replace my coding agent?", a: "No. Claude Code, Codex, Hermes and OpenCode keep their own interfaces. Atlas is the proxy behind them that chooses the provider and model." },
+          { q: "Does Atlas replace my coding agent?", a: "No. Claude Code, Codex, Hermes, OpenCode and Pi keep their own interfaces. Atlas is the proxy behind them that chooses the provider and model." },
           { q: "Can I change agents or providers later?", a: "Yes — setup is a starting point, not a lock-in. Change selections, keys and defaults in the dashboard at any time." },
           { q: "What happens when a free lane is rate-limited?", a: "You will see errors such as HTTP 429. That usually means the provider lane is busy or out of free capacity, not that your key is broken. Wait, switch model, or switch lane under Providers · Models." },
           { q: "Are my prompts private?", a: "The proxy and dashboard are loopback-only by default, but requests are processed by the provider you selected under its terms. Choose a local model if you need inference to stay on your machine." },

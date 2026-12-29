@@ -327,12 +327,14 @@ def capabilities() -> dict[str, Any]:
             "claude": "native base64 image block (stream-json input)",
             "codex": "native localImage input (app-server); -i on exec fallback",
             "hermes": "native ACP image block (promptCapabilities.image)",
+            "pi": "saved file named in the prompt (Pi opens it with its read tool)",
         },
         "video": {
             "ffmpeg": bool(shutil.which("ffmpeg")),
             "claude": "extracted frames as images",
             "codex": "extracted frames as images",
             "hermes": "extracted frames as images",
+            "pi": "extracted frames named in the prompt",
         },
         "limits": {
             "max_image_bytes": MAX_IMAGE_BYTES,
