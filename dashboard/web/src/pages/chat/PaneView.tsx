@@ -30,6 +30,7 @@ export type PaneViewProps = {
   /** Current folder of the chat this terminal was opened from. */
   chatCwd?: string;
   onPermissionChange: (mode: PermissionMode) => void;
+  onModelChange: (model: string) => void;
   onFolderChange: (path: string) => void;
   onEditMessage: (mid: string, text: string) => Promise<void>;
   onRetryMessage: (mid: string) => Promise<void>;
@@ -178,6 +179,7 @@ export default function PaneView(p: PaneViewProps) {
       onSwitchAgent={p.onSwitchAgent}
       onQuickTerminal={p.onQuickTerminal}
       onPermissionChange={p.onPermissionChange}
+      onModelChange={p.onModelChange}
       onFolderChange={p.onFolderChange}
       onEditMessage={p.onEditMessage}
       onRetryMessage={p.onRetryMessage}

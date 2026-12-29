@@ -98,7 +98,7 @@ export function useSend(deps: SendDeps) {
         if (draft) {
           const title = titleFromPrompt(text || attachments[0]?.name || "");
           const created = await api.chatNewSession(
-            draft.agent, "", draft.cwd || "", title, draft.permission_mode || "",
+            draft.agent, draft.model || "", draft.cwd || "", title, draft.permission_mode || "",
             localStorage.getItem(`atlas-effort-${sid}`) || "");
           materialised = {
             ...created.session,
@@ -158,7 +158,8 @@ export function useSend(deps: SendDeps) {
         const r = await api.chatSend(
           targetSid, text, localMode, localCwd,
           attachments.map((a) => a.id),
-          localStorage.getItem(`atlas-effort-${sid}`) || sessions.find((x) => x.id === sid)?.effort || "");
+          localStorage.getItem(`atlas-effort-${sid}`) || sessions.find((x) => x.id === sid)?.effort || "",
+          sessions.find((x) => x.id === sid)?.model || "");
 
         // First successful send unlocks the PWA install offer (it used
         // to ambush people on login / over the composer).

@@ -1255,6 +1255,8 @@ html[data-awake="0"] *::after {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   max-width: min(38vw, 340px);
 }
+.model-picker-section { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-2); margin: 4px 0 6px; }
+.model-picker-connect { border: 1px solid var(--border-soft); border-radius: var(--r-2); padding: 8px 11px; background: var(--surface-2); }
 .model-picker-note { font-size: 12px; color: var(--text-2); line-height: 1.55; margin-bottom: 12px; }
 .model-picker-search { width: 100%; margin-bottom: 10px; }
 .model-picker-list {

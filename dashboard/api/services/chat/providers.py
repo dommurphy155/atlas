@@ -238,8 +238,15 @@ def child_env(agent: str = "", mode: str = "", effort: str = "",
     if (agent or "").lower() == "hermes":
         # Per-mode HERMES_HOME overlay: approvals.mode is config-only
         # (no CLI flag), so ask/smart need distinct config.yaml files
-        # while sessions/state stay shared via symlinks.
-        home = ensure_hermes_home(mode or permission_mode(), effort)
+        # while sessions/state stay shared via symlinks. A native
+        # Nous lane gets its own overlay whose config points at the
+        # portal instead of Atlas — the operator's real config (and
+        # Atlas routing for every other chat) is never rewritten.
+        from . import native_models
+        native = native_models.parse_native(model)
+        home = ensure_hermes_home(
+            mode or permission_mode(), effort,
+            native_model=native[1] if native and native[0] == "nous" else "")
         if home:
             env["HERMES_HOME"] = home
     env["CODEX_NON_INTERACTIVE"] = "1"
@@ -303,7 +310,12 @@ def child_env(agent: str = "", mode: str = "", effort: str = "",
             base = PROXY_BASE.rstrip("/") + "/v1"
         except Exception:  # noqa: BLE001
             base = "http://127.0.0.1:8788/v1"
+        # Free models must stay enabled for native lanes; never let a
+        # service env switch them off under the user.
+        env.pop("OPENCODE_DISABLE_FREE_MODELS", None)
         mid = (model or "").strip()
+        if mid.startswith("native:"):
+            mid = ""  # native lane: atlas provider present, no model pinned
         if mid.startswith("atlas/"):
             mid = mid[len("atlas/"):]
         models = {mid: {"name": mid}} if mid else {}
@@ -318,7 +330,8 @@ def child_env(agent: str = "", mode: str = "", effort: str = "",
 # ---------------------------------------------------------------------------
 # Hermes per-mode home overlay
 # ---------------------------------------------------------------------------
-def ensure_hermes_home(mode: str, effort: str = "") -> str:
+def ensure_hermes_home(mode: str, effort: str = "",
+                       native_model: str = "") -> str:
     """A HERMES_HOME whose config.yaml carries this mode's approvals.
 
     Hermes has no flag for approvals.mode (manual|smart|off) and no
@@ -347,7 +360,8 @@ def ensure_hermes_home(mode: str, effort: str = "") -> str:
         base = os.environ.get("DASHBOARD_DATA_DIR", "").strip()
         root = (Path(base) if base
                 else Path(agent_workspace()).parent / ".atlas-dashboard")
-        overlay = root / "hermes-homes" / (mode + ("-" + effort if effort else ""))
+        suffix = ("-" + effort if effort else "") + ("-nous" if native_model else "")
+        overlay = root / "hermes-homes" / (mode + suffix)
         overlay.mkdir(parents=True, exist_ok=True)
         for entry in real.iterdir():
             if entry.name == "config.yaml":
@@ -369,7 +383,7 @@ def ensure_hermes_home(mode: str, effort: str = "") -> str:
         sig = ""
         if src.is_file():
             st = src.stat()
-            sig = f"{st.st_mtime_ns}:{st.st_size}:{approvals}:{effort}"
+            sig = f"{st.st_mtime_ns}:{st.st_size}:{approvals}:{effort}:{native_model}"
         if not dst.is_file() or not stamp.is_file() \
                 or stamp.read_text(errors="replace").strip() != sig:
             text = src.read_text(encoding="utf-8", errors="replace") \
@@ -395,6 +409,19 @@ def ensure_hermes_home(mode: str, effort: str = "") -> str:
                     disp = {}
                 disp["show_reasoning"] = False
                 cfg["display"] = disp
+                if native_model:
+                    # Native Nous lane: portal provider + the picked
+                    # :free model, in the overlay only. auth.json is
+                    # symlinked from the real home, so the portal
+                    # sign-in coexists with Atlas routing.
+                    model_cfg = cfg.get("model")
+                    if not isinstance(model_cfg, dict):
+                        model_cfg = {}
+                    model_cfg["provider"] = "nous"
+                    model_cfg["default"] = native_model
+                    for k in ("base_url", "api_key"):
+                        model_cfg.pop(k, None)
+                    cfg["model"] = model_cfg
                 if effort in ("low", "medium", "high", "xhigh", "max"):
                     agent_cfg = cfg.get("agent")
                     if not isinstance(agent_cfg, dict):
@@ -1400,7 +1427,9 @@ class HermesAdapter(Adapter):
             # not to; the dashboard's chosen cwd must win.
             cmd += ["--resume", turn.ref, "--no-restore-cwd"]
         if turn.model:
-            cmd += ["-m", turn.model]
+            from . import native_models
+            native = native_models.parse_native(turn.model)
+            cmd += ["-m", native[1] if native else turn.model]
         return cmd
 
     def parse(self, line: str,
@@ -1507,8 +1536,14 @@ class OpenCodeAdapter(Adapter):
         if _mode(turn) in ("approve_for_me", "full"):
             cmd.append("--auto")
         if model:
-            cmd += ["-m", model if model.startswith("atlas/")
-                    else f"atlas/{model}"]
+            from . import native_models
+            native = native_models.parse_native(model)
+            if native and native[0] == "opencode":
+                # Native free lane: OpenCode's own provider, no Atlas.
+                cmd += ["-m", f"opencode/{native[1]}"]
+            else:
+                cmd += ["-m", model if model.startswith("atlas/")
+                        else f"atlas/{model}"]
         if turn.ref:
             cmd += ["-s", turn.ref]
             if turn.fork:
@@ -1636,8 +1671,16 @@ class PiAdapter(Adapter):
                 f"[Attached {a['kind']} \"{a['name']}\" saved at {a['path']}]"
                 for a in turn.attachments)
             prompt = f"{prompt}\n{paths}" if prompt else paths
-        cmd = [exe, "--offline", "--mode", "json", "-p",
-               "--model", "atlas/atlas"]
+        from . import native_models
+        native = native_models.parse_native(turn.model or "")
+        if native and native[0] == "radius":
+            # Native Radius lane needs the network (and the user's
+            # /login radius): no --offline.
+            cmd = [exe, "--mode", "json", "-p",
+                   "--model", f"radius/{native[1]}"]
+        else:
+            cmd = [exe, "--offline", "--mode", "json", "-p",
+                   "--model", "atlas/atlas"]
         if ref:
             cmd += ["--session-id", ref]
         if _mode(turn) == "ask":

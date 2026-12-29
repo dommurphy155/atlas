@@ -11,15 +11,30 @@ import {
   type CatalogueModel,
 } from "../../lib/modelCatalogue";
 
-/* In-chat model picker (critic item 5). The model is Atlas routing —
-   one provider+model for every harness through the proxy, the same
-   file `atlas switch` and the Models page write. It is NOT per-chat:
-   the copy says so, and shows what this session last ran when that
-   differs. Switching restarts the proxy; undo is offered in-place. */
+/* In-chat model picker. Two lanes:
+   - Agent-native free models (OpenCode/Pi/Hermes only): the agent's
+     own free tier, used inside that agent, per-session. Picking one
+     never touches Atlas routing or restarts the proxy.
+   - Atlas routing: one provider+model for every harness through the
+     proxy, the same file `atlas switch` and the Models page write.
+     Switching restarts the proxy; undo is offered in-place. */
+type NativeModel = {
+  id: string; lane: string; name: string; note: string;
+  badges: string[]; context: string;
+};
+type NativeLane = {
+  lane: string; source: string; connected: boolean;
+  connect_hint: string; models: NativeModel[];
+};
+
 export default function ModelPicker({
+  agent,
   sessionModel,
+  onModelChange,
 }: {
+  agent: string;
   sessionModel?: string;
+  onModelChange: (model: string) => void;
 }) {
   const toast = useToast();
   const [open, setOpen] = useState(false);
@@ -34,6 +49,10 @@ export default function ModelPicker({
   const [undo, setUndo] = useState<{ provider: string; model: string } | null>(
     null,
   );
+  const [native, setNative] = useState<NativeLane | null>(null);
+  const nativeActive = (sessionModel || "").startsWith("native:")
+    ? sessionModel || ""
+    : "";
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -74,6 +93,15 @@ export default function ModelPicker({
     if (open) void load();
   }, [open, load]);
 
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    api.chatNativeModels(agent)
+      .then((n) => { if (live) setNative(n.models.length ? n : null); })
+      .catch(() => { if (live) setNative(null); });
+    return () => { live = false; };
+  }, [open, agent]);
+
   const shown = useMemo(() => {
     const pinned = withActivePinned(models, {
       activeId,
@@ -98,6 +126,7 @@ export default function ModelPicker({
     try {
       const prev = { provider: activeProvider, model: activeId };
       await api.switchModel(target.provider, target.model, "");
+      if (nativeActive) onModelChange("");
       toast(`Switched to ${target.model} — proxy restarted`);
       setUndo(prev.model && prev.model !== target.model ? prev : null);
       setPick(null);
@@ -109,7 +138,11 @@ export default function ModelPicker({
     }
   }
 
-  const label = activeId || sessionModel || "choose model";
+  const nativeName = nativeActive
+    ? native?.models.find((m) => m.lane === nativeActive)?.name
+      || nativeActive.replace(/^native:[^/]+\//, "")
+    : "";
+  const label = nativeName || activeId || sessionModel || "choose model";
   return (
     <>
       <button
@@ -117,15 +150,17 @@ export default function ModelPicker({
         className="chat-model-btn mono"
         onClick={() => setOpen(true)}
         aria-haspopup="dialog"
-        title={`Atlas routing model${activeProvider ? ` via ${activeProvider}` : ""} — applies to every harness through the proxy. Click to change.`}
-        aria-label={`Model ${label}. Change Atlas routing model`}
+        title={nativeActive
+          ? `${label} — native free model, this chat only. Click to change.`
+          : `Atlas routing model${activeProvider ? ` via ${activeProvider}` : ""} — applies to every harness through the proxy. Click to change.`}
+        aria-label={`Model ${label}. Change model`}
       >
         <span className="chat-model-id">{label}</span>
         <ChevronDown size={13} strokeWidth={1.75} aria-hidden="true" />
       </button>
       {open && (
         <Modal
-          title="Atlas routing model"
+          title="Model"
           onClose={() => setOpen(false)}
           actions={
             pick ? (
@@ -150,17 +185,73 @@ export default function ModelPicker({
             )
           }
         >
+          {native && !pick && (
+            <>
+              <p className="model-picker-section">{native.lane}</p>
+              <p className="model-picker-note">
+                Free inside this agent only — bypasses Atlas routing,
+                applies to <strong>this chat</strong>, and does not
+                change other agents.
+                {native.source === "seed" &&
+                  " List may be stale; the roster rotates."}
+              </p>
+              {!native.connected && native.connect_hint && (
+                <p className="model-picker-note model-picker-connect">
+                  Not signed in yet. {native.connect_hint}
+                </p>
+              )}
+              <div className="model-picker-list" role="listbox"
+                   aria-label="Native free models">
+                {native.models.map((m) => {
+                  const active = m.lane === nativeActive;
+                  return (
+                    <button
+                      key={m.lane}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      className={`model-picker-row ${active ? "on" : ""}`}
+                      disabled={active}
+                      onClick={() => {
+                        onModelChange(m.lane);
+                        toast(`${m.name} — native free, this chat only`);
+                        setOpen(false);
+                      }}
+                    >
+                      <span className="model-picker-main">
+                        <span className="model-picker-id">{m.name}</span>
+                        <span className="model-picker-sub">
+                          {[m.context && `${m.context} context`, m.note]
+                            .filter(Boolean).join(" · ")}
+                        </span>
+                      </span>
+                      {active
+                        ? <Badge tone="ok">active</Badge>
+                        : m.badges.includes("trains on data")
+                          ? <Badge tone="bad">trains on data</Badge>
+                          : <Badge tone="muted">native free</Badge>}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="model-picker-section">
+                Atlas routing — every harness
+              </p>
+            </>
+          )}
           <p className="model-picker-note">
             One model for <strong>every harness</strong> through the Atlas
             proxy — same setting as <span className="mono">atlas switch</span>{" "}
             and Models &amp; Routing. Not per-chat.
-            {sessionModel && activeId && sessionModel !== activeId && (
-              <>
-                {" "}
-                This session last ran{" "}
-                <span className="mono">{sessionModel}</span>.
-              </>
-            )}
+            {nativeActive
+              ? " Picking one switches this chat back to Atlas routing."
+              : sessionModel && activeId && sessionModel !== activeId && (
+                  <>
+                    {" "}
+                    This session last ran{" "}
+                    <span className="mono">{sessionModel}</span>.
+                  </>
+                )}
           </p>
           {undo && !pick && (
             <div className="model-picker-undo" role="status">
@@ -228,7 +319,7 @@ export default function ModelPicker({
                     if (n >= 0) { e.preventDefault(); rows[n]?.focus(); rows[n]?.scrollIntoView({ block: "nearest" }); }
                   }}>
                   {shown.map((m) => {
-                    const active = m.id === activeId;
+                    const active = m.id === activeId && !nativeActive;
                     return (
                       <button
                         key={m.id}
