@@ -709,7 +709,7 @@ html[data-awake="0"] *::after {
   .chat-tabbar-ctl { flex: none; }
   .chat-session { align-items: flex-start; }
 }
-.main-chat { height: var(--vvh, 100dvh); }
+.main-chat { height: 100dvh; } /* kb-open rule pins to --vvh */
 .chat-page { flex: 1 1 auto; min-height: 0; }
 .chat-body { flex: 1 1 auto; }
 @media (min-width: 901px) {

@@ -284,8 +284,8 @@ export default function Sidebar({
           const Icon = d.icon;
           const active = current.id === d.id;
           const grouped = d.sections.length > 1;
-          const isOpen = grouped && !!expanded[d.id];
           const isGroupOpen = groupOpen(d.group);
+          const isOpen = grouped && isGroupOpen; /* one dropdown only: group header opens items directly, no nested destination toggle */
           return (
             <div key={d.id}>
               {showGroup && (
@@ -319,6 +319,7 @@ export default function Sidebar({
                 </a>
               ) : isGroupOpen ? (
               <>
+              {!grouped && (
               <button
                 type="button"
                 className={`nav-item ${active ? "active" : ""} ${
@@ -348,6 +349,7 @@ export default function Sidebar({
                   />
                 )}
               </button>
+              )}
               {grouped && (
                 <div
                   id={`nav-sub-${d.id}`}

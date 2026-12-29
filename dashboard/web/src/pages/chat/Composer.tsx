@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import AgentIcon from "./AgentIcon";
 
@@ -78,6 +78,20 @@ export default function Composer({
   useEffect(() => {
     setSel(0);
   }, [query]);
+
+  // Autosize BEFORE paint, and only when the height actually changes.
+  // The old post-paint effect set height:auto then scrollHeight on every
+  // keystroke: the box collapsed and regrew each character, the caret
+  // dropped below the text line and the button bar jumped around.
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    const max = parseFloat(getComputedStyle(el).maxHeight) || 168;
+    el.style.height = "auto";
+    const next = Math.min(el.scrollHeight, max);
+    el.style.height = `${next}px`;
+    el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
+  }, [value, inputRef]);
 
   useEffect(() => {
     if (!open) return;

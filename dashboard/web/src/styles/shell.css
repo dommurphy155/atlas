@@ -7,7 +7,7 @@
 .app-shell {
   display: grid;
   grid-template-columns: var(--sidebar-w) 1fr;
-  min-height: 100vh;
+  min-height: 100dvh;
 }
 
 /* ---------- Sidebar ---------- */
@@ -18,7 +18,9 @@
   flex-direction: column;
   position: sticky;
   top: 0;
-  height: 100vh;
+  /* dvh, not vh: 100vh on iOS extends behind the Safari toolbar and
+     cut the sidebar foot (Support Atlas / admin chip) off the bottom. */
+  height: 100dvh;
   z-index: var(--z-sticky);
 }
 .brand {
@@ -53,6 +55,7 @@
   padding: 2px 10px var(--s-3);
   overflow-y: auto;
   flex: 1;
+  min-height: 0; /* nav scrolls, foot stays pinned + visible */
 }
 .nav-section {
   font-size: var(--t-2xs);
@@ -235,8 +238,9 @@
 }
 
 .sidebar-foot {
-  padding: 10px;
+  padding: 10px 10px calc(10px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--border-soft);
+  flex: none;
 }
 .user-chip {
   display: flex;

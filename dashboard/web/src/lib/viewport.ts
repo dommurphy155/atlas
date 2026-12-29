@@ -34,6 +34,12 @@ export function trackVisualViewport() {
     if (kbOpen) {
       root.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
       root.style.setProperty("--vv-top", `${Math.round(vv.offsetTop)}px`);
+    } else {
+      // Keyboard closed (or never opened): drop the pinned size entirely.
+      // Leaving --vvh set kept .main-chat at keyboard height with a dead
+      // gap at the bottom after the keyboard was dismissed.
+      root.style.removeProperty("--vvh");
+      root.style.removeProperty("--vv-top");
     }
     document.body.classList.toggle("kb-open", kbOpen);
   };
@@ -46,6 +52,11 @@ export function trackVisualViewport() {
     queue();
   });
   document.addEventListener("focusin", queue);
-  document.addEventListener("focusout", queue);
+  document.addEventListener("focusout", () => {
+    queue();
+    // iOS animates the keyboard away over ~300ms; if no vv resize lands
+    // after it settles the pinned height would stick. Re-check late too.
+    setTimeout(queue, 350);
+  });
   apply();
 }

@@ -6,6 +6,7 @@ import {
   BookOpen,
   Boxes,
   Gauge,
+  Heart,
   KeyRound,
   MessageSquare,
   RefreshCw,
@@ -26,6 +27,7 @@ import {
 } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
 import ProxyAction from "../components/ProxyAction";
+import { KOFI_URL } from "../components/Sidebar";
 import OverviewSwitcher from "../components/OverviewSwitcher";
 import { drillTo } from "../lib/drilldown";
 import { absTimeSec, relTime, shortDate } from "../lib/dates";
@@ -309,6 +311,9 @@ export default function Overview({ go }: { go: (p: string) => void }) {
             >
               <RefreshCw size={14} aria-hidden="true" /> Refresh
             </button>
+            <a className="btn" href={KOFI_URL} target="_blank" rel="noopener noreferrer" title="Support Atlas on Ko-fi">
+              <Heart size={14} aria-hidden="true" /> Support Atlas
+            </a>
             <button className="btn btn-primary" onClick={() => go("chat")}>
               <MessageSquare size={14} aria-hidden="true" /> Open chat
             </button>

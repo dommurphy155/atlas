@@ -594,14 +594,9 @@ export default function Conversation({
     return () => el.removeEventListener("focusin", onFocusIn);
   }, [scheduleBottom]);
 
-  // Autosize the composer: grow with content up to the CSS max-height, then
-  // scroll internally. Keeps the pinned composer from ever eating the pane.
-  useEffect(() => {
-    const el = ta.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight}px`;
-  }, [draft]);
+  // Composer autosize lives in Composer (useLayoutEffect, pre-paint):
+  // doing it here after paint collapsed + regrew the box every keystroke,
+  // which moved the caret and the buttons under the user's finger.
 
   function onScroll() {
     const el = scroller.current;
@@ -1041,10 +1036,8 @@ export default function Conversation({
             onPasteFiles={(files) => void addFiles(files)}
             placeholder={
               readOnly
-                ? "This transcript can't be continued"
-                : session.source === "history"
-                  ? "Continue this conversation…"
-                  : `Message ${session.display || session.agent}…`
+                ? "This transcript is read-only"
+                : `Message ${session.display || session.agent}…`
             }
             title="Type / for agents, skills and plugins"
           />
