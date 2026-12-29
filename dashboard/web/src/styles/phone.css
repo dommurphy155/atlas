@@ -195,8 +195,10 @@
   /* Page head + actions wrap inside the card width, never squeeze. */
   .content { width: 100%; max-width: 100%; overflow-x: clip; }
   .content > *, .card, .pane { min-width: 0; max-width: 100%; }
-  .page-head { flex-wrap: wrap; gap: 10px; align-items: flex-start; }
-  .page-head > div:first-child { flex: 1 1 180px; min-width: 0; }
+  /* Column (shell <=900px): title block must not flex-basis — in column
+     direction 180px basis became 180px of dead height under the subtitle. */
+  .page-head { flex-direction: column; flex-wrap: nowrap; gap: 10px; align-items: stretch; }
+  .page-head > div:first-child { flex: none; min-width: 0; }
   .page-title { font-size: 20px; overflow-wrap: anywhere; }
   .page-sub { overflow-wrap: anywhere; }
   .page-actions {
