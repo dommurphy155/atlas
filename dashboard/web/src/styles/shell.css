@@ -21,6 +21,11 @@
   /* dvh, not vh: 100vh on iOS extends behind the Safari toolbar and
      cut the sidebar foot (Support Atlas / admin chip) off the bottom. */
   height: 100dvh;
+  /* Standalone PWA (black-translucent + viewport-fit=cover): brand
+     sits below the iOS status bar. Inset is 0 in a browser tab.
+     NOTE: do not gate on (display-mode: standalone) — iOS web apps
+     don't match it, which is why the header ran under the clock. */
+  padding-top: env(safe-area-inset-top, 0px);
   z-index: var(--z-sticky);
 }
 .brand {
@@ -286,7 +291,10 @@
   flex-direction: column;
 }
 .topbar {
-  height: var(--topbar-h);
+  /* Grow by the top safe-area inset so the sticky bar's background
+     fills behind the iOS status bar and its contents sit below it. */
+  height: calc(var(--topbar-h) + env(safe-area-inset-top, 0px));
+  padding-top: env(safe-area-inset-top, 0px);
   border-bottom: 1px solid var(--border-soft);
   display: flex;
   align-items: center;
@@ -917,7 +925,7 @@ input[type="checkbox"] {
   min-height: 100dvh;
   display: grid;
   place-items: center;
-  padding: 32px 24px 72px;
+  padding: calc(32px + env(safe-area-inset-top, 0px)) 24px 72px;
   overflow: hidden;
   background:
     radial-gradient(900px 600px at 85% 8%, rgba(109, 40, 217, 0.28), transparent 60%),

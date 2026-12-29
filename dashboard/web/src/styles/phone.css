@@ -23,8 +23,8 @@
 
   /* Slim topbar on non-chat pages; chat's own agent row is its header. */
   .topbar {
-    height: 44px;
-    padding: 0 12px;
+    height: calc(44px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 12px 0;
   }
   .main-chat .topbar {
     display: none;
@@ -45,6 +45,9 @@
   /* Chat fills everything above the bottom nav; composer sits on it. */
   .main-chat {
     height: calc(100dvh - var(--phone-nav-h));
+    /* No topbar on phone chat: agent row is the header, keep it
+       below the standalone status bar. */
+    padding-top: env(safe-area-inset-top, 0px);
   }
   .main .content-chat {
     padding-bottom: 0;
@@ -174,8 +177,8 @@
   /* Header: breadcrumb truncates, model pill yields (provider/model is
      in the page hero + Models), icon actions stay reachable. */
   .topbar {
-    height: auto; min-height: 52px; width: 100%;
-    padding: 6px 10px; gap: 6px; flex-wrap: nowrap;
+    height: auto; min-height: calc(52px + env(safe-area-inset-top, 0px)); width: 100%;
+    padding: calc(6px + env(safe-area-inset-top, 0px)) 10px 6px; gap: 6px; flex-wrap: nowrap;
   }
   .crumb {
     display: block; flex: 1 1 0; min-width: 0;

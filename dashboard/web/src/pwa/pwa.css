@@ -77,20 +77,6 @@
   color: var(--text);
 }
 
-/* Installed (standalone) with black-translucent status bar +
-   viewport-fit=cover: content runs under the status bar, so push the
-   shell below the top safe-area inset. Browser tabs are unaffected. */
-@media (display-mode: standalone) {
-  .app-shell {
-    min-height: calc(100dvh - env(safe-area-inset-top, 0px));
-    margin-top: env(safe-area-inset-top, 0px);
-  }
-  .sidebar {
-    top: env(safe-area-inset-top, 0px);
-    height: calc(100dvh - env(safe-area-inset-top, 0px));
-  }
-  .auth-wrap {
-    min-height: calc(100dvh - env(safe-area-inset-top, 0px));
-    margin-top: env(safe-area-inset-top, 0px);
-  }
-}
+/* Standalone safe-area: handled in shell.css/phone.css via
+   env(safe-area-inset-top) unconditionally (0 in a browser tab).
+   A (display-mode: standalone) block here never fired on iOS. */
