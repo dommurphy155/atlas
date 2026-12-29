@@ -72,7 +72,7 @@ def test_tmux_lifecycle(tmp_path, monkeypatch):
     rt = TmuxRuntime(_env(), tmp_path, "/usr/bin/tmux", tmp_path / "py", tmp_path / "run.log")
     assert rt.status()[0] is False
     ok, msg = rt.start()
-    assert ok is True and "started in tmux" in msg
+    assert ok is True and "started (tmux)" in msg
     # Already running -> idempotent.
     assert rt.start()[0] is True
     assert rt.status()[0] is True
@@ -92,6 +92,71 @@ def test_tmux_start_failure(tmp_path, monkeypatch):
     rt = TmuxRuntime(_env(), tmp_path, "/usr/bin/tmux", tmp_path / "py", tmp_path / "run.log")
     ok, msg = rt.start()
     assert ok is False and "boom" in msg
+
+
+def _tmux_logs_rt(tmp_path, monkeypatch, *, running=True, piping=False,
+                  start_cmd=".venv/bin/python -m proxy.main",
+                  pane="live line 1\nlive line 2\n\n\n"):
+    """TmuxRuntime with a mocked tmux binary; returns (rt, calls)."""
+    calls = []
+
+    def fake_run(cmd, timeout=5.0):
+        calls.append(cmd)
+        if cmd[1] == "has-session":
+            return _done(0 if running else 1)
+        if cmd[1] == "capture-pane":
+            return _done(0, out=pane)
+        if cmd[1] == "display-message":
+            return _done(0, out=f"{1 if piping else 0}\t{start_cmd}\n")
+        return _done(0)
+
+    import runtime_pkg.tmux as tm
+    monkeypatch.setattr(tm, "_run_quiet", fake_run)
+    log = tmp_path / "run.log"
+    log.write_text("STALE line from an old run\n")
+    rt = TmuxRuntime(_env(), tmp_path, "/usr/bin/tmux", tmp_path / "py", log)
+    return rt, calls
+
+
+def test_tmux_logs_shows_live_pane_not_stale_file(tmp_path, monkeypatch, capsys):
+    # Proxy launched by hand in tmux (no tee): run.log is stale, the
+    # pane is current. logs() must show the pane.
+    rt, calls = _tmux_logs_rt(tmp_path, monkeypatch)
+    assert rt.logs(follow=False) == 0
+    out = capsys.readouterr().out
+    assert "live line 2" in out
+    assert "STALE" not in out
+    assert any(c[1] == "capture-pane" for c in calls)
+
+
+def test_tmux_logs_follow_opens_pipe_when_not_teeing(tmp_path, monkeypatch):
+    rt, calls = _tmux_logs_rt(tmp_path, monkeypatch)
+    tails = []
+    monkeypatch.setattr("subprocess.call",
+                        lambda cmd: tails.append(cmd) or 0)
+    assert rt.logs(follow=True) == 0
+    pipe = [c for c in calls if c[1] == "pipe-pane"]
+    assert len(pipe) == 1 and "run.log" in pipe[0][-1]
+    # History already printed from the pane: follow only new output.
+    assert tails and tails[0][:4] == ["tail", "-n", "0", "-f"]
+
+
+def test_tmux_logs_follow_no_pipe_when_already_teeing(tmp_path, monkeypatch):
+    log = tmp_path / "run.log"
+    rt, calls = _tmux_logs_rt(
+        tmp_path, monkeypatch,
+        start_cmd=f"bash -lc '.venv/bin/python -m proxy.main 2>&1 | tee -a {log}'")
+    monkeypatch.setattr("subprocess.call", lambda cmd: 0)
+    assert rt.logs(follow=True) == 0
+    assert not any(c[1] == "pipe-pane" for c in calls)
+
+
+def test_tmux_logs_stopped_falls_back_to_log_file(tmp_path, monkeypatch, capsys):
+    rt, calls = _tmux_logs_rt(tmp_path, monkeypatch, running=False)
+    monkeypatch.setattr("subprocess.call", lambda cmd: 0)
+    assert rt.logs(follow=False) == 0
+    assert "not running" in capsys.readouterr().err
+    assert not any(c[1] == "capture-pane" for c in calls)
 
 
 # ---------------------------------------------------------------------------

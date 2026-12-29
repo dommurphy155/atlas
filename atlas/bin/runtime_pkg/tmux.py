@@ -82,7 +82,69 @@ class TmuxRuntime(TailLogsMixin):
         return r.returncode == 0, \
             (f"running in tmux '{self.session}'" if r.returncode == 0 else "stopped")
 
-    # logs(): TailLogsMixin (plain log-file tail)
+    def _pane_info(self) -> tuple[bool, str]:
+        """(already piping pane output, pane start command)."""
+        r = self._run("display-message", "-t", self.session, "-p",
+                      "#{pane_pipe}\t#{pane_start_command}")
+        if r is None or r.returncode != 0:
+            return False, ""
+        pipe, _, start_cmd = r.stdout.strip().partition("\t")
+        return pipe == "1", start_cmd
+
+    def logs(self, follow: bool = True) -> int:
+        """Show the live pane, not just the log file.
+
+        The log file only receives output when the session was started
+        through ``start()`` (which tees). A proxy launched by hand in
+        tmux — ``tmux new-session -d -s atlas '.venv/bin/python -m
+        proxy.main'`` — never writes it, so tailing the file showed a
+        stale run from hours ago while the real proxy logged happily
+        in the pane. The pane scrollback is the truth whenever the
+        session exists; the file is only the fallback for a stopped
+        session (last run's output).
+        """
+        if not self.status()[0]:
+            print(f"tmux session '{self.session}' is not running — "
+                  f"showing last log file: {self.log_file}",
+                  file=sys.stderr)
+            return TailLogsMixin.logs(self, follow=follow)
+
+        # History from the pane itself. -J joins wrapped lines, -e
+        # keeps colours, -S -200 reaches into scrollback.
+        r = self._run("capture-pane", "-t", self.session, "-p", "-e",
+                      "-J", "-S", "-200")
+        if r is None or r.returncode != 0:
+            # Capture failed (old tmux clone?): file tail beats nothing.
+            return TailLogsMixin.logs(self, follow=follow)
+        lines = r.stdout.rstrip("\n").splitlines()
+        # Drop trailing blank screen rows below the last output.
+        while lines and not lines[-1].strip():
+            lines.pop()
+        for line in lines[-40:]:
+            print(line, flush=True)
+        if not follow:
+            return 0
+
+        # Follow live: make sure pane output reaches the log file,
+        # then tail only what arrives from now on (-n 0 — history
+        # already printed above). If start() teed, or a previous
+        # `atlas logs` already opened the pipe, output is already
+        # flowing there; otherwise open pipe-pane now and leave it
+        # open, so the log file stays current after we exit too.
+        piping, start_cmd = self._pane_info()
+        teeing = str(self.log_file) in start_cmd
+        if not piping and not teeing:
+            self.log_file.parent.mkdir(parents=True, exist_ok=True)
+            self.log_file.touch(exist_ok=True)
+            self._run("pipe-pane", "-t", self.session, "-o",
+                      f"cat >> {shlex_quote(str(self.log_file))}")
+        try:
+            return subprocess.call(
+                ["tail", "-n", "0", "-f", str(self.log_file)])
+        except FileNotFoundError:
+            return 1
+        except KeyboardInterrupt:
+            return 0
 
     def env_summary(self) -> dict:
         return {
