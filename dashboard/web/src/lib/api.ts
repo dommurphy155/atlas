@@ -43,7 +43,12 @@ export class ApiError extends Error {
 }
 
 export function errorMessage(e: unknown): string {
-  return toApiError(e).message;
+  const err = toApiError(e);
+  // Never blank: an empty message (e.g. HTTP/2 has no statusText and a
+  // proxy/older backend returned a body we could not read) used to render
+  // toasts like "Could not close terminal: " with no reason at all.
+  if (err.message.trim()) return err.message;
+  return err.status ? `Request failed (${err.status})` : "Unexpected error";
 }
 
 export function asApiError(e: unknown): ApiError {
@@ -93,17 +98,25 @@ async function req<T>(path: string, opts: RequestInit = {},
     }
 
     if (!res.ok) {
-      let detail = res.statusText;
+      // res.statusText is "" under HTTP/2 (ngrok/tunnel), so it can never
+      // be the only fallback — that produced blank error toasts.
+      let detail = res.statusText || `Request failed (${res.status})`;
       try {
         // The body was already consumed as text above — parse THAT, never
         // res.json() again (single-use stream; the old code threw here and
         // every server error degraded to a bare statusText).
         const j = raw ? JSON.parse(raw) : {};
-        // One wire format: {error:{code,title,detail}} (Stage 5.1 — the
-        // backend now envelops every HTTPException, so no dual-parse).
-        detail = j.error?.detail || detail;
+        // Current wire format: {error:{code,title,detail}}. Also accept
+        // FastAPI's bare {detail} / string error from an older backend or
+        // a proxy in between, rather than dropping the real reason.
+        detail =
+          j.error?.detail ||
+          (typeof j.detail === "string" ? j.detail : "") ||
+          (typeof j.error === "string" ? j.error : "") ||
+          j.error?.title ||
+          detail;
       } catch {
-        /* ignore parse errors */
+        /* non-JSON error page (proxy HTML etc.) — keep the status fallback */
       }
       // An expired or revoked session must return the user to the login screen
       // rather than leaving every page showing a stale error.
@@ -346,7 +359,16 @@ export interface ChatNotification {
 
 export interface OkResult { ok: boolean; [k: string]: unknown }
 export interface ActionResult { ok: boolean; message?: string; code?: number; [k: string]: unknown }
+export interface KeyProviderInfo {
+  key: string; label: string; description?: string;
+  tier: string; category?: string; requires_key: boolean;
+  key_prefix?: string; active: boolean;
+  total: number; enabled: number; disabled: number;
+}
 export interface KeyPage {
+  provider?: string;
+  active_provider?: string;
+  providers?: KeyProviderInfo[];
   keys: import("../pages/Keypool").KeyPoolKey[];
   summary: { total?: number; healthy?: number; cooling?: number; suspended?: number; in_flight?: number };
   pool: { total: number; enabled: number; disabled: number };
@@ -470,30 +492,31 @@ export const api = {
 
   keys: (limit = 400, offset = 0) =>
     req<KeyPage>(`/keys?limit=${limit}&offset=${offset}`),
-  keysPage: (offset: number, limit: number, q = "", state = "") =>
+  keysPage: (offset: number, limit: number, q = "", state = "", provider = "") =>
     req<KeyPage>(
       `/keys?limit=${limit}&offset=${offset}` +
-        `&q=${encodeURIComponent(q)}&state=${encodeURIComponent(state)}`,
+        `&q=${encodeURIComponent(q)}&state=${encodeURIComponent(state)}` +
+        `&provider=${encodeURIComponent(provider)}`,
     ),
-  importKeys: (keys: string[], password: string) =>
+  importKeys: (keys: string[], password: string, provider = "") =>
     req<KeyMutationResult>("/keys/import", {
       method: "POST",
-      body: JSON.stringify({ keys, password }),
+      body: JSON.stringify({ keys, password, provider }),
     }),
-  removeKey: (fingerprint: string, password: string) =>
+  removeKey: (fingerprint: string, password: string, provider = "") =>
     req<OkResult>("/keys/remove", {
       method: "POST",
-      body: JSON.stringify({ fingerprint, password }),
+      body: JSON.stringify({ fingerprint, password, provider }),
     }),
-  toggleKey: (fingerprint: string, enabled: boolean, password: string) =>
+  toggleKey: (fingerprint: string, enabled: boolean, password: string, provider = "") =>
     req<KeyMutationResult>("/keys/toggle", {
       method: "POST",
-      body: JSON.stringify({ fingerprint, enabled, password }),
+      body: JSON.stringify({ fingerprint, enabled, password, provider }),
     }),
-  bulkToggle: (fingerprints: string[], enabled: boolean, password: string) =>
+  bulkToggle: (fingerprints: string[], enabled: boolean, password: string, provider = "") =>
     req<KeyMutationResult>("/keys/bulk-toggle", {
       method: "POST",
-      body: JSON.stringify({ fingerprints, enabled, password }),
+      body: JSON.stringify({ fingerprints, enabled, password, provider }),
     }),
 
   config: () => req<ConfigResult>("/config"),
@@ -619,10 +642,11 @@ export const api = {
   // Harness integrations (Claude Code / Codex / Hermes / …)
   harnesses: (deep = false) => req<HarnessesResult>(`/harness?deep=${deep}`),
   harnessPlan: (name: string) => req<HarnessPlan>(`/harness/${name}/plan`),
-  harnessApply: (name: string, password: string, installMissing = true) =>
+  // Agent setup/configure needs no password reauth (session + CSRF only).
+  harnessApply: (name: string, installMissing = true) =>
     req<HarnessApplyResult>(`/harness/${name}/apply`, {
       method: "POST",
-      body: JSON.stringify({ password, install_missing: installMissing }),
+      body: JSON.stringify({ install_missing: installMissing }),
     }),
   harnessVerify: (name: string) =>
     req<HarnessVerifyResult>(`/harness/${name}/verify`, { method: "POST" }),
@@ -641,10 +665,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ port, password }),
     }),
-  importKeyFile: (path: string, password: string) =>
+  importKeyFile: (path: string, password: string, provider = "") =>
     req<KeyMutationResult>("/keys/import-file", {
       method: "POST",
-      body: JSON.stringify({ path, password }),
+      body: JSON.stringify({ path, password, provider }),
     }),
 
   // Chat workspace

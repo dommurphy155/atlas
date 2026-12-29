@@ -1111,12 +1111,12 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
           <strong>{multiActive ? "Multi-Chat" : activeSession?.title || "New chat"}</strong>
           {!multiActive && activeSession?.cwd ? <span className="chat-meta-path"> · {shortPath(activeSession.cwd)}</span> : null}
         </span>
+        {/* No agent name here: the pills above already say which agent is
+            active — repeating "Claude Code" small by the bell was stray. */}
         <span className="chat-meta-right">
           {multiActive
             ? "One room, every agent"
-            : activeSession
-              ? `${displayOf(activeSession.agent)}${activeSession.model ? ` · ${activeSession.model}` : ""}`
-              : displayOf(activeAgent)}
+            : activeSession?.model || ""}
         </span>
       </div>
       </div>

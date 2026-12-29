@@ -12,7 +12,8 @@ export function useToast() {
 
 /* Three on screen, no more. A toast with a `key` stands for one thing — a
    repeated failure replaces its own line instead of stacking a second copy, so
-   an outage says one thing once rather than the same thing twenty times. */
+   an outage says one thing once rather than the same thing twenty times.
+   Identical unkeyed toasts dedupe the same way (same message + kind). */
 const MAX = 3;
 let seq = 0;
 
@@ -22,7 +23,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const push: Push = (msg, kind = "ok", key = "") => {
     const id = ++seq;
     setItems((x) => {
-      const kept = key ? x.filter((t) => t.key !== key) : x;
+      const kept = x.filter(
+        (t) => !(key ? t.key === key : t.msg === msg && t.kind === kind),
+      );
       return [...kept, { id, key, msg, kind }].slice(-MAX);
     });
     setTimeout(() => setItems((x) => x.filter((t) => t.id !== id)), 3600);

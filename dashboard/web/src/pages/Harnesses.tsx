@@ -7,7 +7,6 @@ import {
   Badge,
   Empty,
   Modal,
-  PasswordField,
 } from "../components/ui";
 import { useToast } from "../components/Toast";
 import ProxyAction from "../components/ProxyAction";
@@ -71,7 +70,6 @@ export default function Harnesses() {
   const [detecting, setDetecting] = useState(true);
   const [plan, setPlan] = useState<{ name: string; data: Plan } | null>(null);
   const [apply, setApply] = useState<{ name: string; display: string } | null>(null);
-  const [pw, setPw] = useState("");
   const [install, setInstall] = useState<InstallState | null>(null);
   // Per-harness Test results from THIS page session. Testing one
   // harness must not badge all three verified (the old flow deep-
@@ -141,9 +139,9 @@ export default function Harnesses() {
     if (!apply) return;
     setBusy(true);
     try {
-      const r = await api.harnessApply(apply.name, pw, true);
+      // No password reauth for agent setup/configure — session is enough.
+      const r = await api.harnessApply(apply.name, true);
       setApply(null);
-      setPw("");
       setInstall(r.state || (await api.installState()));
       toast("Started — watch the log below");
     } catch (e: unknown) {
@@ -349,7 +347,6 @@ export default function Harnesses() {
                             if (h.configured) runVerify(h.name);
                             else {
                               setApply({ name: h.name, display: h.display });
-                              setPw("");
                             }
                           }}
                         >
@@ -414,7 +411,6 @@ export default function Harnesses() {
                   const display = items.find((i) => i.name === name)?.display || name;
                   setPlan(null);
                   setApply({ name, display });
-                  setPw("");
                 }}
               >
                 {plan.data.already ? "Already configured" : "Apply"}
@@ -466,7 +462,7 @@ export default function Harnesses() {
               </button>
               <button
                 className="btn btn-primary"
-                disabled={busy || !pw}
+                disabled={busy}
                 onClick={runApply}
               >
                 {busy ? "Working…" : "Confirm"}
@@ -477,7 +473,6 @@ export default function Harnesses() {
           <p style={{ fontSize: 12, color: "var(--text-2)", marginBottom: 12 }}>
             {applyActionCopy(apply.name, items)}
           </p>
-          <PasswordField value={pw} onChange={setPw} />
         </Modal>
       )}
     </>

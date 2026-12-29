@@ -3,10 +3,11 @@
 Every state the UI renders comes from the adapter's own detect/inspect/verify,
 so a badge cannot disagree with what ``atlas setup <harness>`` would do.
 
-Mutations require session + CSRF + password re-auth, matching the other
-destructive surfaces. ``/harness/install`` is exempt from re-auth only in the
-sense that it still needs it — installs write config, so they are treated as
-sensitive as any other change.
+Mutations require session + CSRF + rate limit + audit. Agent setup /
+configure deliberately does NOT require step-up password re-auth (operator
+decision): the session is already authenticated, and setup only points the
+harness at Atlas with backup/rollback. Reauth stays on genuinely sensitive
+surfaces (API-key changes, system, security, config) — not here.
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from .. import security
-from ..deps import client_ip, rate_limit, require_csrf, require_reauth_strict, require_session
+from ..deps import client_ip, rate_limit, require_csrf, require_session
 from ..services import harness_service
 
 router = APIRouter(prefix="/api", tags=["harness"])
@@ -60,7 +61,8 @@ def harness_verify(harness: str, request: Request) -> dict:
 
 
 class ApplyBody(BaseModel):
-    password: str
+    # Accepted for older clients, ignored: setup needs no reauth.
+    password: str = ""
     install_missing: bool = True
 
 
@@ -76,9 +78,6 @@ def harness_apply(harness: str, body: ApplyBody, request: Request) -> dict:
     rate_limit(request, 3, window=60)  # installs are slow; 3/min is plenty
     if harness not in harness_service.list_harnesses():
         raise HTTPException(404, "Unknown harness")
-    if not require_reauth_strict(request, body.password):
-        raise HTTPException(403, "Reauthentication failed")
-
     res = harness_service.start_install(harness, install_missing=body.install_missing)
     if not res.get("ok"):
         raise HTTPException(409, res.get("error", "install already running"))

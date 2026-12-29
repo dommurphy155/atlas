@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, errorMessage, type KeyPage } from "../lib/api";
+import { api, errorMessage, type KeyPage, type KeyProviderInfo } from "../lib/api";
 import { usePolling } from "../lib/usePolling";
 import {
   Card,
@@ -16,10 +16,13 @@ import {
 } from "../components/ui";
 import { useToast } from "../components/Toast";
 import ProxyAction from "../components/ProxyAction";
+import ProviderLogo from "../components/ProviderLogo";
 import { onDrill } from "../lib/drilldown";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
 export type KeyPoolKey = {
+  provider?: string;
+  last4?: string;
   index: number;
   pool_index?: number | null;
   masked: string;
@@ -69,6 +72,22 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
   const [bulk, setBulk] = useState("");
   const [filePath, setFilePath] = useState("");
   const [target, setTarget] = useState<KeyPoolKey | null>(null);
+  // Selected provider pool. "" = not picked yet: first load returns the
+  // active runtime provider's pool plus the full catalogue, then we pin
+  // the selection to the active provider (if it has a pool at all).
+  const [provider, setProvider] = useState("");
+  const pickedProvider = useRef(false);
+  const selectProvider = (key: string) => {
+    pickedProvider.current = true;
+    setProvider(key);
+    setPage(0);
+    setSel(new Set());
+    setQ("");
+    setDebouncedQ("");
+    setFilter("all");
+    setModal(null);
+    setTarget(null);
+  };
   const [busy, setBusy] = useState(false);
   const toast = useToast();
 
@@ -84,14 +103,23 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
       // Search/filter run on the server across the WHOLE pool, then
       // paginate — page-local search hid keys on other pages.
       const r = await api.keysPage(page * PAGE, PAGE, debouncedQ.trim(),
-        filter === "all" ? "" : filter);
+        filter === "all" ? "" : filter, provider);
       if (seq !== loadSeq.current) return;
       setD(r);
+      if (!pickedProvider.current && (r.providers || []).length) {
+        // Pin to the active provider; if it has no pool here (local),
+        // land on the first catalogue provider instead of an empty pool
+        // wearing another provider's name.
+        const cat = r.providers || [];
+        setProvider(cat.some((x) => x.key === r.active_provider)
+          ? (r.active_provider as string)
+          : cat[0].key);
+      }
       setErr("");
     } catch (e: unknown) {
       if (seq === loadSeq.current) setErr(errorMessage(e));
     }
-  }, [page, debouncedQ, filter]);
+  }, [page, debouncedQ, filter, provider]);
   usePolling(load, 6000);
   // Page changes fetch now (the pager otherwise appeared broken for up to
   // one 6s poll interval). `load` identity tracks `page`. Mount is
@@ -125,6 +153,17 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
   if (err && !d) return <LoadError message={err} onRetry={load} />;
   if (!d) return <div className="skeleton" style={{ height: 400 }} />;
 
+  const providers: KeyProviderInfo[] = d.providers || [];
+  const selected =
+    providers.find((x) => x.key === provider) ||
+    providers.find((x) => x.active) ||
+    providers[0];
+  const selProvider = selected?.key || provider;
+  const selLabel = selected?.label || selProvider || "provider";
+  const isActive = !!selected?.active;
+  const keyless = !!selected && !selected.requires_key;
+  const allTotal = providers.reduce((n, x) => n + x.total, 0);
+  const allEnabled = providers.reduce((n, x) => n + x.enabled, 0);
   const p = d.pool || { total: 0, enabled: 0, disabled: 0 };
   const matched = d.page?.matched ?? p.total;
   const searching = !!debouncedQ.trim() || filter !== "all";
@@ -132,26 +171,35 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
   // Proxy down => states are UNKNOWN because health cannot be read,
   // not because keys broke; strip shows unknown, not 0% healthy.
   const proxyDown = d.proxy_reachable === false;
+  // Live health exists only for the active provider's pool.
+  const healthKnown = isActive && !keyless && !proxyDown;
+  const healthFoot = keyless ? "no key needed"
+    : !isActive ? "active provider only"
+    : proxyDown ? "proxy down" : null;
 
   return (
     <>
       {err && d && <StaleBanner message={err} />}
       <PageHead
         title="API Keys"
-        sub={`${fmt(p.total)} keys on disk · ${fmt(p.enabled)} enabled · ${fmt(p.disabled)} disabled`}
+        sub={`${fmt(allTotal)} keys across ${providers.length} providers · ${fmt(allEnabled)} enabled · showing ${selLabel}${isActive ? " (active)" : ""}`}
         actions={
           <>
             <button
-              className="btn"
+              className="btn btn-primary"
+              disabled={keyless}
+              title={keyless ? `${selLabel} needs no API key` : undefined}
               onClick={() => {
                 setModal("import");
                 setPw("");
               }}
             >
-              Import keys
+              Add {selLabel} key
             </button>
             <button
               className="btn"
+              disabled={keyless}
+              title={keyless ? `${selLabel} needs no API key` : undefined}
               onClick={() => {
                 setModal("import-file");
                 setPw("");
@@ -162,7 +210,7 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
             </button>
             <button
               className="btn"
-              disabled={!sel.size}
+              disabled={!sel.size || keyless}
               onClick={() => {
                 setModal("bulk");
                 setPw("");
@@ -174,7 +222,7 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
         }
       />
 
-      {proxyDown && (
+      {proxyDown && isActive && !keyless && (
         <div className="statusbar" style={{ marginBottom: 12 }}>
           <span className="dot" style={{ background: "var(--bad)" }} />
           <span className="status-name">
@@ -186,13 +234,69 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
         </div>
       )}
 
+      <Card
+        title="Providers"
+        sub="keys for every provider, not just the active one — pick a provider to view or add its keys"
+        style={{ marginBottom: 16 }}
+      >
+        {([
+          ["free", "FREE"],
+          ["no_api_key", "NO KEY"],
+          ["paid", "PAID — billed to your account with that provider"],
+        ] as const).map(([tier, heading]) => {
+          const group = providers.filter((x) => x.tier === tier);
+          if (!group.length) return null;
+          return (
+            <div key={tier} style={{ marginBottom: 12 }}>
+              <div className="strip-label" style={{ marginBottom: 6 }}>{heading}</div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                {group.map((x) => {
+                  const on = x.key === selProvider;
+                  return (
+                    <button
+                      key={x.key}
+                      type="button"
+                      aria-pressed={on}
+                      onClick={() => selectProvider(x.key)}
+                      style={{
+                        display: "flex", alignItems: "center", gap: 8,
+                        padding: "6px 10px 6px 6px", cursor: "pointer",
+                        borderRadius: "var(--r-2)", textAlign: "left",
+                        border: `1px solid ${on ? "var(--accent)" : "var(--border)"}`,
+                        background: on ? "var(--accent-wash)" : "var(--surface-2)",
+                        color: "var(--text)", fontFamily: "inherit",
+                      }}
+                    >
+                      <ProviderLogo providerKey={x.key} label={x.label} size={18} />
+                      <span>
+                        <span style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600, fontSize: 13 }}>
+                          {x.label}
+                          {x.active && <Badge tone="ok">active</Badge>}
+                        </span>
+                        <span style={{ display: "block", fontSize: 11.5, color: "var(--text-3)" }}>
+                          {!x.requires_key
+                            ? "no key needed"
+                            : x.total
+                              ? `${fmt(x.enabled)} enabled · ${fmt(x.total)} keys`
+                              : "no keys yet"}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </Card>
+
       <div className="strip" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(155px,1fr))" }}>
         {[
-          ["Total keys", fmt(p.total), `${fmt(p.enabled)} enabled · ${fmt(p.disabled)} disabled`],
-          ["Healthy", proxyDown ? "—" : fmt(s.healthy ?? 0), proxyDown ? "proxy down" : p.total ? `${Math.round(((s.healthy ?? 0) / p.total) * 100)}% of pool` : "—"],
-          ["Cooling", proxyDown ? "—" : fmt(s.cooling ?? 0), proxyDown ? "proxy down" : "waiting out cooldown"],
-          ["Suspended", proxyDown ? "—" : fmt(s.suspended ?? 0), proxyDown ? "proxy down" : "needs attention"],
-          ["In flight", proxyDown ? "—" : fmt(s.in_flight ?? 0), proxyDown ? "proxy down" : "requests running now"],
+          [`${selLabel} keys`, fmt(p.total), keyless ? "no key needed" : `${fmt(p.enabled)} enabled · ${fmt(p.disabled)} disabled`],
+          ["Healthy", healthKnown ? fmt(s.healthy ?? 0) : "—", healthFoot ?? (p.total ? `${Math.round(((s.healthy ?? 0) / p.total) * 100)}% of pool` : "—")],
+          ["Cooling", healthKnown ? fmt(s.cooling ?? 0) : "—", healthFoot ?? "waiting out cooldown"],
+          ["Suspended", healthKnown ? fmt(s.suspended ?? 0) : "—", healthFoot ?? "needs attention"],
+          ["In flight", healthKnown ? fmt(s.in_flight ?? 0) : "—", healthFoot ?? "requests running now"],
           ["Showing", `${shown.length}`, searching
             ? `of ${fmt(matched)} matching · page ${page + 1}/${Math.max(1, Math.ceil(matched / PAGE))}`
             : `of ${fmt(p.total)} · page ${page + 1}/${Math.max(1, Math.ceil(p.total / PAGE))}`],
@@ -207,10 +311,20 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
 
       <Card
         title="Pool health"
-        sub={proxyDown ? "proxy down" : "share of the pool by state"}
+        sub={keyless ? `${selLabel} needs no key` : !isActive ? `${selLabel} is not the active provider` : proxyDown ? "proxy down" : "share of the pool by state"}
         style={{ marginBottom: 16 }}
       >
-        {proxyDown ? (
+        {keyless ? (
+          <div className="hint">
+            {selLabel} runs keyless — there is no key pool and nothing to add.
+          </div>
+        ) : !isActive ? (
+          <div className="hint">
+            Live health is only measured for the active provider. The{" "}
+            {selLabel} keys below are what is configured on disk; they join
+            the pool when {selLabel} becomes active.
+          </div>
+        ) : proxyDown ? (
           <div className="hint">
             Start the proxy above to read live health (dashes are not zero).
           </div>
@@ -226,8 +340,10 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
       </Card>
 
       <Card
-        title="Keys"
-        sub={`${PAGE} per page · search and filters cover all ${fmt(p.total)} keys`}
+        title={`${selLabel} keys`}
+        sub={keyless
+          ? `${selLabel} needs no API key`
+          : `${PAGE} per page · search and filters cover all ${fmt(p.total)} ${selLabel} keys · masked, last 4 shown`}
       >
         <div className="toolbar">
           <input
@@ -244,8 +360,8 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
                 key={f}
                 className={filter === f ? "on hot" : ""}
                 aria-pressed={filter === f}
-                disabled={proxyDown && f !== "all" && f !== "disabled"}
-                title={proxyDown && f !== "all" && f !== "disabled" ? "Health filters need the proxy running" : undefined}
+                disabled={!healthKnown && f !== "all" && f !== "disabled"}
+                title={!healthKnown && f !== "all" && f !== "disabled" ? (healthFoot ?? "Health filters unavailable") : undefined}
                 onClick={() => { setFilter(f); setPage(0); }}
               >
                 {f}
@@ -296,16 +412,18 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
                         <span className="key-mask" title={k.masked}>{k.masked}</span>
                       </div>
                       <div className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
-                        {k.pool_index !== null && k.pool_index !== undefined ? (
+                        {isActive && k.pool_index !== null && k.pool_index !== undefined ? (
                           <button type="button" className="row-link mono" title={`Show only key #${k.pool_index}`}
                             onClick={() => { setQ(`#${k.pool_index}`); setPage(0); }}>pool #{k.pool_index}</button>
-                        ) : null}{k.pool_index != null ? " · " : ""}line {k.index} · {k.fingerprint.slice(0, 10)}
+                        ) : null}{isActive && k.pool_index != null ? " · " : ""}line {k.index} · {k.fingerprint.slice(0, 10)}
                         {k.in_flight ? ` · ${k.in_flight} in flight` : ""}
                         {k.cooldown_remaining_s ? ` · cools ${Math.ceil(k.cooldown_remaining_s)}s` : ""}
                       </div>
                     </td>
                     <td data-label="State">
-                      <Badge tone={stateTone(k.state)}>{k.state}</Badge>
+                      <Badge tone={k.enabled && !isActive ? "muted" : stateTone(k.state)}>
+                        {k.enabled && !isActive ? "configured" : k.state}
+                      </Badge>
                     </td>
                     <td className="usage-cell" data-label="Usage">
                       <span className="mono" style={{ fontSize: 11.5 }}>{fmt(k.total_requests)} req</span>
@@ -356,13 +474,25 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
           </div>
         ) : (
           <Empty>
-            {proxyDown && filter !== "all" && filter !== "disabled"
-              ? `“${filter}” can’t be known while the proxy is down — this is not 0 ${filter} keys. `
-              : <>No keys match{debouncedQ.trim() ? ` “${debouncedQ.trim()}”` : filter !== "all" ? ` the “${filter}” filter` : ""} in the whole pool.{" "}</>}
-            <button type="button" className="row-link"
-              onClick={() => { setQ(""); setDebouncedQ(""); setFilter("all"); setPage(0); }}>
-              Clear search
-            </button>
+            {keyless ? (
+              <>{selLabel} needs no API key — pick another provider above to manage its keys.</>
+            ) : p.total === 0 && !debouncedQ.trim() && filter === "all" ? (
+              <>
+                No {selLabel} keys yet.{" "}
+                <button type="button" className="row-link"
+                  onClick={() => { setModal("import"); setPw(""); }}>
+                  Add a {selLabel} key
+                </button>
+              </>
+            ) : !healthKnown && filter !== "all" && filter !== "disabled"
+              ? `“${filter}” can’t be known for ${selLabel} right now (${healthFoot ?? "no live health"}) — this is not 0 ${filter} keys. `
+              : <>No {selLabel} keys match{debouncedQ.trim() ? ` “${debouncedQ.trim()}”` : filter !== "all" ? ` the “${filter}” filter` : ""} in the whole pool.{" "}</>}
+            {!keyless && p.total > 0 && (
+              <button type="button" className="row-link"
+                onClick={() => { setQ(""); setDebouncedQ(""); setFilter("all"); setPage(0); }}>
+                Clear search
+              </button>
+            )}
           </Empty>
         )}
         <div className="pager">
@@ -382,7 +512,7 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
 
       {modal === "import" && (
         <Modal
-          title="Import keys"
+          title={`Add ${selLabel} key`}
           onClose={() => setModal(null)}
           actions={
             <>
@@ -398,8 +528,9 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
                       api.importKeys(
                         bulk.split(/[\s,]+/).filter(Boolean),
                         pw,
+                        selProvider,
                       ),
-                    "Keys imported",
+                    `${selLabel} key added`,
                   )
                 }
               >
@@ -409,17 +540,22 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
           }
         >
           <div className="field">
-            <label htmlFor="keypool-import-keys">Keys — one per line, or comma separated</label>
+            <label htmlFor="keypool-import-keys">{selLabel} keys — one per line, or comma separated</label>
             <textarea
               id="keypool-import-keys"
               className="input mono"
               rows={8}
               value={bulk}
               onChange={(e) => setBulk(e.target.value)}
-              placeholder="sk-…"
+              placeholder={selected?.key_prefix ? `${selected.key_prefix}…` : "paste key"}
             />
             <div className="hint">
-              Duplicates are skipped. Keys are appended, never overwritten.
+              Saved to {selLabel}&rsquo;s own key file
+              {isActive ? " (the active provider)" : " — it takes effect when " + selLabel + " becomes active"}.
+              Duplicates are skipped; keys are appended, never overwritten.
+              {selected?.tier === "paid" && (
+                <> {selLabel} is a PAID provider — usage is billed to your {selLabel} account.</>
+              )}
             </div>
           </div>
           <PasswordField value={pw} onChange={setPw} />
@@ -428,7 +564,7 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
 
       {modal === "import-file" && (
         <Modal
-          title="Import keys from a file"
+          title={`Import ${selLabel} keys from a file`}
           onClose={() => setModal(null)}
           actions={
             <>
@@ -440,8 +576,8 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
                 disabled={busy || !filePath.trim() || !pw}
                 onClick={() =>
                   act(
-                    () => api.importKeyFile(filePath.trim(), pw),
-                    "Keys imported from file",
+                    () => api.importKeyFile(filePath.trim(), pw, selProvider),
+                    `${selLabel} keys imported from file`,
                   )
                 }
               >
@@ -470,7 +606,7 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
 
       {modal === "remove" && target && (
         <Modal
-          title={`Remove ${target.masked}`}
+          title={`Remove ${selLabel} key ${target.masked}`}
           onClose={() => setModal(null)}
           actions={
             <>
@@ -482,7 +618,7 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
                 disabled={busy || !pw}
                 onClick={() =>
                   act(
-                    () => api.removeKey(target.fingerprint, pw),
+                    () => api.removeKey(target.fingerprint, pw, selProvider),
                     "Key removed",
                   )
                 }
@@ -502,7 +638,7 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
 
       {modal === "toggle" && target && (
         <Modal
-          title={`${target.enabled ? "Disable" : "Enable"} ${target.masked}`}
+          title={`${target.enabled ? "Disable" : "Enable"} ${selLabel} key ${target.masked}`}
           onClose={() => setModal(null)}
           actions={
             <>
@@ -514,7 +650,7 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
                 disabled={busy || !pw}
                 onClick={() =>
                   act(
-                    () => api.toggleKey(target.fingerprint, !target.enabled, pw),
+                    () => api.toggleKey(target.fingerprint, !target.enabled, pw, selProvider),
                     target.enabled ? "Key disabled" : "Key enabled",
                   )
                 }
@@ -547,7 +683,7 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
                 disabled={busy || !pw}
                 onClick={async () => {
                   await act(
-                    () => api.bulkToggle([...sel], false, pw),
+                    () => api.bulkToggle([...sel], false, pw, selProvider),
                     "Keys disabled",
                   );
                 }}
@@ -559,7 +695,7 @@ export default function Keypool({ go: _go }: { go: (p: string) => void }) {
                 disabled={busy || !pw}
                 onClick={async () => {
                   await act(
-                    () => api.bulkToggle([...sel], true, pw),
+                    () => api.bulkToggle([...sel], true, pw, selProvider),
                     "Keys enabled",
                   );
                 }}

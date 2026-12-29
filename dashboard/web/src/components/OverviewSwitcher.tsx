@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ChevronDown } from "lucide-react";
 import {
   api,
@@ -129,7 +130,39 @@ export default function OverviewSwitcher({
     null,
   );
   const rootRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  /* The panel is portalled to <body> and fixed-positioned: the Overview
+     hero has overflow:hidden (gradient/clip), so an absolutely-positioned
+     dropdown inside it was clipped to the hero card instead of overlaying
+     the page below it. */
+  const [pos, setPos] = useState<{
+    left: number;
+    width: number;
+    maxHeight: number;
+    top?: number;
+    bottom?: number;
+  } | null>(null);
   const catSeq = useRef(0);
+
+  const measure = useCallback(() => {
+    const btn = buttonRef.current;
+    if (!btn) return;
+    const r = btn.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const width = Math.min(560, vw - 32);
+    // Right-align to the trigger (it sits on the hero's right side),
+    // clamped inside the viewport.
+    const left = Math.max(16, Math.min(r.right - width, vw - width - 16));
+    const below = vh - r.bottom - 16;
+    const above = r.top - 16;
+    if (below < 320 && above > below) {
+      setPos({ left, width, bottom: vh - r.top + 8, maxHeight: Math.min(vh * 0.7, above) });
+    } else {
+      setPos({ left, width, top: r.bottom + 8, maxHeight: Math.min(vh * 0.7, below) });
+    }
+  }, []);
 
   const loadBase = useCallback(async () => {
     try {
@@ -174,9 +207,18 @@ export default function OverviewSwitcher({
   }, [open, browse]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setPos(null);
+      return;
+    }
+    measure();
     const onDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as globalThis.Node))
+      const t = e.target as globalThis.Node;
+      // Panel lives in a portal, so "inside" means trigger OR panel.
+      if (
+        rootRef.current && !rootRef.current.contains(t) &&
+        panelRef.current && !panelRef.current.contains(t)
+      )
         setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
@@ -184,11 +226,16 @@ export default function OverviewSwitcher({
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
+    window.addEventListener("resize", measure);
+    // Capture: scrolling any ancestor (page or panel) moves the trigger.
+    window.addEventListener("scroll", measure, true);
     return () => {
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", measure, true);
     };
-  }, [open]);
+  }, [open, measure]);
 
   const models = useMemo(() => {
     const ms = cat?.models || [];
@@ -234,6 +281,7 @@ export default function OverviewSwitcher({
     <div ref={rootRef} style={{ position: "relative", minWidth: 0 }}>
       <div className="row tight" style={{ flexWrap: "wrap" }}>
         <button
+          ref={buttonRef}
           type="button"
           className="btn"
           aria-haspopup="true"
@@ -302,17 +350,20 @@ export default function OverviewSwitcher({
         )}
       </div>
 
-      {open && (
+      {open && pos && createPortal(
         <div
+          ref={panelRef}
           role="menu"
           aria-label="Switch provider and model"
           style={{
-            position: "absolute",
-            top: "calc(100% + 8px)",
-            left: 0,
-            zIndex: 40,
-            width: "min(560px, calc(100vw - 32px))",
-            maxHeight: "70vh",
+            position: "fixed",
+            top: pos.top,
+            bottom: pos.bottom,
+            left: pos.left,
+            // Above the hero/page chrome, below the switch-confirm modal.
+            zIndex: 45,
+            width: pos.width,
+            maxHeight: pos.maxHeight,
             overflowY: "auto",
             padding: 12,
             border: "1px solid var(--border)",
@@ -482,7 +533,8 @@ export default function OverviewSwitcher({
               )}
             </>
           )}
-        </div>
+        </div>,
+        document.body,
       )}
 
       {pick && (

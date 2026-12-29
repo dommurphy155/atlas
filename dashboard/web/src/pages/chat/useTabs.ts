@@ -1,5 +1,5 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
-import { api, errorMessage } from "../../lib/api";
+import { api, asApiError, errorMessage } from "../../lib/api";
 import type { Session, Tab } from "./types";
 import { emptySlot, nextTabSeq, type Slot } from "./slotState";
 
@@ -26,6 +26,9 @@ export type TabsDeps = {
   withReauth: <T>(fn: (password: string) => Promise<T>, promptTitle: string) => Promise<T>;
   termSinks: MutableRefObject<Map<string, (d: string) => void>>;
 };
+
+/* Module-level so the guard survives re-renders (useTabs runs per render). */
+const closingTerminals = new Set<string>();
 
 export function useTabs(d: TabsDeps) {
   const {
@@ -82,12 +85,16 @@ export function useTabs(d: TabsDeps) {
     }
   }
 
+  // One close in flight per terminal: double-clicking the × used to fire
+  // two DELETEs and stack two identical error toasts.
   function closeTab(id: string) {
     const t = tabs.find((x) => x.id === id);
     if (t?.kind !== "terminal") {
       removeTabLocal(id);
       return;
     }
+    if (closingTerminals.has(id)) return;
+    closingTerminals.add(id);
     void (async () => {
       try {
         await withReauth(
@@ -97,7 +104,20 @@ export function useTabs(d: TabsDeps) {
         termSinks.current.delete(id);
         removeTabLocal(id);
       } catch (e: unknown) {
+        // 404 = the PTY is already gone server-side. Terminal tabs are
+        // persisted in localStorage but PTYs are in-memory, so after a
+        // dashboard restart a restored tab points at nothing — closing it
+        // must succeed locally, not toast forever and trap the tab.
+        if (asApiError(e).status === 404) {
+          termSinks.current.delete(id);
+          removeTabLocal(id);
+          return;
+        }
+        // User dismissed the password prompt — not an error.
+        if (errorMessage(e) === "cancelled") return;
         toast(`Could not close terminal: ${errorMessage(e)}`, "bad");
+      } finally {
+        closingTerminals.delete(id);
       }
     })();
   }
