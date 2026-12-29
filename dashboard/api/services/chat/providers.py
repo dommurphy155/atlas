@@ -690,17 +690,27 @@ class ClaudeAdapter(Adapter):
         #                  edits flow, external files / shell / web
         #                  raise can_use_tool control_requests that the
         #                  runtime surfaces as approval cards.
-        #   approve_for_me auto mode + prompt tool: the CLI's own
-        #                  classifier approves routine actions and only
-        #                  escalates the potentially unsafe ones.
+        #   approve_for_me acceptEdits + prompt tool, NOT Claude's
+        #                  ``auto`` mode. Auto's safety classifier calls
+        #                  an Opus model for every gated action; routed
+        #                  through Atlas that call lands on the selected
+        #                  (often free, slow) provider model, times out,
+        #                  and auto mode fails CLOSED — Bash simply
+        #                  stops working ("claude-opus-… is temporarily
+        #                  unavailable (timed out), so auto mode cannot
+        #                  determine the safety of Bash"). Approval cards
+        #                  always work. Operators routing Claude to real
+        #                  Anthropic can opt back into the classifier
+        #                  with ATLAS_CLAUDE_AUTO_MODE=1.
         #   full           bypass everything, no prompts ever.
         mode = _mode(turn)
         if mode == "full":
             cmd.append("--dangerously-skip-permissions")
-        elif mode == "approve_for_me":
+        elif mode == "approve_for_me" and os.environ.get(
+                "ATLAS_CLAUDE_AUTO_MODE", "").strip() == "1":
             cmd += ["--permission-mode", "auto",
                     "--permission-prompt-tool", "stdio"]
-        else:  # ask
+        else:  # ask, and approve_for_me without a usable classifier
             cmd += ["--permission-mode", "acceptEdits",
                     "--permission-prompt-tool", "stdio"]
         if turn.ref:

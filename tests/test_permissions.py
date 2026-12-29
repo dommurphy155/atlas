@@ -87,12 +87,23 @@ def test_session_mode_update_roundtrip(store_env):
 # ---------------------------------------------------------------------------
 # Harness argv mapping
 # ---------------------------------------------------------------------------
-def test_claude_argv_modes():
+def test_claude_argv_modes(monkeypatch):
     ask = _argv("claude", "ask")
     assert ask[ask.index("--permission-mode") + 1] == "acceptEdits"
     assert ask[ask.index("--permission-prompt-tool") + 1] == "stdio"
     assert "--dangerously-skip-permissions" not in ask
 
+    # approve_for_me must NOT use Claude's auto classifier by default:
+    # routed through Atlas the classifier call times out on the selected
+    # provider model and auto mode blocks Bash outright. Approval cards
+    # (acceptEdits + stdio prompt) instead.
+    monkeypatch.delenv("ATLAS_CLAUDE_AUTO_MODE", raising=False)
+    auto = _argv("claude", "approve_for_me")
+    assert auto[auto.index("--permission-mode") + 1] == "acceptEdits"
+    assert "--permission-prompt-tool" in auto
+
+    # Real-Anthropic operators can opt back into the classifier.
+    monkeypatch.setenv("ATLAS_CLAUDE_AUTO_MODE", "1")
     auto = _argv("claude", "approve_for_me")
     assert auto[auto.index("--permission-mode") + 1] == "auto"
     assert "--permission-prompt-tool" in auto

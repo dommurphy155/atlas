@@ -50,6 +50,8 @@ function ModeIcon({ mode, size = 18 }: { mode: PermissionMode; size?: number }) 
    its ACP extra installed; without it the one-shot fallback blocks
    actions needing approval instead of asking, and says so in chat. */
 function harnessNote(agent: string): string {
+  if (agent === "claude")
+    return "Claude's auto-approve classifier can't run through Atlas routing (it times out and blocks shell commands), so Approve for me asks with approval cards instead. Full access never asks.";
   if (agent === "opencode")
     return "OpenCode runs headless: Ask auto-rejects permission prompts instead of asking; Approve/Full auto-approve.";
   if (agent === "hermes")
