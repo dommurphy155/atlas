@@ -6,7 +6,7 @@
      the composer Send/Terminal row (critic swarm item 2). */
   position: fixed;
   right: calc(var(--s-4) + env(safe-area-inset-right, 0px));
-  top: calc(var(--topbar-h, 52px) + var(--s-3) + env(safe-area-inset-top, 0px));
+  top: calc(var(--topbar-h, 52px) + var(--s-3) + var(--safe-top));
   z-index: 59; /* below --z-toast (60), above --z-modal (50) */
   display: flex;
   flex-direction: column;

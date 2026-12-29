@@ -117,6 +117,10 @@
 
   --sidebar-w: 248px;
   --topbar-h: 52px;
+  /* PWA status-bar clearance + a little headroom under it. The min()
+     keeps the extra 12px standalone-only: inset is 0 in a browser tab,
+     so tabs get no extra gap. */
+  --safe-top: calc(env(safe-area-inset-top, 0px) + min(12px, env(safe-area-inset-top, 0px)));
 
   /* Semantic z-index scale — never an arbitrary 999. Monotonic:
      sticky 10 < dropdown 20 < expanded 28 < palette 32 < scrim 40
