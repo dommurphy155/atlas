@@ -43,9 +43,22 @@ def _extra_paths() -> list[str]:
     paths = [os.path.join(home, ".local", "bin"),
              os.path.join(home, ".opencode", "bin"),
              os.path.join(home, ".bun", "bin"),
-             os.path.join(home, ".npm-global", "bin")]
+             os.path.join(home, ".npm-global", "bin"),
+             # Hermes' installer clones into ~/.hermes/hermes-agent and
+             # the runnable entry point lives in its venv; the
+             # ~/.local/bin shim is not always published (gibliz:
+             # dashboard reported "Hermes binary not found" while the
+             # venv binary existed). Search the real locations too.
+             os.path.join(home, ".hermes", "hermes-agent", "venv", "bin"),
+             os.path.join(home, ".hermes", "bin"),
+             os.path.join(home, "bin"),
+             os.path.join(home, ".cargo", "bin")]
+    if os.name == "posix":
+        # System-wide installs (root Hermes shim lives here) — a user
+        # systemd unit's PATH often omits /usr/local/bin.
+        paths += ["/usr/local/bin", "/usr/local/lib/hermes-agent/.hermes/bin"]
     if sys.platform == "darwin":
-        paths += ["/opt/homebrew/bin", "/usr/local/bin"]
+        paths += ["/opt/homebrew/bin"]
     elif os.name == "nt":
         appdata = os.environ.get("APPDATA", "")
         if appdata:
@@ -133,7 +146,10 @@ def which(name: str) -> str | None:
     p = shutil.which(name)
     if p:
         return p
-    for d in _EXTRA_PATHS:
+    # Fresh each call: _EXTRA_PATHS froze HOME at import time, which
+    # is wrong if the service env's HOME differs from the install
+    # user's home at spawn time.
+    for d in _extra_paths():
         cand = os.path.join(d, name)
         if os.path.isfile(cand) and os.access(cand, os.X_OK):
             return cand
@@ -219,7 +235,7 @@ def child_env(agent: str = "", mode: str = "", effort: str = "",
     """
     env = dict(os.environ)
     path = env.get("PATH", "")
-    for d in _EXTRA_PATHS:
+    for d in _extra_paths():
         if d not in path:
             path = d + os.pathsep + path
     env["PATH"] = path
@@ -1698,8 +1714,17 @@ class PiAdapter(Adapter):
             text = line.strip()
             if not text:
                 return []
-            if text.lower().startswith(("error", "warning:")):
-                return [Event("raw", text=text[:2000])]
+            # Pi prints fatal startup errors (unknown model, no
+            # Radius login) as plain text on stderr, merged into
+            # stdout by the runtime, then exits 1. As "raw" they were
+            # swallowed and the UI could only say "provider exited
+            # with code 1". Surface them as errors.
+            low = text.lower()
+            if low.startswith(("error", "fatal")) or \
+                    "no models matching" in low or \
+                    "not logged in" in low or "login" in low and \
+                    ("radius" in low or "auth" in low):
+                return [Event("error", text=text[:2000])]
             return [Event("raw", text=text[:2000])]
         t = obj.get("type")
         if t == "session":

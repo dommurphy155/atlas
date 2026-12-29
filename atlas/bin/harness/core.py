@@ -198,7 +198,8 @@ class HarnessAdapter:
     # native installer) or ~/.local/bin (Claude/Hermes). Same list the
     # chat providers search — keep them in step.
     _EXTRA_BIN_DIRS = (".local/bin", ".opencode/bin", ".bun/bin",
-                       ".npm-global/bin")
+                       ".npm-global/bin", ".hermes/hermes-agent/venv/bin",
+                       ".hermes/bin", "bin", ".cargo/bin")
 
     def binary_path(self) -> str | None:
         """Runnable binary: PATH first, then per-user install dirs."""
@@ -211,7 +212,8 @@ class HarnessAdapter:
                 cand = Path.home() / rel / name
                 if cand.is_file() and os.access(cand, os.X_OK):
                     return str(cand)
-            for d in ("/opt/homebrew/bin", "/usr/local/bin"):
+            for d in ("/opt/homebrew/bin", "/usr/local/bin",
+                      "/usr/local/lib/hermes-agent/.hermes/bin"):
                 cand = Path(d) / name
                 if cand.is_file() and os.access(cand, os.X_OK):
                     return str(cand)

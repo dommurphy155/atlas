@@ -71,3 +71,21 @@ def test_child_env_opencode_native_keeps_free_enabled():
                                   "native:opencode/big-pickle")
     assert "OPENCODE_DISABLE_FREE_MODELS" not in env
     assert "native:" not in env["OPENCODE_CONFIG_CONTENT"]
+
+
+def test_which_finds_hermes_venv_binary(tmp_path, monkeypatch):
+    # gibliz: Hermes venv binary existed, ~/.local/bin shim missing,
+    # dashboard said "binary not found".
+    import stat
+    d = tmp_path / ".hermes" / "hermes-agent" / "venv" / "bin"
+    d.mkdir(parents=True)
+    f = d / "hermes"; f.write_text("#!/bin/sh\n"); f.chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    assert providers.which("hermes") == str(f)
+
+
+def test_pi_plain_text_error_surfaces():
+    evs = providers.PiAdapter().parse("Error: No models matching \"radius/recursive/flint\"\n")
+    assert evs and evs[0].kind == "error"
+    assert "No models" in evs[0].text

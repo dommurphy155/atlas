@@ -428,11 +428,28 @@ class Session:
         # and never produced a byte is.
         saw_done = False
         got_any = False
+        self._last_error = ""
+        self._last_raw = ""
 
         try:
+            # Native free lanes that need the agent's own sign-in fail
+            # fast with instructions instead of a bare exit code
+            # (Pi Radius Flint without /login radius exited 1).
+            from . import native_models as _nm
+            _native = _nm.parse_native(turn.model or "")
+            if _native and _native[0] == "radius" and not _nm._pi_connected():
+                raise RuntimeError(
+                    "Pi native free model needs a Radius sign-in first: "
+                    "run `pi` in a terminal, then `/login radius`, then "
+                    "retry. Atlas routing models work without it.")
+            if _native and _native[0] == "nous" and not _nm._hermes_connected():
+                raise RuntimeError(
+                    "Hermes native free model needs a Nous Portal "
+                    "sign-in first: run `hermes setup --portal`, then "
+                    "retry. Atlas routing models work without it.")
             argv = await self._spawn(turn)
             if argv is None:
-                raise RuntimeError(f"{adapter.display} binary not found on PATH")
+                raise RuntimeError(f"{adapter.display} binary not found — install it in Agent setup (or run `atlas setup {adapter.name}`), then retry")
             assert self.proc is not None and self.proc.stdout is not None
             reused = argv == []
             if adapter.name == "codex" and self._transport == "app-server":
@@ -456,7 +473,7 @@ class Session:
                     argv = await self._spawn(turn, force_exec=True)
                     if argv is None:
                         raise RuntimeError(
-                            f"{adapter.display} binary not found on PATH")
+                            f"{adapter.display} binary not found — install it in Agent setup (or run `atlas setup {adapter.name}`), then retry")
                     reused = False
                     if self.proc is not None and self.proc.stdin is not None:
                         try:
@@ -484,7 +501,7 @@ class Session:
                     argv = await self._spawn(turn, force_exec=True)
                     if argv is None:
                         raise RuntimeError(
-                            f"{adapter.display} binary not found on PATH")
+                            f"{adapter.display} binary not found — install it in Agent setup (or run `atlas setup {adapter.name}`), then retry")
                     reused = False
                     if self.proc is not None and self.proc.stdin is not None:
                         try:
@@ -646,7 +663,11 @@ class Session:
             if status == "done" and error_text:
                 status = "failed"
             if status == "failed" and not error_text:
-                error_text = f"provider exited with code {rc}"
+                # Prefer the provider's own last words over a bare
+                # exit code (Pi native exit 1 hid "no Radius login").
+                error_text = (getattr(self, "_last_error", "")
+                              or getattr(self, "_last_raw", "")
+                              or f"provider exited with code {rc}")
                 _safe(store.add_event, self.id, "error", text=error_text,
                       turn_id=turn_id)
             assistant = "".join(text_parts).strip()[:MAX_TURN_TEXT]
@@ -952,6 +973,8 @@ class Session:
             self._answer_server_request(ev, turn_id)
             return
         if ev.kind == "error":
+            if ev.text:
+                self._last_error = ev.text[:2000]
             frame = self._emit("error", turn_id, message=ev.text)
             store.add_event(self.id, "error", text=ev.text, turn_id=turn_id,
                             seq=frame.get("seq"))
@@ -1011,6 +1034,8 @@ class Session:
                             meta=meta, seq=self._last_seq)
             return
         # raw: recorded for diagnostics, never shown as conversation.
+        if ev.text and ev.text.strip():
+            self._last_raw = ev.text.strip()[:2000]
         store.add_event(self.id, "raw", text=ev.text[:2000], turn_id=turn_id)
 
     def _answer_server_request(self, ev: providers.Event,
