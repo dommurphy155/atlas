@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { rovingIndex } from "../lib/keyboard";
+import atlasLogo from "../assets/atlas-logo.png";
 import {
   LayoutDashboard,
   KeyRound,
@@ -233,7 +234,7 @@ export default function Sidebar({
   return (
     <aside className={`sidebar ${open ? "open" : ""}`}>
       <div className="brand">
-        <div className="brand-mark">A</div>
+        <img className="brand-logo" src={atlasLogo} alt="" aria-hidden="true" />
         <div>
           <div className="brand-name">Atlas</div>
           <div className="brand-sub">Control centre</div>

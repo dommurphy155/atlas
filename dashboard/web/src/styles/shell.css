@@ -27,18 +27,13 @@
   gap: 10px;
   padding: 18px var(--s-4) 14px;
 }
-.brand-mark {
-  width: 30px;
-  height: 30px;
-  border-radius: var(--r-2);
-  background: var(--accent);
-  display: grid;
-  place-items: center;
-  font-weight: 800;
-  color: var(--on-accent);
-  font-size: 15px;
-  letter-spacing: -0.02em;
+/* Proper Atlas ribbon logo — transparent, no box, works on every theme. */
+.brand-logo {
+  width: 42px;
+  height: auto;
   flex-shrink: 0;
+  display: block;
+  filter: drop-shadow(0 0 6px rgba(96, 140, 255, 0.35));
 }
 .brand-name {
   font-weight: 650;

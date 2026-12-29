@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../lib/api";
+import atlasLogo from "../assets/atlas-logo.png";
 
 /**
  * Unconfigured-state screen. First-admin creation happens ONLY in the
@@ -37,7 +38,7 @@ export default function Setup({ onDone }: { onDone: () => void }) {
     <div className="auth-wrap">
       <div className="auth-card">
         <div className="auth-logo">
-          <div className="brand-mark">A</div>
+          <img className="brand-logo" src={atlasLogo} alt="" aria-hidden="true" />
           <div className="auth-title">Welcome to Atlas</div>
         </div>
         <div className="auth-sub">
