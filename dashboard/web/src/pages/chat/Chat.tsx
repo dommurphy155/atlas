@@ -204,6 +204,7 @@ function AgentPills({
         aria-label="Multi-Chat — Hermes, Claude and Codex in one room"
         title="Multi-Chat: Hermes leads, Claude writes, Codex reviews"
       >
+        <AgentIcon agent="multi" size={16} />
         <span className="chat-agent-name">Multi-Chat</span>
       </button>
     </div>

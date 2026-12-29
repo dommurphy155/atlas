@@ -5,10 +5,10 @@ import {
   MessageSquare,
   Search,
   Settings2,
-  Users,
   X,
 } from "lucide-react";
 import { DESTINATIONS } from "./Sidebar";
+import AgentIcon from "../pages/chat/AgentIcon";
 
 /* Phone-only primary navigation (<=640px, see styles/phone.css).
    Chat and Multi-Chat are the product; everything else lives behind
@@ -140,7 +140,15 @@ export default function PhoneNav({
         if (next >= 0) { e.preventDefault(); items[next]?.focus(); }
       }}>
         {item("Chat", MessageSquare, inChat && !multi, () => onMulti(false))}
-        {item("Multi", Users, inChat && multi, () => onMulti(true))}
+        <button
+          type="button"
+          className={`phone-nav-item ${inChat && multi ? "active" : ""}`}
+          aria-current={inChat && multi ? "page" : undefined}
+          onClick={() => onMulti(true)}
+        >
+          <AgentIcon agent="multi" size={20} />
+          <span>Multi</span>
+        </button>
         {item("Status", LayoutDashboard, page === "overview", () =>
           go("overview"),
         )}

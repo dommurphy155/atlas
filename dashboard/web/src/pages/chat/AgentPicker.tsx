@@ -58,11 +58,7 @@ export default function AgentPicker({
           aria-label="Multi-Chat — Hermes, Claude and Codex in one room"
           title="Multi-Chat: Hermes leads, Claude writes, Codex reviews"
         >
-          <span className="room-multi-marks" aria-hidden="true">
-            <AgentIcon agent="hermes" size={16} />
-            <AgentIcon agent="claude" size={16} />
-            <AgentIcon agent="codex" size={16} />
-          </span>
+          <AgentIcon agent="multi" size={16} />
           <span className="chat-agent-name">Multi-Chat</span>
         </button>
       )}
