@@ -50,6 +50,8 @@ function ModeIcon({ mode, size = 18 }: { mode: PermissionMode; size?: number }) 
    its ACP extra installed; without it the one-shot fallback blocks
    actions needing approval instead of asking, and says so in chat. */
 function harnessNote(agent: string): string {
+  if (agent === "opencode")
+    return "OpenCode runs headless: Ask auto-rejects permission prompts instead of asking; Approve/Full auto-approve.";
   if (agent === "hermes")
     return "Hermes asks mid-turn over ACP. Cards expire after 50s (Hermes auto-denies at 60s).";
   return "";

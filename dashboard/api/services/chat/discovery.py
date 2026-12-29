@@ -8,6 +8,7 @@ from .discovery_pkg import claude as _claude
 from .discovery_pkg import codex as _codex
 from .discovery_pkg import common as _common
 from .discovery_pkg import hermes as _hermes
+from .discovery_pkg import opencode as _opencode
 from .discovery_pkg.common import (  # noqa: F401 — TITLE_MAX is part of the public surface
     DEFAULT_LIMIT,
     TITLE_MAX,
@@ -27,16 +28,18 @@ _DISCOVERERS = {
     "claude": _claude._discover_claude,
     "codex": _codex._discover_codex,
     "hermes": _hermes._discover_hermes,
+    "opencode": _opencode._discover_opencode,
 }
 
 _READERS = {
     "claude": _claude._read_claude,
     "codex": _codex._read_codex,
     "hermes": _hermes._read_hermes,
+    "opencode": _opencode._read_opencode,
 }
 
 
-_AGENTS = ("claude", "codex", "hermes")
+_AGENTS = ("claude", "codex", "hermes", "opencode")
 
 
 def _valid_agent(agent: str) -> str:
@@ -63,7 +66,7 @@ def discover(agent: str, limit: int | None = DEFAULT_LIMIT) -> list[dict[str, An
     limit = _clamp_limit(limit)
     budget = limit + 20
     try:
-        sessions = fn(budget) if name in ("claude", "codex", "hermes") else fn()
+        sessions = fn(budget) if name in ("claude", "codex", "hermes", "opencode") else fn()
     except OSError:
         return []
     return _ranked(sessions, limit)
@@ -76,6 +79,8 @@ def _all_files_for(agent: str) -> list[Path]:
         return _codex._codex_files()
     if agent == "hermes":
         return _hermes._hermes_files()
+    if agent == "opencode":
+        return _opencode._opencode_files()
     return []
 
 

@@ -223,7 +223,8 @@ class Session:
             # merging would bury frames in log noise. Drained below.
             stderr=(asyncio.subprocess.PIPE if self._transport == "acp"
                     else asyncio.subprocess.STDOUT),
-            env=providers.child_env(self._agent(), providers._mode(turn), turn.effort),
+            env=providers.child_env(self._agent(), providers._mode(turn), turn.effort,
+                                    model=turn.model),
             cwd=cwd,
             limit=STREAM_LIMIT,
             **kwargs,
@@ -496,6 +497,15 @@ class Session:
             if adapter.name != "codex" and not reused and (
                     adapter.one_shot
                     or self._transport == "hermes-oneshot"):
+                if getattr(adapter, "stdin_prompt", False) \
+                        and self.proc.stdin is not None:
+                    # Prompt on stdin, then EOF: one-shot run mode reads
+                    # stdin when it is not a TTY (OpenCode).
+                    try:
+                        self.proc.stdin.write(turn.prompt.encode())
+                        await self.proc.stdin.drain()
+                    except Exception:  # noqa: BLE001
+                        pass
                 # One-shot CLIs treat an open stdin pipe as "more input is
                 # coming" and block. Close it so they run the prompt and exit.
                 if self.proc.stdin is not None:

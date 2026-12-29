@@ -60,6 +60,7 @@ def _load_ports_state() -> dict:
             "codex": {"configured": False, "active_proxy_port": None},
             "claude": {"configured": False, "active_proxy_port": None},
             "hermes": {"configured": False, "active_proxy_port": None},
+            "opencode": {"configured": False, "active_proxy_port": None},
         },
     }
     p = _resolve_ports_state_file()
@@ -91,7 +92,7 @@ def _save_ports_state(state: dict) -> None:
 def record_harness_configured(harness: str, port: int) -> None:
     """Mark *harness* as configured by Atlas with the given proxy port."""
     harness = harness.lower().strip()
-    if harness not in ("codex", "claude", "hermes"):
+    if harness not in ("codex", "claude", "hermes", "opencode"):
         return
     state = _load_ports_state()
     state["harnesses"][harness]["configured"] = True
