@@ -34,9 +34,11 @@ from .config import (
     get_force_default_model,
     get_key_file,
     get_key_prefix,
+    get_provider,
     get_provider_config,
     is_loopback_bind,
     log,
+    reload_runtime_provider,
     reload_system_prompt_override,
 )
 from .keypool import KeyPool, load_keys
@@ -95,7 +97,7 @@ def _load_provider_keys() -> list[str]:
     (Kilo) have no key file to load — callers must check
     ``_provider_requires_key()`` first (lifespan does).
     """
-    return load_keys(get_key_file(), PROVIDER)
+    return load_keys(get_key_file(), get_provider())
 
 
 # Public alias retained for the test-suite / external callers.
@@ -109,8 +111,8 @@ def _reload_keys_for_provider() -> list[str]:
     — sending those keys to a different upstream would be a credential
     leak). OpenRouter keeps its historical FALLBACK_KEY_FILE behaviour.
     """
-    keys = load_keys(get_key_file(), PROVIDER)
-    if not keys and PROVIDER == "openrouter":
+    keys = load_keys(get_key_file(), get_provider())
+    if not keys and get_provider() == "openrouter":
         keys = load_keys(FALLBACK_KEY_FILE)
         if keys:
             log.warning(
@@ -187,10 +189,10 @@ async def lifespan(app: FastAPI):
 
     core = ProxyCore(pool, provider=PROVIDER)
 
-    # Start background key reloader (keyless providers have nothing to reload)
-    reload_task = (
-        None if _keyless else asyncio.create_task(_reload_keys_periodically(pool))
-    )
+    # Start background reloader. It also hot-applies runtime_provider.json
+    # (provider/model switch without a restart), so it runs for keyless
+    # providers too — switching AWAY from Kilo/local needs it alive.
+    reload_task = asyncio.create_task(_reload_keys_periodically(pool, core))
 
     await core.start()
     # Primary wiring: app.state (handlers use get_proxy). The module
@@ -209,21 +211,24 @@ async def lifespan(app: FastAPI):
         get_force_default_model(),
     )
     yield
-    if reload_task is not None:
-        reload_task.cancel()
+    reload_task.cancel()
     await core.stop()
     app.state.proxy_core = None
     routes.proxy = None
     log.info("Shutdown complete")
 
 
-async def _reload_keys_periodically(pool: KeyPool) -> None:
+async def _reload_keys_periodically(pool: KeyPool, core: ProxyCore) -> None:
     """Periodically reload keys from file and update pool.
 
     Uses the active provider's key file (see _load_provider_keys). Also
-    hot-reloads the system prompt override. Never called for keyless
-    providers (lifespan skips the task) — but guards anyway so a stray
-    call can never rotate an anonymous identity.
+    hot-reloads the system prompt override and runtime_provider.json:
+    a provider/model switch (dashboard picker, `atlas switch`) applies
+    live within one tick instead of restarting the proxy and dropping
+    in-flight streams. The config flip, key-pool swap and
+    core.provider assignment happen in one synchronous block (no await
+    between), so no request can pair one provider's key with another
+    provider's upstream.
 
     Change detection is content-based, not mtime-based: we compare the
     parsed key list against the pool's current keys.  This means rapid
@@ -243,6 +248,24 @@ async def _reload_keys_periodically(pool: KeyPool) -> None:
                 if omtime > last_override_mtime:
                     last_override_mtime = omtime
                     reload_system_prompt_override()
+
+            # Hot-apply provider/model switch — synchronous block, no
+            # await between config flip, pool swap and core.provider.
+            switch = reload_runtime_provider()
+            if switch["changed"]:
+                keyless = not _provider_requires_key()
+                new_keys = [] if keyless else _reload_keys_for_provider()
+                pool.swap_provider(new_keys, keyless=keyless)
+                core.provider = switch["provider"]
+                last_key_fingerprint = None
+                log.info(
+                    "Hot-switched to %s/%s (keys=%d, keyless=%s) — no restart",
+                    switch["provider"], switch["model"],
+                    pool.stats()["total"], keyless,
+                )
+
+            if pool.keyless_mode:
+                continue
 
             # Provider-specific key file
             key_file_path = get_key_file()

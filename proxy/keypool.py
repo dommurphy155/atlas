@@ -212,6 +212,39 @@ class KeyPool:
             kept = self._n - added
             return (added, removed, kept)
 
+    def swap_provider(self, keys: list[str], *, keyless: bool) -> None:
+        """Replace the whole pool for a provider hot-switch. Synchronous.
+
+        Called from the reload loop in the same no-await block that flips
+        config.PROVIDER and ProxyCore.provider, so no request can pair a
+        key from one provider with another provider's upstream. Fresh
+        KeyInfo state (cooldowns from the old provider must not follow),
+        index ids keep advancing so an in-flight release/mark for an old
+        key can never land on a new key that reused its index.
+        """
+        self._factory_keyless = keyless
+        self._keyless_cooldown_until = 0.0
+        self._keyless_consecutive_errors = 0
+        self._keyless_total_requests = 0
+        self._keyless_total_errors = 0
+        self._keyless_in_flight = 0
+        self.mode = "keyless" if keyless else "partial_sticky"
+        self._sticky_idx = None
+        self._idx = 0
+        seen: set[str] = set()
+        unique: list[str] = []
+        if not keyless:
+            for k in keys:
+                if k not in seen:
+                    seen.add(k)
+                    unique.append(k)
+        self._keys = []
+        for k in unique:
+            self._keys.append(KeyInfo(key=k, index=self._next_id))
+            self._next_id += 1
+        self._n = len(self._keys)
+        self._by_id = {info.index: info for info in self._keys}
+
     @property
     def total(self) -> int:
         return self._n

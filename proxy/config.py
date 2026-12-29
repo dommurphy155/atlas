@@ -373,6 +373,73 @@ def get_default_model(name: str | None = None) -> str:
     return _RESOLVED_MODELS.get(slug, get_provider_config(slug).default_model)
 
 
+def reload_runtime_provider() -> dict:
+    """Re-read runtime_provider.json and apply it live (no restart).
+
+    Switching provider/model used to require a full proxy restart only
+    because PROVIDER and the resolved models were import-time snapshots.
+    Everything request-time already resolves through get_provider() /
+    get_default_model() / get_provider_config(), so re-reading the file
+    and updating the module globals is enough. The registry is rebuilt
+    in place (same dict object other modules imported) so a changed
+    local endpoint URL/key is picked up too.
+
+    Returns {changed, provider, model}. ``changed`` is True when the
+    effective provider, its resolved model, or the local endpoint
+    changed — the caller (proxy.main reload loop) then swaps the key
+    pool and ProxyCore.provider in the same synchronous block, so a
+    key is never paired with the wrong upstream.
+    """
+    global PROVIDER, OPENROUTER_MODEL, NV_MODEL, KILO_MODEL, DAHL_MODEL
+    global INFERAFT_MODEL, PAID_MODELS, LOCAL_MODEL
+    global OPENROUTER_CONFIG, NVIDIA_CONFIG, KILO_CONFIG, DAHL_CONFIG
+    global INFERAFT_CONFIG, LOCAL_CONFIG, PAID_CONFIGS
+    global LOCAL_BASE_URL, LOCAL_DEFAULT_MODEL
+
+    before = (PROVIDER, get_default_model(),
+              PROVIDERS["local"].base_url, PROVIDERS["local"].api_key)
+
+    rebuilt = build_providers(DATA_DIR)
+    PROVIDERS.clear()
+    PROVIDERS.update(rebuilt)
+    OPENROUTER_CONFIG = PROVIDERS["openrouter"]
+    NVIDIA_CONFIG = PROVIDERS["nvidia"]
+    KILO_CONFIG = PROVIDERS["kilo"]
+    DAHL_CONFIG = PROVIDERS["dahl"]
+    INFERAFT_CONFIG = PROVIDERS["inferaft"]
+    LOCAL_CONFIG = PROVIDERS["local"]
+    PAID_CONFIGS = {name: PROVIDERS[name] for name in PAID_PROVIDER_NAMES}
+    LOCAL_BASE_URL = LOCAL_CONFIG.base_url
+    LOCAL_DEFAULT_MODEL = LOCAL_CONFIG.default_model
+
+    PROVIDER = _load_runtime_provider()
+    OPENROUTER_MODEL = _resolve_model("openrouter")
+    NV_MODEL = _resolve_model("nvidia")
+    KILO_MODEL = _resolve_model("kilo")
+    DAHL_MODEL = _resolve_model("dahl")
+    INFERAFT_MODEL = _resolve_model("inferaft")
+    PAID_MODELS = {n: _resolve_model(n) for n in PAID_PROVIDER_NAMES}
+    LOCAL_MODEL = _resolve_model("local")
+    _RESOLVED_MODELS.update({
+        "openrouter": OPENROUTER_MODEL,
+        "nvidia": NV_MODEL,
+        "kilo": KILO_MODEL,
+        "dahl": DAHL_MODEL,
+        "inferaft": INFERAFT_MODEL,
+        **PAID_MODELS,
+        "local": LOCAL_MODEL,
+    })
+
+    after = (PROVIDER, get_default_model(),
+             PROVIDERS["local"].base_url, PROVIDERS["local"].api_key)
+    changed = before != after
+    if changed:
+        log.info("Runtime provider hot-switched: %s/%s → %s/%s (no restart)",
+                 before[0], before[1], after[0], after[1])
+    return {"changed": changed, "provider": PROVIDER,
+            "model": get_default_model()}
+
+
 def provider_tier(name: str | None = None) -> str:
     return get_provider_config(name).tier
 
@@ -704,6 +771,7 @@ __all__ = [
     # Provider registry
     "ProviderConfig", "PROVIDERS",
     "PROVIDER", "get_provider", "get_provider_config", "provider_requires_key",
+    "reload_runtime_provider",
     "provider_is_openai_compatible", "provider_strict_param_compat",
     "OPENROUTER_BASE_URL", "OPENROUTER_CHAT", "OPENROUTER_MESSAGES",
     "OPENROUTER_MODELS",

@@ -15,7 +15,6 @@ from .config import (
     LISTEN_PORT,
     MODEL_CONTEXT_WINDOW,
     PAYLOAD_DIR,
-    PROVIDER,
     PROXY_KEEPALIVE_SECONDS,
     SAVE_PAYLOAD_FILES,
     STREAM_FIRST_BYTE_TIMEOUT,
@@ -26,6 +25,7 @@ from .config import (
     get_force_default_model,
     get_logger,
     get_messages_url,
+    get_provider,
     provider_is_openai_compatible,
 )
 from .proxy import ProxyCore
@@ -121,7 +121,7 @@ async def root(request: Request) -> dict[str, Any]:
     return {
         "service": "OpenRouter Translation Proxy",
         "version": VERSION,
-        "provider": PROVIDER,
+        "provider": get_provider(),
         "default_model": get_default_model(),
         "force_default_model": get_force_default_model(),
         "endpoints": [
@@ -234,7 +234,7 @@ async def models(request: Request) -> Response:
                 "id": default_model,
                 "object": "model",
                 "created": now,
-                "owned_by": PROVIDER,
+                "owned_by": get_provider(),
                 "display_name": default_model,
                 "type": "model",
                 "context_window": MODEL_CONTEXT_WINDOW,

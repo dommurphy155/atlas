@@ -388,9 +388,48 @@ def _do_restart() -> bool:
     return True
 
 
+def _await_hot_switch(timeout: float = 12.0) -> bool:
+    """True when the running proxy applied the saved selection live.
+
+    The proxy hot-applies runtime_provider.json within one 5s reload
+    tick, so a switch normally needs no restart. Poll its root
+    endpoint (bound_port file → LISTEN_PORT → 8788); unreachable or
+    never-matching (old build) returns False and the caller restarts.
+    """
+    import urllib.request
+    try:
+        saved = json.loads(RUNTIME_PROVIDER_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    provider, model = saved.get("provider", ""), saved.get("model", "")
+    port = os.environ.get("LISTEN_PORT", "")
+    if not port:
+        try:
+            port = (DATA_DIR / "bound_port").read_text(
+                encoding="utf-8").strip()
+        except OSError:
+            port = "8788"
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/", timeout=2) as resp:
+                info = json.loads(resp.read().decode("utf-8"))
+        except Exception:  # noqa: BLE001 — proxy down: restart path
+            return False
+        if info.get("provider") == provider and (
+                not model or info.get("default_model") == model):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.4)
+
+
 def _restart() -> None:
-    """Auto-restart after a selection — no prompt, one line on success."""
-    if _do_restart():
+    """Apply after a selection — hot-switch if possible, else restart."""
+    if _await_hot_switch():
+        CONSOLE.print("[green]✓[/green] Switched live — no proxy restart")
+    elif _do_restart():
         CONSOLE.print("[green]✓[/green] Proxy restarted")
 
 

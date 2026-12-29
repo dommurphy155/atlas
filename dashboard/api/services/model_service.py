@@ -6,8 +6,9 @@ model list, no duplicated parsing: the dashboard and the CLI read the same
 cache file and write the same runtime_provider.json.
 
 The one thing this adds is a non-interactive switch: pick provider + model in
-the browser and the service writes the file and restarts the proxy through the
-runtime layer, exactly as `atlas switch` does.
+the browser and the service writes the file; the proxy hot-applies it live
+(no restart, in-flight streams survive), with a runtime-layer restart only
+as fallback, exactly as `atlas switch` does.
 """
 from __future__ import annotations
 
@@ -267,27 +268,75 @@ def test_local(base_url: str, api_key: str | None = None,
             "count": len(models)}
 
 
+# Proxy reload loop ticks every 5s; give a hot-switch two ticks to land
+# before falling back to a restart (old proxy build / wedged loop).
+_HOT_SWITCH_TIMEOUT = 12.0
+_HOT_SWITCH_POLL = 0.4
+
+
+def _await_hot_switch(provider: str, model: str) -> bool:
+    """True when the running proxy reports the new provider/model live.
+
+    The proxy hot-applies runtime_provider.json within one 5s reload
+    tick, so a switch normally needs no restart (in-flight streams
+    survive). Unreachable proxy → False immediately; reachable but
+    never matching (pre-hot-switch build) → False after the timeout.
+    Either way the caller falls back to the old restart path.
+    """
+    import time
+
+    from . import proxy_client
+    deadline = time.monotonic() + _HOT_SWITCH_TIMEOUT
+    while True:
+        info = proxy_client.root_info()
+        if info is None:
+            return False
+        if info.get("provider") == provider and (
+                not model or info.get("default_model") == model):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_HOT_SWITCH_POLL)
+
+
 def switch(provider: str, model: str) -> dict[str, Any]:
-    """Write runtime_provider.json and restart, as `atlas switch` does.
+    """Write runtime_provider.json; hot-apply, restart only as fallback.
 
     The write goes through config_service (the same file, same shape the CLI
-    writes) and the restart goes through the runtime layer, so a tmux install
-    restarts correctly instead of being systemctl'd.
+    writes). The running proxy picks it up within ~5s and switches live;
+    we poll its root endpoint to confirm before reporting success. Only
+    if that never lands (proxy down / old build) do we restart through
+    the runtime layer, so a tmux install restarts correctly instead of
+    being systemctl'd.
     """
     from . import config_service, runtime_service
     if provider not in {p["key"] for p in providers()}:
         return {"ok": False, "error": f"Unknown provider: {provider}"}
     payload = config_service.write_runtime_provider(provider, model)
+    paid = provider in _models_mod().PAID_PROVIDER_KEYS
+    if _await_hot_switch(provider, model):
+        return {
+            "ok": True,
+            "provider": provider,
+            "model": model,
+            "written": payload,
+            "hot_switched": True,
+            "restart": "",
+            "note": ("PAID TIER: usage billed to your provider account; "
+                     "switched live, no proxy restart"
+                     if paid else "switched live, no proxy restart"),
+        }
     restart = runtime_service.action("restart")
     return {
         "ok": bool(restart.get("ok")),
         "provider": provider,
         "model": model,
         "written": payload,
+        "hot_switched": False,
         "restart": restart.get("message", ""),
         "note": ("PAID TIER: usage billed to your provider account; "
                  "runtime_provider.json written; proxy restarted"
-                 if provider in _models_mod().PAID_PROVIDER_KEYS else
+                 if paid else
                  "runtime_provider.json written; proxy restarted"),
     }
 
