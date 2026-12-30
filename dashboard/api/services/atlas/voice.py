@@ -84,7 +84,7 @@ class VoiceBusyError(Exception):
 # keys): local whisper STT, Piper-first TTS (Edge fallback).
 # NVIDIA/OpenAI legs
 # remain explicit pins only and never join auto.
-STT_AUTO_CHAIN = ["whisper"]
+STT_AUTO_CHAIN = ["moonshine", "whisper"]
 TTS_AUTO_CHAIN = ["piper", "edge"]
 
 FILLER_PHRASES = (
@@ -359,7 +359,7 @@ def _stt_chain(provider: str) -> list[str]:
     # Unknown/legacy values (e.g. a stored "groq" from an earlier
     # build) fall back to auto rather than a dead leg.
     return {"auto": list(STT_AUTO_CHAIN), "nvidia": ["nvidia"],
-            "whisper": ["whisper"],
+            "moonshine": ["moonshine"], "whisper": ["whisper"],
             "openai": ["openai"], "browser": []}.get(
                 provider, list(STT_AUTO_CHAIN))
 
@@ -401,6 +401,7 @@ def status() -> dict[str, Any]:
     nv_stt = _nvidia_stt_configured(settings)
     nv_tts = _nvidia_tts_configured(settings)
     stt_available = {"nvidia": nv_stt, "whisper": whisper,
+                     "moonshine": _has_module("onnxruntime"),
                      "openai": openai}
     tts_available = {"nvidia": nv_tts, "edge": edge, "piper": piper,
                      "kokoro": kokoro, "openai": openai}
@@ -430,7 +431,7 @@ def status() -> dict[str, Any]:
                 "chain": stt_chain,
                 "model": ((settings.get("atlas_nvidia_stt_model") or NV_STT_MODEL)
                           if stt_ready == "nvidia" else model_name),
-                "local": stt_ready == "whisper",
+                "local": stt_ready in ("whisper", "moonshine"),
                 "partial_supported": whisper and stt_provider != "browser",
                 "model_cached": _whisper_model_cached(model_name),
                 "warmed": _warm_state == "ready"
@@ -621,6 +622,117 @@ def _pcm16_samples(audio: bytes):
         np.float32) / 32768.0
 
 
+# Moonshine tiny quantized: measured 2026-12-30 on Dominic's VPS,
+# 356ms single-core for 5s British sample, perfect transcript,
+# 27MB model, ~228MB RSS — 4x faster than faster-whisper tiny.en
+# (1412ms, WER 0.154) and Parakeet TDT int8 (1442ms, 617MB, 1GB
+# RSS). Keyless local STT lead; whisper stays fallback.
+_moon_lock = threading.Lock()
+_moon_sessions: Any = None
+
+
+def _moonshine_dir() -> Path:
+    return Path(_model_dir()) / "moonshine-tiny-quantized"
+
+
+def _moonshine_ready() -> bool:
+    d = _moonshine_dir()
+    return all((d / f).is_file() for f in
+               ("encoder_model.onnx", "decoder_model_merged.onnx",
+                "tokenizer.json"))
+
+
+def _moonshine_download() -> None:
+    """Unauthenticated HF download (no key/account), ~29MB."""
+    import httpx
+    d = _moonshine_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    base = ("https://huggingface.co/UsefulSensors/moonshine/resolve/"
+            "main/onnx/merged/tiny/quantized/")
+    for name in ("encoder_model.onnx", "decoder_model_merged.onnx"):
+        if not (d / name).is_file():
+            r = httpx.get(base + name, follow_redirects=True, timeout=120)
+            r.raise_for_status()
+            (d / name).write_bytes(r.content)
+    if not (d / "tokenizer.json").is_file():
+        r = httpx.get(
+            "https://huggingface.co/UsefulSensors/moonshine/resolve/"
+            "main/tokenizer.json", follow_redirects=True, timeout=60)
+        r.raise_for_status()
+        (d / "tokenizer.json").write_bytes(r.content)
+
+
+def _load_moonshine():
+    global _moon_sessions
+    if _moon_sessions is not None:
+        return _moon_sessions
+    if not _moonshine_ready():
+        _moonshine_download()
+    import onnxruntime as ort
+    from tokenizers import Tokenizer
+    # Single-threaded measured fastest (ORT threading overhead).
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = 1
+    so.inter_op_num_threads = 1
+    d = _moonshine_dir()
+    enc = ort.InferenceSession(str(d / "encoder_model.onnx"),
+                               sess_options=so)
+    dec = ort.InferenceSession(str(d / "decoder_model_merged.onnx"),
+                               sess_options=so)
+    tok = Tokenizer.from_file(str(d / "tokenizer.json"))
+    _moon_sessions = (enc, dec, tok)
+    return _moon_sessions
+
+
+def _transcribe_moonshine(audio: bytes, *, pcm16: bool = False,
+                          partial: bool = False) -> str:
+    """Vendored Moonshine generate loop (MIT, UsefulSensors);
+    deps onnxruntime+numpy+tokenizers only."""
+    import numpy as np
+    samples = _pcm16_samples(audio) if pcm16 else _decode_audio(audio)
+    if not hasattr(samples, "shape"):
+        raise VoiceUpstreamError("could not decode audio for moonshine")
+    if partial:
+        if not _moon_lock.acquire(blocking=False):
+            raise VoiceBusyError("local stt busy")
+    else:
+        _moon_lock.acquire()
+    try:
+        enc, dec, tok = _load_moonshine()
+        audio_in = samples[None, :].astype(np.float32)
+        mask = np.ones_like(audio_in, dtype=np.int64)
+        enc_inputs = {"input_values": audio_in}
+        if "attention_mask" in [i.name for i in enc.get_inputs()]:
+            enc_inputs["attention_mask"] = mask
+        hidden = enc.run(None, enc_inputs)[0]
+        past = {f"past_key_values.{i}.{a}.{b}": np.zeros(
+                    (0, 8, 1, 36), dtype=np.float32)
+                for i in range(6) for a in ("decoder", "encoder")
+                for b in ("key", "value")}
+        dec_names = [i.name for i in dec.get_inputs()]
+        tokens = [1]
+        input_ids = [tokens]
+        for step in range(192):
+            use_cache = step > 0
+            inputs = dict(input_ids=input_ids,
+                          encoder_hidden_states=hidden,
+                          use_cache_branch=[use_cache], **past)
+            if "encoder_attention_mask" in dec_names:
+                inputs["encoder_attention_mask"] = mask
+            logits, *present = dec.run(None, inputs)
+            nxt = int(np.argmax(logits[0, -1]))
+            tokens.append(nxt)
+            if nxt == 2:
+                break
+            input_ids = [[nxt]]
+            for k, v in zip(past.keys(), present):
+                if not use_cache or "decoder" in k:
+                    past[k] = v
+        return tok.decode(tokens).strip()
+    finally:
+        _moon_lock.release()
+
+
 def _transcribe_local(audio: bytes, model_name: str, *,
                       partial: bool = False, pcm16: bool = False,
                       settings: dict[str, str] | None = None) -> str:
@@ -761,7 +873,7 @@ async def transcribe(audio: bytes, filename: str = "audio.webm",
     settings = _settings()
     provider = settings.get("atlas_stt_provider") or "auto"
     # Partials never spend a hosted leg and never queue.
-    chain = ["whisper"] if partial else _stt_chain(provider)
+    chain = ["moonshine", "whisper"] if partial else _stt_chain(provider)
     if partial and provider == "browser":
         chain = []
     started = time.monotonic()
@@ -797,6 +909,23 @@ async def transcribe(audio: bytes, filename: str = "audio.webm",
                 result.update(partial=False, final=True, latency_ms=round(
                     (time.monotonic() - started) * 1000))
                 return result
+            if leg == "moonshine":
+                if not (_has_module("onnxruntime")
+                        and _has_module("tokenizers")):
+                    errors.append("moonshine deps not installed")
+                    continue
+                attempted = True
+                text = await asyncio.to_thread(
+                    _transcribe_moonshine, audio,
+                    pcm16=pcm16, partial=partial)
+                if partial:
+                    _partial_cache.clear()
+                    _partial_cache[cache_key] = text
+                return {"text": text, "provider": "moonshine-local",
+                        "model": "moonshine-tiny-quantized",
+                        "partial": partial, "final": not partial,
+                        "latency_ms": round(
+                            (time.monotonic() - started) * 1000)}
             if leg == "whisper":
                 if not _has_module("faster_whisper"):
                     errors.append("faster-whisper not installed")

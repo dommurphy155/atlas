@@ -125,15 +125,15 @@ class TestVoiceSettings:
 
 
 class TestSttChain:
-    def test_local_whisper_first(self, atlas_db, monkeypatch):
+    def test_moonshine_first_whisper_fallback(self, atlas_db, monkeypatch):
         from dashboard.api.services.atlas import voice
         monkeypatch.setattr(voice, "_has_module", lambda name: True)
         monkeypatch.setattr(
-            voice, "_transcribe_local",
-            lambda audio, model, **kw: f"heard {len(audio)} bytes via {model}")
+            voice, "_transcribe_moonshine",
+            lambda audio, **kw: f"heard {len(audio)} bytes via moonshine")
         result = asyncio.run(voice.transcribe(b"fake-audio"))
-        assert result["provider"] == "whisper-local"
-        assert result["model"] == "tiny.en"
+        assert result["provider"] == "moonshine-local"
+        assert result["model"] == "moonshine-tiny-quantized"
         assert "heard 10 bytes" in result["text"]
         assert result["latency_ms"] >= 0
 
@@ -248,7 +248,7 @@ class TestTtsChain:
         monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "")
         status = voice.status()
         assert status["configured"] is True
-        assert status["stt"]["ready"] == "whisper"
+        assert status["stt"]["ready"] == "moonshine"
         assert status["stt"]["local"] is True
         assert status["tts"]["ready"] == "piper"
 
@@ -263,6 +263,8 @@ class TestVoiceRoutes:
         monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "")
         monkeypatch.setattr(voice, "_piper_voice_path",
                             lambda settings=None: "")
+        monkeypatch.setattr(voice, "_transcribe_moonshine",
+                            lambda audio, **kw: (_ for _ in ()).throw(RuntimeError("no moonshine")))
         monkeypatch.setattr(voice, "_transcribe_local",
                             lambda audio, model, **kw: "what are my agents doing")
 
@@ -288,7 +290,7 @@ class TestVoiceRoutes:
 
         resp = client.get("/api/chat/atlas/status")
         assert resp.status_code == 200, resp.text
-        assert resp.json()["voice"]["stt"]["ready"] == "whisper"
+        assert resp.json()["voice"]["stt"]["ready"] == "moonshine"
 
 
 class TestVoiceEditability:
@@ -355,6 +357,8 @@ class TestNvidiaSpeechSlot:
         voice._nv_reset()
         monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "nvapi-test")
         monkeypatch.setattr(voice, "_has_module", lambda name: True)
+        monkeypatch.setattr(voice, "_transcribe_moonshine",
+                            lambda audio, **kw: (_ for _ in ()).throw(RuntimeError("no moonshine")))
         monkeypatch.setattr(voice, "_transcribe_local",
                             lambda audio, model, **kw: "local text")
 
@@ -380,11 +384,13 @@ class TestNvidiaSpeechSlot:
         monkeypatch.setenv("GROQ_API_KEY", "gsk-should-be-ignored")
         monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "")
         monkeypatch.setattr(voice, "_has_module", lambda name: True)
+        monkeypatch.setattr(voice, "_transcribe_moonshine",
+                            lambda audio, **kw: (_ for _ in ()).throw(RuntimeError("no moonshine")))
         monkeypatch.setattr(voice, "_transcribe_local",
                             lambda audio, model, **kw: "local text")
         result = asyncio.run(voice.transcribe(b"audio"))
         assert result["provider"] == "whisper-local"
-        assert voice._stt_chain("auto") == ["whisper"]
+        assert voice._stt_chain("auto") == ["moonshine", "whisper"]
         assert voice._tts_chain("auto") == ["piper", "edge"]
         assert "kokoro" not in voice._tts_chain("auto")
 
@@ -500,9 +506,9 @@ class TestNvidiaSpeechSlot:
         monkeypatch.setattr(voice, "_api_key", lambda: "")
         monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "")
         status = voice.status()
-        assert status["stt"]["chain"] == ["whisper"]
+        assert status["stt"]["chain"] == ["moonshine", "whisper"]
         assert status["stt"]["nvidia_configured"] is False
-        assert status["stt"]["ready"] == "whisper"
+        assert status["stt"]["ready"] == "moonshine"
         assert status["tts"]["chain"] == ["piper", "edge"]
         assert status["tts"]["kokoro_auto"] is False
         store.set_settings({"atlas_nvidia_stt_model": "nvidia/asr-x",
@@ -511,7 +517,7 @@ class TestNvidiaSpeechSlot:
         monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "nvapi-test")
         status = voice.status()
         # Keyless auto: NVIDIA key present changes nothing.
-        assert status["stt"]["ready"] == "whisper"
+        assert status["stt"]["ready"] == "moonshine"
         assert status["tts"]["ready"] == "piper"
 
 
@@ -568,6 +574,8 @@ class TestLocalSttOptimisation:
             calls.append(kw)
             return "partial text"
 
+        monkeypatch.setattr(voice, "_transcribe_moonshine",
+                            lambda audio, **kw: (_ for _ in ()).throw(RuntimeError("no moonshine")))
         monkeypatch.setattr(voice, "_transcribe_local", fake_local)
         voice._partial_cache.clear()
         result = asyncio.run(voice.transcribe(
@@ -583,6 +591,8 @@ class TestLocalSttOptimisation:
         def busy_local(audio, model, **kw):
             raise voice.VoiceBusyError("busy")
 
+        monkeypatch.setattr(voice, "_transcribe_moonshine",
+                            lambda audio, **kw: (_ for _ in ()).throw(RuntimeError("no moonshine")))
         monkeypatch.setattr(voice, "_transcribe_local", busy_local)
         voice._partial_cache.clear()
         result = asyncio.run(voice.transcribe(b"other", partial=True))

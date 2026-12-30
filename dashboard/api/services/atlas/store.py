@@ -347,10 +347,11 @@ def validate_settings(values: dict[str, Any]) -> dict[str, str]:
                     "atlas_voice_provider must be auto, nvidia, edge, "
                     "piper, kokoro, openai or browser")
             if key == "atlas_stt_provider" and v not in (
-                    "auto", "nvidia", "whisper", "openai", "browser"):
+                    "auto", "moonshine", "nvidia", "whisper", "openai",
+                    "browser"):
                 raise ValueError(
-                    "atlas_stt_provider must be auto, nvidia, "
-                    "whisper, openai or browser")
+                    "atlas_stt_provider must be auto, moonshine, "
+                    "nvidia, whisper, openai or browser")
             if key == "atlas_whisper_model" and v not in (
                     "tiny.en", "base.en", "small.en", "medium.en",
                     "tiny", "base", "small", "medium",

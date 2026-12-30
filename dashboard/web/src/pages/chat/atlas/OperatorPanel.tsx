@@ -778,7 +778,8 @@ function Settings() {
               value={settings.stt_provider}
               onChange={(e) => patch({ stt_provider: e.target.value })}
             >
-              <option value="auto">Auto — local Whisper (free, no key)</option>
+              <option value="auto">Auto — Moonshine, then Whisper (free, no key)</option>
+              <option value="moonshine">Moonshine tiny (local, fastest)</option>
               <option value="whisper">Local Whisper (offline)</option>
               <option value="browser">Browser dictation</option>
             </select>
@@ -822,7 +823,7 @@ function Settings() {
           </button>
         </div>
         <p className="atlas-limits">
-          Voice in/out is free with no keys: local Whisper
+          Voice in/out is free with no keys: local Moonshine
           recognition and Piper speech (Edge fallback).
         </p>
       </fieldset>
