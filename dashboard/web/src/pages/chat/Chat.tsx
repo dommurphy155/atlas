@@ -835,7 +835,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
         onShowMore={() => {
           setSlot(slot)((prev) => ({ ...prev, shown: prev.shown + 40 }));
         }}
-        onSend={(txt, atts) => sendInto(txt, slot, atts)}
+        onSend={(txt, atts, lane) => sendInto(txt, slot, atts, lane)}
         onCancel={() => { if (s && !s.draft) api.chatCancel(s.id).catch(() => {}); }}
         onRename={() => { if (s && !s.draft) void renameSession(s); }}
         onDelete={() => { if (s && !s.draft) void deleteSession(s); }}

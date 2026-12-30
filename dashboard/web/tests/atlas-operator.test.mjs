@@ -160,3 +160,79 @@ test("wake phrase + iOS detection", () => {
   assert.equal(op.isIOSLike("Mozilla/5.0 (Macintosh; Intel Mac OS X)", 0), false);
   assert.equal(op.isIOSLike("Mozilla/5.0 (X11; Linux x86_64)"), false);
 });
+
+// --- Hands-free call VAD (vad.ts) ---
+const vadMod = await compileTs("pages/chat/atlas/vad.ts");
+
+function feed(vad, level, fromMs, toMs, atlas = "listening", stepMs = 50) {
+  const events = [];
+  for (let t = fromMs; t <= toMs; t += stepMs) {
+    const e = vad.feed(level, t, atlas);
+    if (e) events.push([e, t]);
+  }
+  return events;
+}
+
+test("VAD: silence stays silent, speech starts, held silence ends turn", () => {
+  const vad = new vadMod.Vad();
+  assert.deepEqual(feed(vad, 0.002, 0, 2000), []);
+  const start = feed(vad, 0.09, 2050, 2600);
+  assert.equal(start[0][0], "speech-start");
+  assert.equal(vad.userSpeaking, true);
+  // Mid-sentence pause (400ms) must not chop the turn.
+  assert.deepEqual(feed(vad, 0.002, 2650, 3050), []);
+  assert.deepEqual(feed(vad, 0.09, 3100, 3600), []);
+  const end = feed(vad, 0.002, 3650, 4800);
+  assert.equal(end[0][0], "speech-end");
+  assert.equal(vad.userSpeaking, false);
+});
+
+test("VAD: cough-length blip is not a turn", () => {
+  const vad = new vadMod.Vad();
+  feed(vad, 0.002, 0, 1000);
+  assert.deepEqual(feed(vad, 0.12, 1050, 1100), []);
+  assert.equal(vad.userSpeaking, false);
+});
+
+test("VAD: barge-in needs loud sustained speech, TTS echo ignored", () => {
+  const vad = new vadMod.Vad();
+  feed(vad, 0.002, 0, 1000);
+  // Atlas starts speaking; echo-level bleed never interrupts.
+  assert.deepEqual(feed(vad, 0.03, 1050, 4000, "speaking"), []);
+  // Guard window: even loud onset right at TTS start is ignored.
+  const vad2 = new vadMod.Vad();
+  feed(vad2, 0.002, 0, 1000);
+  assert.deepEqual(feed(vad2, 0.2, 1050, 1300, "speaking"), []);
+  // Real barge-in: loud + sustained past the guard.
+  const events = feed(vad, 0.18, 4050, 4800, "speaking");
+  assert.equal(events[0][0], "barge-in");
+  assert.equal(vad.userSpeaking, true);
+});
+
+test("VAD: muted and thinking never start an utterance", () => {
+  const vad = new vadMod.Vad();
+  assert.deepEqual(feed(vad, 0.2, 0, 2000, "muted"), []);
+  assert.deepEqual(feed(vad, 0.2, 2050, 4000, "thinking"), []);
+  assert.equal(vad.userSpeaking, false);
+});
+
+test("VAD: utterance cap force-ends a stuck-open mic", () => {
+  const vad = new vadMod.Vad({ maxUtteranceMs: 3000 });
+  feed(vad, 0.002, 0, 500);
+  feed(vad, 0.09, 550, 1000);
+  const events = feed(vad, 0.09, 1050, 6000);
+  assert.ok(events.some(([e]) => e === "speech-end"));
+});
+
+test("rmsLevel + unspokenSentences streaming split", () => {
+  assert.equal(vadMod.rmsLevel(new Uint8Array([128, 128, 128])), 0);
+  assert.ok(vadMod.rmsLevel(new Uint8Array([255, 0, 255, 0])) > 0.9);
+  const first = vadMod.unspokenSentences("All idle. Claude is still work", 0);
+  assert.deepEqual(first.sentences, ["All idle."]);
+  const second = vadMod.unspokenSentences(
+    "All idle. Claude is still working. Anything else?",
+    first.spokenUpTo);
+  assert.deepEqual(second.sentences,
+    ["Claude is still working.", "Anything else?"]);
+  assert.deepEqual(vadMod.unspokenSentences("no end yet", 0).sentences, []);
+});

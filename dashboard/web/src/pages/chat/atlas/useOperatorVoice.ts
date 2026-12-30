@@ -11,18 +11,27 @@ import {
   sentenceChunks,
   transcriptOf,
 } from "./operator";
+import { Vad, rmsLevel, type VadAtlasState, type VadMode } from "./vad";
 
-/* Push-to-talk + spoken replies for Atlas Operator.
+/* Hands-free voice call + push-to-talk for Atlas Operator.
  *
- * Capture: getUserMedia + MediaRecorder (mime feature-detected:
- * Chrome audio/webm;opus, Safari audio/mp4), utterance POSTed to
- * /api/chat/atlas/voice/transcribe. A 501/404 there means the server
- * STT lane is not landed/configured: fall back to browser
- * webkitSpeechRecognition (remembered, so the next hold goes straight
- * to dictation instead of recording into the void).
+ * Default is a phone call: one tap grants the mic, then the mic
+ * stays open — VAD (vad.ts) detects speech, silence ends the turn,
+ * the utterance is transcribed server-side (local faster-whisper,
+ * so every device/browser works the same), Atlas replies, and the
+ * reply is spoken sentence-by-sentence (server Edge/Piper TTS with
+ * next-sentence prefetch). Talking over Atlas barges in: TTS stops
+ * and the mic is already listening. Hold-to-talk remains as an
+ * optional mode (composer button + call-screen toggle).
  *
- * Reply: POST /api/chat/atlas/voice/tts; 501/404 falls back to
- * speechSynthesis sentence chunks. Tap stop cancels either path.
+ * Echo: getUserMedia asks for echoCancellation/noiseSuppression/
+ * autoGainControl, the VAD ignores the TTS guard window and demands
+ * louder sustained speech for barge-in, and nothing is recorded
+ * while Atlas speaks unless barge-in fires — Atlas never transcribes
+ * itself.
+ *
+ * Fallbacks, in order, never a dead end: server STT/TTS -> browser
+ * dictation/speechSynthesis (labelled honestly) -> text.
  *
  * iOS: mic permission lasts one PWA launch (WebKit 327237), so the
  * stream is kept open for the whole launch once granted, and
@@ -31,13 +40,20 @@ import {
 
 export type VoicePhase =
   | "idle"
+  | "listening"
   | "recording"
   | "dictating"
   | "transcribing"
   | "speaking";
 
-const STT_UNAVAILABLE_KEY = "atlas.operator.serverSttUnavailable.v1";
+export type MicState = "unknown" | "granted" | "denied" | "unavailable";
+
+// v2: the v1 flag was set when no server STT existed at all; with
+// local faster-whisper landed it must not force dictation forever.
+const STT_UNAVAILABLE_KEY = "atlas.operator.serverSttUnavailable.v2";
+const STT_UNAVAILABLE_KEY_V1 = "atlas.operator.serverSttUnavailable.v1";
 const MIC_NOTE_SEEN_KEY = "atlas.operator.micNoteSeen.v1";
+const MODE_KEY = "atlas.operator.voiceMode.v1";
 
 /* One mic stream per launch, shared by every Atlas pane/call screen. */
 let sharedStream: MediaStream | null = null;
@@ -56,6 +72,7 @@ async function micStream(): Promise<MediaStream> {
 
 export function serverSttKnownUnavailable(): boolean {
   try {
+    localStorage.removeItem(STT_UNAVAILABLE_KEY_V1);
     return localStorage.getItem(STT_UNAVAILABLE_KEY) === "1";
   } catch {
     return false;
@@ -99,25 +116,56 @@ export function unlockSpeech(): void {
   } catch { /* unlock is best-effort; speak() still tries later */ }
 }
 
+/** Human mic-failure message per DOMException / platform state. */
+export function micErrorMessage(name: string): string {
+  switch (name) {
+    case "NotAllowedError":
+    case "SecurityError":
+      return isIOS()
+        ? "Microphone permission was denied. On iPad/iPhone Atlas must ask again each launch — tap Start call and allow it, or type instead."
+        : "Microphone permission was denied. Allow the microphone for this site in your browser's address-bar/site settings, then tap Start call again — or type instead.";
+    case "NotFoundError":
+    case "OverconstrainedError":
+      return "No microphone was found on this device. Plug one in or type instead.";
+    case "NotReadableError":
+    case "AbortError":
+      return "The microphone could not be opened — another app may be using it, or this browser blocks it in private/incognito windows. Close the other app or use a normal window, then tap Start call again.";
+    default:
+      return "The microphone could not be opened here. Text still works.";
+  }
+}
+
 export type OperatorVoice = {
   phase: VoicePhase;
   interim: string;
   error: string;
   note: string;
-  level: number; // 0..1 mic level while recording
+  level: number; // 0..1 mic level while listening/recording
   seconds: number;
+  mode: VadMode;
+  setMode: (mode: VadMode) => void;
+  callActive: boolean;
+  muted: boolean;
+  micState: MicState;
+  startCall: () => Promise<void>;
+  endCall: () => void;
+  setMuted: (muted: boolean) => void;
   start: () => Promise<void>;
   stopAndSend: () => Promise<void>;
   cancelCapture: () => void;
   speak: (text: string) => Promise<void>;
+  enqueueSpeech: (text: string) => void;
   stopSpeaking: () => void;
   clearError: () => void;
 };
 
 export function useOperatorVoice({
   onTranscript,
+  busy = false,
 }: {
   onTranscript: (text: string) => void;
+  /** A turn is running: VAD holds off starting a new utterance. */
+  busy?: boolean;
 }): OperatorVoice {
   const [phase, setPhase] = useState<VoicePhase>("idle");
   const [interim, setInterim] = useState("");
@@ -125,6 +173,16 @@ export function useOperatorVoice({
   const [note, setNote] = useState("");
   const [level, setLevel] = useState(0);
   const [seconds, setSeconds] = useState(0);
+  const [mode, setModeState] = useState<VadMode>(() => {
+    try {
+      return localStorage.getItem(MODE_KEY) === "ptt" ? "ptt" : "handsfree";
+    } catch {
+      return "handsfree";
+    }
+  });
+  const [callActive, setCallActive] = useState(false);
+  const [muted, setMutedState] = useState(false);
+  const [micState, setMicState] = useState<MicState>("unknown");
 
   const recorder = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
@@ -132,6 +190,9 @@ export function useOperatorVoice({
   const dictationFinal = useRef("");
   const audioEl = useRef<HTMLAudioElement | null>(null);
   const speakToken = useRef(0);
+  const speechQueue = useRef<string[]>([]);
+  const speechRunning = useRef(false);
+  const ttsUnavailable = useRef(false);
   const levelRaf = useRef(0);
   const timer = useRef(0);
   const startedAt = useRef(0);
@@ -139,6 +200,23 @@ export function useOperatorVoice({
   phaseRef.current = phase;
   const onTranscriptRef = useRef(onTranscript);
   onTranscriptRef.current = onTranscript;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const callRef = useRef(false);
+  const mutedRef = useRef(false);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const vad = useRef(new Vad());
+  const analyserCtx = useRef<AudioContext | null>(null);
+  const utteranceHasSpeech = useRef(false);
+  const dictationLoop = useRef(false);
+
+  const setMode = useCallback((next: VadMode) => {
+    setModeState(next);
+    try {
+      localStorage.setItem(MODE_KEY, next);
+    } catch { /* best-effort */ }
+  }, []);
 
   const stopLevelMeter = useCallback(() => {
     cancelAnimationFrame(levelRaf.current);
@@ -147,67 +225,117 @@ export function useOperatorVoice({
     setSeconds(0);
   }, []);
 
-  const startLevelMeter = useCallback((stream: MediaStream) => {
-    startedAt.current = Date.now();
-    setSeconds(0);
-    window.clearInterval(timer.current);
-    timer.current = window.setInterval(
-      () => setSeconds(Math.floor((Date.now() - startedAt.current) / 1000)),
-      250,
-    );
-    try {
-      const Ctx = window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext })
-          .webkitAudioContext;
-      if (!Ctx) return;
-      const ctx = new Ctx();
-      void ctx.resume();
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      ctx.createMediaStreamSource(stream).connect(analyser);
-      const data = new Uint8Array(analyser.frequencyBinCount);
-      const tick = () => {
-        analyser.getByteTimeDomainData(data);
-        let peak = 0;
-        for (const v of data) peak = Math.max(peak, Math.abs(v - 128) / 128);
-        setLevel(Math.min(1, peak * 1.6));
-        if (phaseRef.current === "recording")
-          levelRaf.current = requestAnimationFrame(tick);
-        else void ctx.close().catch(() => {});
-      };
-      levelRaf.current = requestAnimationFrame(tick);
-    } catch { /* meter is decoration; recording continues without it */ }
-  }, []);
-
   const deliver = useCallback((text: string) => {
     const clean = text.trim();
     setInterim("");
     if (!clean) {
-      setError("I didn't catch that — hold the mic and try again, or type it.");
+      if (callRef.current && modeRef.current === "handsfree") {
+        setPhase("listening");
+        return;
+      }
+      setError("I didn't catch that — try again, or type it.");
       setPhase("idle");
       return;
     }
-    setPhase("idle");
+    setPhase(callRef.current ? "listening" : "idle");
     onTranscriptRef.current(clean);
   }, []);
 
-  /* Browser dictation fallback (501 from server STT, or no recorder). */
-  const startDictation = useCallback((why: string) => {
+  /* ---- recording one utterance (PTT or VAD-bounded) ---- */
+  const beginRecording = useCallback((stream: MediaStream): boolean => {
+    try {
+      const mime = pickMimeType((m) => MediaRecorder.isTypeSupported(m));
+      const rec = mime
+        ? new MediaRecorder(stream, { mimeType: mime })
+        : new MediaRecorder(stream);
+      chunks.current = [];
+      rec.ondataavailable = (e) => {
+        if (e.data.size) chunks.current.push(e.data);
+      };
+      recorder.current = rec;
+      rec.start(250);
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const finishRecording = useCallback(async (): Promise<Blob | null> => {
+    const rec = recorder.current;
+    if (!rec) return null;
+    recorder.current = null;
+    const mime = rec.mimeType || "audio/webm";
+    const blob = await new Promise<Blob>((resolve) => {
+      rec.onstop = () => resolve(new Blob(chunks.current, { type: mime }));
+      try {
+        rec.stop();
+      } catch {
+        resolve(new Blob(chunks.current, { type: mime }));
+      }
+    });
+    return blob.size ? blob : null;
+  }, []);
+
+  const transcribeBlob = useCallback(async (blob: Blob) => {
+    setPhase("transcribing");
+    const mime = blob.type || "audio/webm";
+    try {
+      const b64 = await blobToBase64(blob);
+      const r = await api.atlasTranscribe(
+        b64, mime, `utterance.${extensionForMime(mime)}`);
+      deliver(transcriptOf(r));
+    } catch (e) {
+      if (isUnavailable(e)) {
+        rememberSttUnavailable();
+        setNote(
+          "Server transcription isn't set up, so this is browser dictation — your words go to the browser vendor to transcribe. Just keep talking.");
+        if (callRef.current) {
+          // Hands-free dictation loop takes over the call.
+          dictationLoop.current = true;
+          startDictationRef.current(true);
+          return;
+        }
+        startDictationRef.current(false);
+        return;
+      }
+      setError(`Transcription failed: ${errorMessage(e)} Type it instead, or keep talking to retry.`);
+      setPhase(callRef.current ? "listening" : "idle");
+    }
+  }, [deliver]);
+
+  /* ---- browser dictation fallback ---- */
+  const startDictation = useCallback((handsFree: boolean) => {
     const Ctor = speechCtor();
     if (!Ctor) {
       setError(
         "Voice input is unavailable here: no server transcription and this browser has no speech recognition. Text still works.",
       );
       setPhase("idle");
+      callRef.current = false;
+      setCallActive(false);
       return;
     }
-    setNote(why);
     setError("");
     dictationFinal.current = "";
     const rec = new Ctor();
     rec.lang = navigator.language || "en-GB";
     rec.interimResults = true;
     rec.continuous = true;
+    let silenceTimer = 0;
+    const armSilence = () => {
+      if (!handsFree) return;
+      window.clearTimeout(silenceTimer);
+      silenceTimer = window.setTimeout(() => {
+        if (recog.current === rec && dictationFinal.current.trim()) {
+          recog.current = null;
+          try { rec.stop(); } catch { /* noop */ }
+          deliver(dictationFinal.current);
+          // Restart is deferred until Atlas finishes thinking/
+          // speaking (effect below) — otherwise dictation hears
+          // Atlas's own reply and transcribes it as the user.
+        }
+      }, 1400);
+    };
     rec.onresult = (e) => {
       let interimText = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -216,22 +344,32 @@ export function useOperatorVoice({
         else interimText += r[0].transcript;
       }
       setInterim((dictationFinal.current + interimText).trim());
+      armSilence();
     };
     rec.onerror = (e) => {
-      recog.current = null;
+      window.clearTimeout(silenceTimer);
+      if (recog.current === rec) recog.current = null;
       stopLevelMeter();
       if (dictationFinal.current.trim()) {
         deliver(dictationFinal.current);
         return;
       }
+      if (handsFree && callRef.current && e.error === "no-speech") {
+        if (!busyRef.current && phaseRef.current !== "speaking")
+          startDictationRef.current(true);
+        return;
+      }
       setError(
         e.error === "not-allowed"
-          ? "Microphone permission was denied. Allow it in browser settings, or type instead."
-          : `Dictation stopped (${e.error}). Type instead, or hold the mic to retry.`,
+          ? micErrorMessage("NotAllowedError")
+          : `Dictation stopped (${e.error}). Type instead, or start the call again.`,
       );
       setPhase("idle");
+      callRef.current = false;
+      setCallActive(false);
     };
     rec.onend = () => {
+      window.clearTimeout(silenceTimer);
       if (recog.current !== rec) return;
       recog.current = null;
       stopLevelMeter();
@@ -253,58 +391,225 @@ export function useOperatorVoice({
       setPhase("idle");
     }
   }, [deliver, stopLevelMeter]);
+  const startDictationRef = useRef(startDictation);
+  startDictationRef.current = startDictation;
+
+  /* ---- hands-free VAD loop ---- */
+  const stopVadLoop = useCallback(() => {
+    cancelAnimationFrame(levelRaf.current);
+    if (analyserCtx.current) {
+      void analyserCtx.current.close().catch(() => {});
+      analyserCtx.current = null;
+    }
+    setLevel(0);
+  }, []);
+
+  const startVadLoop = useCallback((stream: MediaStream) => {
+    stopVadLoop();
+    vad.current.reset();
+    try {
+      const Ctx = window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      analyserCtx.current = ctx;
+      void ctx.resume();
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      ctx.createMediaStreamSource(stream).connect(analyser);
+      const data = new Uint8Array(analyser.fftSize);
+      const tick = () => {
+        if (!callRef.current || modeRef.current !== "handsfree") return;
+        analyser.getByteTimeDomainData(data);
+        const lvl = rmsLevel(data);
+        setLevel(Math.min(1, lvl * 4));
+        const atlas: VadAtlasState = mutedRef.current
+          ? "muted"
+          : phaseRef.current === "speaking"
+            ? "speaking"
+            : busyRef.current || phaseRef.current === "transcribing"
+              ? "thinking"
+              : "listening";
+        const event = vad.current.feed(lvl, window.performance.now(), atlas);
+        if (event === "speech-start") {
+          utteranceHasSpeech.current = true;
+          setPhase("recording");
+          startedAt.current = Date.now();
+          if (!recorder.current) beginRecording(stream);
+        } else if (event === "barge-in") {
+          stopSpeakingRef.current();
+          utteranceHasSpeech.current = true;
+          setPhase("recording");
+          startedAt.current = Date.now();
+          if (!recorder.current) beginRecording(stream);
+        } else if (event === "speech-end") {
+          setSeconds(0);
+          void (async () => {
+            const blob = await finishRecording();
+            if (blob && utteranceHasSpeech.current) {
+              utteranceHasSpeech.current = false;
+              await transcribeBlob(blob);
+            } else if (callRef.current) {
+              setPhase("listening");
+            }
+          })();
+        }
+        if (phaseRef.current === "recording")
+          setSeconds(Math.floor((Date.now() - startedAt.current) / 1000));
+        levelRaf.current = requestAnimationFrame(tick);
+      };
+      levelRaf.current = requestAnimationFrame(tick);
+    } catch { /* VAD loop is the call; failure surfaces as no listening */ }
+  }, [beginRecording, finishRecording, stopVadLoop, transcribeBlob]);
+
+  const canRecord = () =>
+    typeof navigator.mediaDevices?.getUserMedia === "function" &&
+    typeof MediaRecorder !== "undefined";
+
+  const openMic = useCallback(async (): Promise<MediaStream | null> => {
+    unlockSpeech();
+    setError("");
+    if (!window.isSecureContext) {
+      setMicState("unavailable");
+      setError("Voice needs a secure context (https, Tailscale or localhost). Text still works.");
+      return null;
+    }
+    if (!canRecord()) {
+      setMicState("unavailable");
+      return null;
+    }
+    try {
+      const stream = await micStream();
+      stream.getAudioTracks().forEach((t) => { t.enabled = !mutedRef.current; });
+      setMicState("granted");
+      return stream;
+    } catch (e) {
+      const name = e instanceof DOMException ? e.name : "";
+      setMicState(name === "NotAllowedError" || name === "SecurityError"
+        ? "denied" : "unavailable");
+      setError(micErrorMessage(name));
+      return null;
+    }
+  }, []);
+
+  const startCall = useCallback(async () => {
+    if (callRef.current) return;
+    setNote("");
+    setInterim("");
+    if (serverSttKnownUnavailable() || !canRecord()) {
+      dictationLoop.current = true;
+      callRef.current = true;
+      setCallActive(true);
+      setNote(canRecord()
+        ? "Server transcription isn't set up, so this call uses browser dictation — your words go to the browser vendor to transcribe."
+        : "This browser can't record audio here, so this call uses browser dictation.");
+      unlockSpeech();
+      startDictation(true);
+      return;
+    }
+    const stream = await openMic();
+    if (!stream) return;
+    callRef.current = true;
+    setCallActive(true);
+    setPhase("listening");
+    if (modeRef.current === "handsfree") startVadLoop(stream);
+  }, [openMic, startDictation, startVadLoop]);
+
+  const endCall = useCallback(() => {
+    dictationLoop.current = false;
+    callRef.current = false;
+    setCallActive(false);
+    stopVadLoop();
+    const rec = recorder.current;
+    recorder.current = null;
+    if (rec && rec.state !== "inactive") {
+      rec.onstop = null;
+      try { rec.stop(); } catch { /* noop */ }
+    }
+    const sr = recog.current;
+    recog.current = null;
+    try { sr?.stop(); } catch { /* noop */ }
+    stopSpeakingRef.current();
+    stopLevelMeter();
+    setInterim("");
+    setPhase("idle");
+    // Keep the stream itself for the launch (iOS permission), but
+    // silence the tracks so the OS mic indicator goes out.
+    sharedStream?.getAudioTracks().forEach((t) => { t.enabled = false; });
+  }, [stopLevelMeter, stopVadLoop]);
+
+  const setMuted = useCallback((next: boolean) => {
+    mutedRef.current = next;
+    setMutedState(next);
+    sharedStream?.getAudioTracks().forEach((t) => { t.enabled = !next; });
+    if (next) {
+      vad.current.reset();
+      const rec = recorder.current;
+      recorder.current = null;
+      if (rec && rec.state !== "inactive") {
+        rec.onstop = null;
+        try { rec.stop(); } catch { /* noop */ }
+      }
+      utteranceHasSpeech.current = false;
+      if (phaseRef.current === "recording") setPhase("listening");
+    }
+  }, []);
+
+  /* ---- push-to-talk (composer button / optional call mode) ---- */
+  const startLevelMeter = useCallback((stream: MediaStream) => {
+    startedAt.current = Date.now();
+    setSeconds(0);
+    window.clearInterval(timer.current);
+    timer.current = window.setInterval(
+      () => setSeconds(Math.floor((Date.now() - startedAt.current) / 1000)),
+      250,
+    );
+    try {
+      const Ctx = window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      void ctx.resume();
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      ctx.createMediaStreamSource(stream).connect(analyser);
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      const tick = () => {
+        analyser.getByteTimeDomainData(data);
+        setLevel(Math.min(1, rmsLevel(data) * 4));
+        if (phaseRef.current === "recording")
+          levelRaf.current = requestAnimationFrame(tick);
+        else void ctx.close().catch(() => {});
+      };
+      levelRaf.current = requestAnimationFrame(tick);
+    } catch { /* meter is decoration; recording continues without it */ }
+  }, []);
 
   const start = useCallback(async () => {
     if (phaseRef.current === "recording" || phaseRef.current === "dictating" ||
         phaseRef.current === "transcribing")
       return;
-    unlockSpeech();
-    setError("");
     setNote("");
     setInterim("");
-    if (!window.isSecureContext) {
-      setError("Voice needs a secure context (https, Tailscale or localhost). Text still works.");
+    if (!canRecord() || serverSttKnownUnavailable()) {
+      unlockSpeech();
+      setNote(serverSttKnownUnavailable()
+        ? "Server transcription isn't available, so this is browser dictation — your words go to the browser vendor to transcribe."
+        : "This browser can't record audio here, so this is browser dictation.");
+      startDictation(false);
       return;
     }
-    const canRecord =
-      typeof navigator.mediaDevices?.getUserMedia === "function" &&
-      typeof MediaRecorder !== "undefined";
-    if (!canRecord || serverSttKnownUnavailable()) {
-      startDictation(
-        serverSttKnownUnavailable()
-          ? "Server transcription isn't available, so this is browser dictation — your words go to the browser vendor to transcribe."
-          : "This browser can't record audio here, so this is browser dictation.",
-      );
-      return;
-    }
-    try {
-      const stream = await micStream();
-      const mime = pickMimeType((m) => MediaRecorder.isTypeSupported(m));
-      const rec = mime
-        ? new MediaRecorder(stream, { mimeType: mime })
-        : new MediaRecorder(stream);
-      chunks.current = [];
-      rec.ondataavailable = (e) => {
-        if (e.data.size) chunks.current.push(e.data);
-      };
-      recorder.current = rec;
-      rec.start(250);
+    const stream = await openMic();
+    if (!stream) return;
+    if (beginRecording(stream)) {
       setPhase("recording");
       startLevelMeter(stream);
-    } catch (e) {
-      const name = e instanceof DOMException ? e.name : "";
-      if (name === "NotAllowedError" || name === "SecurityError") {
-        setError(
-          isIOS()
-            ? "Microphone permission was denied. On iPad/iPhone Atlas must ask again each launch — allow it next hold, or type instead."
-            : "Microphone permission was denied. Allow it in browser settings, or type instead.",
-        );
-        return;
-      }
-      // No usable mic/recorder: dictation may still work.
-      startDictation("Recording isn't available here, so this is browser dictation.");
+    } else {
+      startDictation(false);
     }
-  }, [startDictation, startLevelMeter]);
+  }, [beginRecording, openMic, startDictation, startLevelMeter]);
 
   const stopAndSend = useCallback(async () => {
     if (phaseRef.current === "dictating") {
@@ -315,44 +620,16 @@ export function useOperatorVoice({
       deliver(dictationFinal.current || interim);
       return;
     }
-    const rec = recorder.current;
-    if (!rec || phaseRef.current !== "recording") return;
-    recorder.current = null;
+    if (!recorder.current || phaseRef.current !== "recording") return;
     stopLevelMeter();
-    setPhase("transcribing");
-    const mime = rec.mimeType || "audio/webm";
-    const blob = await new Promise<Blob>((resolve) => {
-      rec.onstop = () =>
-        resolve(new Blob(chunks.current, { type: mime }));
-      try {
-        rec.stop();
-      } catch {
-        resolve(new Blob(chunks.current, { type: mime }));
-      }
-    });
-    if (!blob.size) {
+    const blob = await finishRecording();
+    if (!blob) {
       setError("That recording was empty — hold the mic a moment longer.");
-      setPhase("idle");
+      setPhase(callRef.current ? "listening" : "idle");
       return;
     }
-    try {
-      const b64 = await blobToBase64(blob);
-      const r = await api.atlasTranscribe(
-        b64, mime, `utterance.${extensionForMime(mime)}`);
-      deliver(transcriptOf(r));
-    } catch (e) {
-      if (isUnavailable(e)) {
-        rememberSttUnavailable();
-        // Honest fallback: browser dictation needs the words again.
-        startDictation(
-          "Server transcription isn't set up yet — listening with browser dictation instead. Say it once more.",
-        );
-        return;
-      }
-      setError(`Transcription failed: ${errorMessage(e)} Type it instead, or hold to retry.`);
-      setPhase("idle");
-    }
-  }, [deliver, interim, startDictation, stopLevelMeter]);
+    await transcribeBlob(blob);
+  }, [deliver, finishRecording, interim, stopLevelMeter, transcribeBlob]);
 
   const cancelCapture = useCallback(() => {
     const rec = recorder.current;
@@ -366,11 +643,14 @@ export function useOperatorVoice({
     try { sr?.stop(); } catch { /* noop */ }
     stopLevelMeter();
     setInterim("");
-    if (phaseRef.current !== "speaking") setPhase("idle");
+    if (phaseRef.current !== "speaking")
+      setPhase(callRef.current ? "listening" : "idle");
   }, [stopLevelMeter]);
 
+  /* ---- spoken replies: sentence pipeline with prefetch ---- */
   const stopSpeaking = useCallback(() => {
     speakToken.current += 1;
+    speechQueue.current = [];
     try { window.speechSynthesis?.cancel(); } catch { /* noop */ }
     const el = audioEl.current;
     if (el) {
@@ -378,102 +658,144 @@ export function useOperatorVoice({
       el.removeAttribute("src");
       audioEl.current = null;
     }
-    if (phaseRef.current === "speaking") setPhase("idle");
+    if (phaseRef.current === "speaking")
+      setPhase(callRef.current ? "listening" : "idle");
+  }, []);
+  const stopSpeakingRef = useRef(stopSpeaking);
+  stopSpeakingRef.current = stopSpeaking;
+
+  const playBlob = useCallback((blob: Blob, token: number) =>
+    new Promise<void>((resolve) => {
+      if (speakToken.current !== token) { resolve(); return; }
+      const url = URL.createObjectURL(blob);
+      const el = new Audio(url);
+      audioEl.current = el;
+      setPhase("speaking");
+      const done = () => {
+        URL.revokeObjectURL(url);
+        if (audioEl.current === el) audioEl.current = null;
+        resolve();
+      };
+      el.onended = done;
+      el.onerror = done;
+      el.play().catch(done);
+    }), []);
+
+  const speakSentenceSynth = useCallback((text: string, token: number) =>
+    new Promise<void>((resolve) => {
+      const synth = window.speechSynthesis;
+      if (!synth || speakToken.current !== token) { resolve(); return; }
+      setPhase("speaking");
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = navigator.language || "en-GB";
+      u.rate = 1.02;
+      u.onend = () => resolve();
+      u.onerror = () => resolve();
+      synth.speak(u);
+    }), []);
+
+  const fetchSentenceAudio = useCallback(async (text: string): Promise<Blob | null> => {
+    if (ttsUnavailable.current) return null;
+    try {
+      const { blob, contentType } = await api.atlasTts(text.slice(0, 1000));
+      if (contentType.includes("audio/") && blob.size) return blob;
+      throw new Error("empty TTS response");
+    } catch (e) {
+      if (isUnavailable(e)) ttsUnavailable.current = true;
+      return null;
+    }
   }, []);
 
-  const speakWithSynth = useCallback(async (text: string, token: number) => {
-    const synth = window.speechSynthesis;
-    if (!synth) throw new Error("speechSynthesis unavailable");
+  const runSpeechQueue = useCallback(async () => {
+    if (speechRunning.current) return;
+    speechRunning.current = true;
+    const token = speakToken.current;
+    try {
+      let nextFetch: Promise<Blob | null> | null = null;
+      while (speechQueue.current.length && speakToken.current === token) {
+        const sentence = speechQueue.current.shift() as string;
+        const fetchPromise = nextFetch ?? fetchSentenceAudio(sentence);
+        nextFetch = null;
+        const blob = await fetchPromise;
+        if (speakToken.current !== token) return;
+        // Prefetch the next sentence while this one plays.
+        if (speechQueue.current.length)
+          nextFetch = fetchSentenceAudio(speechQueue.current[0]);
+        if (blob) await playBlob(blob, token);
+        else await speakSentenceSynth(sentence, token);
+      }
+    } finally {
+      speechRunning.current = false;
+      if (speakToken.current === token && phaseRef.current === "speaking")
+        setPhase(callRef.current ? "listening" : "idle");
+      // Sentences enqueued while we were finishing.
+      if (speechQueue.current.length) void runSpeechQueueRef.current();
+    }
+  }, [fetchSentenceAudio, playBlob, speakSentenceSynth]);
+  const runSpeechQueueRef = useRef(runSpeechQueue);
+  runSpeechQueueRef.current = runSpeechQueue;
+
+  const enqueueSpeech = useCallback((text: string) => {
     const chunksToSpeak = sentenceChunks(text);
     if (!chunksToSpeak.length) return;
-    setPhase("speaking");
-    for (const chunk of chunksToSpeak) {
-      if (speakToken.current !== token) return;
-      await new Promise<void>((resolve) => {
-        const u = new SpeechSynthesisUtterance(chunk);
-        u.lang = navigator.language || "en-GB";
-        u.rate = 1.02;
-        u.onend = () => resolve();
-        u.onerror = () => resolve();
-        synth.speak(u);
-      });
-    }
-    if (speakToken.current === token) setPhase("idle");
-  }, []);
+    speechQueue.current.push(...chunksToSpeak);
+    void runSpeechQueue();
+  }, [runSpeechQueue]);
 
   const speak = useCallback(async (text: string) => {
     const clean = text.trim();
     if (!clean) return;
     stopSpeaking();
-    const token = speakToken.current;
-    // Server TTS first (better voice when configured); any
-    // unavailable/failure path lands on speechSynthesis — voice
-    // degrades, never disappears.
-    try {
-      const { blob, contentType } = await api.atlasTts(clean.slice(0, 4000));
-      if (speakToken.current !== token) return;
-      let audioBlob: Blob | null = null;
-      if (contentType.includes("audio/") && blob.size) {
-        audioBlob = blob;
-      } else if (contentType.includes("json") && blob.size) {
-        const j = JSON.parse(await blob.text()) as Record<string, unknown>;
-        const b64 = typeof j.audio_base64 === "string" ? j.audio_base64 : "";
-        const url = typeof j.url === "string" ? j.url : "";
-        if (b64) {
-          const bin = atob(b64);
-          const bytes = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          audioBlob = new Blob([bytes], {
-            type: typeof j.mime_type === "string" ? j.mime_type : "audio/mpeg",
-          });
-        } else if (url) {
-          audioBlob = null;
-          const el = new Audio(url);
-          audioEl.current = el;
-          setPhase("speaking");
-          await el.play();
-          await new Promise<void>((resolve) => {
-            el.onended = () => resolve();
-            el.onerror = () => resolve();
-          });
-          if (speakToken.current === token) setPhase("idle");
-          return;
-        }
-      }
-      if (audioBlob) {
-        const url = URL.createObjectURL(audioBlob);
-        const el = new Audio(url);
-        audioEl.current = el;
-        setPhase("speaking");
-        try {
-          await el.play();
-          await new Promise<void>((resolve) => {
-            el.onended = () => resolve();
-            el.onerror = () => resolve();
-          });
-        } finally {
-          URL.revokeObjectURL(url);
-        }
-        if (speakToken.current === token) setPhase("idle");
-        return;
-      }
-      throw new Error("empty TTS response");
-    } catch {
-      if (speakToken.current !== token) return;
-      try {
-        await speakWithSynth(clean, token);
-      } catch {
-        setNote("Spoken reply unavailable in this browser — the text reply is above.");
-        setPhase("idle");
-      }
+    enqueueSpeech(clean);
+  }, [enqueueSpeech, stopSpeaking]);
+
+  // Dictation-fallback call: resume listening only once Atlas has
+  // finished thinking and speaking (echo guard, see armSilence).
+  useEffect(() => {
+    if (!callActive || !dictationLoop.current || busy || muted) return;
+    if (phase === "speaking" || phase === "dictating" ||
+        phase === "transcribing" || recog.current) return;
+    startDictation(true);
+  }, [busy, callActive, muted, phase, startDictation]);
+
+  // Mode switch mid-call: hands-free starts the VAD loop, PTT stops it.
+  useEffect(() => {
+    if (!callRef.current) return;
+    if (mode === "handsfree" && sharedStream) {
+      setPhase((p) => (p === "idle" ? "listening" : p));
+      startVadLoop(sharedStream);
+    } else if (mode === "ptt") {
+      stopVadLoop();
     }
-  }, [speakWithSynth, stopSpeaking]);
+  }, [mode, startVadLoop, stopVadLoop]);
+
+  // Mic permission state where the browser exposes it (Chrome/Edge;
+  // Safari/Firefox simply stay "unknown" until Start call).
+  useEffect(() => {
+    let cancelled = false;
+    try {
+      navigator.permissions
+        ?.query({ name: "microphone" as never })
+        .then((status) => {
+          if (cancelled) return;
+          const apply = () =>
+            setMicState(status.state === "granted" ? "granted"
+              : status.state === "denied" ? "denied" : "unknown");
+          apply();
+          status.onchange = apply;
+        })
+        .catch(() => {});
+    } catch { /* permissions API absent — Start call is the probe */ }
+    return () => { cancelled = true; };
+  }, []);
 
   // Never leave capture/speech running past unmount.
   useEffect(() => () => {
+    callRef.current = false;
     cancelCapture();
     stopSpeaking();
-  }, [cancelCapture, stopSpeaking]);
+    stopVadLoop();
+  }, [cancelCapture, stopSpeaking, stopVadLoop]);
 
   return {
     phase,
@@ -482,10 +804,19 @@ export function useOperatorVoice({
     note,
     level,
     seconds,
+    mode,
+    setMode,
+    callActive,
+    muted,
+    micState,
+    startCall,
+    endCall,
+    setMuted,
     start,
     stopAndSend,
     cancelCapture,
     speak,
+    enqueueSpeech,
     stopSpeaking,
     clearError: () => { setError(""); setNote(""); },
   };

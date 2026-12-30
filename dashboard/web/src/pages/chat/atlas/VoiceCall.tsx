@@ -1,17 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { MicOff, PhoneOff } from "lucide-react";
+import { Mic, MicOff, Phone, PhoneOff } from "lucide-react";
 import atlasLogo from "../../../assets/atlas-logo.png";
 import BrainPill from "./BrainPill";
 import PushToTalk from "./PushToTalk";
 import { MIC_IOS_NOTE } from "./operator";
 import { isIOS, type OperatorVoice } from "./useOperatorVoice";
 
-/* Realtime call screen (Phase 4 UI over the cascaded pipeline):
-   orb + waveform + live captions + task chip. Tap the orb (or the
-   stop button) to interrupt — speech stops instantly and a running
-   turn is cancelled. Hold-to-talk is the same PTT as the composer;
-   captions are the same transcript, never a separate silo. */
+/* Hands-free call screen: opening it starts the call (one mic
+   permission tap), then just talk — silence ends your turn, Atlas
+   speaks the reply, talking over Atlas interrupts it. Hold-to-talk
+   is a toggle for noisy rooms. Captions are the same transcript as
+   the chat, never a separate silo. */
 const BARS = [14, 26, 42, 30, 52, 36, 22, 46, 58, 34, 24, 44, 28, 16];
 
 export default function VoiceCall({
@@ -33,8 +33,9 @@ export default function VoiceCall({
   onInterrupt: () => void;
   onClose: () => void;
 }) {
-  const [muted, setMuted] = useState(false);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const voiceRef = useRef(voice);
+  voiceRef.current = voice;
 
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
@@ -44,28 +45,37 @@ export default function VoiceCall({
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
+    // Opening the call screen is the permission tap.
+    void voiceRef.current.startCall();
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKey);
+      voiceRef.current.endCall();
     };
-  }, [onClose]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const state =
-    voice.phase === "recording" || voice.phase === "dictating"
-      ? "Listening"
-      : voice.phase === "transcribing"
-        ? "Transcribing"
-        : voice.phase === "speaking"
-          ? "Speaking — tap orb to interrupt"
-          : busy
-            ? activity || "Thinking"
-            : muted
-              ? "Muted"
-              : "Hold to talk";
+  const handsFree = voice.mode === "handsfree";
+  const state = !voice.callActive
+    ? voice.micState === "denied"
+      ? "Microphone blocked"
+      : "Tap Start call"
+    : voice.muted
+      ? "Muted"
+      : voice.phase === "recording" || voice.phase === "dictating"
+        ? "Listening — just talk"
+        : voice.phase === "transcribing"
+          ? "Transcribing…"
+          : voice.phase === "speaking"
+            ? "Speaking — talk to interrupt"
+            : busy
+              ? activity || "Thinking…"
+              : handsFree
+                ? "Listening — just talk"
+                : "Hold to talk";
 
   const end = () => {
-    voice.cancelCapture();
-    voice.stopSpeaking();
+    voice.endCall();
     onClose();
   };
 
@@ -77,6 +87,7 @@ export default function VoiceCall({
       <div className="atlas-call-state" role="status" aria-live="polite">
         {state}
         {(voice.phase === "recording" || voice.phase === "dictating") &&
+          voice.seconds > 0 &&
           ` · ${voice.seconds}s`}
       </div>
       <button
@@ -90,6 +101,7 @@ export default function VoiceCall({
         title={voice.phase === "speaking" || busy ? "Tap to interrupt" : undefined}
         onClick={() => {
           if (voice.phase === "speaking" || busy) onInterrupt();
+          else if (!voice.callActive) void voice.startCall();
         }}
       >
         <span className="atlas-ring" aria-hidden="true" />
@@ -108,7 +120,7 @@ export default function VoiceCall({
             key={i}
             style={{
               height: `${Math.round(
-                voice.phase === "recording"
+                voice.phase === "recording" || voice.phase === "listening"
                   ? 8 + h * (0.25 + voice.level)
                   : h,
               )}px`,
@@ -127,7 +139,9 @@ export default function VoiceCall({
         {assistantCaption && <p className="atlas-caption-atlas">{assistantCaption}</p>}
         {!userCaption && !assistantCaption && !voice.interim && (
           <p className="atlas-caption-dim">
-            Ask what your agents are doing, or tell Atlas what to delegate.
+            {handsFree
+              ? "Just talk — ask what your agents are doing, or tell Atlas what to delegate. Pause and Atlas answers."
+              : "Hold the mic, speak, let go. Ask what your agents are doing, or tell Atlas what to delegate."}
           </p>
         )}
       </div>
@@ -145,32 +159,69 @@ export default function VoiceCall({
       )}
       {isIOS() && <p className="atlas-call-ios">{MIC_IOS_NOTE}</p>}
 
+      <div
+        className="atlas-call-mode"
+        role="group"
+        aria-label="Voice mode"
+      >
+        <button
+          type="button"
+          aria-pressed={handsFree}
+          className={handsFree ? "on" : ""}
+          onClick={() => voice.setMode("handsfree")}
+        >
+          Hands-free
+        </button>
+        <button
+          type="button"
+          aria-pressed={!handsFree}
+          className={!handsFree ? "on" : ""}
+          onClick={() => voice.setMode("ptt")}
+        >
+          Hold to talk
+        </button>
+      </div>
+
       <div className="atlas-call-btns">
         <div className="atlas-call-btn-wrap">
           <button
             type="button"
-            className={`atlas-call-btn ${muted ? "muted" : ""}`}
-            aria-label={muted ? "Unmute microphone" : "Mute microphone"}
-            aria-pressed={muted}
-            onClick={() => {
-              setMuted((m) => !m);
-              if (!muted) voice.cancelCapture();
-            }}
+            className={`atlas-call-btn ${voice.muted ? "muted" : ""}`}
+            aria-label={voice.muted ? "Unmute microphone" : "Mute microphone"}
+            aria-pressed={voice.muted}
+            disabled={!voice.callActive}
+            onClick={() => voice.setMuted(!voice.muted)}
           >
-            <MicOff size={20} strokeWidth={1.75} aria-hidden="true" />
+            {voice.muted
+              ? <MicOff size={20} strokeWidth={1.75} aria-hidden="true" />
+              : <Mic size={20} strokeWidth={1.75} aria-hidden="true" />}
           </button>
-          <span>{muted ? "Unmute" : "Mute"}</span>
+          <span>{voice.muted ? "Unmute" : "Mute"}</span>
         </div>
-        <div className="atlas-call-btn-wrap">
-          <PushToTalk
-            voice={voice}
-            disabled={muted}
-            size={24}
-            className="atlas-call-ptt"
-            label="Hold to talk"
-          />
-          <span>Hold to talk</span>
-        </div>
+        {!voice.callActive ? (
+          <div className="atlas-call-btn-wrap">
+            <button
+              type="button"
+              className="atlas-call-btn start"
+              aria-label="Start call"
+              onClick={() => void voice.startCall()}
+            >
+              <Phone size={22} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+            <span>Start call</span>
+          </div>
+        ) : !handsFree ? (
+          <div className="atlas-call-btn-wrap">
+            <PushToTalk
+              voice={voice}
+              disabled={voice.muted}
+              size={24}
+              className="atlas-call-ptt"
+              label="Hold to talk"
+            />
+            <span>Hold to talk</span>
+          </div>
+        ) : null}
         <div className="atlas-call-btn-wrap">
           <button
             ref={closeRef}

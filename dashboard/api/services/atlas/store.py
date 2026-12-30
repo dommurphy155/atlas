@@ -169,7 +169,15 @@ SETTING_DEFAULTS: dict[str, str] = {
     "atlas_stt_model": "whisper-1",
     "atlas_tts_model": "gpt-4o-mini-tts",
     "atlas_tts_voice": "alloy",
-    "atlas_voice_provider": "openai",
+    # Voice legs: "auto" = local/no-key first (faster-whisper STT,
+    # Edge neural TTS, Piper local TTS), OpenAI only when a key is
+    # configured, browser speech as the last resort. Explicit values
+    # (whisper|openai / edge|piper|openai|browser) pin one leg.
+    "atlas_voice_provider": "auto",
+    "atlas_stt_provider": "auto",
+    "atlas_whisper_model": "tiny.en",
+    "atlas_edge_voice": "en-GB-RyanNeural",
+    "atlas_piper_voice": "",
 }
 
 SETTING_KEYS = frozenset(SETTING_DEFAULTS)
@@ -252,9 +260,28 @@ def validate_settings(values: dict[str, Any]) -> dict[str, str]:
             if not v.lower().endswith(".md"):
                 v += ".md"
         elif key in ("atlas_stt_model", "atlas_tts_model", "atlas_tts_voice",
-                     "atlas_voice_provider"):
+                     "atlas_voice_provider", "atlas_stt_provider",
+                     "atlas_whisper_model", "atlas_edge_voice"):
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", v):
                 raise ValueError(f"{key} is invalid")
+            if key == "atlas_voice_provider" and v not in (
+                    "auto", "edge", "piper", "openai", "browser"):
+                raise ValueError(
+                    "atlas_voice_provider must be auto, edge, piper, "
+                    "openai or browser")
+            if key == "atlas_stt_provider" and v not in (
+                    "auto", "whisper", "openai", "browser"):
+                raise ValueError(
+                    "atlas_stt_provider must be auto, whisper, openai "
+                    "or browser")
+        elif key == "atlas_piper_voice":
+            # Empty = auto-discover ~/.piper_voices/*.onnx. A value is
+            # a plain voice name or an absolute .onnx path (authed
+            # settings route only; never model-controlled).
+            if v and not re.fullmatch(
+                    r"([A-Za-z0-9][A-Za-z0-9._-]{0,99}|/[A-Za-z0-9._/-]+\.onnx)",
+                    v):
+                raise ValueError("atlas_piper_voice is invalid")
         if len(v) > 4096:
             raise ValueError(f"{key} too long")
         clean[key] = v

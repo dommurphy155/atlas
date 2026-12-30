@@ -746,11 +746,13 @@ export const api = {
                              permission_mode: permissionMode, effort }),
     }),
   chatSend: (sid: string, content: string, permissionMode = "", cwd = "",
-             attachmentIds: string[] = [], effort = "", model = "") =>
+             attachmentIds: string[] = [], effort = "", model = "",
+             lane = "") =>
     req<{ ok: boolean; queued?: boolean; session_id?: string; adopted?: boolean }>(`/chat/sessions/${sid}/message`, {
       method: "POST",
       body: JSON.stringify({ content, permission_mode: permissionMode, cwd,
-                             attachment_ids: attachmentIds, effort, model }),
+                             attachment_ids: attachmentIds, effort, model,
+                             lane }),
     }, SEND_TIMEOUT),
   // Composer attachment upload: JSON base64 (CSRF middleware requires
   // application/json mutations; no multipart dependency). Generous
