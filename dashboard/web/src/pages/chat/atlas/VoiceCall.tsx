@@ -1,6 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Mic, MicOff, Phone, PhoneOff } from "lucide-react";
+import { Bug, Mic, MicOff, Phone, PhoneOff } from "lucide-react";
 import atlasLogo from "../../../assets/atlas-logo.png";
 import BrainPill from "./BrainPill";
 import PushToTalk from "./PushToTalk";
@@ -12,6 +12,7 @@ import { isIOS, unlockAudio, unlockSpeech, type OperatorVoice } from "./useOpera
    speaks the reply, talking over Atlas interrupts it. Hold-to-talk
    is a toggle for noisy rooms. Captions are the same transcript as
    the chat, never a separate silo. */
+const DEBUG_KEY = "atlas.operator.voiceDebug.v1";
 const BARS = [14, 26, 42, 30, 52, 36, 22, 46, 58, 34, 24, 44, 28, 16];
 
 export default function VoiceCall({
@@ -38,6 +39,18 @@ export default function VoiceCall({
   onClose: () => void;
 }) {
   const closeRef = useRef<HTMLButtonElement>(null);
+  const [debugOn, setDebugOn] = useState(() => {
+    try { return localStorage.getItem(DEBUG_KEY) === "1"; }
+    catch { return false; }
+  });
+  const toggleDebug = () => {
+    setDebugOn((on) => {
+      try { localStorage.setItem(DEBUG_KEY, on ? "0" : "1"); }
+      catch { /* best-effort */ }
+      return !on;
+    });
+  };
+  const dbg = voice.debug;
   const voiceRef = useRef(voice);
   voiceRef.current = voice;
 
@@ -73,7 +86,7 @@ export default function VoiceCall({
           : voice.phase === "speaking"
             ? "Speaking — talk to interrupt"
             : busy
-              ? activity || "Thinking…"
+              ? activity || "Thinking — talk to redirect"
               : handsFree
                 ? "Listening — just talk"
                 : "Hold to talk";
@@ -87,7 +100,30 @@ export default function VoiceCall({
     <div className="atlas-call" role="dialog" aria-modal="true" aria-label="Atlas voice call">
       <div className="atlas-call-top">
         <BrainPill lane="voice" pin={pin} onPinChange={onPinChange} />
+        <button
+          type="button"
+          className={`atlas-call-debug-toggle ${debugOn ? "on" : ""}`}
+          aria-label="Toggle voice debug overlay"
+          aria-pressed={debugOn}
+          title="Voice debug"
+          onClick={toggleDebug}
+        >
+          <Bug size={16} strokeWidth={1.75} aria-hidden="true" />
+        </button>
       </div>
+      {debugOn && (
+        <div className="atlas-call-debug" aria-label="Voice debug">
+          <div>phase {dbg.phase} · atlas {dbg.atlasState}{busy ? " · busy" : ""}</div>
+          <div>
+            level {dbg.level.toFixed(3)} · floor {dbg.floor.toFixed(3)} ·
+            threshold {dbg.threshold.toFixed(3)}
+          </div>
+          <div>last VAD {dbg.lastEvent} · capture {dbg.capture}</div>
+          <div>mic {dbg.micSettings || "?"} · {dbg.sampleRate || "?"}Hz</div>
+          <div>interim “{dbg.interim || voice.interim || "—"}”</div>
+          <div>final “{dbg.finalTranscript || "—"}”</div>
+        </div>
+      )}
       <div className="atlas-call-state" role="status" aria-live="polite">
         {state}
         {(voice.phase === "recording" || voice.phase === "dictating") &&

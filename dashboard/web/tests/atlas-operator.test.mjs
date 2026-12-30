@@ -194,26 +194,79 @@ test("VAD: cough-length blip is not a turn", () => {
   assert.equal(vad.userSpeaking, false);
 });
 
-test("VAD: barge-in needs loud sustained speech, TTS echo ignored", () => {
+test("VAD: echo-level bleed ignored, normal speech barges in fast", () => {
   const vad = new vadMod.Vad();
   feed(vad, 0.002, 0, 1000);
-  // Atlas starts speaking; echo-level bleed never interrupts.
-  assert.deepEqual(feed(vad, 0.03, 1050, 4000, "speaking"), []);
-  // Guard window: even loud onset right at TTS start is ignored.
-  const vad2 = new vadMod.Vad();
-  feed(vad2, 0.002, 0, 1000);
-  assert.deepEqual(feed(vad2, 0.2, 1050, 1300, "speaking"), []);
-  // Real barge-in: loud + sustained past the guard.
-  const events = feed(vad, 0.18, 4050, 4800, "speaking");
+  const floorBefore = vad.noiseFloor;
+  // Atlas speaks for ~6s; echo-level bleed never interrupts AND
+  // must not adapt the floor up (the old bug: echo raised the
+  // floor, the barge bar rose with it, speech could not clear it).
+  assert.deepEqual(feed(vad, 0.03, 1050, 7000, "speaking"), []);
+  assert.ok(Math.abs(vad.noiseFloor - floorBefore) < 0.0005,
+    `floor adapted during TTS: ${floorBefore} -> ${vad.noiseFloor}`);
+  assert.ok(vad.lastThreshold < 0.045,
+    `barge threshold too high: ${vad.lastThreshold}`);
+  // Normal speech (not shouting) barges within ~250ms.
+  const events = feed(vad, 0.06, 7050, 7600, "speaking");
   assert.equal(events[0][0], "barge-in");
+  assert.ok(events[0][1] - 7050 <= 250, `barge took ${events[0][1] - 7050}ms`);
   assert.equal(vad.userSpeaking, true);
+  // The barge utterance ends on silence even if Atlas is still
+  // nominally speaking (TTS winding down).
+  const end = feed(vad, 0.002, 7650, 9000, "speaking");
+  assert.equal(end[0][0], "speech-end");
 });
 
-test("VAD: muted and thinking never start an utterance", () => {
+test("VAD: TTS guard window ignores onset pop, then barge works", () => {
+  const vad = new vadMod.Vad();
+  feed(vad, 0.002, 0, 1000);
+  assert.deepEqual(feed(vad, 0.2, 1050, 1250, "speaking"), []);
+  const events = feed(vad, 0.09, 1300, 2000, "speaking");
+  assert.equal(events[0][0], "barge-in");
+});
+
+test("VAD: talking while Atlas thinks barges in (redirect)", () => {
+  const vad = new vadMod.Vad();
+  feed(vad, 0.002, 0, 1000);
+  // Room tone while thinking: nothing, floor frozen.
+  const floorBefore = vad.noiseFloor;
+  assert.deepEqual(feed(vad, 0.004, 1050, 3000, "thinking"), []);
+  assert.ok(Math.abs(vad.noiseFloor - floorBefore) < 0.0005);
+  const events = feed(vad, 0.07, 3050, 3800, "thinking");
+  assert.equal(events[0][0], "barge-in");
+  assert.equal(vad.userSpeaking, true);
+  assert.equal(vad.lastEvent, "barge-in");
+  const end = feed(vad, 0.002, 3850, 5200, "thinking");
+  assert.equal(end[0][0], "speech-end");
+});
+
+test("VAD: muted never starts an utterance", () => {
   const vad = new vadMod.Vad();
   assert.deepEqual(feed(vad, 0.2, 0, 2000, "muted"), []);
-  assert.deepEqual(feed(vad, 0.2, 2050, 4000, "thinking"), []);
   assert.equal(vad.userSpeaking, false);
+});
+
+test("PCM: downsample to 16k, PCM16 encode clamps, pre-roll ring", () => {
+  const src = new Float32Array(4800).fill(0.5); // 100ms @48k
+  const down = vadMod.downsampleTo16k(src, 48000);
+  assert.equal(down.length, 1600);
+  assert.ok(Math.abs(down[0] - 0.5) < 0.001);
+  assert.equal(vadMod.downsampleTo16k(src, 16000).length, 4800);
+  const bytes = vadMod.pcm16Bytes(new Float32Array([0, 1, -1, 2, -2]));
+  const view = new DataView(bytes.buffer);
+  assert.deepEqual(
+    [0, 1, 2, 3, 4].map((i) => view.getInt16(i * 2, true)),
+    [0, 32767, -32767, 32767, -32767]);
+  // Pre-roll holds only the last ~600ms, oldest first.
+  const ring = new vadMod.PreRollBuffer(600);
+  ring.push(new Float32Array(16000).fill(0.1)); // 1s
+  ring.push(new Float32Array([0.9]));
+  const snap = ring.snapshot();
+  assert.equal(snap.length, 9600);
+  assert.equal(snap[snap.length - 1], Math.fround(0.9));
+  assert.ok(Math.abs(snap[0] - 0.1) < 0.001);
+  ring.clear();
+  assert.equal(ring.snapshot().length, 0);
 });
 
 test("VAD: utterance cap force-ends a stuck-open mic", () => {
@@ -256,6 +309,24 @@ test("call screen: brain dropdown, unlocked TTS audio, in-call speaks", () => {
   assert.match(voice, /couldn't play its voice reply/);
   assert.match(voice, /Server voice failed/);
   // Dropdown panel sits above the call overlay (z 95).
+  // Barge-in cancels the busy turn + drops the pending spoken reply.
+  assert.match(conv, /onBargeIn: \(\) => \{/);
+  assert.match(conv, /voiceTurnAfter\.current = null;/);
+  // Mic: AEC on, NS/AGC off (iPad speech mangling), mono.
+  assert.match(voice, /echoCancellation: true/);
+  assert.match(voice, /noiseSuppression: \{ ideal: false \}/);
+  assert.match(voice, /autoGainControl: \{ ideal: false \}/);
+  assert.match(voice, /channelCount: \{ ideal: 1 \}/);
+  // PCM pre-roll capture + live partial captions, recorder fallback.
+  assert.match(voice, /createScriptProcessor/);
+  assert.match(voice, /preRoll\.current\.snapshot\(\)/);
+  assert.match(voice, /partial: true, format: "pcm16"/);
+  assert.match(voice, /beginRecording\(stream\)/);
+  const api = read("src/lib/api.ts");
+  assert.match(api, /voice\/transcribe\$\{opts\?\.partial \? "\/partial" : ""\}/);
+  // Debug overlay toggle, persisted, default off.
+  assert.match(call, /atlas\.operator\.voiceDebug\.v1/);
+  assert.match(call, /atlas-call-debug/);
   const css = read("src/styles/shell.css");
   assert.match(css, /\.model-dropdown-panel \{\n  position:fixed; z-index:120;/);
 });

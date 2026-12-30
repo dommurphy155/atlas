@@ -113,6 +113,7 @@ class TestVoiceSettings:
         assert settings["atlas_voice_provider"] == "auto"
         assert settings["atlas_stt_provider"] == "auto"
         assert settings["atlas_whisper_model"] == "tiny.en"
+        assert settings["atlas_moonshine_model"] == "base"
         assert settings["atlas_edge_voice"] == "en-GB-RyanNeural"
 
     def test_provider_validation(self, atlas_db):
@@ -133,7 +134,7 @@ class TestSttChain:
             lambda audio, **kw: f"heard {len(audio)} bytes via moonshine")
         result = asyncio.run(voice.transcribe(b"fake-audio"))
         assert result["provider"] == "moonshine-local"
-        assert result["model"] == "moonshine-tiny-quantized"
+        assert result["model"] == "moonshine-base-quantized"
         assert "heard 10 bytes" in result["text"]
         assert result["latency_ms"] >= 0
 
@@ -603,6 +604,10 @@ class TestLocalSttOptimisation:
         monkeypatch.setattr(voice, "_has_module", lambda name: False)
         assert voice.warmup()["state"] == "unavailable"
         monkeypatch.setattr(voice, "_has_module", lambda name: True)
+        monkeypatch.setattr(voice, "_load_moonshine",
+                            lambda size="base": None)
+        monkeypatch.setattr(voice, "_moonshine_ready",
+                            lambda size="base": False)
         monkeypatch.setattr(voice, "_whisper_model_cached",
                             lambda name: False)
         monkeypatch.delenv("ATLAS_VOICE_WARMUP", raising=False)
@@ -654,6 +659,12 @@ class TestFillerAudio:
         voice._filler_mem.clear()
         voice._partial_cache.clear()
         monkeypatch.setattr(
+            voice, "_transcribe_moonshine",
+            lambda audio, **kw: (_ for _ in ()).throw(
+                RuntimeError("no moonshine")))
+        monkeypatch.setattr(voice, "_load_moonshine",
+                            lambda size="base": None)
+        monkeypatch.setattr(
             voice, "_transcribe_local",
             lambda audio, model, **kw: "partial words")
 
@@ -688,3 +699,309 @@ class TestFillerAudio:
         resp = client.post("/api/chat/atlas/voice/warm", json={})
         assert resp.status_code == 200, resp.text
         assert "stt" in resp.json() and "filler" in resp.json()
+
+
+class TestMoonshineBaseConditioningRescue:
+    """Base-by-default, audio conditioning, suspect rescue, names."""
+
+    def test_moonshine_model_setting(self, atlas_db):
+        from dashboard.api.services.atlas import store, voice
+        assert store.get_settings()["atlas_moonshine_model"] == "base"
+        store.set_settings({"atlas_moonshine_model": "tiny"})
+        assert voice._moonshine_size() == "tiny"
+        with pytest.raises(ValueError):
+            store.set_settings({"atlas_moonshine_model": "huge"})
+        with pytest.raises(ValueError):
+            store.set_settings({"atlas_moonshine_model": "../base"})
+        # Unknown stored value (legacy/hand-edited) falls back to base.
+        assert voice._moonshine_size(
+            {"atlas_moonshine_model": "wat"}) == "base"
+        assert voice._moonshine_size({}) == "base"
+
+    def test_moonshine_dir_per_size(self, atlas_db, monkeypatch, tmp_path):
+        from dashboard.api.services.atlas import voice
+        monkeypatch.setattr(voice, "_model_dir", lambda: str(tmp_path))
+        assert voice._moonshine_dir("base").name == \
+            "moonshine-base-quantized"
+        assert voice._moonshine_dir("tiny").name == \
+            "moonshine-tiny-quantized"
+        assert voice._moonshine_ready("base") is False
+        d = voice._moonshine_dir("base")
+        d.mkdir(parents=True)
+        for name in ("encoder_model.onnx", "decoder_model_merged.onnx",
+                     "tokenizer.json"):
+            (d / name).write_bytes(b"x")
+        assert voice._moonshine_ready("base") is True
+        assert voice._moonshine_ready("tiny") is False
+
+    def test_moonshine_past_shapes_derived_per_size(self, atlas_db):
+        # tiny = 6 layers x 8 heads x 36; base = 8 x 8 x 52. The
+        # KV cache must follow the decoder, not a hardcoded shape.
+        from dashboard.api.services.atlas import voice
+
+        class Inp:
+            def __init__(self, name, shape):
+                self.name, self.shape = name, shape
+
+        class Dec:
+            def __init__(self, layers, head_dim):
+                self._inputs = [Inp("input_ids", ["b", "s"])] + [
+                    Inp(f"past_key_values.{i}.{a}.{b}",
+                        ["b", 8, "past", head_dim])
+                    for i in range(layers)
+                    for a in ("decoder", "encoder")
+                    for b in ("key", "value")]
+
+            def get_inputs(self):
+                return self._inputs
+
+        tiny = voice._moonshine_past(Dec(6, 36))
+        assert len(tiny) == 24
+        assert tiny["past_key_values.5.encoder.value"].shape == (0, 8, 1, 36)
+        base = voice._moonshine_past(Dec(8, 52))
+        assert len(base) == 32
+        assert base["past_key_values.7.decoder.key"].shape == (0, 8, 1, 52)
+
+    def test_conditioning_quiet_dc_and_padding(self, atlas_db):
+        np = pytest.importorskip("numpy")
+        from dashboard.api.services.atlas import voice
+        t = np.arange(16000, dtype=np.float32) / 16000
+        quiet = 0.3 + 0.02 * np.sin(2 * np.pi * 200 * t)  # DC + quiet
+        out = voice._condition_audio(quiet.astype(np.float32))
+        assert out.size == 16000 + 8000  # 250ms pad each end
+        # pads stay quiet vs the normalised peak (FFT ringing only)
+        assert float(np.max(np.abs(out[:4000]))) < 0.15
+        assert float(np.max(np.abs(out[-4000:]))) < 0.15
+        assert abs(float(np.mean(out))) < 0.01  # DC gone
+        assert float(np.max(np.abs(out))) > 0.5  # normalised up
+        # Clipping attenuated; normal level left alone; silence
+        # not pumped into fake speech.
+        loud = voice._condition_audio(
+            (1.4 * np.sin(2 * np.pi * 200 * t)).astype(np.float32))
+        assert float(np.max(np.abs(loud))) <= 0.951
+        normal = voice._condition_audio(
+            (0.6 * np.sin(2 * np.pi * 200 * t)).astype(np.float32))
+        assert 0.5 < float(np.max(np.abs(normal))) < 0.7
+        silence = voice._condition_audio(
+            np.zeros(16000, dtype=np.float32))
+        assert float(np.max(np.abs(silence))) == 0.0
+        # Non-array (ffmpeg-missing BytesIO path) passes through.
+        sentinel = object()
+        assert voice._condition_audio(sentinel) is sentinel
+
+    def test_prepare_pcm16_and_container(self, atlas_db):
+        np = pytest.importorskip("numpy")
+        import io
+        import shutil
+        import wave
+
+        from dashboard.api.services.atlas import voice
+        t = np.arange(8000, dtype=np.float32) / 16000
+        quiet = (0.03 * np.sin(2 * np.pi * 200 * t))
+        pcm = (quiet * 32767).astype("<i2").tobytes()
+        stats = {}
+        out = voice._prepare_samples(pcm, True, stats)
+        assert stats["duration_s"] == 0.5
+        assert stats["peak"] < 0.05
+        assert float(np.max(np.abs(out))) > 0.5
+        if shutil.which("ffmpeg"):
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as wf:
+                wf.setnchannels(1); wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(pcm)
+            stats = {}
+            out = voice._prepare_samples(buf.getvalue(), False, stats)
+            assert abs(stats["duration_s"] - 0.5) < 0.05
+            assert float(np.max(np.abs(out))) > 0.5
+
+    def test_suspect_and_score(self, atlas_db):
+        from dashboard.api.services.atlas import voice
+        assert voice._transcript_suspect("", 4.0) == "empty"
+        assert voice._transcript_suspect("yes", 4.0) == "too-short"
+        assert voice._transcript_suspect("yes", 1.0) == ""
+        assert voice._transcript_suspect(
+            "thank you thank you thank you", 5.0) == "repeated-token"
+        assert voice._transcript_suspect(
+            "hmm hmm hmm hmm", 3.0) == "repeated-token"
+        assert voice._transcript_suspect(
+            "brrrt shhh krk", 3.0) == "no-vowels"
+        assert voice._transcript_suspect(
+            "ask Claude to check the dashboard build", 4.0) == ""
+        assert voice._transcript_score(
+            "ask Claude to check the dashboard build", 4.0) > \
+            voice._transcript_score("yes", 4.0) > \
+            voice._transcript_score("", 4.0)
+
+    def test_agent_name_correction_conservative(self, atlas_db):
+        from dashboard.api.services.atlas import voice
+        fix = voice._correct_agent_names
+        assert fix("ask clawed code to fix it") == \
+            "ask Claude Code to fix it"
+        assert fix("tell code x and hermis") == "tell Codex and Hermes"
+        assert fix("Atlas asked cord code to check") == \
+            "Atlas asked Claude Code to check"
+        assert fix("tell Kodak's and Hermes to stop") == \
+            "tell Codex and Hermes to stop"
+        assert fix("open code is timing out") == \
+            "OpenCode is timing out"
+        assert fix("ask open code to read the vault") == \
+            "ask OpenCode to read the vault"
+        assert fix("ask cloud to check") == "ask Claude to check"
+        assert fix("ask pie what time it is") == "ask Pi what time it is"
+        assert fix("atlas, what is claude doing") == \
+            "Atlas, what is Claude doing"
+        # Ordinary speech untouched.
+        assert fix("the cloud is grey over Wigan") == \
+            "the cloud is grey over Wigan"
+        assert fix("a slice of pie for tea") == "a slice of pie for tea"
+        assert fix("open the code editor please") == \
+            "open the code editor please"
+
+    def _fake_legs(self, monkeypatch, voice, moon_text, whisper_text,
+                   duration=4.0):
+        monkeypatch.setattr(voice, "_has_module", lambda name: True)
+        monkeypatch.setattr(voice, "_whisper_model_cached",
+                            lambda name: False)
+        seen = {}
+
+        def fake_moon(audio, **kw):
+            if kw.get("stats_out") is not None:
+                kw["stats_out"].update(
+                    duration_s=duration, rms=0.01, peak=0.05)
+            seen["moon_size"] = kw.get("size")
+            return moon_text
+
+        def fake_whisper(audio, model, **kw):
+            seen["whisper_model"] = model
+            if kw.get("stats_out") is not None:
+                kw["stats_out"].update(
+                    duration_s=duration, rms=0.01, peak=0.05)
+            return whisper_text
+
+        monkeypatch.setattr(voice, "_transcribe_moonshine", fake_moon)
+        monkeypatch.setattr(voice, "_transcribe_local", fake_whisper)
+        return seen
+
+    def test_suspect_moonshine_rescued_by_whisper(
+            self, atlas_db, monkeypatch):
+        from dashboard.api.services.atlas import voice
+        seen = self._fake_legs(
+            monkeypatch, voice, "",
+            "ask Claude to check the dashboard")
+        result = asyncio.run(voice.transcribe(b"audio"))
+        assert result["provider"] == "whisper-local"
+        assert result["model"] == "tiny.en"  # base.en not cached
+        assert result["fallback"] == "whisper:empty"
+        assert result["text"] == "ask Claude to check the dashboard"
+        assert seen["moon_size"] == "base"
+
+    def test_rescue_prefers_cached_base_en(self, atlas_db, monkeypatch):
+        from dashboard.api.services.atlas import voice
+        seen = self._fake_legs(monkeypatch, voice, "yes",
+                               "put the blue bin out on Tuesday")
+        monkeypatch.setattr(voice, "_whisper_model_cached",
+                            lambda name: name == "base.en")
+        result = asyncio.run(voice.transcribe(b"audio"))
+        assert result["provider"] == "whisper-local"
+        assert result["model"] == "base.en"
+        assert result["fallback"] == "whisper:too-short"
+        assert seen["whisper_model"] == "base.en"
+
+    def test_rescue_keeps_better_moonshine(self, atlas_db, monkeypatch):
+        from dashboard.api.services.atlas import voice
+        self._fake_legs(monkeypatch, voice, "yes", "")
+        result = asyncio.run(voice.transcribe(b"audio"))
+        assert result["provider"] == "moonshine-local"
+        assert result["text"] == "yes"
+        assert "fallback" not in result
+
+    def test_good_moonshine_no_rescue_and_pin_respected(
+            self, atlas_db, monkeypatch):
+        from dashboard.api.services.atlas import store, voice
+        seen = self._fake_legs(
+            monkeypatch, voice, "ask clawed to check the build",
+            "whisper should not run")
+        result = asyncio.run(voice.transcribe(b"audio"))
+        assert result["provider"] == "moonshine-local"
+        assert result["model"] == "moonshine-base-quantized"
+        assert result["text"] == "ask Claude to check the build"
+        assert "whisper_model" not in seen
+        # Explicit moonshine pin: suspect text is NOT rescued.
+        store.set_settings({"atlas_stt_provider": "moonshine"})
+        seen = self._fake_legs(monkeypatch, voice, "", "rescue text here")
+        result = asyncio.run(voice.transcribe(b"audio"))
+        assert result["provider"] == "moonshine-local"
+        assert result["text"] == ""
+        assert "whisper_model" not in seen
+
+    def test_partial_never_rescues(self, atlas_db, monkeypatch):
+        from dashboard.api.services.atlas import voice
+        seen = self._fake_legs(monkeypatch, voice, "", "rescue text")
+        voice._partial_cache.clear()
+        result = asyncio.run(voice.transcribe(
+            b"\x00\x00" * 800, partial=True, audio_format="pcm16"))
+        assert result["partial"] is True
+        assert result["provider"] == "moonshine-local"
+        assert "whisper_model" not in seen
+
+    def test_status_reports_moonshine_model(self, atlas_db, monkeypatch):
+        from dashboard.api.services.atlas import store, voice
+        monkeypatch.setattr(voice, "_has_module", lambda name: True)
+        monkeypatch.setattr(voice, "_piper_voice_path",
+                            lambda settings=None: "/voices/en_GB.onnx")
+        monkeypatch.setattr(voice, "_api_key", lambda: "")
+        monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "")
+        monkeypatch.setattr(voice, "_moonshine_ready",
+                            lambda size="base": False)
+        monkeypatch.setattr(voice, "_load_moonshine",
+                            lambda size="base": None)
+        status = voice.status()
+        assert status["stt"]["ready"] == "moonshine"
+        assert status["stt"]["model"] == "moonshine-base-quantized"
+        assert status["stt"]["moonshine_model"] == "base"
+        assert status["stt"]["moonshine_cached"] is False
+        store.set_settings({"atlas_moonshine_model": "tiny"})
+        status = voice.status()
+        assert status["stt"]["model"] == "moonshine-tiny-quantized"
+
+    def test_warmup_passive_never_downloads(self, atlas_db, monkeypatch):
+        import threading
+
+        from dashboard.api.services.atlas import voice
+        monkeypatch.setattr(voice, "_has_module", lambda name: True)
+        monkeypatch.setattr(voice, "_moonshine_ready",
+                            lambda size="base": False)
+        monkeypatch.setattr(voice, "_whisper_model_cached",
+                            lambda name: False)
+        monkeypatch.delenv("ATLAS_VOICE_WARMUP", raising=False)
+        voice._moon_sessions.pop("base", None)
+        voice._moon_warming.discard("base")
+        loaded = threading.Event()
+        monkeypatch.setattr(
+            voice, "_load_moonshine",
+            lambda size="base": loaded.set())
+        info = voice.warmup(_passive=True)
+        assert info["moonshine"] == {
+            "model": "moonshine-base-quantized", "state": "cold",
+            "cached": False}
+        assert not loaded.is_set()
+        # Call-open warmup does fetch/load base in the background.
+        info = voice.warmup()
+        assert info["moonshine"]["state"] == "warming"
+        assert loaded.wait(timeout=5)
+
+    def test_stt_logging_stats_no_transcript(
+            self, atlas_db, monkeypatch, caplog):
+        import logging
+
+        from dashboard.api.services.atlas import voice
+        self._fake_legs(monkeypatch, voice,
+                        "zebra banana helicopter", "unused")
+        with caplog.at_level(logging.INFO,
+                             logger="atlas.operator.voice"):
+            asyncio.run(voice.transcribe(b"audio"))
+        assert "provider=moonshine-local" in caplog.text
+        assert "model=moonshine-base-quantized" in caplog.text
+        assert "rms=0.01" in caplog.text and "peak=0.05" in caplog.text
+        assert "zebra" not in caplog.text

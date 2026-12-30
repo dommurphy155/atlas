@@ -930,13 +930,21 @@ export const api = {
       `/chat/atlas/brain?lane=${lane}${pin ? `&model=${encodeURIComponent(pin)}` : ""}`),
   // JSON base64 like attachments: CSRF middleware requires
   // application/json mutations, so no multipart here either.
-  atlasTranscribe: (audioBase64: string, mimeType: string, filename: string) =>
-    req<Record<string, unknown>>("/chat/atlas/voice/transcribe", {
-      method: "POST",
-      body: JSON.stringify({
-        audio_base64: audioBase64, mime_type: mimeType, filename,
-      }),
-    }, 120_000),
+  // partial: cumulative audio-so-far -> local-only greedy preview
+  // ({text, partial:true} or {busy:true} = keep previous preview).
+  // format:"pcm16" = raw PCM16LE 16kHz mono, the call-capture path.
+  atlasTranscribe: (
+    audioBase64: string, mimeType: string, filename: string,
+    opts?: { partial?: boolean; format?: string },
+  ) =>
+    req<Record<string, unknown>>(
+      `/chat/atlas/voice/transcribe${opts?.partial ? "/partial" : ""}`, {
+        method: "POST",
+        body: JSON.stringify({
+          audio_base64: audioBase64, mime_type: mimeType, filename,
+          ...(opts?.format ? { format: opts.format } : {}),
+        }),
+      }, opts?.partial ? 20_000 : 120_000),
   atlasTts: (text: string, overrides?: Record<string, string>) =>
     reqBlob("/chat/atlas/voice/tts",
       overrides ? { text, overrides } : { text }),

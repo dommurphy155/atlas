@@ -187,6 +187,10 @@ SETTING_DEFAULTS: dict[str, str] = {
     # base.en = better accuracy, roughly 2-3x the decode time;
     # small.en = better again, slower still. Pick per box.
     "atlas_whisper_model": "tiny.en",
+    # Moonshine is the auto STT lead. tiny (27MB) missed real iPad
+    # speech; base quantized (61MB, ~546ms vs tiny ~356ms on the
+    # VPS) is the default. tiny stays selectable for weak boxes.
+    "atlas_moonshine_model": "base",
     # Final-pass beam (partials always greedy beam=1 for latency).
     # 1 = greedy/fastest; 2-5 trades latency for accuracy.
     "atlas_whisper_beam_size": "1",
@@ -314,7 +318,8 @@ def validate_settings(values: dict[str, Any]) -> dict[str, str]:
                 v += ".md"
         elif key in ("atlas_stt_model", "atlas_tts_model", "atlas_tts_voice",
                      "atlas_voice_provider", "atlas_stt_provider",
-                     "atlas_whisper_model", "atlas_edge_voice",
+                     "atlas_whisper_model", "atlas_moonshine_model",
+                     "atlas_edge_voice",
                      "atlas_kokoro_voice", "atlas_kokoro_blend_voice",
                      "atlas_nvidia_stt_model", "atlas_nvidia_tts_model",
                      "atlas_nvidia_tts_voice", "atlas_nvidia_voice",
@@ -352,6 +357,12 @@ def validate_settings(values: dict[str, Any]) -> dict[str, str]:
                 raise ValueError(
                     "atlas_stt_provider must be auto, moonshine, "
                     "nvidia, whisper, openai or browser")
+            if key == "atlas_moonshine_model" and v not in (
+                    "tiny", "base"):
+                # Allowlist: the value becomes a model dir / HF path
+                # segment in voice.py.
+                raise ValueError(
+                    "atlas_moonshine_model must be tiny or base")
             if key == "atlas_whisper_model" and v not in (
                     "tiny.en", "base.en", "small.en", "medium.en",
                     "tiny", "base", "small", "medium",

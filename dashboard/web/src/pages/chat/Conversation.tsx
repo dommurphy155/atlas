@@ -682,15 +682,29 @@ export default function Conversation({
     () => isAtlas && isIOS() && !micNoteSeen());
   const voiceTurnAfter = useRef<string | null>(null);
   const spokenUpTo = useRef(0);
+  const sessionActiveRef = useRef(false);
+  sessionActiveRef.current = session.status === "active";
   const sendRef = useRef(onSend);
   sendRef.current = onSend;
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
   const voice = useOperatorVoice({
     busy: session.status === "active",
+    // Barge-in (talking over Atlas speaking/thinking): cancel the
+    // busy turn and drop its pending spoken reply, so the old
+    // answer never speaks over the redirect that follows.
+    onBargeIn: () => {
+      voiceTurnAfter.current = null;
+      spokenUpTo.current = 0;
+      if (sessionActiveRef.current) onCancelRef.current();
+    },
     onTranscript: (text) => {
       // Deterministic local "stop": never model-mediated (kill-switch
       // rule). Interrupts speech and any running turn instead of
       // sending the word as a message.
       if (/^(atlas[, ]+)?stop[.!]?$/i.test(text.trim())) {
+        voiceTurnAfter.current = null;
+        spokenUpTo.current = 0;
         voiceRef.current.stopSpeaking();
         onCancelRef.current();
         return;
@@ -711,8 +725,6 @@ export default function Conversation({
   });
   const voiceRef = useRef(voice);
   voiceRef.current = voice;
-  const onCancelRef = useRef(onCancel);
-  onCancelRef.current = onCancel;
   const proxyDownRef = useRef(proxyDown);
   proxyDownRef.current = proxyDown;
   const messagesRef = useRef(messages);
@@ -1597,6 +1609,8 @@ export default function Conversation({
           pin={session.model || ""}
           onPinChange={onModelChange}
           onInterrupt={() => {
+            voiceTurnAfter.current = null;
+            spokenUpTo.current = 0;
             voice.stopSpeaking();
             if (busy) onCancel();
           }}

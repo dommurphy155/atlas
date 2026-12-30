@@ -14,14 +14,20 @@ carry the call with no added delay.
 Route (settings ``atlas_stt_provider`` / ``atlas_voice_provider``,
 both default ``auto``):
 
-* STT auto: NVIDIA speech if configured -> local faster-whisper
-  (int8 CPU, ``tiny.en`` default —
-  measured ~1.3-1.7s for a 5.5s utterance on a 6-vCPU VPS, no key,
-  audio never leaves the box; ``base.en``/``small.en`` trade latency
-  for accuracy via ``atlas_whisper_model``) -> OpenAI Whisper only
-  when a key is already configured -> 501 ``{fallback: "browser"}``.
-  Partials (``transcribe(..., partial=True)``) are local-only,
-  greedy, and skip rather than queue behind a final pass.
+* STT auto (keyless, local): Moonshine base quantized
+  (``atlas_moonshine_model`` tiny|base, default base — tiny missed
+  real iPad speech; base measured ~546ms vs tiny ~356ms on the
+  VPS) -> local faster-whisper (int8 CPU, ``tiny.en`` default;
+  ``base.en``/``small.en`` via ``atlas_whisper_model``). Audio is
+  conditioned first (DC/highpass, quiet-audio normalisation,
+  250ms silence pads) and a suspect Moonshine final (empty /
+  too short for the audio / gibberish / repeated tokens) is
+  re-transcribed with Whisper (``base.en`` if cached, else the
+  configured model) and the better transcript wins. NVIDIA/OpenAI
+  speech are explicit pins only. No leg -> 501
+  ``{fallback: "browser"}``. Partials
+  (``transcribe(..., partial=True)``) are local-only, greedy, and
+  skip rather than queue behind a final pass.
 * TTS auto: NVIDIA speech if configured -> Microsoft Edge neural
   voices via the ``edge-tts``
   package (no key; measured first-audio ~0.6-1.3s on the same VPS)
@@ -52,6 +58,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import logging
 import os
 import re
 import threading
@@ -61,6 +68,11 @@ from pathlib import Path
 from typing import Any
 
 from . import store as atlas_store
+
+# STT decisions are logged with provider/model/latency + audio
+# stats (duration/RMS/peak) for debugging missed speech — never
+# transcript content.
+log = logging.getLogger("atlas.operator.voice")
 
 OPENAI_BASE = os.environ.get("ATLAS_OPENAI_BASE", "https://api.openai.com/v1")
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
@@ -406,10 +418,12 @@ def status() -> dict[str, Any]:
     tts_available = {"nvidia": nv_tts, "edge": edge, "piper": piper,
                      "kokoro": kokoro, "openai": openai}
     stt_ready = next((p for p in stt_chain if stt_available.get(p)), "")
-    # Warm the local fallback even when NVIDIA leads auto: if the
-    # hosted leg fails mid-call, local must not pay model load then.
-    if whisper and stt_provider in ("auto", "whisper"):
-        warmup()
+    # Warm the local legs passively (load if cached, never download
+    # as a status-poll side effect): a mid-call fallback must not
+    # pay model load then.
+    if stt_provider in ("auto", "moonshine", "whisper") and (
+            whisper or stt_available["moonshine"]):
+        warmup(_passive=True)
     tts_ready = next((p for p in tts_chain if tts_available.get(p)), "")
     model_name = settings.get("atlas_whisper_model") or "tiny.en"
     if tts_ready == "nvidia":
@@ -425,18 +439,36 @@ def status() -> dict[str, Any]:
     else:
         tts_voice = settings.get("atlas_edge_voice") or "en-GB-RyanNeural"
     fillers = filler_status(settings)
+    moon_size = _moonshine_size(settings)
+    moon_name = _moonshine_model_name(moon_size)
+    if stt_ready == "nvidia":
+        stt_model = settings.get("atlas_nvidia_stt_model") or NV_STT_MODEL
+    elif stt_ready == "moonshine":
+        stt_model = moon_name
+    else:
+        stt_model = model_name
     return {
         "configured": bool(stt_ready or tts_ready),
         "stt": {"provider": stt_provider, "ready": stt_ready,
                 "chain": stt_chain,
-                "model": ((settings.get("atlas_nvidia_stt_model") or NV_STT_MODEL)
-                          if stt_ready == "nvidia" else model_name),
+                "model": stt_model,
+                "moonshine_model": moon_size,
+                "moonshine_cached": _moonshine_ready(moon_size),
+                "moonshine_warmed": moon_size in _moon_sessions,
+                "whisper_model": model_name,
                 "local": stt_ready in ("whisper", "moonshine"),
-                "partial_supported": whisper and stt_provider != "browser",
-                "model_cached": _whisper_model_cached(model_name),
-                "warmed": _warm_state == "ready"
-                          and _whisper_model_name == model_name,
-                "warming": _warm_state == "warming",
+                "partial_supported": bool(
+                    (whisper or stt_available["moonshine"])
+                    and stt_provider != "browser"),
+                "model_cached": (_moonshine_ready(moon_size)
+                                 if stt_ready == "moonshine"
+                                 else _whisper_model_cached(model_name)),
+                "warmed": (moon_size in _moon_sessions
+                           if stt_ready == "moonshine"
+                           else _warm_state == "ready"
+                           and _whisper_model_name == model_name),
+                "warming": _warm_state == "warming"
+                           or moon_size in _moon_warming,
                 "beam_size": _int_setting(
                     settings, "atlas_whisper_beam_size", 1, 1, 5),
                 "vad_min_silence_ms": _int_setting(
@@ -483,18 +515,49 @@ _warm_model = ""
 _nv_probe_at = 0.0
 
 
-def warmup(force: bool = False) -> dict[str, Any]:
-    """Preload the whisper model in the background (first utterance
-    otherwise pays ~3s of model load mid-call). Idempotent; safe to
-    call on call-open / status. ``force`` (explicit warm endpoint)
-    may download the model; the passive path never does."""
+def warmup(force: bool = False, _passive: bool = False) -> dict[str, Any]:
+    """Preload local STT models in the background (first utterance
+    otherwise pays model load — or a 61MB Moonshine base download —
+    mid-call). Idempotent; safe to call on call-open / status.
+
+    Moonshine (the auto lead) downloads on call-open warmup so the
+    first utterance never waits on it; ``_passive`` (status poll)
+    only loads an already-cached model. Whisper downloads only on
+    ``force`` / ATLAS_VOICE_WARMUP=1, as before."""
     global _warm_state, _warm_model, _nv_probe_at
     settings = _settings()
-    # Resident Moonshine: first utterance must not pay model load.
-    if _moon_sessions is None and _has_module("onnxruntime"):
-        threading.Thread(target=lambda: _load_moonshine(),
-                         name="atlas-moonshine-warmup",
-                         daemon=True).start()
+    provider = settings.get("atlas_stt_provider") or "auto"
+    moon_size = _moonshine_size(settings)
+    moon_state = "skipped"
+    if provider in ("auto", "moonshine"):
+        if moon_size in _moon_sessions:
+            moon_state = "ready"
+        elif not (_has_module("onnxruntime")
+                  and _has_module("tokenizers")):
+            moon_state = "unavailable"
+        elif moon_size in _moon_warming:
+            moon_state = "warming"
+        elif _passive and not _moonshine_ready(moon_size) and not force \
+                and os.environ.get("ATLAS_VOICE_WARMUP", "").strip() != "1":
+            moon_state = "cold"
+        else:
+            moon_state = "warming"
+            _moon_warming.add(moon_size)
+
+            def _load_moon() -> None:
+                try:
+                    _load_moonshine(moon_size)
+                except Exception:  # noqa: BLE001 — first call retries
+                    log.warning("moonshine %s warmup failed", moon_size)
+                finally:
+                    _moon_warming.discard(moon_size)
+
+            threading.Thread(target=_load_moon,
+                             name="atlas-moonshine-warmup",
+                             daemon=True).start()
+    moon_info = {"model": _moonshine_model_name(moon_size),
+                 "state": moon_state,
+                 "cached": _moonshine_ready(moon_size)}
     # Background NVIDIA STT probe on call-open: if hosted speech is
     # down, the circuit opens before the first utterance instead of
     # adding its timeout to it. Throttled; silence WAV, no user audio.
@@ -519,14 +582,18 @@ def warmup(force: bool = False) -> dict[str, Any]:
     if (settings.get("atlas_stt_provider") or "auto") in (
             "browser", "openai", "nvidia"):
         return {"state": "skipped", "model": model_name,
+                "moonshine": moon_info,
                 "reason": "stt provider pinned away from local whisper"}
     if not _has_module("faster_whisper"):
         return {"state": "unavailable", "model": model_name,
+                "moonshine": moon_info,
                 "reason": "faster-whisper not installed"}
     if _warm_state == "ready" and _whisper_model_name == model_name:
-        return {"state": "ready", "model": model_name}
+        return {"state": "ready", "model": model_name,
+                "moonshine": moon_info}
     if _warm_state == "warming" and _warm_model == model_name:
-        return {"state": "warming", "model": model_name}
+        return {"state": "warming", "model": model_name,
+                "moonshine": moon_info}
     # Only preload a model that is already on disk on the passive
     # path: status() must never trigger a 75MB+ download as a side
     # effect. First-ever transcription (or force / ATLAS_VOICE_WARMUP=1)
@@ -534,6 +601,7 @@ def warmup(force: bool = False) -> dict[str, Any]:
     if not _whisper_model_cached(model_name) and not force and \
             os.environ.get("ATLAS_VOICE_WARMUP", "").strip() != "1":
         return {"state": "cold", "model": model_name,
+                "moonshine": moon_info,
                 "reason": "model not downloaded yet"}
     _warm_state, _warm_model = "warming", model_name
 
@@ -547,7 +615,8 @@ def warmup(force: bool = False) -> dict[str, Any]:
 
     threading.Thread(target=_load, name="atlas-voice-warmup",
                      daemon=True).start()
-    return {"state": "warming", "model": model_name}
+    return {"state": "warming", "model": model_name,
+            "moonshine": moon_info}
 
 
 # ---------------------------------------------------------------------------
@@ -627,74 +696,298 @@ def _pcm16_samples(audio: bytes):
         np.float32) / 32768.0
 
 
-# Moonshine tiny quantized: measured 2026-12-30 on Dominic's VPS,
-# 356ms single-core for 5s British sample, perfect transcript,
-# 27MB model, ~228MB RSS — 4x faster than faster-whisper tiny.en
-# (1412ms, WER 0.154) and Parakeet TDT int8 (1442ms, 617MB, 1GB
-# RSS). Keyless local STT lead; whisper stays fallback.
+# ---------------------------------------------------------------------------
+# Audio conditioning + transcript sanity (shared by local STT legs)
+# ---------------------------------------------------------------------------
+_SAMPLE_RATE = 16000
+_PAD_SAMPLES = _SAMPLE_RATE // 4  # 250ms of silence each end
+
+
+def _audio_stats(samples: Any) -> dict[str, float]:
+    """Duration/RMS/peak of raw decoded samples, for server-side
+    STT logging (never transcript content). {} if not samples."""
+    try:
+        import numpy as np
+    except ImportError:
+        return {}
+    if not isinstance(samples, np.ndarray) or samples.size == 0:
+        return {}
+    x = samples.astype(np.float64, copy=False).reshape(-1)
+    return {"duration_s": round(x.size / _SAMPLE_RATE, 3),
+            "rms": round(float(np.sqrt(np.mean(x * x))), 5),
+            "peak": round(float(np.max(np.abs(x))), 4)}
+
+
+def _condition_audio(samples: Any) -> Any:
+    """Make real-room audio legible to Moonshine/Whisper.
+
+    iPad speech arrives quiet, DC-offset, rumbly and clipped at
+    the edges by VAD — tiny Moonshine simply missed it. Steps, all
+    numpy: DC removal, FFT highpass (50-90Hz ramp; hum/rumble
+    gone, voice fundamentals untouched), peak-normalise
+    quiet audio only (capped gain so hiss is not pumped into fake
+    speech; near-silence left alone), attenuate clipping, and pad
+    250ms silence both ends so first/last syllables survive the
+    encoder's edge effects. Non-array input (ffmpeg missing ->
+    BytesIO for whisper's own decoder) passes through untouched."""
+    try:
+        import numpy as np
+    except ImportError:
+        return samples
+    if not isinstance(samples, np.ndarray) or samples.size == 0:
+        return samples
+    x = samples.astype(np.float32, copy=True).reshape(-1)
+    x -= float(np.mean(x))
+    # Pad first so the FFT highpass wraps silence into silence
+    # (no edge transient), then ramp 50->90Hz: mains hum/rumble
+    # gone, voice fundamentals (>=85Hz) essentially untouched.
+    pad = np.zeros(_PAD_SAMPLES, dtype=np.float32)
+    x = np.concatenate((pad, x, pad))
+    spectrum = np.fft.rfft(x)
+    freqs = np.fft.rfftfreq(x.size, d=1.0 / _SAMPLE_RATE)
+    spectrum *= np.clip((freqs - 50.0) / 40.0, 0.0, 1.0)
+    x = np.fft.irfft(spectrum, n=x.size).astype(np.float32)
+    peak = float(np.max(np.abs(x)))
+    if peak > 0.95:
+        x *= 0.95 / peak
+    elif 0.0015 < peak < 0.45:
+        x *= min(0.9 / peak, 40.0)
+    return x
+
+
+def _prepare_samples(audio: bytes, pcm16: bool,
+                     stats_out: dict[str, float] | None = None) -> Any:
+    """Decode (ffmpeg container / raw PCM16) -> stats -> conditioned."""
+    samples = _pcm16_samples(audio) if pcm16 else _decode_audio(audio)
+    if stats_out is not None:
+        stats_out.update(_audio_stats(samples))
+    return _condition_audio(samples)
+
+
+def _transcript_suspect(text: str, duration_s: float = 0.0) -> str:
+    """Why a final transcript looks wrong ("" = plausible).
+
+    Triggers a Whisper re-transcribe in auto; the better of the
+    two wins, so a false trigger costs latency, not accuracy."""
+    words = re.findall(r"[A-Za-z']+", text or "")
+    if not words:
+        return "empty"
+    if re.search(r"(.)\1{5,}", text):
+        return "repeated-chars"
+    lowered = [w.lower() for w in words]
+    for n in (1, 2):  # repeated token / phrase ("thank you" x3)
+        grams = [tuple(lowered[i:i + n])
+                 for i in range(len(lowered) - n + 1)]
+        if len(grams) >= 3:
+            top = max(set(grams), key=grams.count)
+            if grams.count(top) >= 3 \
+                    and grams.count(top) * n / len(lowered) >= 0.75:
+                return "repeated-token"
+    run = 1
+    for prev, cur in zip(lowered, lowered[1:]):
+        run = run + 1 if cur == prev else 1
+        if run >= 3:
+            return "repeated-token"
+    letters = "".join(words).lower()
+    if len(letters) >= 6:
+        vowels = sum(c in "aeiou" for c in letters)
+        if vowels / len(letters) < 0.16:
+            return "no-vowels"
+    if any(len(w) > 20 for w in words):
+        return "gibberish"
+    if len(words) >= 3 and sum(len(w) for w in words) / len(words) > 13:
+        return "gibberish"
+    if duration_s >= 3.0 and len(words) <= 1:
+        return "too-short"
+    if duration_s >= 6.0 and len(words) <= 2:
+        return "too-short"
+    return ""
+
+
+def _transcript_score(text: str, duration_s: float = 0.0) -> float:
+    """Rough plausibility, for picking Moonshine vs Whisper."""
+    words = re.findall(r"[A-Za-z']+", text or "")
+    if not words:
+        return -10.0
+    plausible = max(2.0, duration_s * 3.5) if duration_s else len(words)
+    score = min(float(len(words)), plausible)
+    letters = "".join(words).lower()
+    if letters:
+        vowel_ratio = sum(c in "aeiou" for c in letters) / len(letters)
+        score += 1.0 if 0.25 <= vowel_ratio <= 0.55 else -1.0
+    if len(words) >= 6 and len(set(w.lower() for w in words)) \
+            / len(words) < 0.5:
+        score -= 2.0
+    if _transcript_suspect(text, duration_s):
+        score -= 6.0
+    return score
+
+
+# Agent names STT mangles. Conservative: unambiguous mishearings
+# always, ambiguous words (cloud/pie/open code) only next to an
+# agent-ish verb, so ordinary speech is left alone.
+_AGENT_NAME_FIXES: list[tuple[str, Any]] = [
+    (r"\bcloud code\b", "Claude Code"),
+    (r"\bclawed code\b", "Claude Code"),
+    (r"\bclaud code\b", "Claude Code"),
+    # Measured on Piper en_GB bench: both Moonshines hear
+    # "Cord code", base hears "tell Kodak's" for Codex.
+    (r"\bcord,? code\b", "Claude Code"),
+    (r"\b(ask|tell|get|have) kodak'?s?\b",
+     lambda m: f"{m.group(1)} Codex"),
+    (r"\bclaude code\b", "Claude Code"),
+    (r"\bclawed\b", "Claude"),
+    (r"\bclaud\b", "Claude"),
+    (r"\bcode x\b", "Codex"),
+    (r"\bco dex\b", "Codex"),
+    (r"\bcode ex\b", "Codex"),
+    (r"\bhermis\b", "Hermes"),
+    (r"\bhermy's\b", "Hermes"),
+    (r"\bermes\b", "Hermes"),
+    (r"\bat lass\b", "Atlas"),
+    (r"\batless\b", "Atlas"),
+    (r"\b(ask|tell|get|have|using|use|with|to|and) open code\b",
+     lambda m: f"{m.group(1)} OpenCode"),
+    (r"\bopen code (is|has|can|should|keeps|agent)\b",
+     lambda m: f"OpenCode {m.group(1)}"),
+    (r"\b(ask|tell|get|have) cloud\b",
+     lambda m: f"{m.group(1)} Claude"),
+    (r"\b(ask|tell|get|have) pie\b",
+     lambda m: f"{m.group(1)} Pi"),
+    (r"\b(ask|tell|get|have) pi\b",
+     lambda m: f"{m.group(1)} Pi"),
+    (r"\bpi agent\b", "Pi agent"),
+    (r"\bclaude\b", "Claude"),
+    (r"\bcodex\b", "Codex"),
+    (r"\bhermes\b", "Hermes"),
+    (r"\bopencode\b", "OpenCode"),
+    (r"\batlas\b", "Atlas"),
+]
+
+
+def _correct_agent_names(text: str) -> str:
+    for pattern, replacement in _AGENT_NAME_FIXES:
+        text = re.sub(pattern, replacement, text, flags=re.IGNORECASE)
+    return text
+
+
+def _log_stt(provider: str, model: str, started: float, partial: bool,
+             stats: dict[str, float], text: str, note: str = "") -> None:
+    log.info(
+        "stt provider=%s model=%s latency_ms=%d partial=%s "
+        "duration_s=%s rms=%s peak=%s chars=%d%s",
+        provider, model, round((time.monotonic() - started) * 1000),
+        partial, stats.get("duration_s", "?"), stats.get("rms", "?"),
+        stats.get("peak", "?"), len(text or ""),
+        f" {note}" if note else "")
+
+
+# Moonshine quantized: tiny measured 2026-12-30 on Dominic's VPS,
+# 356ms single-core for 5s British sample, 27MB — but it missed
+# real iPad speech, so base (61MB, ~546ms) is the default and
+# tiny stays selectable (atlas_moonshine_model). Keyless local
+# STT lead; whisper stays fallback.
 _moon_lock = threading.Lock()
-_moon_sessions: Any = None
+_moon_load_lock = threading.Lock()
+_moon_sessions: dict[str, Any] = {}
+_moon_warming: set[str] = set()
 
 
-def _moonshine_dir() -> Path:
-    return Path(_model_dir()) / "moonshine-tiny-quantized"
+def _moonshine_size(settings: dict[str, str] | None = None) -> str:
+    settings = settings if settings is not None else _settings()
+    size = str(settings.get("atlas_moonshine_model") or "base") \
+        .strip().lower()
+    return size if size in ("tiny", "base") else "base"
 
 
-def _moonshine_ready() -> bool:
-    d = _moonshine_dir()
+def _moonshine_model_name(size: str) -> str:
+    return f"moonshine-{size}-quantized"
+
+
+def _moonshine_dir(size: str = "base") -> Path:
+    return Path(_model_dir()) / _moonshine_model_name(size)
+
+
+def _moonshine_ready(size: str = "base") -> bool:
+    d = _moonshine_dir(size)
     return all((d / f).is_file() for f in
                ("encoder_model.onnx", "decoder_model_merged.onnx",
                 "tokenizer.json"))
 
 
-def _moonshine_download() -> None:
-    """Unauthenticated HF download (no key/account), ~29MB."""
+def _moonshine_download(size: str = "base") -> None:
+    """Unauthenticated HF download (no key/account): tiny ~28MB,
+    base ~63MB. Written via .tmp + replace so an interrupted
+    download never looks like a ready model."""
     import httpx
-    d = _moonshine_dir()
+    d = _moonshine_dir(size)
     d.mkdir(parents=True, exist_ok=True)
-    base = ("https://huggingface.co/UsefulSensors/moonshine/resolve/"
-            "main/onnx/merged/tiny/quantized/")
-    for name in ("encoder_model.onnx", "decoder_model_merged.onnx"):
-        if not (d / name).is_file():
-            r = httpx.get(base + name, follow_redirects=True, timeout=120)
-            r.raise_for_status()
-            (d / name).write_bytes(r.content)
-    if not (d / "tokenizer.json").is_file():
-        r = httpx.get(
-            "https://huggingface.co/UsefulSensors/moonshine/resolve/"
-            "main/tokenizer.json", follow_redirects=True, timeout=60)
+    # Repo moved UsefulSensors -> moonshine-ai and the root
+    # tokenizer.json vanished in the restructure (verified
+    # 2026-12-30: 404 "Entry not found"); the per-size
+    # ctranslate2 tokenizer is the same vocab for tiny and base.
+    root = "https://huggingface.co/moonshine-ai/moonshine/resolve/main/"
+    base = root + f"onnx/merged/{size}/quantized/"
+    urls = {name: base + name for name in
+            ("encoder_model.onnx", "decoder_model_merged.onnx")}
+    urls["tokenizer.json"] = root + f"ctranslate2/{size}/tokenizer.json"
+    for name, url in urls.items():
+        if (d / name).is_file():
+            continue
+        r = httpx.get(url, follow_redirects=True, timeout=180)
         r.raise_for_status()
-        (d / "tokenizer.json").write_bytes(r.content)
+        tmp = d / (name + ".tmp")
+        tmp.write_bytes(r.content)
+        os.replace(tmp, d / name)
 
 
-def _load_moonshine():
-    global _moon_sessions
-    if _moon_sessions is not None:
-        return _moon_sessions
-    if not _moonshine_ready():
-        _moonshine_download()
-    import onnxruntime as ort
-    from tokenizers import Tokenizer
-    # Single-threaded measured fastest (ORT threading overhead).
-    so = ort.SessionOptions()
-    so.intra_op_num_threads = 1
-    so.inter_op_num_threads = 1
-    d = _moonshine_dir()
-    enc = ort.InferenceSession(str(d / "encoder_model.onnx"),
-                               sess_options=so)
-    dec = ort.InferenceSession(str(d / "decoder_model_merged.onnx"),
-                               sess_options=so)
-    tok = Tokenizer.from_file(str(d / "tokenizer.json"))
-    _moon_sessions = (enc, dec, tok)
-    return _moon_sessions
+def _load_moonshine(size: str = "base"):
+    if size in _moon_sessions:
+        return _moon_sessions[size]
+    with _moon_load_lock:
+        if size in _moon_sessions:
+            return _moon_sessions[size]
+        if not _moonshine_ready(size):
+            _moonshine_download(size)
+        import onnxruntime as ort
+        from tokenizers import Tokenizer
+        # Single-threaded measured fastest (ORT threading overhead).
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = 1
+        so.inter_op_num_threads = 1
+        d = _moonshine_dir(size)
+        enc = ort.InferenceSession(str(d / "encoder_model.onnx"),
+                                   sess_options=so)
+        dec = ort.InferenceSession(str(d / "decoder_model_merged.onnx"),
+                                   sess_options=so)
+        tok = Tokenizer.from_file(str(d / "tokenizer.json"))
+        _moon_sessions[size] = (enc, dec, tok)
+        return _moon_sessions[size]
+
+
+def _moonshine_past(dec: Any) -> dict[str, Any]:
+    """Empty KV cache shaped from the decoder's own inputs: tiny is
+    6 layers x 8 heads x 36, base is 8 x 8 x 52 — deriving it
+    keeps both (and any future size) working."""
+    import numpy as np
+    past = {}
+    for inp in dec.get_inputs():
+        if inp.name.startswith("past_key_values."):
+            heads = inp.shape[1] if isinstance(inp.shape[1], int) else 8
+            head_dim = inp.shape[3] if isinstance(inp.shape[3], int) else 36
+            past[inp.name] = np.zeros((0, heads, 1, head_dim),
+                                      dtype=np.float32)
+    return past
 
 
 def _transcribe_moonshine(audio: bytes, *, pcm16: bool = False,
-                          partial: bool = False) -> str:
+                          partial: bool = False,
+                          size: str | None = None,
+                          stats_out: dict[str, float] | None = None) -> str:
     """Vendored Moonshine generate loop (MIT, UsefulSensors);
     deps onnxruntime+numpy+tokenizers only."""
     import numpy as np
-    samples = _pcm16_samples(audio) if pcm16 else _decode_audio(audio)
+    samples = _prepare_samples(audio, pcm16, stats_out)
     if not hasattr(samples, "shape"):
         raise VoiceUpstreamError("could not decode audio for moonshine")
     if partial:
@@ -703,17 +996,14 @@ def _transcribe_moonshine(audio: bytes, *, pcm16: bool = False,
     else:
         _moon_lock.acquire()
     try:
-        enc, dec, tok = _load_moonshine()
+        enc, dec, tok = _load_moonshine(size or _moonshine_size())
         audio_in = samples[None, :].astype(np.float32)
         mask = np.ones_like(audio_in, dtype=np.int64)
         enc_inputs = {"input_values": audio_in}
         if "attention_mask" in [i.name for i in enc.get_inputs()]:
             enc_inputs["attention_mask"] = mask
         hidden = enc.run(None, enc_inputs)[0]
-        past = {f"past_key_values.{i}.{a}.{b}": np.zeros(
-                    (0, 8, 1, 36), dtype=np.float32)
-                for i in range(6) for a in ("decoder", "encoder")
-                for b in ("key", "value")}
+        past = _moonshine_past(dec)
         dec_names = [i.name for i in dec.get_inputs()]
         tokens = [1]
         input_ids = [tokens]
@@ -740,9 +1030,10 @@ def _transcribe_moonshine(audio: bytes, *, pcm16: bool = False,
 
 def _transcribe_local(audio: bytes, model_name: str, *,
                       partial: bool = False, pcm16: bool = False,
-                      settings: dict[str, str] | None = None) -> str:
+                      settings: dict[str, str] | None = None,
+                      stats_out: dict[str, float] | None = None) -> str:
     settings = settings if settings is not None else _settings()
-    decoded = _pcm16_samples(audio) if pcm16 else _decode_audio(audio)
+    decoded = _prepare_samples(audio, pcm16, stats_out)
     # Inference is not thread-safe per model instance in practice;
     # serialise utterances (one caller, short clips). A partial
     # never queues: if a final (or another partial) holds the model,
@@ -853,7 +1144,49 @@ async def _transcribe_nvidia(audio: bytes, filename: str,
 # Last partial result, keyed by audio hash: a client ticking faster
 # than speech changes re-posts near-identical buffers; identical
 # bytes answer instantly instead of re-decoding.
-_partial_cache: dict[str, str] = {}
+# value = (text, provider, model)
+_partial_cache: dict[str, tuple[str, str, str]] = {}
+
+
+def _fallback_whisper_model(settings: dict[str, str]) -> str:
+    """Whisper model for suspect-Moonshine rescue: base.en when it
+    is already on disk (better ears, no surprise download), else
+    the configured model (tiny.en by default)."""
+    if _whisper_model_cached("base.en"):
+        return "base.en"
+    return settings.get("atlas_whisper_model") or "tiny.en"
+
+
+async def _whisper_rescue(audio: bytes, pcm16: bool,
+                          settings: dict[str, str], moon_text: str,
+                          reason: str, duration_s: float,
+                          started: float) -> dict[str, Any] | None:
+    """Re-transcribe a suspect Moonshine final with Whisper and
+    keep the better transcript. None = rescue unavailable/failed
+    or Moonshine still scored better (caller keeps Moonshine)."""
+    if not _has_module("faster_whisper"):
+        return None
+    model = _fallback_whisper_model(settings)
+    stats: dict[str, float] = {}
+    try:
+        text = await asyncio.to_thread(
+            _transcribe_local, audio, model, pcm16=pcm16,
+            settings=settings, stats_out=stats)
+    except Exception as exc:  # noqa: BLE001 — keep Moonshine text
+        log.warning("stt whisper rescue failed model=%s reason=%s: %s",
+                    model, reason, exc)
+        return None
+    text = _correct_agent_names(text)
+    moon_score = _transcript_score(moon_text, duration_s)
+    whisper_score = _transcript_score(text, duration_s)
+    _log_stt("whisper-local", model, started, False, stats, text,
+             note=f"rescue={reason} moon_score={moon_score:.1f} "
+                  f"whisper_score={whisper_score:.1f} "
+                  f"picked={'whisper' if whisper_score > moon_score else 'moonshine'}")
+    if whisper_score <= moon_score:
+        return None
+    return {"text": text, "provider": "whisper-local", "model": model,
+            "fallback": f"whisper:{reason}"}
 
 
 async def transcribe(audio: bytes, filename: str = "audio.webm",
@@ -883,14 +1216,16 @@ async def transcribe(audio: bytes, filename: str = "audio.webm",
         chain = []
     started = time.monotonic()
     model_name = settings.get("atlas_whisper_model") or "tiny.en"
+    moon_size = _moonshine_size(settings)
+    moon_name = _moonshine_model_name(moon_size)
     cache_key = ""
     if partial:
         cache_key = hashlib.sha256(
-            model_name.encode() + b"\0" + audio).hexdigest()
+            f"{moon_name}\0{model_name}\0".encode() + audio).hexdigest()
         hit = _partial_cache.get(cache_key)
         if hit is not None:
-            return {"text": hit, "provider": "whisper-local",
-                    "model": model_name, "partial": True,
+            return {"text": hit[0], "provider": hit[1],
+                    "model": hit[2], "partial": True,
                     "final": False, "cached": True,
                     "latency_ms": round(
                         (time.monotonic() - started) * 1000)}
@@ -920,14 +1255,37 @@ async def transcribe(audio: bytes, filename: str = "audio.webm",
                     errors.append("moonshine deps not installed")
                     continue
                 attempted = True
+                stats: dict[str, float] = {}
                 text = await asyncio.to_thread(
                     _transcribe_moonshine, audio,
-                    pcm16=pcm16, partial=partial)
+                    pcm16=pcm16, partial=partial, size=moon_size,
+                    stats_out=stats)
+                text = _correct_agent_names(text)
+                duration_s = stats.get("duration_s", 0.0)
+                reason = "" if partial else _transcript_suspect(
+                    text, duration_s)
+                _log_stt("moonshine-local", moon_name, started, partial,
+                         stats, text,
+                         note=f"suspect={reason}" if reason else "")
+                if reason and "whisper" in chain:
+                    # Suspect final: Whisper gets a second listen
+                    # and the better transcript wins. A moonshine
+                    # pin (no whisper in chain) is respected.
+                    rescue = await _whisper_rescue(
+                        audio, pcm16, settings, text, reason,
+                        duration_s, started)
+                    if rescue is not None:
+                        rescue.update(
+                            partial=False, final=True,
+                            latency_ms=round(
+                                (time.monotonic() - started) * 1000))
+                        return rescue
                 if partial:
                     _partial_cache.clear()
-                    _partial_cache[cache_key] = text
+                    _partial_cache[cache_key] = (
+                        text, "moonshine-local", moon_name)
                 return {"text": text, "provider": "moonshine-local",
-                        "model": "moonshine-tiny-quantized",
+                        "model": moon_name,
                         "partial": partial, "final": not partial,
                         "latency_ms": round(
                             (time.monotonic() - started) * 1000)}
@@ -936,12 +1294,18 @@ async def transcribe(audio: bytes, filename: str = "audio.webm",
                     errors.append("faster-whisper not installed")
                     continue
                 attempted = True
+                wstats: dict[str, float] = {}
                 text = await asyncio.to_thread(
                     _transcribe_local, audio, model_name,
-                    partial=partial, pcm16=pcm16, settings=settings)
+                    partial=partial, pcm16=pcm16, settings=settings,
+                    stats_out=wstats)
+                text = _correct_agent_names(text)
+                _log_stt("whisper-local", model_name, started, partial,
+                         wstats, text)
                 if partial:
                     _partial_cache.clear()
-                    _partial_cache[cache_key] = text
+                    _partial_cache[cache_key] = (
+                        text, "whisper-local", model_name)
                 return {"text": text, "provider": "whisper-local",
                         "model": model_name,
                         "partial": partial, "final": not partial,
@@ -960,8 +1324,9 @@ async def transcribe(audio: bytes, filename: str = "audio.webm",
                 (time.monotonic() - started) * 1000))
             return result
         except VoiceBusyError:
-            return {"text": "", "provider": "whisper-local",
-                    "model": model_name, "partial": True,
+            return {"text": "", "provider": f"{leg}-local",
+                    "model": moon_name if leg == "moonshine"
+                    else model_name, "partial": True,
                     "final": False, "busy": True,
                     "latency_ms": round(
                         (time.monotonic() - started) * 1000)}

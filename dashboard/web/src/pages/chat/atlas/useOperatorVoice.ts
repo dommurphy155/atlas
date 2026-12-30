@@ -11,7 +11,10 @@ import {
   sentenceChunks,
   transcriptOf,
 } from "./operator";
-import { Vad, rmsLevel, type VadAtlasState, type VadMode } from "./vad";
+import {
+  PCM_RATE, PreRollBuffer, Vad, downsampleTo16k, pcm16Bytes, rmsLevel,
+  type VadAtlasState, type VadMode,
+} from "./vad";
 
 /* Hands-free voice call + push-to-talk for Atlas Operator.
  *
@@ -24,11 +27,20 @@ import { Vad, rmsLevel, type VadAtlasState, type VadMode } from "./vad";
  * and the mic is already listening. Hold-to-talk remains as an
  * optional mode (composer button + call-screen toggle).
  *
- * Echo: getUserMedia asks for echoCancellation/noiseSuppression/
- * autoGainControl, the VAD ignores the TTS guard window and demands
- * louder sustained speech for barge-in, and nothing is recorded
- * while Atlas speaks unless barge-in fires — Atlas never transcribes
- * itself.
+ * Echo: getUserMedia asks for echoCancellation but NOT
+ * noiseSuppression/autoGainControl (both mangle quiet iPad speech
+ * before STT sees it), the VAD ignores the TTS guard window and
+ * demands sustained speech above an echo-level bar for barge-in,
+ * and the noise floor never adapts on Atlas's own voice.
+ *
+ * Capture: raw PCM runs continuously into a ~600ms pre-roll ring
+ * (ScriptProcessor; MediaRecorder is the fallback where PCM capture
+ * is unavailable), so utterances keep their first word. While the
+ * user talks, cumulative PCM16 goes to the partial endpoint every
+ * ~900ms for a live interim caption; speech-end sends the final.
+ * Barge-in (speaking or thinking) stops TTS and fires onBargeIn so
+ * the caller cancels the busy turn — the new utterance is a
+ * redirect, and the old reply never speaks.
  *
  * Fallbacks, in order, never a dead end: server STT/TTS -> browser
  * dictation/speechSynthesis (labelled honestly) -> text.
@@ -56,16 +68,27 @@ const MIC_NOTE_SEEN_KEY = "atlas.operator.micNoteSeen.v1";
 const MODE_KEY = "atlas.operator.voiceMode.v1";
 
 /* One mic stream per launch, shared by every Atlas pane/call screen. */
+/* AEC on (barge-in depends on it); NS/AGC off — they pump and
+ * clip quiet speech on iPad and STT does better on the raw signal.
+ * ideal:false so a browser that cannot disable them still opens. */
+const MIC_CONSTRAINTS = {
+  echoCancellation: true,
+  noiseSuppression: { ideal: false },
+  autoGainControl: { ideal: false },
+  channelCount: { ideal: 1 },
+};
+
 let sharedStream: MediaStream | null = null;
 async function micStream(): Promise<MediaStream> {
-  if (sharedStream && sharedStream.getAudioTracks().some((t) => t.readyState === "live"))
+  if (sharedStream && sharedStream.getAudioTracks().some((t) => t.readyState === "live")) {
+    // A stream opened by an older build/launch may still carry
+    // NS/AGC; re-apply the current constraints best-effort.
+    await Promise.all(sharedStream.getAudioTracks().map((t) =>
+      t.applyConstraints(MIC_CONSTRAINTS).catch(() => {})));
     return sharedStream;
+  }
   sharedStream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-    },
+    audio: MIC_CONSTRAINTS,
   });
   return sharedStream;
 }
@@ -164,7 +187,23 @@ export function micErrorMessage(name: string): string {
   }
 }
 
+/** Live voice diagnostics for the call-screen debug overlay. */
+export type VoiceDebug = {
+  phase: VoicePhase;
+  atlasState: VadAtlasState;
+  level: number; // raw RMS 0..1
+  floor: number;
+  threshold: number;
+  lastEvent: string;
+  interim: string;
+  finalTranscript: string;
+  micSettings: string;
+  sampleRate: number;
+  capture: string; // "pcm16+preroll" | "mediarecorder" | "dictation"
+};
+
 export type OperatorVoice = {
+  debug: VoiceDebug;
   phase: VoicePhase;
   interim: string;
   error: string;
@@ -190,10 +229,14 @@ export type OperatorVoice = {
 
 export function useOperatorVoice({
   onTranscript,
+  onBargeIn,
   busy = false,
 }: {
   onTranscript: (text: string) => void;
-  /** A turn is running: VAD holds off starting a new utterance. */
+  /** User talked over Atlas (speaking or thinking): caller cancels
+   *  the busy turn and drops its pending spoken reply. */
+  onBargeIn?: () => void;
+  /** A turn is running: speech now barges in and redirects it. */
   busy?: boolean;
 }): OperatorVoice {
   const [phase, setPhase] = useState<VoicePhase>("idle");
@@ -210,6 +253,11 @@ export function useOperatorVoice({
     }
   });
   const [callActive, setCallActive] = useState(false);
+  const [debug, setDebug] = useState<VoiceDebug>({
+    phase: "idle", atlasState: "listening", level: 0, floor: 0,
+    threshold: 0, lastEvent: "—", interim: "", finalTranscript: "",
+    micSettings: "", sampleRate: 0, capture: "—",
+  });
   const [muted, setMutedState] = useState(false);
   const [micState, setMicState] = useState<MicState>("unknown");
 
@@ -241,6 +289,44 @@ export function useOperatorVoice({
   const dictationLoop = useRef(false);
   const fillerTimer = useRef(0);
   const enqueueRef = useRef<(text: string) => void>(() => {});
+  const onBargeInRef = useRef(onBargeIn);
+  onBargeInRef.current = onBargeIn;
+  const interimRef = useRef("");
+  interimRef.current = interim;
+  // PCM capture: pre-roll ring + current utterance chunks (16kHz).
+  const preRoll = useRef(new PreRollBuffer());
+  const utteranceChunks = useRef<Float32Array[]>([]);
+  const utteranceActive = useRef(false);
+  const utteranceId = useRef(0);
+  const partialTimer = useRef(0);
+  const partialInFlight = useRef(false);
+  const pcmAvailable = useRef(false);
+  const captureRate = useRef(0);
+  const micSettingsRef = useRef("");
+  const micRateRef = useRef(0);
+  const atlasStateRef = useRef<VadAtlasState>("listening");
+  const rawLevelRef = useRef(0);
+  const finalTranscriptRef = useRef("");
+  const lastDebugAt = useRef(0);
+
+  const updateDebug = useCallback((over: Partial<VoiceDebug> = {}) => {
+    lastDebugAt.current = Date.now();
+    setDebug({
+      phase: phaseRef.current,
+      atlasState: atlasStateRef.current,
+      level: rawLevelRef.current,
+      floor: vad.current.noiseFloor,
+      threshold: vad.current.lastThreshold,
+      lastEvent: vad.current.lastEvent || "—",
+      interim: interimRef.current,
+      finalTranscript: finalTranscriptRef.current,
+      micSettings: micSettingsRef.current,
+      sampleRate: captureRate.current || micRateRef.current,
+      capture: dictationLoop.current ? "dictation"
+        : pcmAvailable.current ? "pcm16+preroll" : "mediarecorder",
+      ...over,
+    });
+  }, []);
 
   const setMode = useCallback((next: VadMode) => {
     setModeState(next);
@@ -258,7 +344,9 @@ export function useOperatorVoice({
 
   const deliver = useCallback((text: string) => {
     const clean = text.trim();
+    if (clean) finalTranscriptRef.current = clean;
     setInterim("");
+    updateDebug({ interim: "", finalTranscript: finalTranscriptRef.current });
     if (!clean) {
       if (callRef.current && modeRef.current === "handsfree") {
         setPhase("listening");
@@ -283,12 +371,14 @@ export function useOperatorVoice({
       if (fillerOn) {
         window.clearTimeout(fillerTimer.current);
         fillerTimer.current = window.setTimeout(() => {
-          if (callRef.current && phaseRef.current !== "speaking")
+          if (callRef.current && phaseRef.current !== "speaking" &&
+              phaseRef.current !== "recording" &&
+              phaseRef.current !== "dictating")
             enqueueRef.current("One moment.");
         }, 1100);
       }
     }
-  }, []);
+  }, [updateDebug]);
 
   /* ---- recording one utterance (PTT or VAD-bounded) ---- */
   const beginRecording = useCallback((stream: MediaStream): boolean => {
@@ -325,13 +415,17 @@ export function useOperatorVoice({
     return blob.size ? blob : null;
   }, []);
 
-  const transcribeBlob = useCallback(async (blob: Blob) => {
+  const transcribeBlob = useCallback(async (
+    blob: Blob, filename?: string, format?: string,
+  ) => {
     setPhase("transcribing");
+    updateDebug({ phase: "transcribing" });
     const mime = blob.type || "audio/webm";
     try {
       const b64 = await blobToBase64(blob);
       const r = await api.atlasTranscribe(
-        b64, mime, `utterance.${extensionForMime(mime)}`);
+        b64, mime, filename || `utterance.${extensionForMime(mime)}`,
+        format ? { format } : undefined);
       deliver(transcriptOf(r));
     } catch (e) {
       if (isUnavailable(e)) {
@@ -350,7 +444,83 @@ export function useOperatorVoice({
       setError(`Transcription failed: ${errorMessage(e)} Type it instead, or keep talking to retry.`);
       setPhase(callRef.current ? "listening" : "idle");
     }
-  }, [deliver]);
+  }, [deliver, updateDebug]);
+
+  /* ---- PCM utterance: pre-roll in, partials live, final on end ---- */
+  const utteranceSamples = useCallback((): Float32Array => {
+    const total = utteranceChunks.current.reduce((n, c) => n + c.length, 0);
+    const out = new Float32Array(total);
+    let at = 0;
+    for (const c of utteranceChunks.current) { out.set(c, at); at += c.length; }
+    return out;
+  }, []);
+
+  const sendPartial = useCallback(async (id: number) => {
+    if (!utteranceActive.current || utteranceId.current !== id ||
+        partialInFlight.current)
+      return;
+    const samples = utteranceSamples();
+    // Under ~0.6s there is nothing worth previewing yet (pre-roll
+    // alone is 600ms of mostly room tone).
+    if (samples.length < PCM_RATE * 0.9) return;
+    partialInFlight.current = true;
+    try {
+      const bytes = pcm16Bytes(samples);
+      const b64 = await blobToBase64(
+        new Blob([bytes.buffer as ArrayBuffer]));
+      if (!utteranceActive.current || utteranceId.current !== id) return;
+      const r = await api.atlasTranscribe(
+        b64, "audio/L16;rate=16000", "utterance.pcm",
+        { partial: true, format: "pcm16" });
+      if (!utteranceActive.current || utteranceId.current !== id) return;
+      if (r.busy === true) return; // skipped tick: keep preview
+      const text = transcriptOf(r);
+      if (text) {
+        setInterim(text);
+        updateDebug({ interim: text });
+      }
+    } catch (e) {
+      // Preview is best-effort; the final surfaces real errors. A
+      // 501 (no local STT for partials) stops the ticking instead
+      // of spamming — the final may still succeed via another lane.
+      if (isUnavailable(e)) window.clearInterval(partialTimer.current);
+    } finally {
+      partialInFlight.current = false;
+    }
+  }, [updateDebug, utteranceSamples]);
+
+  const beginUtterance = useCallback(() => {
+    utteranceId.current += 1;
+    const id = utteranceId.current;
+    // Pre-roll first: the words that tripped the VAD are in here.
+    utteranceChunks.current = [preRoll.current.snapshot()];
+    utteranceActive.current = true;
+    setInterim("");
+    window.clearInterval(partialTimer.current);
+    partialTimer.current = window.setInterval(
+      () => void sendPartial(id), 900);
+  }, [sendPartial]);
+
+  const discardUtterance = useCallback(() => {
+    utteranceId.current += 1;
+    utteranceActive.current = false;
+    utteranceChunks.current = [];
+    window.clearInterval(partialTimer.current);
+  }, []);
+
+  const finishUtterance = useCallback(async () => {
+    const samples = utteranceSamples();
+    discardUtterance();
+    if (samples.length < PCM_RATE * 0.25) {
+      if (callRef.current) setPhase("listening");
+      return;
+    }
+    const bytes = pcm16Bytes(samples);
+    await transcribeBlob(
+      new Blob([bytes.buffer as ArrayBuffer],
+        { type: "audio/L16;rate=16000" }),
+      "utterance.pcm", "pcm16");
+  }, [discardUtterance, transcribeBlob, utteranceSamples]);
 
   /* ---- browser dictation fallback ---- */
   const startDictation = useCallback((handsFree: boolean) => {
@@ -443,9 +613,11 @@ export function useOperatorVoice({
   const startDictationRef = useRef(startDictation);
   startDictationRef.current = startDictation;
 
-  /* ---- hands-free VAD loop ---- */
+  /* ---- hands-free VAD loop + continuous PCM capture ---- */
   const stopVadLoop = useCallback(() => {
     cancelAnimationFrame(levelRaf.current);
+    pcmAvailable.current = false;
+    preRoll.current.clear();
     if (analyserCtx.current) {
       void analyserCtx.current.close().catch(() => {});
       analyserCtx.current = null;
@@ -463,15 +635,46 @@ export function useOperatorVoice({
       if (!Ctx) return;
       const ctx = new Ctx();
       analyserCtx.current = ctx;
+      captureRate.current = ctx.sampleRate;
       void ctx.resume();
+      const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
-      ctx.createMediaStreamSource(stream).connect(analyser);
+      source.connect(analyser);
+      // Continuous PCM into the pre-roll ring (and the live
+      // utterance). ScriptProcessor is deprecated but is the one
+      // capture path that works everywhere incl. iPad Safari
+      // without a worklet module fetch; if it is missing/throws,
+      // pcmAvailable stays false and utterances fall back to
+      // MediaRecorder (no pre-roll/partials, still functional).
+      try {
+        if (typeof ctx.createScriptProcessor !== "function")
+          throw new Error("no ScriptProcessor");
+        const proc = ctx.createScriptProcessor(4096, 1, 1);
+        const sink = ctx.createGain();
+        sink.gain.value = 0;
+        proc.onaudioprocess = (e) => {
+          if (!callRef.current || mutedRef.current) return;
+          const chunk = downsampleTo16k(
+            e.inputBuffer.getChannelData(0), ctx.sampleRate);
+          preRoll.current.push(chunk);
+          if (utteranceActive.current)
+            utteranceChunks.current.push(chunk);
+        };
+        source.connect(proc);
+        proc.connect(sink);
+        sink.connect(ctx.destination);
+        pcmAvailable.current = true;
+      } catch {
+        pcmAvailable.current = false;
+      }
+      updateDebug();
       const data = new Uint8Array(analyser.fftSize);
       const tick = () => {
-        if (!callRef.current || modeRef.current !== "handsfree") return;
+        if (!callRef.current) return;
         analyser.getByteTimeDomainData(data);
         const lvl = rmsLevel(data);
+        rawLevelRef.current = lvl;
         setLevel(Math.min(1, lvl * 4));
         const atlas: VadAtlasState = mutedRef.current
           ? "muted"
@@ -480,29 +683,46 @@ export function useOperatorVoice({
             : busyRef.current || phaseRef.current === "transcribing"
               ? "thinking"
               : "listening";
-        const event = vad.current.feed(lvl, window.performance.now(), atlas);
-        if (event === "speech-start") {
+        atlasStateRef.current = atlas;
+        // Hold-to-talk: capture/level/debug keep running (PTT uses
+        // the same PCM utterance), VAD just does not auto-start.
+        const event = modeRef.current === "handsfree"
+          ? vad.current.feed(lvl, window.performance.now(), atlas)
+          : null;
+        if (event === "speech-start" || event === "barge-in") {
+          if (event === "barge-in") {
+            // Stop the voice, cancel the busy turn (caller), and
+            // record the redirect — pre-roll already holds its
+            // first words.
+            window.clearTimeout(fillerTimer.current);
+            stopSpeakingRef.current();
+            onBargeInRef.current?.();
+          }
           utteranceHasSpeech.current = true;
           setPhase("recording");
           startedAt.current = Date.now();
-          if (!recorder.current) beginRecording(stream);
-        } else if (event === "barge-in") {
-          stopSpeakingRef.current();
-          utteranceHasSpeech.current = true;
-          setPhase("recording");
-          startedAt.current = Date.now();
-          if (!recorder.current) beginRecording(stream);
+          if (pcmAvailable.current) beginUtterance();
+          else if (!recorder.current) beginRecording(stream);
+          updateDebug({ phase: "recording" });
         } else if (event === "speech-end") {
           setSeconds(0);
-          void (async () => {
-            const blob = await finishRecording();
-            if (blob && utteranceHasSpeech.current) {
-              utteranceHasSpeech.current = false;
-              await transcribeBlob(blob);
-            } else if (callRef.current) {
-              setPhase("listening");
-            }
-          })();
+          updateDebug();
+          if (utteranceActive.current) {
+            utteranceHasSpeech.current = false;
+            void finishUtterance();
+          } else {
+            void (async () => {
+              const blob = await finishRecording();
+              if (blob && utteranceHasSpeech.current) {
+                utteranceHasSpeech.current = false;
+                await transcribeBlob(blob);
+              } else if (callRef.current) {
+                setPhase("listening");
+              }
+            })();
+          }
+        } else if (Date.now() - lastDebugAt.current > 200) {
+          updateDebug();
         }
         if (phaseRef.current === "recording")
           setSeconds(Math.floor((Date.now() - startedAt.current) / 1000));
@@ -510,7 +730,8 @@ export function useOperatorVoice({
       };
       levelRaf.current = requestAnimationFrame(tick);
     } catch { /* VAD loop is the call; failure surfaces as no listening */ }
-  }, [beginRecording, finishRecording, stopVadLoop, transcribeBlob]);
+  }, [beginRecording, beginUtterance, finishRecording, finishUtterance,
+      stopVadLoop, transcribeBlob, updateDebug]);
 
   const canRecord = () =>
     typeof navigator.mediaDevices?.getUserMedia === "function" &&
@@ -532,6 +753,13 @@ export function useOperatorVoice({
     try {
       const stream = await micStream();
       stream.getAudioTracks().forEach((t) => { t.enabled = !mutedRef.current; });
+      const settings = stream.getAudioTracks()[0]?.getSettings?.() || {};
+      micRateRef.current = settings.sampleRate || 0;
+      micSettingsRef.current =
+        `ec=${settings.echoCancellation ?? "?"} ` +
+        `ns=${settings.noiseSuppression ?? "?"} ` +
+        `agc=${settings.autoGainControl ?? "?"} ` +
+        `ch=${settings.channelCount ?? "?"}`;
       setMicState("granted");
       return stream;
     } catch (e) {
@@ -569,13 +797,16 @@ export function useOperatorVoice({
     // Warm local STT + filler cache while Dominic starts talking.
     void api.atlasVoiceWarm().catch(() => {});
     setPhase("listening");
-    if (modeRef.current === "handsfree") startVadLoop(stream);
+    // Capture loop runs in both modes: PTT utterances get the same
+    // pre-roll + partial captions as hands-free ones.
+    startVadLoop(stream);
   }, [openMic, startDictation, startVadLoop]);
 
   const endCall = useCallback(() => {
     dictationLoop.current = false;
     callRef.current = false;
     setCallActive(false);
+    discardUtterance();
     stopVadLoop();
     const rec = recorder.current;
     recorder.current = null;
@@ -593,7 +824,7 @@ export function useOperatorVoice({
     // Keep the stream itself for the launch (iOS permission), but
     // silence the tracks so the OS mic indicator goes out.
     sharedStream?.getAudioTracks().forEach((t) => { t.enabled = false; });
-  }, [stopLevelMeter, stopVadLoop]);
+  }, [discardUtterance, stopLevelMeter, stopVadLoop]);
 
   const setMuted = useCallback((next: boolean) => {
     mutedRef.current = next;
@@ -601,6 +832,8 @@ export function useOperatorVoice({
     sharedStream?.getAudioTracks().forEach((t) => { t.enabled = !next; });
     if (next) {
       vad.current.reset();
+      discardUtterance();
+      setInterim("");
       const rec = recorder.current;
       recorder.current = null;
       if (rec && rec.state !== "inactive") {
@@ -610,7 +843,7 @@ export function useOperatorVoice({
       utteranceHasSpeech.current = false;
       if (phaseRef.current === "recording") setPhase("listening");
     }
-  }, []);
+  }, [discardUtterance]);
 
   /* ---- push-to-talk (composer button / optional call mode) ---- */
   const startLevelMeter = useCallback((stream: MediaStream) => {
@@ -659,13 +892,23 @@ export function useOperatorVoice({
     }
     const stream = await openMic();
     if (!stream) return;
-    if (beginRecording(stream)) {
+    if (callRef.current && pcmAvailable.current) {
+      beginUtterance();
+      setPhase("recording");
+      startedAt.current = Date.now();
+      setSeconds(0);
+      window.clearInterval(timer.current);
+      timer.current = window.setInterval(
+        () => setSeconds(Math.floor((Date.now() - startedAt.current) / 1000)),
+        250,
+      );
+    } else if (beginRecording(stream)) {
       setPhase("recording");
       startLevelMeter(stream);
     } else {
       startDictation(false);
     }
-  }, [beginRecording, openMic, startDictation, startLevelMeter]);
+  }, [beginRecording, beginUtterance, openMic, startDictation, startLevelMeter]);
 
   const stopAndSend = useCallback(async () => {
     if (phaseRef.current === "dictating") {
@@ -674,6 +917,12 @@ export function useOperatorVoice({
       stopLevelMeter();
       try { rec?.stop(); } catch { /* already stopped */ }
       deliver(dictationFinal.current || interim);
+      return;
+    }
+    if (utteranceActive.current && phaseRef.current === "recording") {
+      window.clearInterval(timer.current);
+      setSeconds(0);
+      await finishUtterance();
       return;
     }
     if (!recorder.current || phaseRef.current !== "recording") return;
@@ -685,9 +934,10 @@ export function useOperatorVoice({
       return;
     }
     await transcribeBlob(blob);
-  }, [deliver, finishRecording, interim, stopLevelMeter, transcribeBlob]);
+  }, [deliver, finishRecording, finishUtterance, interim, stopLevelMeter, transcribeBlob]);
 
   const cancelCapture = useCallback(() => {
+    discardUtterance();
     const rec = recorder.current;
     recorder.current = null;
     if (rec && rec.state !== "inactive") {
@@ -701,10 +951,11 @@ export function useOperatorVoice({
     setInterim("");
     if (phaseRef.current !== "speaking")
       setPhase(callRef.current ? "listening" : "idle");
-  }, [stopLevelMeter]);
+  }, [discardUtterance, stopLevelMeter]);
 
   /* ---- spoken replies: sentence pipeline with prefetch ---- */
   const stopSpeaking = useCallback(() => {
+    window.clearTimeout(fillerTimer.current);
     speakToken.current += 1;
     speechQueue.current = [];
     try { window.speechSynthesis?.cancel(); } catch { /* noop */ }
@@ -844,16 +1095,17 @@ export function useOperatorVoice({
     startDictation(true);
   }, [busy, callActive, muted, phase, startDictation]);
 
-  // Mode switch mid-call: hands-free starts the VAD loop, PTT stops it.
+  // Mode switch mid-call: the capture loop keeps running either
+  // way (tick() gates VAD events on hands-free); only ensure it is
+  // up when switching back to hands-free.
   useEffect(() => {
     if (!callRef.current) return;
-    if (mode === "handsfree" && sharedStream) {
+    if (mode === "handsfree" && sharedStream && !analyserCtx.current) {
       setPhase((p) => (p === "idle" ? "listening" : p));
       startVadLoop(sharedStream);
-    } else if (mode === "ptt") {
-      stopVadLoop();
     }
-  }, [mode, startVadLoop, stopVadLoop]);
+    if (mode === "ptt") vad.current.reset();
+  }, [mode, startVadLoop]);
 
   // Mic permission state where the browser exposes it (Chrome/Edge;
   // Safari/Firefox simply stay "unknown" until Start call).
@@ -884,6 +1136,7 @@ export function useOperatorVoice({
   }, [cancelCapture, stopSpeaking, stopVadLoop]);
 
   return {
+    debug,
     phase,
     interim,
     error,
