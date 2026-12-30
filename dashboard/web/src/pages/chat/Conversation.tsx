@@ -64,6 +64,7 @@ import {
   useOperatorVoice,
 } from "./atlas/useOperatorVoice";
 import { MIC_IOS_NOTE } from "./atlas/operator";
+import { callCaptions, remainderToSpeak } from "./atlas/speech";
 import { unspokenSentences } from "./atlas/vad";
 
 function fmtTokens(n: number): string {
@@ -676,12 +677,24 @@ export default function Conversation({
   const isAtlas = session.agent === "atlas";
   const [operatorView, setOperatorView] = useState<OperatorView | null>(null);
   const [callOpen, setCallOpen] = useState(false);
+  /* Clean slate per call: captions only from messages after this
+     floor (last message at entry) — never seeded from history. */
+  const [callFloor, setCallFloor] = useState<
+    { floorId: string; streamingAtEntry: boolean } | null>(null);
   const [voiceReplies, setVoiceReplies] = useState(
     () => loadLocalSettings().voice_replies);
   const [showMicNote, setShowMicNote] = useState(
     () => isAtlas && isIOS() && !micNoteSeen());
   const voiceTurnAfter = useRef<string | null>(null);
   const spokenUpTo = useRef(0);
+  /* Stable spoken-reply identity: every voice turn gets a sequence
+     number so sentence ids (turn + offset) dedupe across panes and
+     paths, and the whole reply shares one TTS provider lock. */
+  const voiceTurnSeq = useRef(0);
+  // Seen sentence ids outlive a pane remount; nonce keeps a fresh
+  // mount's turn 1 from colliding with the previous mount's.
+  const voiceMountNonce = useRef(Date.now().toString(36));
+  const streamedText = useRef("");
   const sessionActiveRef = useRef(false);
   sessionActiveRef.current = session.status === "active";
   const sendRef = useRef(onSend);
@@ -718,6 +731,8 @@ export default function Conversation({
         .reverse().find((m) => m.role !== "user");
       voiceTurnAfter.current = lastAssistant?.id ?? "";
       spokenUpTo.current = 0;
+      voiceTurnSeq.current += 1;
+      streamedText.current = "";
       // Voice turns MUST carry lane=voice: without it the backend
       // planner lane answered calls (GLM dogfood bug).
       sendRef.current(text, [], "voice");
@@ -735,12 +750,19 @@ export default function Conversation({
      TTS first, speechSynthesis fallback — useOperatorVoice owns it. */
   useEffect(() => {
     if (!isAtlas || voiceTurnAfter.current === null || (!voiceReplies && !callOpen)) return;
+    const group =
+      `${session.id}:turn${voiceTurnSeq.current}:${voiceMountNonce.current}`;
     if (streaming) {
+      streamedText.current = streaming;
       const { sentences, spokenUpTo: next } =
         unspokenSentences(streaming, spokenUpTo.current);
       if (sentences.length) {
+        const offset = spokenUpTo.current;
         spokenUpTo.current = next;
-        voiceRef.current.enqueueSpeech(sentences.join(" "));
+        voiceRef.current.enqueueSpeech(sentences.join(" "), {
+          dedupeKey: `${group}@${offset}`,
+          group,
+        });
       }
       return;
     }
@@ -749,10 +771,19 @@ export default function Conversation({
       .reverse().find((m) => m.role !== "user" && m.content.trim());
     if (!lastAssistant || lastAssistant.id === voiceTurnAfter.current) return;
     voiceTurnAfter.current = null;
-    const remainder = lastAssistant.content.slice(spokenUpTo.current).trim();
+    // Offset is into the streamed text; if the final message
+    // diverged from it, never re-speak sentences already heard.
+    const remainder = remainderToSpeak(
+      lastAssistant.content, streamedText.current, spokenUpTo.current);
+    const offset = spokenUpTo.current;
     spokenUpTo.current = 0;
-    if (remainder) voiceRef.current.enqueueSpeech(remainder);
-  }, [isAtlas, messages, session.status, streaming, voiceReplies, callOpen]);
+    streamedText.current = "";
+    if (remainder)
+      voiceRef.current.enqueueSpeech(remainder, {
+        dedupeKey: `${group}@final${offset}`,
+        group,
+      });
+  }, [isAtlas, messages, session.id, session.status, streaming, voiceReplies, callOpen]);
   /* Delegation watcher outcomes: speak them when a voice call is
      open (or voice replies are on), deduped per watch+state so a
      replayed frame never speaks twice. The message itself is already
@@ -774,7 +805,10 @@ export default function Conversation({
       const key = `${detail.watchId || ""}:${detail.state || ""}`;
       if (spokenDelegations.current.has(key)) return;
       spokenDelegations.current.add(key);
-      void voiceRef.current.speak(detail.speakText);
+      void voiceRef.current.speak(detail.speakText, {
+        dedupeKey: `watch:${key}`,
+        group: `watch:${key}`,
+      });
     };
     window.addEventListener("atlas:delegation", onDelegation);
     return () => window.removeEventListener("atlas:delegation", onDelegation);
@@ -1186,7 +1220,13 @@ export default function Conversation({
             <span className="atlas-conv-actions" role="group" aria-label="Atlas Operator">
               <button type="button" className="chat-hbtn chat-hbtn-ic"
                 aria-label="Voice call with Atlas" title="Voice call"
-                onClick={() => setCallOpen(true)}>
+                onClick={() => {
+                  setCallFloor({
+                    floorId: messages[messages.length - 1]?.id ?? "",
+                    streamingAtEntry: Boolean(streaming),
+                  });
+                  setCallOpen(true);
+                }}>
                 <Phone size={15} strokeWidth={1.75} aria-hidden="true" />
               </button>
               <button type="button" className="chat-hbtn chat-hbtn-ic"
@@ -1591,14 +1631,12 @@ export default function Conversation({
           voice={voice}
           busy={busy}
           activity={activity}
-          userCaption={
-            [...messages].reverse().find((m) => m.role === "user")?.content || ""
-          }
-          assistantCaption={(
-            streaming ||
-            [...messages].reverse().find((m) => m.role !== "user")?.content ||
-            ""
-          ).slice(-700)}
+          userCaption={callCaptions(
+            messages, callFloor?.floorId ?? null, streaming,
+            callFloor?.streamingAtEntry ?? false).userCaption}
+          assistantCaption={callCaptions(
+            messages, callFloor?.floorId ?? null, streaming,
+            callFloor?.streamingAtEntry ?? false).assistantCaption}
           taskChip={
             visibleApprovals.length
               ? `${visibleApprovals.length} approval${visibleApprovals.length === 1 ? "" : "s"} waiting for your tap`

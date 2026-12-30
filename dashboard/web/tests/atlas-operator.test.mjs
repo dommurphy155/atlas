@@ -330,3 +330,143 @@ test("call screen: brain dropdown, unlocked TTS audio, in-call speaks", () => {
   const css = read("src/styles/shell.css");
   assert.match(css, /\.model-dropdown-panel \{\n  position:fixed; z-index:120;/);
 });
+
+const speech = await compileTs("pages/chat/atlas/speech.ts");
+
+test("speech queue: duplicate sentence ids dropped across paths", () => {
+  const q = new speech.SpeechQueue();
+  const item = { id: "s:turn1@0#0", text: "All idle.", kind: "reply", group: "s:turn1" };
+  assert.equal(q.enqueue(item), true);
+  // Same sentence via a second pane / replayed effect: dropped.
+  assert.equal(q.enqueue({ ...item }), false);
+  assert.equal(q.length, 1);
+  assert.equal(q.shift().text, "All idle.");
+  // Even after playing, a replay of the same id never re-speaks.
+  assert.equal(q.enqueue({ ...item }), false);
+  assert.equal(q.enqueue({ ...item, id: "s:turn1@9#0", text: "Next." }), true);
+});
+
+test("speech queue: filler superseded by reply, never doubled", () => {
+  const q = new speech.SpeechQueue();
+  const filler = (id) => ({ id, text: "One moment.", kind: "filler", group: id });
+  assert.equal(q.enqueue(filler("filler:1"), 1000), true);
+  assert.equal(q.enqueue(filler("filler:2"), 1500), false); // queued already
+  q.enqueue({ id: "r#0", text: "Done.", kind: "reply", group: "r" }, 1600);
+  assert.equal(q.length, 1); // filler dropped, reply only
+  assert.equal(q.peek().text, "Done.");
+  q.shift();
+  // A fresh filler moments later is the same backchannel race.
+  assert.equal(q.enqueue(filler("filler:3"), 2000), false);
+  assert.equal(q.enqueue(filler("filler:4"), 1000 + speech.FILLER_MIN_GAP_MS + 1), true);
+});
+
+test("speech queue: announcement goes next without clearing reply", () => {
+  const q = new speech.SpeechQueue();
+  q.enqueue({ id: "r#0", text: "First.", kind: "reply", group: "r" });
+  q.enqueue({ id: "r#1", text: "Second.", kind: "reply", group: "r" });
+  assert.equal(q.shift().text, "First."); // now playing
+  q.enqueueNext({ id: "watch:1:done#0", text: "Claude finished.", kind: "announce", group: "watch:1:done" });
+  assert.equal(q.shift().text, "Claude finished.");
+  assert.equal(q.shift().text, "Second."); // reply tail preserved, not re-spoken
+  const gen = q.generation;
+  q.clear();
+  assert.equal(q.generation, gen + 1);
+});
+
+test("provider lock: one voice per reply, CSRF is retryable", () => {
+  const locks = new speech.ProviderLocks();
+  assert.equal(locks.get("turn1"), undefined);
+  assert.equal(locks.lock("turn1", "server"), "server");
+  // Mid-reply CSRF failure must not flip the reply to device voice.
+  assert.equal(locks.lock("turn1", "device"), "server");
+  assert.equal(locks.lock("turn2", "device"), "device");
+  assert.equal(speech.isCsrfError(403, "Invalid CSRF token"), true);
+  assert.equal(speech.isCsrfError(403, "Forbidden"), false);
+  assert.equal(speech.isCsrfError(500, "Invalid CSRF token"), false);
+  // Fallback only when playback never started.
+  assert.equal(speech.shouldFallback("never-started"), true);
+  assert.equal(speech.shouldFallback("played"), false);
+  assert.equal(speech.shouldFallback("interrupted"), false);
+});
+
+test("remainder: diverged final never re-speaks heard sentences", () => {
+  assert.equal(
+    speech.remainderToSpeak("All idle. Claude works.", "All idle. Claude wo", 9),
+    "Claude works.");
+  assert.equal(
+    speech.remainderToSpeak("All idle. Claude works!", "All idle. Claude wo", 9),
+    "Claude works!");
+  // Final rewrote the spoken sentence: only unheard sentences speak.
+  assert.equal(
+    speech.remainderToSpeak("Everything is idle. Claude works.", "All idle. Claude wo", 9),
+    "Everything is idle. Claude works.");
+  assert.equal(speech.remainderToSpeak("Hi.", "", 0), "Hi.");
+});
+
+test("call captions: clean slate, history never seeds a new call", () => {
+  const history = [
+    { id: "m1", role: "user", content: "old question" },
+    { id: "m2", role: "assistant", content: "old answer" },
+  ];
+  // Entry floor at last history message: nothing shows.
+  assert.deepEqual(speech.callCaptions(history, "m2", "", false),
+    { userCaption: "", assistantCaption: "" });
+  // A pre-existing stream is not this call's caption.
+  assert.equal(speech.callCaptions(history, "m2", "streaming old", true)
+    .assistantCaption, "");
+  const live = [...history,
+    { id: "m3", role: "user", content: "new question" }];
+  assert.deepEqual(speech.callCaptions(live, "m2", "new ans", true),
+    { userCaption: "new question", assistantCaption: "new ans" });
+  const done = [...live,
+    { id: "m4", role: "assistant", content: "new answer" }];
+  assert.deepEqual(speech.callCaptions(done, "m2", "", false),
+    { userCaption: "new question", assistantCaption: "new answer" });
+  // Empty session + unknown floor: blank, not history.
+  assert.deepEqual(speech.callCaptions([], "", "", false),
+    { userCaption: "", assistantCaption: "" });
+  assert.deepEqual(speech.callCaptions(history, "gone", "", false),
+    { userCaption: "", assistantCaption: "" });
+  assert.deepEqual(speech.callCaptions(history, null, "x", false),
+    { userCaption: "", assistantCaption: "" });
+});
+
+test("logo level smoothing + reduced motion", () => {
+  assert.equal(speech.logoScale(0, false), 1);
+  assert.ok(speech.logoScale(1, false) > 1.1);
+  assert.equal(speech.logoScale(1, true), 1);
+  const a = speech.smoothLevel(0, 1, 16);
+  assert.ok(a > 0 && a < 0.5);
+  assert.ok(speech.smoothLevel(a, 1, 500) > 0.95);
+  assert.equal(speech.smoothLevel(0.5, 5, 16) <= 1, true);
+});
+
+test("voice wiring: single queue, provider lock, no rings, starfield", () => {
+  const voice = read("src/pages/chat/atlas/useOperatorVoice.ts");
+  // One module-level queue shared by every pane.
+  assert.match(voice, /const speechQueue = new SpeechQueue\(\);/);
+  assert.doesNotMatch(voice, /speechQueue = useRef/);
+  // CSRF: refresh + retry before any device fallback.
+  assert.match(voice, /refreshCsrfToken\(\)/);
+  assert.match(voice, /isCsrfError\(asApiError\(e\)\.status/);
+  // Provider lock: server-locked reply never mixes device voice.
+  assert.match(voice, /providerLocks\.lock\(item\.group, "device"\)/);
+  assert.match(voice, /not switching voices/);
+  // Started playback never falls back (British-then-robot repeat).
+  assert.match(voice, /started \|\| el\.currentTime > 0/);
+  // Prefetch keyed by sentence id, not queue position.
+  assert.match(voice, /prefetch\?\.id === item\.id/);
+  const conv = read("src/pages/chat/Conversation.tsx");
+  assert.match(conv, /dedupeKey: `\$\{group\}@\$\{offset\}`/);
+  assert.match(conv, /callCaptions\(/);
+  assert.match(conv, /floorId: messages\[messages\.length - 1\]\?\.id/);
+  assert.doesNotMatch(conv, /userCaption=\{\s*\[\.\.\.messages\]/);
+  const call = read("src/pages/chat/atlas/VoiceCall.tsx");
+  assert.doesNotMatch(call, /atlas-ring/);
+  assert.match(call, /outputLevel\(\)/);
+  assert.match(call, /prefers-reduced-motion: reduce/);
+  assert.match(call, /requestAnimationFrame\(tick\)/);
+  const css = read("src/styles/atlas-operator.css");
+  assert.doesNotMatch(css, /\.atlas-ring/);
+  assert.match(css, /\.atlas-call \{[^}]*radial-gradient\(1\.5px 1\.5px at 12% 18%/s);
+});

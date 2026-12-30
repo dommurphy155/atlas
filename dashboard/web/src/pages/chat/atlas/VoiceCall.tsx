@@ -5,6 +5,7 @@ import atlasLogo from "../../../assets/atlas-logo.png";
 import BrainPill from "./BrainPill";
 import PushToTalk from "./PushToTalk";
 import { MIC_IOS_NOTE } from "./operator";
+import { logoScale, smoothLevel } from "./speech";
 import { isIOS, unlockAudio, unlockSpeech, type OperatorVoice } from "./useOperatorVoice";
 
 /* Hands-free call screen: opening it starts the call (one mic
@@ -53,6 +54,49 @@ export default function VoiceCall({
   const dbg = voice.debug;
   const voiceRef = useRef(voice);
   voiceRef.current = voice;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const orbRef = useRef<HTMLImageElement>(null);
+  const [outLevel, setOutLevel] = useState(0);
+
+  /* Reactive logo: mic level while Dominic talks, output level
+   * while Atlas replies, gentle breathing while thinking. Driven
+   * by rAF + smoothing straight onto the element (no re-render per
+   * frame); reduced motion pins it still. */
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let raf = 0;
+    let level = 0;
+    let last = performance.now();
+    let lastOut = -1;
+    const tick = (now: number) => {
+      const v = voiceRef.current;
+      const dt = now - last;
+      last = now;
+      let target = 0;
+      if (!mq.matches) {
+        if (v.phase === "speaking") target = v.outputLevel();
+        else if (v.phase === "recording" || v.phase === "dictating" ||
+                 v.phase === "listening")
+          target = v.level;
+        else if (busyRef.current)
+          target = 0.14 + 0.08 * Math.sin(now / 620);
+      }
+      level = smoothLevel(level, target, dt);
+      const orb = orbRef.current;
+      if (orb) {
+        orb.style.transform = `scale(${logoScale(level, mq.matches).toFixed(4)})`;
+        orb.style.setProperty("--orb-glow", level.toFixed(3));
+      }
+      if (v.phase === "speaking" && Math.abs(level - lastOut) > 0.03) {
+        lastOut = level;
+        setOutLevel(level);
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, []);
 
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
@@ -146,10 +190,15 @@ export default function VoiceCall({
           else if (!voice.callActive) void voice.startCall();
         }}
       >
-        <span className="atlas-ring" aria-hidden="true" />
-        <span className="atlas-ring r2" aria-hidden="true" />
-        <span className="atlas-ring r3" aria-hidden="true" />
-        <img className="atlas-orb agent-logo" src={atlasLogo} alt="" aria-hidden="true" draggable={false} />
+        <span className="atlas-orb-glow" aria-hidden="true" />
+        <img
+          ref={orbRef}
+          className="atlas-orb agent-logo"
+          src={atlasLogo}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+        />
       </button>
       <h2 className="atlas-call-title">Atlas Operator</h2>
 
@@ -164,7 +213,9 @@ export default function VoiceCall({
               height: `${Math.round(
                 voice.phase === "recording" || voice.phase === "listening"
                   ? 8 + h * (0.25 + voice.level)
-                  : h,
+                  : voice.phase === "speaking"
+                    ? 8 + h * (0.25 + outLevel)
+                    : h,
               )}px`,
               animationDelay: `${i * 70}ms`,
             }}

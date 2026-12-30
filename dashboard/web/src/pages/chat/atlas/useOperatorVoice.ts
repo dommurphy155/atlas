@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, blobToBase64, errorMessage, isUnavailable } from "../../../lib/api";
+import {
+  api, asApiError, blobToBase64, errorMessage, isUnavailable,
+} from "../../../lib/api";
 import {
   speechCtor,
   type SpeechRecognitionLike,
@@ -15,6 +17,10 @@ import {
   PCM_RATE, PreRollBuffer, Vad, downsampleTo16k, pcm16Bytes, rmsLevel,
   type VadAtlasState, type VadMode,
 } from "./vad";
+import {
+  ProviderLocks, SpeechQueue, isCsrfError, shouldFallback,
+  type PlaybackOutcome, type SpeechItem, type SpeechKind,
+} from "./speech";
 
 /* Hands-free voice call + push-to-talk for Atlas Operator.
  *
@@ -145,6 +151,27 @@ export function unlockSpeech(): void {
  * and text worked, audio never played, rejection swallowed). Reusing
  * the gesture-unlocked element makes later play() calls allowed. */
 let sharedAudio: HTMLAudioElement | null = null;
+/* Output level for the call logo: the shared element is routed
+ * through an analyser once, inside the unlock gesture. If the
+ * context cannot start, playback stays direct and outputLevel()
+ * falls back to a speaking envelope (synth has no analyser). */
+let outputCtx: AudioContext | null = null;
+let outputAnalyser: AnalyserNode | null = null;
+let synthSpeakingSince = 0;
+
+export function outputLevel(): number {
+  if (outputAnalyser && outputCtx?.state === "running") {
+    const data = new Uint8Array(outputAnalyser.fftSize);
+    outputAnalyser.getByteTimeDomainData(data);
+    return Math.min(1, rmsLevel(data) * 3.2);
+  }
+  if (synthSpeakingSince) {
+    const t = (Date.now() - synthSpeakingSince) / 1000;
+    return 0.35 + 0.3 * Math.abs(Math.sin(t * 7.3)) *
+      (0.6 + 0.4 * Math.sin(t * 2.1));
+  }
+  return 0;
+}
 const SILENT_WAV =
   "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
 export function unlockAudio(): HTMLAudioElement | null {
@@ -154,6 +181,26 @@ export function unlockAudio(): HTMLAudioElement | null {
       sharedAudio.preload = "auto";
       // Inline playback, never fullscreen/native player on iOS.
       sharedAudio.setAttribute("playsinline", "");
+    }
+    if (!outputCtx) {
+      try {
+        const Ctx = window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext;
+        if (Ctx) {
+          const ctx = new Ctx();
+          void ctx.resume();
+          const source = ctx.createMediaElementSource(sharedAudio);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 512;
+          source.connect(analyser);
+          analyser.connect(ctx.destination);
+          outputCtx = ctx;
+          outputAnalyser = analyser;
+        }
+      } catch { outputCtx = null; outputAnalyser = null; }
+    } else if (outputCtx.state === "suspended") {
+      void outputCtx.resume().catch(() => {});
     }
     if (sharedAudio.paused && !sharedAudio.src) {
       sharedAudio.src = SILENT_WAV;
@@ -202,6 +249,15 @@ export type VoiceDebug = {
   capture: string; // "pcm16+preroll" | "mediarecorder" | "dictation"
 };
 
+export type EnqueueSpeechOpts = {
+  /** Stable per-turn key; sentence ids derive from it so the same
+   *  reply arriving via another pane/path is deduped, not replayed. */
+  dedupeKey?: string;
+  kind?: SpeechKind;
+  /** Reply group for the one-provider-per-reply lock. */
+  group?: string;
+};
+
 export type OperatorVoice = {
   debug: VoiceDebug;
   phase: VoicePhase;
@@ -221,11 +277,314 @@ export type OperatorVoice = {
   start: () => Promise<void>;
   stopAndSend: () => Promise<void>;
   cancelCapture: () => void;
-  speak: (text: string) => Promise<void>;
-  enqueueSpeech: (text: string) => void;
+  speak: (text: string, opts?: EnqueueSpeechOpts) => Promise<void>;
+  enqueueSpeech: (text: string, opts?: EnqueueSpeechOpts) => void;
+  /** 0..1 level of Atlas's voice right now (call-logo pulse). */
+  outputLevel: () => number;
   stopSpeaking: () => void;
   clearError: () => void;
 };
+
+/* ---- spoken replies: ONE queue for the whole app ----
+ *
+ * Every mounted Conversation pane (split view) runs its own
+ * useOperatorVoice and streaming effect, so a per-instance queue
+ * meant two queues fighting over the shared <audio> element: one
+ * pane's play() rejected with AbortError when the other swapped
+ * src, and that pane "fell back" to speechSynthesis — the reply
+ * in the normal voice, then again in the robot voice. Now the
+ * queue, runner and generation are module-level, sentences carry
+ * stable ids (turn + offset, see speech.ts), duplicates from any
+ * pane/path are dropped, and the synth fallback fires only when
+ * server playback never actually started. */
+const speechQueue = new SpeechQueue();
+let speechRunning = false;
+let ttsUnavailable = false;
+let anonSpeechSeq = 0;
+let fillerSeq = 0;
+let pendingPlayback: ((o: PlaybackOutcome) => void) | null = null;
+
+type SpeechEvent =
+  | { type: "speaking" }
+  | { type: "idle" }
+  | { type: "error"; message: string }
+  | { type: "note"; message: string };
+const speechListeners = new Set<(e: SpeechEvent) => void>();
+function notifySpeech(e: SpeechEvent): void {
+  for (const fn of speechListeners) fn(e);
+}
+
+function speechBusy(): boolean {
+  return speechRunning || speechQueue.length > 0;
+}
+
+function stopAllSpeech(): void {
+  speechQueue.clear(); // bumps generation: in-flight is stale
+  synthSpeakingSince = 0;
+  try { window.speechSynthesis?.cancel(); } catch { /* noop */ }
+  if (sharedAudio) {
+    sharedAudio.pause();
+    sharedAudio.removeAttribute("src");
+    sharedAudio.load();
+  }
+  const pending = pendingPlayback;
+  pendingPlayback = null;
+  pending?.("interrupted");
+  notifySpeech({ type: "idle" });
+}
+
+function playBlob(blob: Blob, generation: number): Promise<PlaybackOutcome> {
+  return new Promise((resolve) => {
+    if (speechQueue.generation !== generation) {
+      resolve("interrupted");
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    // Reuse the gesture-unlocked element (see unlockAudio).
+    const el = unlockAudio() || new Audio();
+    el.src = url;
+    let started = false;
+    let settled = false;
+    const done = (outcome: PlaybackOutcome) => {
+      if (settled) return;
+      settled = true;
+      URL.revokeObjectURL(url);
+      if (pendingPlayback === done) pendingPlayback = null;
+      resolve(outcome);
+    };
+    pendingPlayback = done;
+    el.onplaying = () => { started = true; };
+    el.onended = () => done("played");
+    // An error/rejection AFTER playback began (or after audible
+    // progress) is not "never spoke": falling back here repeated
+    // the sentence in the robot voice. Only a failure before any
+    // audio started earns the synth fallback.
+    el.onerror = () =>
+      done(started || el.currentTime > 0 ? "played" : "never-started");
+    void (async () => {
+      if (outputCtx?.state === "suspended")
+        await outputCtx.resume().catch(() => {});
+      if (settled) return;
+      notifySpeech({ type: "speaking" });
+      el.play().then(
+        () => { started = true; },
+        () => done(started || el.currentTime > 0
+          ? "played" : "never-started"),
+      );
+    })();
+  });
+}
+
+function speakSentenceSynth(
+  text: string, generation: number,
+): Promise<PlaybackOutcome> {
+  return new Promise((resolve) => {
+    const synth = window.speechSynthesis;
+    if (!synth) { resolve("never-started"); return; }
+    if (speechQueue.generation !== generation) {
+      resolve("interrupted");
+      return;
+    }
+    notifySpeech({ type: "speaking" });
+    synth.resume();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = navigator.language || "en-GB";
+    u.rate = 1.02;
+    let started = false;
+    let settled = false;
+    const done = (outcome: PlaybackOutcome) => {
+      if (settled) return;
+      settled = true;
+      synthSpeakingSince = 0;
+      if (pendingPlayback === done) pendingPlayback = null;
+      resolve(outcome);
+    };
+    pendingPlayback = done;
+    u.onstart = () => {
+      started = true;
+      synthSpeakingSince = Date.now();
+    };
+    u.onend = () => done("played");
+    u.onerror = (e) => done(
+      e.error === "canceled" || e.error === "interrupted"
+        ? "interrupted"
+        : started ? "played" : "never-started");
+    synth.speak(u);
+    // iOS sometimes accepts speak() and never starts it; don't hang
+    // the queue forever — but cancel, or it may start late and talk
+    // over the next sentence. If it DID start and onend never
+    // comes, treat as played (never repeat) and unstick the queue.
+    window.setTimeout(() => {
+      if (settled) return;
+      if (!started && !synth.speaking) {
+        try { synth.cancel(); } catch { /* noop */ }
+        done("never-started");
+      }
+    }, Math.max(4000, text.length * 120));
+    window.setTimeout(() => {
+      if (settled || !started) return;
+      try { synth.cancel(); } catch { /* noop */ }
+      done("played");
+    }, Math.max(12000, text.length * 220));
+  });
+}
+
+const providerLocks = new ProviderLocks();
+const notedGroups = new Set<string>();
+
+/* Single-flight CSRF refresh: concurrent sentence fetches hitting
+ * "Invalid CSRF token" share one /auth/me round-trip (which
+ * re-issues the cookie), then each retries its TTS request with
+ * the fresh token instead of dropping to the device voice. */
+let csrfRefresh: Promise<void> | null = null;
+function refreshCsrfToken(): Promise<void> {
+  csrfRefresh ??= api.me()
+    .then(() => undefined)
+    .catch(() => undefined)
+    .finally(() => { csrfRefresh = null; });
+  return csrfRefresh;
+}
+
+type SentenceAudio = { blob: Blob | null; error: string };
+
+async function fetchSentenceAudio(text: string): Promise<SentenceAudio> {
+  if (ttsUnavailable) return { blob: null, error: "" };
+  let lastError = "";
+  // CSRF rejections get refresh+retry (twice); anything else is a
+  // real server failure for the provider-lock logic to judge.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      // Filler phrases are pre-synthesised server-side: instant.
+      const { blob, contentType } = text.trim() === "One moment."
+        ? await api.atlasFiller(0)
+        : await api.atlasTts(text.slice(0, 1000));
+      if (contentType.includes("audio/") && blob.size)
+        return { blob, error: "" };
+      throw new Error("empty TTS response");
+    } catch (e) {
+      lastError = errorMessage(e);
+      if (isUnavailable(e)) {
+        ttsUnavailable = true;
+        return { blob: null, error: "" };
+      }
+      if (isCsrfError(asApiError(e).status, lastError) && attempt < 2) {
+        await refreshCsrfToken();
+        continue;
+      }
+      return { blob: null, error: lastError };
+    }
+  }
+  return { blob: null, error: lastError };
+}
+
+function noteOncePerGroup(group: string, message: string): void {
+  if (notedGroups.has(group)) return;
+  notedGroups.add(group);
+  while (notedGroups.size > 64)
+    notedGroups.delete(notedGroups.values().next().value as string);
+  notifySpeech({ type: "note", message });
+}
+
+async function runSpeechQueue(): Promise<void> {
+  if (speechRunning) return;
+  speechRunning = true;
+  const generation = speechQueue.generation;
+  try {
+    // Prefetch is keyed by sentence id: queue order can change
+    // (announcement jumps ahead, filler dropped), and reusing a
+    // fetch by position spoke the wrong sentence's audio.
+    let prefetch: { id: string; promise: Promise<SentenceAudio> } | null = null;
+    while (speechQueue.length && speechQueue.generation === generation) {
+      const item = speechQueue.shift() as SpeechItem;
+      const locked = providerLocks.get(item.group);
+      let audio: SentenceAudio = { blob: null, error: "" };
+      if (locked !== "device") {
+        audio = await (prefetch?.id === item.id
+          ? prefetch.promise
+          : fetchSentenceAudio(item.text));
+        if (speechQueue.generation !== generation) return;
+        // Server-locked reply + failed fetch (e.g. CSRF that a
+        // refresh did not cure): retry the server once more
+        // rather than mixing the robot voice into this reply.
+        if (!audio.blob && locked === "server") {
+          await refreshCsrfToken();
+          audio = await fetchSentenceAudio(item.text);
+          if (speechQueue.generation !== generation) return;
+        }
+      }
+      prefetch = null;
+      const next = speechQueue.peek();
+      if (next && providerLocks.get(next.group) !== "device")
+        prefetch = { id: next.id, promise: fetchSentenceAudio(next.text) };
+
+      let outcome: PlaybackOutcome = "never-started";
+      if (audio.blob) {
+        outcome = await playBlob(audio.blob, generation);
+        if (outcome === "played") providerLocks.lock(item.group, "server");
+        else if (shouldFallback(outcome) && locked === "server" &&
+                 speechQueue.generation === generation) {
+          // Playback never started mid-reply: one more try on the
+          // same server audio, never the device voice.
+          outcome = await playBlob(audio.blob, generation);
+        }
+      }
+      if (shouldFallback(outcome) &&
+          speechQueue.generation === generation) {
+        if (locked === "server") {
+          // Whole-reply rule: a server reply that dies mid-way
+          // goes quiet (text is on screen), it does not change
+          // voices halfway through.
+          noteOncePerGroup(item.group,
+            `Server voice failed mid-reply (${audio.error || "playback failed"}) — not switching voices; the text reply is above.`);
+          continue;
+        }
+        // First sentence: device fallback locks the WHOLE reply.
+        providerLocks.lock(item.group, "device");
+        if (audio.error)
+          noteOncePerGroup(item.group,
+            `Server voice failed (${audio.error}) — using this device's voice for this reply.`);
+        outcome = await speakSentenceSynth(item.text, generation);
+      }
+      if (outcome === "never-started" &&
+          speechQueue.generation === generation)
+        notifySpeech({
+          type: "error",
+          message: "Atlas couldn't play its voice reply on this device — the text reply is above. Tap the orb, then ask again.",
+        });
+    }
+  } finally {
+    speechRunning = false;
+    if (speechQueue.generation === generation && !speechQueue.length)
+      notifySpeech({ type: "idle" });
+    // Sentences enqueued while we were finishing / after a stop.
+    if (speechQueue.length) void runSpeechQueue();
+  }
+}
+
+function enqueueSpeechItems(
+  text: string, opts: EnqueueSpeechOpts = {},
+): void {
+  const kind: SpeechKind = opts.kind ??
+    (text.trim() === "One moment." ? "filler" : "reply");
+  const base = opts.dedupeKey ??
+    (kind === "filler" ? `filler:${++fillerSeq}` : `anon:${++anonSpeechSeq}`);
+  const chunksToSpeak = sentenceChunks(text);
+  let queued = false;
+  // enqueueNext unshifts: walk announce chunks backwards so a
+  // multi-sentence announcement keeps its order at the head.
+  const order = chunksToSpeak.map((chunk, i) => ({ chunk, i }));
+  if (kind === "announce") order.reverse();
+  order.forEach(({ chunk, i }) => {
+    const item: SpeechItem = {
+      id: `${base}#${i}`, text: chunk, kind,
+      group: opts.group ?? base,
+    };
+    queued = (kind === "announce"
+      ? speechQueue.enqueueNext(item)
+      : speechQueue.enqueue(item)) || queued;
+  });
+  if (queued) void runSpeechQueue();
+}
 
 export function useOperatorVoice({
   onTranscript,
@@ -265,11 +624,6 @@ export function useOperatorVoice({
   const chunks = useRef<Blob[]>([]);
   const recog = useRef<SpeechRecognitionLike | null>(null);
   const dictationFinal = useRef("");
-  const audioEl = useRef<HTMLAudioElement | null>(null);
-  const speakToken = useRef(0);
-  const speechQueue = useRef<string[]>([]);
-  const speechRunning = useRef(false);
-  const ttsUnavailable = useRef(false);
   const levelRaf = useRef(0);
   const timer = useRef(0);
   const startedAt = useRef(0);
@@ -373,7 +727,8 @@ export function useOperatorVoice({
         fillerTimer.current = window.setTimeout(() => {
           if (callRef.current && phaseRef.current !== "speaking" &&
               phaseRef.current !== "recording" &&
-              phaseRef.current !== "dictating")
+              phaseRef.current !== "dictating" &&
+              !speechBusy())
             enqueueRef.current("One moment.");
         }, 1100);
       }
@@ -779,6 +1134,10 @@ export function useOperatorVoice({
     if (callRef.current) return;
     setNote("");
     setInterim("");
+    // Clean slate each entry: no caption/transcript from before
+    // this call (Conversation floors message captions the same way).
+    finalTranscriptRef.current = "";
+    updateDebug({ interim: "", finalTranscript: "" });
     if (serverSttKnownUnavailable() || !canRecord()) {
       dictationLoop.current = true;
       callRef.current = true;
@@ -800,7 +1159,7 @@ export function useOperatorVoice({
     // Capture loop runs in both modes: PTT utterances get the same
     // pre-roll + partial captions as hands-free ones.
     startVadLoop(stream);
-  }, [openMic, startDictation, startVadLoop]);
+  }, [openMic, startDictation, startVadLoop, updateDebug]);
 
   const endCall = useCallback(() => {
     dictationLoop.current = false;
@@ -820,6 +1179,7 @@ export function useOperatorVoice({
     stopSpeakingRef.current();
     stopLevelMeter();
     setInterim("");
+    finalTranscriptRef.current = "";
     setPhase("idle");
     // Keep the stream itself for the launch (iOS permission), but
     // silence the tracks so the OS mic indicator goes out.
@@ -953,138 +1313,58 @@ export function useOperatorVoice({
       setPhase(callRef.current ? "listening" : "idle");
   }, [discardUtterance, stopLevelMeter]);
 
-  /* ---- spoken replies: sentence pipeline with prefetch ---- */
+  /* ---- spoken replies: wrappers over the one shared queue ---- */
   const stopSpeaking = useCallback(() => {
     window.clearTimeout(fillerTimer.current);
-    speakToken.current += 1;
-    speechQueue.current = [];
-    try { window.speechSynthesis?.cancel(); } catch { /* noop */ }
-    const el = audioEl.current;
-    if (el) {
-      el.pause();
-      el.removeAttribute("src");
-      el.load();
-      audioEl.current = null;
-    }
+    stopAllSpeech();
     if (phaseRef.current === "speaking")
       setPhase(callRef.current ? "listening" : "idle");
   }, []);
   const stopSpeakingRef = useRef(stopSpeaking);
   stopSpeakingRef.current = stopSpeaking;
 
-  const playBlob = useCallback((blob: Blob, token: number) =>
-    new Promise<boolean>((resolve) => {
-      if (speakToken.current !== token) { resolve(true); return; }
-      const url = URL.createObjectURL(blob);
-      // Reuse the gesture-unlocked element (see unlockAudio).
-      const el = unlockAudio() || new Audio();
-      audioEl.current = el;
-      el.src = url;
-      setPhase("speaking");
-      let settled = false;
-      const done = (ok: boolean) => {
-        if (settled) return;
-        settled = true;
-        URL.revokeObjectURL(url);
-        if (audioEl.current === el) audioEl.current = null;
-        resolve(ok);
-      };
-      el.onended = () => done(true);
-      el.onerror = () => done(false);
-      el.play().catch(() => done(false));
-    }), []);
-
-  const speakSentenceSynth = useCallback((text: string, token: number) =>
-    new Promise<boolean>((resolve) => {
-      const synth = window.speechSynthesis;
-      if (!synth) { resolve(false); return; }
-      if (speakToken.current !== token) { resolve(true); return; }
-      setPhase("speaking");
-      synth.resume();
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = navigator.language || "en-GB";
-      u.rate = 1.02;
-      let settled = false;
-      const done = (ok: boolean) => {
-        if (!settled) { settled = true; resolve(ok); }
-      };
-      u.onend = () => done(true);
-      u.onerror = (e) => done(e.error === "canceled" || e.error === "interrupted");
-      synth.speak(u);
-      // iOS sometimes accepts speak() and never starts it; don't
-      // hang the queue (or the call) forever on a dead utterance.
-      window.setTimeout(() => { if (!synth.speaking) done(false); },
-        Math.max(4000, text.length * 120));
-    }), []);
-
-  const fetchSentenceAudio = useCallback(async (text: string): Promise<Blob | null> => {
-    if (ttsUnavailable.current) return null;
-    try {
-      // Filler phrases are pre-synthesised server-side: instant.
-      const { blob, contentType } = text.trim() === "One moment."
-        ? await api.atlasFiller(0)
-        : await api.atlasTts(text.slice(0, 1000));
-      if (contentType.includes("audio/") && blob.size) return blob;
-      throw new Error("empty TTS response");
-    } catch (e) {
-      if (isUnavailable(e)) ttsUnavailable.current = true;
-      else setNote(
-        `Server voice failed (${errorMessage(e)}) — using this device's voice instead.`);
-      return null;
-    }
-  }, []);
-
-  const runSpeechQueue = useCallback(async () => {
-    if (speechRunning.current) return;
-    speechRunning.current = true;
-    const token = speakToken.current;
-    try {
-      let nextFetch: Promise<Blob | null> | null = null;
-      while (speechQueue.current.length && speakToken.current === token) {
-        const sentence = speechQueue.current.shift() as string;
-        const fetchPromise = nextFetch ?? fetchSentenceAudio(sentence);
-        nextFetch = null;
-        const blob = await fetchPromise;
-        if (speakToken.current !== token) return;
-        // Prefetch the next sentence while this one plays.
-        if (speechQueue.current.length)
-          nextFetch = fetchSentenceAudio(speechQueue.current[0]);
-        let spoke = false;
-        if (blob) spoke = await playBlob(blob, token);
-        if (!spoke && speakToken.current === token)
-          spoke = await speakSentenceSynth(sentence, token);
-        if (!spoke && speakToken.current === token)
-          setError(
-            "Atlas couldn't play its voice reply on this device — the text reply is above. Tap the orb, then ask again.");
-      }
-    } finally {
-      speechRunning.current = false;
-      if (speakToken.current === token && phaseRef.current === "speaking")
-        setPhase(callRef.current ? "listening" : "idle");
-      // Sentences enqueued while we were finishing.
-      if (speechQueue.current.length) void runSpeechQueueRef.current();
-    }
-  }, [fetchSentenceAudio, playBlob, speakSentenceSynth]);
-  const runSpeechQueueRef = useRef(runSpeechQueue);
-  runSpeechQueueRef.current = runSpeechQueue;
-
-  const enqueueSpeech = useCallback((text: string) => {
+  const enqueueSpeech = useCallback((
+    text: string, opts: EnqueueSpeechOpts = {},
+  ) => {
     if (text.trim() !== "One moment.")
       window.clearTimeout(fillerTimer.current);
-    const chunksToSpeak = sentenceChunks(text);
-    if (!chunksToSpeak.length) return;
-    speechQueue.current.push(...chunksToSpeak);
-    void runSpeechQueue();
-  }, [runSpeechQueue]);
+    enqueueSpeechItems(text, opts);
+  }, []);
 
   enqueueRef.current = enqueueSpeech;
 
-  const speak = useCallback(async (text: string) => {
-    const clean = text.trim();
-    if (!clean) return;
-    stopSpeaking();
-    enqueueSpeech(clean);
-  }, [enqueueSpeech, stopSpeaking]);
+  /* Announcements (watcher outcomes) join the same queue next in
+   * line — they no longer clear/interrupt the reply, whose tail
+   * then got re-spoken by the streaming flush. */
+  const speak = useCallback(async (
+    text: string, opts: EnqueueSpeechOpts = {},
+  ) => {
+    if (!text.trim()) return;
+    window.clearTimeout(fillerTimer.current);
+    enqueueSpeechItems(text, { kind: "announce", ...opts });
+  }, []);
+
+  // Reflect the shared queue in this pane: whichever pane enqueued,
+  // Atlas speaking is Atlas speaking.
+  useEffect(() => {
+    const onSpeech = (e: SpeechEvent) => {
+      if (e.type === "speaking") {
+        if (phaseRef.current !== "recording" &&
+            phaseRef.current !== "dictating" &&
+            phaseRef.current !== "transcribing")
+          setPhase("speaking");
+      } else if (e.type === "idle") {
+        if (phaseRef.current === "speaking")
+          setPhase(callRef.current ? "listening" : "idle");
+      } else if (e.type === "error") {
+        setError(e.message);
+      } else {
+        setNote(e.message);
+      }
+    };
+    speechListeners.add(onSpeech);
+    return () => { speechListeners.delete(onSpeech); };
+  }, []);
 
   // Dictation-fallback call: resume listening only once Atlas has
   // finished thinking and speaking (echo guard, see armSilence).
@@ -1156,6 +1436,7 @@ export function useOperatorVoice({
     cancelCapture,
     speak,
     enqueueSpeech,
+    outputLevel,
     stopSpeaking,
     clearError: () => { setError(""); setNote(""); },
   };
