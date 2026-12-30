@@ -1322,6 +1322,14 @@ class Session:
         # Approvals expire (auto-deny), so a closed PWA must hear about
         # them promptly — high urgency, same tag shape as the page-level
         # notification so the two collapse into one on the device.
+        # A delegation watcher owns this notification (operator
+        # message + push); the card itself is already published above.
+        try:
+            from ..atlas import watcher as _watcher
+            if _watcher.has_active_watch(self.id):
+                return
+        except Exception:  # noqa: BLE001
+            pass
         push.notify_async(
             f"{agent_label(self._agent())} needs approval",
             summary["title"] or summary["detail"]
@@ -1488,6 +1496,14 @@ class Session:
         return stored
 
     def _notify(self, status: str, text: str) -> None:
+        # Delegated turn: the watcher delivers one operator-session
+        # message + push; a second "finished" here would duplicate it.
+        try:
+            from ..atlas import watcher as _watcher
+            if _watcher.has_active_watch(self.id):
+                return
+        except Exception:  # noqa: BLE001
+            pass
         try:
             if store.get_settings().get("notifications_enabled", "true") != "true":
                 return
@@ -1591,6 +1607,11 @@ async def forget(session_id: str) -> None:
     _sessions/_admit registries grew one entry per session ever messaged
     (including attacker-chosen ids materialised by try_begin).
     """
+    try:
+        from ..atlas import watcher as _watcher
+        _watcher.cancel_for_session(session_id, "session deleted")
+    except Exception:  # noqa: BLE001
+        pass
     async with _admit_lock(session_id):
         s = _sessions.pop(session_id, None)
         _admit.pop(session_id, None)
@@ -1768,6 +1789,13 @@ def pending_approvals(session_id: str) -> list[str]:
 
 async def cancel(session_id: str) -> bool:
     """Cancel the in-flight turn's process TREE. True if one was running."""
+    # User/operator cancel ends any delegation watch on this session:
+    # no background "failed" report for a turn they stopped themselves.
+    try:
+        from ..atlas import watcher as _watcher
+        _watcher.cancel_for_target(session_id, "turn cancelled")
+    except Exception:  # noqa: BLE001
+        pass
     s = _sessions.get(session_id)
     if s is None:
         return False

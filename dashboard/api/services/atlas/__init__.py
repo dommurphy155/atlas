@@ -6,6 +6,7 @@ normal chat session (``agent="atlas"``) whose transport is the async
 loop in :mod:`.loop`, plugged into the existing runtime seam — no fake
 harness, no parallel chat stack.
 """
-from . import brain, loop, store, tools, vault, voice
+from . import brain, loop, store, tools, vault, voice, watcher
 
-__all__ = ["brain", "loop", "store", "tools", "vault", "voice"]
+__all__ = ["brain", "loop", "store", "tools", "vault", "voice",
+           "watcher"]
