@@ -645,6 +645,7 @@ class TestVoiceAndBrainEndpoint:
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         from dashboard.api.services.atlas import voice
         monkeypatch.setattr(voice, "_api_key", lambda: "")
+        monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "")
         # No local/no-key legs either: browser fallback is the answer.
         monkeypatch.setattr(voice, "_has_module", lambda name: False)
         monkeypatch.setattr(voice, "_piper_voice_path",

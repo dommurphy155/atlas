@@ -233,6 +233,7 @@ class TestTtsChain:
         monkeypatch.setattr(voice, "_piper_voice_path",
                             lambda settings=None: "/voices/en_GB.onnx")
         monkeypatch.setattr(voice, "_api_key", lambda: "")
+        monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "")
         status = voice.status()
         assert status["configured"] is True
         assert status["stt"]["ready"] == "whisper"
@@ -247,6 +248,7 @@ class TestVoiceRoutes:
         from dashboard.api.services.atlas import voice
         from tests._chat_helpers import signed_in_client
         monkeypatch.setattr(voice, "_has_module", lambda name: True)
+        monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "")
         monkeypatch.setattr(voice, "_transcribe_local",
                             lambda audio, model, **kw: "what are my agents doing")
 
@@ -334,6 +336,7 @@ class TestNvidiaSpeechSlot:
     def test_stt_auto_nvidia_first_then_local(self, atlas_db, monkeypatch):
         from dashboard.api.services.atlas import store, voice
         store.set_settings({"atlas_nvidia_stt_model": "nvidia/asr-x"})
+        voice._nv_reset()
         monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "nvapi-test")
         monkeypatch.setattr(voice, "_has_module", lambda name: True)
         monkeypatch.setattr(voice, "_transcribe_local",
@@ -376,6 +379,7 @@ class TestNvidiaSpeechSlot:
     def test_tts_auto_nvidia_first_then_edge(self, atlas_db, monkeypatch):
         from dashboard.api.services.atlas import store, voice
         store.set_settings({"atlas_nvidia_tts_model": "nvidia/tts-x"})
+        voice._nv_reset()
         monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "nvapi-test")
         monkeypatch.setattr(voice, "_has_module", lambda name: True)
 
@@ -409,6 +413,7 @@ class TestNvidiaSpeechSlot:
             voice, "_kokoro_paths",
             lambda settings=None: ("/m/kokoro-v1.0.onnx", "/m/voices.bin"))
         monkeypatch.setattr(voice, "_api_key", lambda: "")
+        monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "")
         called = []
         monkeypatch.setattr(
             voice, "_tts_kokoro_sync",
@@ -468,7 +473,7 @@ class TestNvidiaSpeechSlot:
         calls = seen["calls"]
         assert calls[0]["url"].endswith("/v1/audio/transcriptions")
         assert "invocation.api.nvcf.nvidia.com" in calls[0]["url"]
-        assert calls[0]["data"]["language"] == "en-US"
+        assert calls[0]["data"]["language"] == "en-GB"
         assert calls[1]["url"].endswith("/v1/audio/synthesize")
         assert calls[1]["data"]["voice"] == "en-GB-1"
         assert all(c["headers"]["Authorization"] == "Bearer nvapi-secret"
@@ -491,6 +496,7 @@ class TestNvidiaSpeechSlot:
         assert status["tts"]["kokoro_auto"] is False
         store.set_settings({"atlas_nvidia_stt_model": "nvidia/asr-x",
                             "atlas_nvidia_tts_model": "nvidia/tts-x"})
+        voice._nv_reset()
         monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "nvapi-test")
         status = voice.status()
         assert status["stt"]["ready"] == "nvidia"
