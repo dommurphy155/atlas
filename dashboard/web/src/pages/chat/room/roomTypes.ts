@@ -121,6 +121,8 @@ export const BOARD_COLUMNS: { id: BoardColumnId; label: string }[] = [
 
 export interface RoomApproval {
   id: string;
+  /** Twin ids folded in by dedupeRoomApprovals (one decision settles all). */
+  ids?: string[];
   agent?: string;
   task_id?: string;
   status?: string;
@@ -280,3 +282,27 @@ export const basename = (p?: string): string => {
   const parts = p.replace(/\/+$/, "").split("/");
   return parts[parts.length - 1] || p;
 };
+
+/** Dedupe identical pending room approvals (same agent + task +
+ *  action): one card, every twin id carried so one decision
+ *  settles them all and no duplicate pops up afterwards. */
+export function dedupeRoomApprovals(
+  approvals: RoomApproval[],
+): RoomApproval[] {
+  const byKey = new Map<string, RoomApproval>();
+  const out: RoomApproval[] = [];
+  for (const a of approvals) {
+    if (a.status && a.status !== "pending") continue;
+    const key = [a.agent || "", a.task_id || "", a.kind || "",
+      a.action || a.command || a.detail || ""].join("\u0000");
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.ids = [...(existing.ids || [existing.id]), a.id];
+      continue;
+    }
+    const copy = { ...a, ids: [a.id] };
+    byKey.set(key, copy);
+    out.push(copy);
+  }
+  return out;
+}

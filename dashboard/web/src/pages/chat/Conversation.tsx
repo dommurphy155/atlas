@@ -38,7 +38,10 @@ import Markdown from "./Markdown";
 import Menu from "./Menu";
 import PermissionsButton, { normalizeMode } from "./permissions";
 import FolderPicker from "./FolderPicker";
-import ApprovalCard, { approvalsFromEvents } from "./ApprovalCard";
+import ApprovalCard, {
+  approvalsFromEvents, pendingApprovals, APPROVAL_DECISION_NOTE,
+  type Approval,
+} from "./ApprovalCard";
 import { buildTrail } from "./trail";
 import { api, errorMessage, BASE, type SessionUsage } from "../../lib/api";
 import { useScrollFade } from "../../lib/useScrollFade";
@@ -794,13 +797,38 @@ export default function Conversation({
     if (stick.current) scheduleBottom();
   }, [messages, streaming, thinking, events, scheduleBottom]);
 
-  // Approval cards: pending ones pin above the composer; resolved
-  // ones stay visible briefly in place (they are part of the turn's
-  // story) — the full audit trail is in chat_event either way.
+  // Approval cards: pending only, pinned above the composer. The
+  // instant the user decides (allow/deny/remember) or a card
+  // expires it vanishes — no lingering stacked resolved cards —
+  // leaving a brief note. locallyResolved hides it before the
+  // server decision frame lands, so the call-screen count and
+  // every other surface update on the tap, not on the round-trip.
   const approvals = useMemo(() => approvalsFromEvents(events), [events]);
-  const visibleApprovals = approvals.filter(
-    (a) => !a.decision || session.status === "active",
-  );
+  const [locallyResolved, setLocallyResolved] = useState<ReadonlySet<string>>(
+    () => new Set());
+  const [approvalNote, setApprovalNote] = useState("");
+  const approvalNoteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const visibleApprovals = pendingApprovals(approvals, locallyResolved);
+  const showApprovalNote = useCallback((text: string) => {
+    setApprovalNote(text);
+    if (approvalNoteTimer.current) clearTimeout(approvalNoteTimer.current);
+    approvalNoteTimer.current = setTimeout(() => setApprovalNote(""), 4000);
+  }, []);
+  const onApprovalResolved = useCallback(
+    (approval: Approval, decision: string) => {
+      setLocallyResolved((prev) => new Set([...prev, ...approval.ids]));
+      showApprovalNote(
+        `${APPROVAL_DECISION_NOTE[decision] || decision} — ${approval.title}`);
+    }, [showApprovalNote]);
+  const onApprovalResolveFailed = useCallback(
+    (approval: Approval, error: string) => {
+      setLocallyResolved((prev) => {
+        const next = new Set(prev);
+        approval.ids.forEach((id) => next.delete(id));
+        return next;
+      });
+      showApprovalNote(`Could not send that decision: ${error}`);
+    }, [showApprovalNote]);
 
   // Resize (mobile rotate, sidebar toggle, split drag): re-anchor if stuck.
   useEffect(() => {
@@ -1228,9 +1256,18 @@ export default function Conversation({
       {visibleApprovals.length > 0 && (
         <div className="approval-stack">
           {visibleApprovals.map((a) => (
-            <ApprovalCard key={a.id} sessionId={session.id} approval={a} />
+            <ApprovalCard
+              key={a.id}
+              sessionId={session.id}
+              approval={a}
+              onResolved={onApprovalResolved}
+              onResolveFailed={onApprovalResolveFailed}
+            />
           ))}
         </div>
+      )}
+      {approvalNote && (
+        <div className="approval-note" role="status">{approvalNote}</div>
       )}
 
       <div className="chat-composer">

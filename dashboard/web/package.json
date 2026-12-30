@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "node --test --test-force-exit tests/dates.test.mjs tests/chatlogic.test.mjs tests/markdown.test.mjs tests/socket.test.mjs tests/pwa.test.mjs tests/attachments.test.mjs tests/critic-batch2.test.mjs tests/critic-batch3.test.mjs tests/critic-swarm3.test.mjs tests/critic-swarm4.test.mjs tests/critic-swarm4-remaining.test.mjs tests/push.test.mjs tests/chatstate.test.mjs tests/pastedtext.test.mjs tests/composer.test.mjs tests/approvalcard.test.mjs tests/accessibility.test.mjs tests/atlas-operator.test.mjs tests/chunkreload.test.mjs",
+    "test": "node --test --test-force-exit tests/dates.test.mjs tests/chatlogic.test.mjs tests/markdown.test.mjs tests/socket.test.mjs tests/pwa.test.mjs tests/attachments.test.mjs tests/critic-batch2.test.mjs tests/critic-batch3.test.mjs tests/critic-swarm3.test.mjs tests/critic-swarm4.test.mjs tests/critic-swarm4-remaining.test.mjs tests/push.test.mjs tests/chatstate.test.mjs tests/pastedtext.test.mjs tests/composer.test.mjs tests/approvalcard.test.mjs tests/accessibility.test.mjs tests/atlas-operator.test.mjs tests/chunkreload.test.mjs tests/toollabels-approvals.test.mjs",
     "lint": "eslint src"
   },
   "dependencies": {
