@@ -696,18 +696,21 @@ async def _transcribe_nvidia(audio: bytes, filename: str,
     if not key:
         raise VoiceNotConfigured("no NVIDIA key configured for voice")
     model = (settings.get("atlas_nvidia_stt_model") or NV_STT_MODEL).strip()
-    function_id = (settings.get("atlas_nvidia_stt_function")
-                   or NV_STT_FUNCTION).strip()
+    function_id = await _nvidia_function_id(
+        model, key, settings.get("atlas_nvidia_stt_function") or "")
+    if not function_id:
+        raise VoiceNotConfigured(f"no NVCF function for {model}")
+    wav = await asyncio.to_thread(_to_wav16k, audio)
     import httpx
     try:
-        async with httpx.AsyncClient(timeout=12.0, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=NV_STT_TIMEOUT_S,
+                                     trust_env=False) as client:
             resp = await client.post(
                 f"{_nvidia_invocation(function_id)}/audio/transcriptions",
                 headers={"Authorization": f"Bearer {key}"},
                 data={"language": settings.get("atlas_nvidia_stt_language")
-                      or "en-US"},
-                files={"file": (filename or "audio.webm", audio,
-                                content_type or "audio/webm")})
+                      or "en-GB"},
+                files={"file": ("utterance.wav", wav, "audio/wav")})
     except Exception as exc:  # noqa: BLE001
         _nv_mark_down("stt")
         raise VoiceUpstreamError(
@@ -996,19 +999,25 @@ async def _tts_nvidia(text: str, speed: float,
     key = _nvidia_api_key()
     if not key:
         raise VoiceNotConfigured("no NVIDIA key configured for voice")
-    function_id = (settings.get("atlas_nvidia_tts_function")
-                   or NV_TTS_FUNCTION).strip()
+    model = (settings.get("atlas_nvidia_tts_model")
+             or NV_TTS_MODEL).strip()
+    function_id = await _nvidia_function_id(
+        model, key, settings.get("atlas_nvidia_tts_function") or "")
+    if not function_id:
+        raise VoiceNotConfigured(f"no NVCF function for {model}")
     voice_name = (settings.get("atlas_nvidia_voice")
                   or settings.get("atlas_nvidia_tts_voice")
                   or NV_DEFAULT_VOICE).strip()
     import httpx
     try:
-        async with httpx.AsyncClient(timeout=12.0, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=NV_TTS_TIMEOUT_S,
+                                     trust_env=False) as client:
             resp = await client.post(
                 f"{_nvidia_invocation(function_id)}/audio/synthesize",
                 headers={"Authorization": f"Bearer {key}"},
                 data={"text": text, "language": "en-US",
-                      "voice": voice_name, "sample_rate_hz": "22050"})
+                      "voice": voice_name, "sample_rate_hz": "22050",
+                      "encoding": "LINEAR_PCM"})
     except Exception as exc:  # noqa: BLE001
         _nv_mark_down("tts")
         raise VoiceUpstreamError(f"nvidia tts failed: {exc}") from None
