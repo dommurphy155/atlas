@@ -320,7 +320,7 @@ class TestNvidiaSpeechSlot:
                             "atlas_voice_provider": "nvidia",
                             "atlas_nvidia_stt_model": "nvidia/parakeet-x",
                             "atlas_nvidia_tts_model": "nvidia/magpie-x",
-                            "atlas_nvidia_tts_voice": "en-GB-1"})
+                            "atlas_nvidia_voice": "en-GB-1"})
         settings = store.get_settings()
         assert settings["atlas_nvidia_stt_model"] == "nvidia/parakeet-x"
         # Removed/never-added external legs stay rejected.
@@ -434,7 +434,7 @@ class TestNvidiaSpeechSlot:
         from dashboard.api.services.atlas import store, voice
         store.set_settings({"atlas_nvidia_stt_model": "nvidia/asr-x",
                             "atlas_nvidia_tts_model": "nvidia/tts-x",
-                            "atlas_nvidia_tts_voice": "en-GB-1"})
+                            "atlas_nvidia_voice": "en-GB-1"})
         monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "nvapi-secret")
         seen = {}
 
