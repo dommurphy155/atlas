@@ -1,6 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import AgentIcon from "./AgentIcon";
+import PastedTextChips from "./PastedTextChips";
+import {
+  isLargePaste, makePastedBlock, type PastedBlock,
+} from "./pastedText";
 
 type Commands = {
   agents: { name: string; display: string }[];
@@ -22,6 +26,8 @@ export default function Composer({
   title,
   inputRef,
   onPasteFiles,
+  pastedBlocks = [],
+  onPastedBlocksChange,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -31,6 +37,8 @@ export default function Composer({
   title?: string;
   inputRef: React.MutableRefObject<HTMLTextAreaElement | null>;
   onPasteFiles?: (files: File[]) => void;
+  pastedBlocks?: PastedBlock[];
+  onPastedBlocksChange?: (blocks: PastedBlock[]) => void;
 }) {
   const [cmds, setCmds] = useState<Commands | null>(null);
   const [open, setOpen] = useState(false);
@@ -144,6 +152,9 @@ export default function Composer({
 
   return (
     <div className="chat-composer-wrap">
+      {onPastedBlocksChange && (
+        <PastedTextChips blocks={pastedBlocks} onChange={onPastedBlocksChange} />
+      )}
       {open && shown.length > 0 && (
         <div className="slash-menu" ref={listRef} role="listbox" id="chat-slash-menu">
           {shown.map((it, i) => (
@@ -192,12 +203,21 @@ export default function Composer({
         }}
         onKeyDown={onKeyDown}
         onPaste={(e) => {
-          // Pasted image/video files become attachments; plain text
-          // paste is untouched.
+          // Pasted image/video files become attachments. A large block
+          // of plain text becomes an attachment-like chip instead of
+          // filling the textarea, so typing can carry on immediately.
+          // Small pastes stay inline, untouched.
           const files = Array.from(e.clipboardData?.files || []);
           if (files.length && onPasteFiles) {
             e.preventDefault();
             onPasteFiles(files);
+            return;
+          }
+          const text = e.clipboardData?.getData("text/plain") || "";
+          if (text && onPastedBlocksChange && isLargePaste(text)) {
+            e.preventDefault();
+            onPastedBlocksChange([...pastedBlocks, makePastedBlock(text)]);
+            requestAnimationFrame(() => inputRef.current?.focus());
           }
         }}
       />

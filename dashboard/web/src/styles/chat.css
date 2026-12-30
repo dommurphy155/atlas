@@ -2553,3 +2553,75 @@
   background: var(--surface); cursor: pointer;
 }
 .chat-greeting-action:hover { color: var(--text); border-color: var(--accent-line); }
+
+/* Pasted-text attachment chips: large pastes sit above the composer
+   like file attachments; the textarea stays free for typing. */
+.pasted-text-wrap { padding: 2px 2px 8px; min-width: 0; }
+.pasted-text-row {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch;
+}
+.pasted-text-chip {
+  display: flex; align-items: center; gap: 7px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r-2); padding: 6px 6px 6px 10px;
+  max-width: min(340px, 100%); min-width: 0; color: var(--text-2);
+}
+.pasted-text-chip.on { border-color: var(--accent-line); }
+.pasted-text-chip-main {
+  display: flex; flex-direction: column; align-items: flex-start;
+  gap: 1px; min-width: 0; padding: 0; border: 0; background: none;
+  color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.pasted-text-chip-title {
+  font-size: var(--t-xs); font-weight: 600; color: var(--text);
+  white-space: nowrap;
+}
+.pasted-text-chip-preview {
+  font-size: var(--t-xs); color: var(--text-2);
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pasted-text-chip-btn {
+  flex: none; display: grid; place-items: center;
+  width: 26px; height: 26px; border: none; border-radius: 50%;
+  background: var(--surface-3); color: var(--text-2); cursor: pointer;
+}
+.pasted-text-chip-btn:hover { color: var(--text); background: var(--accent-wash); }
+.pasted-text-panel {
+  margin-top: 8px; border: 1px solid var(--border);
+  border-radius: var(--r-2); background: var(--surface);
+  overflow: hidden;
+}
+.pasted-text-panel-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; flex-wrap: wrap; padding: 7px 10px;
+  font-size: var(--t-xs); color: var(--text-2);
+  border-bottom: 1px solid var(--border-soft);
+}
+.pasted-text-panel-actions { display: inline-flex; gap: 6px; }
+.pasted-text-panel-actions button {
+  display: inline-flex; align-items: center; gap: 4px;
+  border: 1px solid var(--border); border-radius: var(--r-1);
+  background: var(--surface-2); color: var(--text);
+  font: inherit; font-size: var(--t-xs); padding: 4px 9px; cursor: pointer;
+}
+.pasted-text-full {
+  margin: 0; padding: 10px; max-height: 240px; overflow: auto;
+  white-space: pre-wrap; word-break: break-word;
+  font-family: var(--font-mono, monospace); font-size: var(--t-xs);
+  line-height: 1.55; color: var(--text);
+}
+.pasted-text-edit {
+  display: block; width: 100%; box-sizing: border-box; height: 200px;
+  padding: 10px; border: 0; resize: vertical; outline: none;
+  background: transparent; color: var(--text);
+  font-family: var(--font-mono, monospace); font-size: var(--t-xs);
+  line-height: 1.55;
+}
+/* Collapsed long user message */
+.long-user-toggle {
+  margin-top: 6px; padding: 3px 0; border: 0; background: none;
+  color: var(--accent); font: inherit; font-size: var(--t-sm);
+  font-weight: 600; cursor: pointer;
+}
+.long-user-toggle:hover { text-decoration: underline; }

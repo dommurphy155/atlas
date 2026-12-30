@@ -11,6 +11,11 @@ import { useToast } from "../../../components/Toast";
 import AgentIcon, { AGENT_BRAND } from "../AgentIcon";
 import FolderPicker from "../FolderPicker";
 import Markdown from "../Markdown";
+import PastedTextChips, { LongUserMessage } from "../PastedTextChips";
+import {
+  composeWithPasted, isLargePaste, loadPastedBlocks, makePastedBlock,
+  savePastedBlocks, type PastedBlock,
+} from "../pastedText";
 import PermissionsButton from "../permissions";
 import type { PermissionMode } from "../types";
 import { absTime, relTime } from "../../../lib/dates";
@@ -115,6 +120,15 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
     try { return localStorage.getItem("atlas.room.draft.draft") || ""; } catch { return ""; }
   });
   const draftsRef = useRef<Record<string, string>>({});
+  const [pastedBlocks, setPastedBlocksState] = useState<PastedBlock[]>(
+    () => loadPastedBlocks("atlas.room.pasted.draft"));
+  const pastedRef = useRef<Record<string, PastedBlock[]>>({});
+  const setPastedBlocks = (blocks: PastedBlock[]) => {
+    setPastedBlocksState(blocks);
+    const key = activeIdRef.current || "draft";
+    pastedRef.current[key] = blocks;
+    savePastedBlocks(`atlas.room.pasted.${key}`, blocks);
+  };
   const setComposer = (v: string) => {
     setComposerState(v);
     const key = activeIdRef.current || "draft";
@@ -130,6 +144,10 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
       try { v = localStorage.getItem(`atlas.room.draft.${key}`) || ""; } catch { v = ""; }
     }
     setComposerState(v);
+    let blocks = pastedRef.current[key];
+    if (blocks === undefined)
+      blocks = loadPastedBlocks(`atlas.room.pasted.${key}`);
+    setPastedBlocksState(blocks);
   };
   const [sending, setSending] = useState(false);
   const [reply, setReply] = useState<{ id: string; agent: string } | null>(null);
@@ -351,7 +369,7 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
   }, [activeId, inspectorOpen, inspectorTab, timeline.length]);
 
   const send = async () => {
-    const content = composer.trim();
+    const content = composeWithPasted(composer, pastedBlocks);
     if (!content || sending) return;
     setSending(true);
     try {
@@ -369,6 +387,11 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
       const result = await api.roomPostMessage(
         roomId, content, reply?.id || "", reply?.agent || "");
       setComposer("");
+      setPastedBlocks([]);
+      // First send materialises a draft room under a new id; clear the
+      // draft-key copy too so sent blocks cannot resurrect in a new room.
+      pastedRef.current.draft = [];
+      savePastedBlocks("atlas.room.pasted.draft", []);
       setReply(null);
       if (result.unknown_mentions?.length) {
         toast(`Unknown @${result.unknown_mentions.join(", @")} — sent to ${
@@ -932,7 +955,8 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
 
     return row(
       <article className={`room-msg room-bubble ${isHuman ? "human" : ""}`}>
-        <Markdown text={item.body} />
+        {isHuman ? <LongUserMessage text={item.body} />
+          : <Markdown text={item.body} />}
         {item.mentions && item.mentions.length > 0 && (
           <div className="room-mention-chips">
             {item.mentions.map((m) => (
@@ -1424,6 +1448,8 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
               ))}
             </div>
           )}
+          <PastedTextChips blocks={pastedBlocks}
+            onChange={setPastedBlocks} />
           <div className="room-composer-box">
             <textarea
               ref={composerRef}
@@ -1431,6 +1457,14 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
               rows={2}
               placeholder="Message the room…"
               aria-label="Message the room"
+              onPaste={(e) => {
+                const text = e.clipboardData?.getData("text/plain") || "";
+                if (text && isLargePaste(text)) {
+                  e.preventDefault();
+                  setPastedBlocks([...pastedBlocks, makePastedBlock(text)]);
+                  requestAnimationFrame(() => composerRef.current?.focus());
+                }
+              }}
               onChange={(e) => {
                 setComposer(e.target.value);
                 setMentionOpen(/(?:^|\s)@[A-Za-z]*$/.test(e.target.value));
@@ -1463,7 +1497,7 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
               }}
             />
             <button type="button" className="room-send"
-              disabled={!composer.trim() || sending}
+              disabled={(!composer.trim() && !pastedBlocks.length) || sending}
               aria-label="Send to room" onClick={() => void send()}>
               <Send size={16} />
             </button>

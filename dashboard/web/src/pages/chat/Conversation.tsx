@@ -22,6 +22,11 @@ import { Agent, Message, Session, ChatEvent, PermissionMode, statusColor, status
 import { toEpochSeconds } from "../../lib/dates";
 import AgentIcon from "./AgentIcon";
 import Composer from "./Composer";
+import { LongUserMessage } from "./PastedTextChips";
+import {
+  composeWithPasted, loadPastedBlocks, savePastedBlocks,
+  type PastedBlock,
+} from "./pastedText";
 import Greeting from "./Greeting";
 import ModelPicker from "./ModelPicker";
 import ActivityRow, { ErrorRow, Call } from "./ActivityRow";
@@ -338,7 +343,7 @@ function MessageRow({
           </div>
         ) : (
           <div className="chat-bubble">
-            {text && <Markdown text={text} />}
+            {text && (isUser ? <LongUserMessage text={text} /> : <Markdown text={text} />)}
             {attachments.length > 0 && (
               <div className="chat-msg-atts">
                 {attachments.map((a) => (
@@ -614,6 +619,15 @@ export default function Conversation({
   // Keyed by session id from the parent, so a draft typed for one conversation
   // cannot be delivered to another when the pane is reused.
   const [draft, setDraft] = useState("");
+  // Large pasted text lives as attachment-like chips, persisted per
+  // session so a refresh/pane switch never silently drops it.
+  const pastedKey = `atlas.chat.pasted.${session.id}`;
+  const [pastedBlocks, setPastedBlocksState] = useState<PastedBlock[]>(
+    () => loadPastedBlocks(pastedKey));
+  const setPastedBlocks = useCallback((blocks: PastedBlock[]) => {
+    setPastedBlocksState(blocks);
+    savePastedBlocks(pastedKey, blocks);
+  }, [pastedKey]);
   // Composer attachments: uploaded eagerly so send is just ids, with
   // a local object-URL preview until the bubble renders the stored
   // copy from the auth-gated endpoint.
@@ -743,7 +757,7 @@ export default function Conversation({
   }
 
   function submit() {
-    const t = draft.trim();
+    const t = composeWithPasted(draft, pastedBlocks);
     if ((!t && !pending.length) || readOnly || uploading > 0) return;
     if (proxyDown) {
       // Fail fast where the complaint is (swarm3): no optimistic
@@ -755,6 +769,7 @@ export default function Conversation({
     }
     stopVoice();
     setDraft("");
+    setPastedBlocks([]);
     const atts = pending.map((p) => p.att);
     pending.forEach((p) => URL.revokeObjectURL(p.preview));
     setPending([]);
@@ -1172,6 +1187,8 @@ export default function Conversation({
             busy={busy || readOnly}
             inputRef={ta}
             onPasteFiles={(files) => void addFiles(files)}
+            pastedBlocks={pastedBlocks}
+            onPastedBlocksChange={setPastedBlocks}
             placeholder={
               readOnly
                 ? "This transcript is read-only"
@@ -1296,7 +1313,7 @@ export default function Conversation({
                 <button
                   className="chat-send"
                   onClick={submit}
-                  disabled={(!draft.trim() && !pending.length) || readOnly || uploading > 0}
+                  disabled={(!draft.trim() && !pending.length && !pastedBlocks.length) || readOnly || uploading > 0}
                   aria-label={proxyDown ? "Send (proxy stopped — start it first)" : "Send message"}
                   title={readOnly ? "This transcript is read-only" : proxyDown ? "Proxy stopped — start it from the banner above" : "Send"}
                 >
