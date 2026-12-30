@@ -417,6 +417,25 @@ button.atlas-brain-pill:focus-visible,
   background: var(--accent); border: 0;
 }
 .atlas-call-ptt.live { background: var(--bad); }
+.atlas-call-btn.start {
+  width: 72px; height: 72px; background: #16a34a;
+  border-color: #16a34a; color: #fff;
+}
+.atlas-call-btn:disabled { opacity: .45; cursor: default; }
+.atlas-call-mode {
+  display: inline-flex; gap: 4px; margin-top: 18px; padding: 4px;
+  border: 1px solid var(--border); border-radius: var(--r-pill);
+  background: var(--surface);
+}
+.atlas-call-mode button {
+  border: 0; background: none; color: var(--text-3); font: inherit;
+  font-size: var(--t-sm); padding: 7px 16px; border-radius: var(--r-pill);
+  cursor: pointer; min-height: 36px;
+}
+.atlas-call-mode button.on { background: var(--accent-wash); color: var(--text); }
+.atlas-orb-wrap.listening .atlas-ring {
+  animation: atlas-ring-pulse 2.4s ease-in-out infinite;
+}
 
 /* Conversation header operator actions */
 .atlas-conv-actions { display: inline-flex; gap: 4px; align-items: center; }

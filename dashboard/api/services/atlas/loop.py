@@ -322,6 +322,8 @@ async def run_turn(
     except ValueError:
         max_steps = 8
     lane = lane if lane in brain_mod.LANES else "planner"
+    if lane == "voice":
+        max_steps = min(max_steps, 4)
     fake = os.environ.get("ATLAS_FAKE_BRAIN", "").strip() in ("1", "true") \
         and _transport is None
 
@@ -372,10 +374,15 @@ async def run_turn(
         brain_provider=candidate.provider, brain_model=candidate.model,
         approve=approve)
 
-    lane_note = ("Voice lane: answer briefly, in speakable sentences; "
-                 "prefer one simple tool over a chain."
-                 if lane == "voice" else
-                 "Planner lane: you may chain tools for multi-step work.")
+    lane_note = (
+        "Voice lane — this reply will be SPOKEN aloud on a call. "
+        "Answer in at most two or three short, plain sentences "
+        "(about 40 words). No markdown, lists, headings, code, URLs "
+        "or emoji. Lead with the answer. Prefer one simple tool over "
+        "a chain; if work will take a while, say what you have "
+        "started in one sentence and stop."
+        if lane == "voice" else
+        "Planner lane: you may chain tools for multi-step work.")
     attach_note = ""
     if attachments:
         names = ", ".join(str(a.get("name") or a.get("kind"))
@@ -395,7 +402,8 @@ async def run_turn(
                    + prior[-1500:] + "\n")
     system += attach_note
     messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
-    messages += _history(session_id, turn_id)
+    messages += _history(session_id, turn_id,
+                         char_budget=8000 if lane == "voice" else 24000)
     messages.append({"role": "user", "content": prompt})
 
     emit(providers.Event(

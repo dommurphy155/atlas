@@ -64,6 +64,7 @@ import {
   useOperatorVoice,
 } from "./atlas/useOperatorVoice";
 import { MIC_IOS_NOTE } from "./atlas/operator";
+import { unspokenSentences } from "./atlas/vad";
 
 function fmtTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
@@ -621,7 +622,7 @@ export default function Conversation({
   activity: string;
   shown: number;
   onShowMore: () => void;
-  onSend: (text: string, attachments: Attachment[]) => void;
+  onSend: (text: string, attachments: Attachment[], lane?: "" | "voice" | "planner") => void;
   onCancel: () => void;
   onRename: () => void;
   onDelete: () => void;
@@ -680,9 +681,11 @@ export default function Conversation({
   const [showMicNote, setShowMicNote] = useState(
     () => isAtlas && isIOS() && !micNoteSeen());
   const voiceTurnAfter = useRef<string | null>(null);
+  const spokenUpTo = useRef(0);
   const sendRef = useRef(onSend);
   sendRef.current = onSend;
   const voice = useOperatorVoice({
+    busy: session.status === "active",
     onTranscript: (text) => {
       // Deterministic local "stop": never model-mediated (kill-switch
       // rule). Interrupts speech and any running turn instead of
@@ -700,7 +703,10 @@ export default function Conversation({
       const lastAssistant = [...messagesRef.current]
         .reverse().find((m) => m.role !== "user");
       voiceTurnAfter.current = lastAssistant?.id ?? "";
-      sendRef.current(text, []);
+      spokenUpTo.current = 0;
+      // Voice turns MUST carry lane=voice: without it the backend
+      // planner lane answered calls (GLM dogfood bug).
+      sendRef.current(text, [], "voice");
     },
   });
   const voiceRef = useRef(voice);
@@ -711,17 +717,30 @@ export default function Conversation({
   proxyDownRef.current = proxyDown;
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
-  /* Speak the reply to a voice turn once it lands (server TTS, else
-     speechSynthesis — useOperatorVoice owns the fallback). */
+  /* Speak the reply to a voice turn sentence-by-sentence AS IT
+     STREAMS (first sentence is audible while the brain writes the
+     rest), then flush the remainder when the turn lands. Server
+     TTS first, speechSynthesis fallback — useOperatorVoice owns it. */
   useEffect(() => {
-    if (!isAtlas || voiceTurnAfter.current === null) return;
+    if (!isAtlas || voiceTurnAfter.current === null || !voiceReplies) return;
+    if (streaming) {
+      const { sentences, spokenUpTo: next } =
+        unspokenSentences(streaming, spokenUpTo.current);
+      if (sentences.length) {
+        spokenUpTo.current = next;
+        voiceRef.current.enqueueSpeech(sentences.join(" "));
+      }
+      return;
+    }
     if (session.status === "active") return;
     const lastAssistant = [...messages]
       .reverse().find((m) => m.role !== "user" && m.content.trim());
     if (!lastAssistant || lastAssistant.id === voiceTurnAfter.current) return;
     voiceTurnAfter.current = null;
-    if (voiceReplies) void voiceRef.current.speak(lastAssistant.content);
-  }, [isAtlas, messages, session.status, voiceReplies]);
+    const remainder = lastAssistant.content.slice(spokenUpTo.current).trim();
+    spokenUpTo.current = 0;
+    if (remainder) voiceRef.current.enqueueSpeech(remainder);
+  }, [isAtlas, messages, session.status, streaming, voiceReplies]);
   /* Delegation watcher outcomes: speak them when a voice call is
      open (or voice replies are on), deduped per watch+state so a
      replayed frame never speaks twice. The message itself is already

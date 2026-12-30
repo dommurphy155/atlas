@@ -22,7 +22,8 @@ export type PaneViewProps = {
   onRetry: () => void;
   onShowMore: () => void;
   onSend: (text: string,
-           attachments: import("./attachments").Attachment[]) => void;
+           attachments: import("./attachments").Attachment[],
+           lane?: "" | "voice" | "planner") => void;
   onCancel: () => void;
   onRename: () => void;
   onDelete: () => void;

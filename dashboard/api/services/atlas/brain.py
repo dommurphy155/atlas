@@ -27,6 +27,7 @@ invent a second quality model.
 from __future__ import annotations
 
 import os
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -35,6 +36,35 @@ from typing import Any
 from . import store as atlas_store
 
 LANES = ("voice", "planner")
+
+# Voice-lane exclusions (Dominic, dogfood 2026-12-30): GLM is 100%
+# not the voice brain — it answered voice turns when the frontend
+# never sent lane=voice, and it is a slow planner-class model. The
+# same goes for other planner-class shapes: reasoning/thinking
+# variants and >=100B models. These are hard gates for the voice
+# lane only, and they beat a session pin (the pin is reported
+# excluded, never silently swapped). Planner lane is untouched.
+_VOICE_EXCLUDED_RE = re.compile(
+    r"(glm|thinking|reasoner|deepseek-r1|-ultra\b|550b|405b)", re.I)
+_VOICE_BIG_PARAMS_RE = re.compile(r"(\d{3,})b\b", re.I)
+# Fast-lane name hints: small/fast variants rank ahead of generic
+# models at equal reliability, before latency telemetry exists.
+_VOICE_FAST_RE = re.compile(
+    r"(lightning|flash|nemotron|mini|small|nano|turbo|instant|fast)",
+    re.I)
+
+
+def voice_excluded_reason(model: str) -> str:
+    """Why ``model`` may not be the voice brain, or "" if allowed."""
+    name = model or ""
+    if _VOICE_EXCLUDED_RE.search(name):
+        return ("excluded from voice lane: GLM/planner-class model "
+                "(voice needs the fastest tool-capable free lane)")
+    m = _VOICE_BIG_PARAMS_RE.search(name)
+    if m and int(m.group(1)) >= 100:
+        return (f"excluded from voice lane: {m.group(1)}B planner-class "
+                "model is too slow for a call")
+    return ""
 # Minimum known context per lane. Voice turns are short; planner turns
 # carry tool results + memory + history.
 LANE_MIN_CONTEXT = {"voice": 8_000, "planner": 32_000}
@@ -300,6 +330,10 @@ def _gate(candidate: Candidate, lane: str, settings: dict[str, str],
         return "not chat-usable (non-chat modality)"
     if candidate.tool_evidence == "no":
         return "no tool-calling evidence (catalogue/probe says no)"
+    if lane == "voice":
+        excluded = voice_excluded_reason(candidate.model)
+        if excluded:
+            return excluded
     need = LANE_MIN_CONTEXT.get(lane, 32_000)
     if candidate.context_length and candidate.context_length < need:
         return f"context {candidate.context_length} below {lane} lane need {need}"
@@ -330,8 +364,9 @@ def _score(candidate: Candidate, lane: str) -> tuple:
     # capability + context. Unknown latency sorts mid-pack, not first.
     latency_rank = latency if latency > 0 else 4000.0
     if lane == "voice":
-        return (policy_class, evidence_rank, reliability, latency_rank,
-                provider_rank, candidate.catalogue_rank,
+        fast_rank = 0 if _VOICE_FAST_RE.search(candidate.model) else 1
+        return (policy_class, evidence_rank, reliability, fast_rank,
+                latency_rank, provider_rank, candidate.catalogue_rank,
                 -candidate.score_hint)
     return (policy_class, evidence_rank, reliability,
             candidate.catalogue_rank, -candidate.score_hint,

@@ -645,6 +645,10 @@ class TestVoiceAndBrainEndpoint:
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         from dashboard.api.services.atlas import voice
         monkeypatch.setattr(voice, "_api_key", lambda: "")
+        # No local/no-key legs either: browser fallback is the answer.
+        monkeypatch.setattr(voice, "_has_module", lambda name: False)
+        monkeypatch.setattr(voice, "_piper_voice_path",
+                            lambda settings=None: "")
         client = signed_in_client("correct horse battery", step_up=False)
         boundary = "----testboundary"
         body = (f"--{boundary}\r\n"

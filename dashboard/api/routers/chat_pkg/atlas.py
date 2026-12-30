@@ -5,10 +5,12 @@ Contracts for the frontend lane:
   -> {provider, model, tier, cost_label, reason, available, lane,
       policy, kill_switch, chain: [...], paid_boundary: {...}|null}
 * ``POST /api/chat/atlas/voice/transcribe`` (multipart, field
-  ``file`` or ``audio``) -> {text, provider, model}
-  or 501 {fallback: "browser", error} when no server key is configured
-* ``POST /api/chat/atlas/voice/tts`` {text} -> audio/mpeg bytes
-  or 501 {fallback: "browser", error}
+  ``file`` or ``audio``, or JSON base64) -> {text, provider, model,
+  latency_ms}; local faster-whisper first, OpenAI if keyed, else
+  501 {fallback: "browser", error}
+* ``POST /api/chat/atlas/voice/tts`` {text} -> audio bytes (Edge
+  neural, else Piper local, else OpenAI) with provider/latency
+  headers, or 501 {fallback: "browser", error}
 * Status/settings/memory/audit/undo/kill-switch/paid-consents below.
 
 Raw provider keys never leave the server: voice uses the user's
@@ -66,7 +68,7 @@ def status(request: Request) -> dict:
         "kill_switch_env_forced": forced,
         "policy": settings.get("atlas_brain_policy"),
         "settings": settings,
-        "voice": {"configured": voice_mod.configured(),
+        "voice": {**voice_mod.status(),
                   "provider": settings.get("atlas_voice_provider"),
                   "stt_model": settings.get("atlas_stt_model"),
                   "tts_model": settings.get("atlas_tts_model"),
@@ -346,7 +348,7 @@ async def voice_tts(body: TtsBody, request: Request):
     require_csrf(request)
     rate_limit(request, 60, window=60)
     try:
-        audio, content_type, provider = await voice_mod.tts(body.text)
+        audio, content_type, provider, latency_ms = await voice_mod.tts(body.text)
     except voice_mod.VoiceNotConfigured as exc:
         return _voice_fallback(str(exc))
     except voice_mod.VoiceUpstreamError as exc:
@@ -354,4 +356,5 @@ async def voice_tts(body: TtsBody, request: Request):
                             content={"fallback": "browser",
                                      "error": str(exc)})
     return Response(content=audio, media_type=content_type,
-                    headers={"X-Atlas-Voice-Provider": provider})
+                    headers={"X-Atlas-Voice-Provider": provider,
+                             "X-Atlas-Voice-Latency-Ms": str(latency_ms)})
