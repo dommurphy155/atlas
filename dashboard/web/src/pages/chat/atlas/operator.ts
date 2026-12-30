@@ -1,0 +1,391 @@
+// Atlas Operator — pure helpers shared by the brain pill, push-to-talk,
+// status cards, delegation board and settings. No DOM at module load so
+// these unit-test in node (tests/atlas-operator.test.mjs).
+
+export type BrainInfo = {
+  provider: string;
+  model: string;
+  tier: string; // free | keyless | local | paid | unknown …
+  cost_label: string;
+  reason: string;
+  available: boolean;
+  lane?: string;
+};
+
+export type OperatorSettings = {
+  policy: "auto_free" | "auto_best";
+  per_turn_cap_usd: number | null;
+  per_day_cap_usd: number | null;
+  paid_providers: string[];
+  voice_replies: boolean;
+  wake_foreground: boolean;
+  kill_switch: boolean;
+};
+
+export const DEFAULT_SETTINGS: OperatorSettings = {
+  policy: "auto_free",
+  per_turn_cap_usd: null,
+  per_day_cap_usd: null,
+  paid_providers: [],
+  voice_replies: true,
+  wake_foreground: false,
+  kill_switch: false,
+};
+
+export type MemoryItem = {
+  id: string;
+  kind: string; // fact|preference|rule|decision|project
+  text: string;
+  scope: string; // global|project|session
+  source?: string;
+  confidence?: number | null;
+  pinned: boolean;
+  local_only?: boolean;
+  created_at?: number;
+  updated_at?: number;
+  expires_at?: number | null;
+};
+
+export type DelegationTask = {
+  id: string;
+  title: string;
+  agent: string;
+  status: string;
+  detail?: string;
+  cwd?: string;
+  progress?: number | null;
+  session_id?: string;
+  updated_at?: number;
+};
+
+export type StatusCardRow = { label: string; value: string; status?: string };
+export type StatusCard = { title: string; rows: StatusCardRow[]; agent?: string };
+
+/** Coerce an unknown JSON value to a trimmed string ("" when absent). */
+export function str(v: unknown): string {
+  if (typeof v === "string") return v.trim();
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  return "";
+}
+
+function num(v: unknown): number | null {
+  const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Normalise a brain payload; tolerant of missing/renamed fields. */
+export function parseBrain(raw: unknown): BrainInfo | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const inner = (r.brain && typeof r.brain === "object"
+    ? (r.brain as Record<string, unknown>)
+    : r);
+  const provider = str(inner.provider);
+  const model = str(inner.model);
+  const available =
+    typeof inner.available === "boolean"
+      ? inner.available
+      : Boolean(provider || model);
+  if (!provider && !model && !available) return null;
+  return {
+    provider,
+    model,
+    tier: str(inner.tier) || "unknown",
+    cost_label: str(inner.cost_label) || str(inner.cost) || "",
+    reason: str(inner.reason),
+    available,
+    lane: str(inner.lane) || undefined,
+  };
+}
+
+/** One-line brain label for the pill: "kilo · kilo-auto/free · free". */
+export function brainLabel(brain: BrainInfo | null): string {
+  if (!brain) return "Brain · checking…";
+  if (!brain.available) return "Brain · none available";
+  const who = [brain.provider, brain.model].filter(Boolean).join(" · ");
+  const cost = brain.cost_label || brain.tier;
+  return `Brain · ${who || "auto"}${cost ? ` · ${cost}` : ""}`;
+}
+
+export function brainTitle(brain: BrainInfo | null): string {
+  if (!brain) return "Checking which brain Atlas would use…";
+  if (!brain.available)
+    return "No brain available — add a provider key, use a keyless lane, or start a local model. Atlas never spends without Auto-Best opt-in.";
+  const bits = [
+    `Atlas brain: ${brain.provider || "auto"}${brain.model ? ` / ${brain.model}` : ""}`,
+    brain.cost_label ? `Cost: ${brain.cost_label}` : `Tier: ${brain.tier}`,
+  ];
+  if (brain.reason) bits.push(brain.reason);
+  bits.push("Tap for Auto-Free / Auto-Best caps and operator settings.");
+  return bits.join("\n");
+}
+
+/** MediaRecorder mime candidates, best first (Chrome webm/opus, Safari mp4). */
+export const MIME_CANDIDATES = [
+  "audio/webm;codecs=opus",
+  "audio/webm",
+  "audio/mp4",
+  "audio/ogg;codecs=opus",
+  "audio/wav",
+];
+
+export function pickMimeType(
+  isSupported: (mime: string) => boolean,
+): string {
+  for (const mime of MIME_CANDIDATES) {
+    try {
+      if (isSupported(mime)) return mime;
+    } catch {
+      /* feature-detect must never throw into the tap handler */
+    }
+  }
+  return "";
+}
+
+export function extensionForMime(mime: string): string {
+  if (mime.includes("mp4")) return "m4a";
+  if (mime.includes("ogg")) return "ogg";
+  if (mime.includes("wav")) return "wav";
+  return "webm";
+}
+
+/** Transcript text from a transcribe response of any plausible shape. */
+export function transcriptOf(raw: unknown): string {
+  if (typeof raw === "string") return raw.trim();
+  if (!raw || typeof raw !== "object") return "";
+  const r = raw as Record<string, unknown>;
+  return (
+    str(r.text) ||
+    str(r.transcript) ||
+    str(r.result) ||
+    (r.data && typeof r.data === "object"
+      ? transcriptOf(r.data)
+      : "")
+  );
+}
+
+/**
+ * Split reply text into speakable sentence chunks for speechSynthesis /
+ * TTS. Markdown is flattened; very long sentences are cut at clause
+ * boundaries so captions and audio stay roughly in step.
+ */
+export function sentenceChunks(text: string, maxLen = 220): string[] {
+  const flat = text
+    .replace(/```[\s\S]*?```/g, " code block omitted. ")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/[*_>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!flat) return [];
+  const sentences = flat.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [flat];
+  const out: string[] = [];
+  for (const s of sentences) {
+    let rest = s.trim();
+    while (rest.length > maxLen) {
+      let cut = rest.lastIndexOf(", ", maxLen);
+      if (cut < maxLen * 0.4) cut = rest.lastIndexOf(" ", maxLen);
+      if (cut <= 0) cut = maxLen;
+      out.push(rest.slice(0, cut).trim());
+      rest = rest.slice(cut).replace(/^,\s*/, "").trim();
+    }
+    if (rest) out.push(rest);
+  }
+  return out.filter(Boolean);
+}
+
+/**
+ * Parse a status card from a tool_result meta payload:
+ *   {"card": {"title": "Agents", "rows": [["Claude Code","Working"], …]}}
+ * Rows may be [label, value] pairs, {label, value, status} objects, or a
+ * plain object map. Returns null for anything that is not a card.
+ */
+export function parseStatusCard(meta: string | undefined | null): StatusCard | null {
+  if (!meta) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(meta);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const root = parsed as Record<string, unknown>;
+  const cardRaw =
+    root.card && typeof root.card === "object"
+      ? (root.card as Record<string, unknown>)
+      : root.title && root.rows
+        ? root
+        : null;
+  if (!cardRaw) return null;
+  const title = str(cardRaw.title) || "Status";
+  const rows: StatusCardRow[] = [];
+  const rawRows = cardRaw.rows;
+  if (Array.isArray(rawRows)) {
+    for (const row of rawRows) {
+      if (Array.isArray(row) && row.length >= 1) {
+        rows.push({
+          label: str(row[0]),
+          value: str(row[1]),
+          status: str(row[2]) || undefined,
+        });
+      } else if (row && typeof row === "object") {
+        const o = row as Record<string, unknown>;
+        rows.push({
+          label: str(o.label) || str(o.name) || str(o.key),
+          value: str(o.value) || str(o.detail) || str(o.text),
+          status: str(o.status) || str(o.state) || undefined,
+        });
+      } else if (typeof row === "string" && row.trim()) {
+        rows.push({ label: row.trim(), value: "" });
+      }
+    }
+  } else if (rawRows && typeof rawRows === "object") {
+    for (const [k, v] of Object.entries(rawRows as Record<string, unknown>)) {
+      rows.push({ label: k, value: str(v) });
+    }
+  }
+  const clean = rows.filter((r) => r.label || r.value);
+  if (!clean.length) return null;
+  return { title, rows: clean.slice(0, 24), agent: str(cardRaw.agent) || undefined };
+}
+
+/** Brain-switch status event meta {provider, model, reason} → notice text. */
+export function brainSwitchNotice(meta: string | undefined | null): string {
+  if (!meta) return "";
+  try {
+    const r = JSON.parse(meta) as Record<string, unknown>;
+    const provider = str(r.provider);
+    const model = str(r.model);
+    if (!provider && !model) return "";
+    const reason = str(r.reason);
+    return `Brain switched to ${[provider, model].filter(Boolean).join(" / ")}${reason ? ` — ${reason}` : ""}`;
+  } catch {
+    return "";
+  }
+}
+
+export type BoardColumn = "queued" | "working" | "needs_you" | "done";
+export const BOARD_COLUMNS: { id: BoardColumn; label: string }[] = [
+  { id: "queued", label: "Queued" },
+  { id: "working", label: "Working" },
+  { id: "needs_you", label: "Needs you" },
+  { id: "done", label: "Done" },
+];
+
+export function boardColumn(status: string): BoardColumn {
+  const s = (status || "").toLowerCase();
+  if (["queued", "pending", "assigned", "idle", "waiting"].includes(s))
+    return "queued";
+  if (
+    ["needs_you", "awaiting_input", "approval", "blocked", "paused",
+     "failed", "disconnected"].includes(s)
+  )
+    return "needs_you";
+  if (["done", "completed", "complete", "verified", "succeeded"].includes(s))
+    return "done";
+  return "working"; // active|working|running|in_progress|reviewing|…
+}
+
+export function parseTask(raw: unknown): DelegationTask | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const id = str(r.id) || str(r.session_id);
+  const title = str(r.title) || str(r.task) || str(r.name);
+  if (!id && !title) return null;
+  const progress = num(r.progress);
+  return {
+    id: id || title,
+    title: title || "Delegated task",
+    agent: str(r.agent) || str(r.to_agent) || "atlas",
+    status: str(r.status) || str(r.state) || "queued",
+    detail: str(r.detail) || str(r.description) || str(r.summary) || undefined,
+    cwd: str(r.cwd) || str(r.folder) || undefined,
+    progress:
+      progress === null ? null : Math.max(0, Math.min(100, progress <= 1 ? progress * 100 : progress)),
+    session_id: str(r.session_id) || undefined,
+    updated_at: num(r.updated_at) ?? undefined,
+  };
+}
+
+export function parseMemory(raw: unknown): MemoryItem | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const text = str(r.text) || str(r.content);
+  const id = str(r.id);
+  if (!text || !id) return null;
+  return {
+    id,
+    kind: str(r.kind) || "fact",
+    text,
+    scope: str(r.scope) || "global",
+    source: str(r.source) || undefined,
+    confidence: num(r.confidence),
+    pinned: Boolean(r.pinned),
+    local_only: Boolean(r.local_only),
+    created_at: num(r.created_at) ?? undefined,
+    updated_at: num(r.updated_at) ?? undefined,
+    expires_at: num(r.expires_at),
+  };
+}
+
+export function parseSettings(raw: unknown): OperatorSettings {
+  const out = { ...DEFAULT_SETTINGS };
+  if (!raw || typeof raw !== "object") return out;
+  const r = (raw as Record<string, unknown>).settings &&
+    typeof (raw as Record<string, unknown>).settings === "object"
+    ? ((raw as Record<string, unknown>).settings as Record<string, unknown>)
+    : (raw as Record<string, unknown>);
+  if (r.policy === "auto_best" || r.policy === "auto_free") out.policy = r.policy;
+  out.per_turn_cap_usd = num(r.per_turn_cap_usd);
+  out.per_day_cap_usd = num(r.per_day_cap_usd);
+  if (Array.isArray(r.paid_providers))
+    out.paid_providers = r.paid_providers.map(str).filter(Boolean);
+  if (typeof r.voice_replies === "boolean") out.voice_replies = r.voice_replies;
+  if (typeof r.wake_foreground === "boolean") out.wake_foreground = r.wake_foreground;
+  if (typeof r.kill_switch === "boolean") out.kill_switch = r.kill_switch;
+  if (typeof r.kill_switch_engaged === "boolean")
+    out.kill_switch = r.kill_switch_engaged;
+  return out;
+}
+
+/** Validate Auto-Best caps; returns an error string or null. */
+export function capsError(s: OperatorSettings): string | null {
+  if (s.policy !== "auto_best") return null;
+  for (const [label, v] of [
+    ["per-turn", s.per_turn_cap_usd],
+    ["per-day", s.per_day_cap_usd],
+  ] as const) {
+    if (v !== null && (!Number.isFinite(v) || v < 0))
+      return `The ${label} cap must be a number of dollars, 0 or more.`;
+  }
+  if (s.per_turn_cap_usd === null && s.per_day_cap_usd === null)
+    return "Auto-Best needs at least one cap — Atlas never spends uncapped.";
+  if (
+    s.per_turn_cap_usd !== null &&
+    s.per_day_cap_usd !== null &&
+    s.per_turn_cap_usd > s.per_day_cap_usd
+  )
+    return "The per-turn cap cannot be higher than the per-day cap.";
+  return null;
+}
+
+/** Foreground wake phrase: the word "atlas" as its own word. */
+export function wakePhraseHeard(transcript: string): boolean {
+  return /\batlas\b/i.test(transcript || "");
+}
+
+export function isIOSLike(ua: string, maxTouchPoints = 0): boolean {
+  return (
+    /iPad|iPhone|iPod/.test(ua) ||
+    // iPadOS Safari reports as Macintosh with touch.
+    (/Macintosh/.test(ua) && maxTouchPoints > 1)
+  );
+}
+
+export const MIC_IOS_NOTE =
+  "On iPad/iPhone the mic permission lasts only for this launch of Atlas — iOS asks again next time you open the app. That is an iOS limit, not Atlas forgetting. Text always works.";
+
+export const WAKE_LIMITS =
+  "Foreground only: wake listening runs only while Atlas is open and on screen, with the mic held open. iOS stops it the moment you leave the app — there is no background wake word in a web app. Browser speech recognition may send audio to Apple/Google to transcribe.";

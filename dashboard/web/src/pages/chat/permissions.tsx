@@ -51,6 +51,8 @@ function ModeIcon({ mode, size = 18 }: { mode: PermissionMode; size?: number }) 
    its ACP extra installed; without it the one-shot fallback blocks
    actions needing approval instead of asking, and says so in chat. */
 function harnessNote(agent: string, classifierAvailable: boolean): string {
+  if (agent === "atlas")
+    return "Atlas acts through tiered operator tools: reads and reversible changes run with undo, consequential actions card here, and destructive/spend/security actions always need your tap — Full access never waives those.";
   if (agent === "claude")
     return classifierAvailable
       ? ""

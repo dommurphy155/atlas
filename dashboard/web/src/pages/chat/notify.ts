@@ -23,6 +23,7 @@ export const LONG_TURN_MS = 20_000;
 // "from Atlas" itself, so "Claude Code finished" + snippet reads
 // cleanly. Keep in sync with runtime.py AGENT_LABELS.
 const AGENT_LABELS: Record<string, string> = {
+  atlas: "Atlas",
   claude: "Claude Code",
   codex: "Codex",
   hermes: "Hermes",

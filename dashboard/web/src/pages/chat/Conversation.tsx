@@ -17,6 +17,10 @@ import {
   ArrowLeftRight,
   Keyboard,
   X,
+  Phone,
+  KanbanSquare,
+  BrainCircuit,
+  Settings2,
 } from "lucide-react";
 import { Agent, Message, Session, ChatEvent, PermissionMode, statusColor, statusLabel, absTime, isoTime } from "./types";
 import { toEpochSeconds } from "../../lib/dates";
@@ -43,6 +47,20 @@ import {
   voiceUnavailableReason, type Attachment,
   type SpeechRecognitionLike,
 } from "./attachments";
+import BrainPill from "./atlas/BrainPill";
+import PushToTalk from "./atlas/PushToTalk";
+import OperatorPanel, {
+  loadLocalSettings,
+  type OperatorView,
+} from "./atlas/OperatorPanel";
+import VoiceCall from "./atlas/VoiceCall";
+import {
+  isIOS,
+  markMicNoteSeen,
+  micNoteSeen,
+  useOperatorVoice,
+} from "./atlas/useOperatorVoice";
+import { MIC_IOS_NOTE } from "./atlas/operator";
 
 function fmtTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
@@ -589,6 +607,7 @@ export default function Conversation({
   user,
   proxyDown = false,
   onShortcuts,
+  onSelectSession,
 }: {
   session: Session;
   agents: Agent[];
@@ -615,6 +634,8 @@ export default function Conversation({
   proxyDown?: boolean;
   /** Keyboard-shortcuts overlay, relocated into the composer bar. */
   onShortcuts?: () => void;
+  /** Open a session from the delegation board. */
+  onSelectSession?: (s: Session) => void;
 }) {
   // Keyed by session id from the parent, so a draft typed for one conversation
   // cannot be delivered to another when the pane is reused.
@@ -645,6 +666,59 @@ export default function Conversation({
   const recog = useRef<SpeechRecognitionLike | null>(null);
   const voiceBase = useRef("");
   const [usage, setUsage] = useState<SessionUsage | null>(null);
+  /* Atlas Operator: panel (board/memory/settings), voice call screen,
+     push-to-talk capture and spoken replies. Voice transcripts send as
+     normal messages through the same onSend path as typed text. */
+  const isAtlas = session.agent === "atlas";
+  const [operatorView, setOperatorView] = useState<OperatorView | null>(null);
+  const [callOpen, setCallOpen] = useState(false);
+  const [voiceReplies, setVoiceReplies] = useState(
+    () => loadLocalSettings().voice_replies);
+  const [showMicNote, setShowMicNote] = useState(
+    () => isAtlas && isIOS() && !micNoteSeen());
+  const voiceTurnAfter = useRef<string | null>(null);
+  const sendRef = useRef(onSend);
+  sendRef.current = onSend;
+  const voice = useOperatorVoice({
+    onTranscript: (text) => {
+      // Deterministic local "stop": never model-mediated (kill-switch
+      // rule). Interrupts speech and any running turn instead of
+      // sending the word as a message.
+      if (/^(atlas[, ]+)?stop[.!]?$/i.test(text.trim())) {
+        voiceRef.current.stopSpeaking();
+        onCancelRef.current();
+        return;
+      }
+      if (proxyDownRef.current) {
+        setAttachError(
+          "The Atlas proxy is stopped, so that voice message cannot be sent yet. Start it from the banner above.");
+        return;
+      }
+      const lastAssistant = [...messagesRef.current]
+        .reverse().find((m) => m.role !== "user");
+      voiceTurnAfter.current = lastAssistant?.id ?? "";
+      sendRef.current(text, []);
+    },
+  });
+  const voiceRef = useRef(voice);
+  voiceRef.current = voice;
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
+  const proxyDownRef = useRef(proxyDown);
+  proxyDownRef.current = proxyDown;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  /* Speak the reply to a voice turn once it lands (server TTS, else
+     speechSynthesis — useOperatorVoice owns the fallback). */
+  useEffect(() => {
+    if (!isAtlas || voiceTurnAfter.current === null) return;
+    if (session.status === "active") return;
+    const lastAssistant = [...messages]
+      .reverse().find((m) => m.role !== "user" && m.content.trim());
+    if (!lastAssistant || lastAssistant.id === voiceTurnAfter.current) return;
+    voiceTurnAfter.current = null;
+    if (voiceReplies) void voiceRef.current.speak(lastAssistant.content);
+  }, [isAtlas, messages, session.status, voiceReplies]);
   const [sessionMenu, setSessionMenu] = useState(false);
   const [moreMenu, setMoreMenu] = useState(false);
   const quickFade = useScrollFade<HTMLDivElement>([session.agent]);
@@ -669,11 +743,18 @@ export default function Conversation({
     const t = setTimeout(focusComposer, 60);
     const on = () => focusComposer();
     window.addEventListener("atlas:focus-composer", on);
+    const onFill = (e: Event) => {
+      if (!isAtlas) return;
+      const text = (e as Event & { detail?: string }).detail;
+      if (typeof text === "string" && text) setDraft(text);
+    };
+    window.addEventListener("atlas:fill-composer", onFill);
     return () => {
       clearTimeout(t);
       window.removeEventListener("atlas:focus-composer", on);
+      window.removeEventListener("atlas:fill-composer", onFill);
     };
-  }, [session.id, focusComposer]);
+  }, [session.id, focusComposer, isAtlas]);
 
   // Bottom anchoring, done deliberately:
   // - On mount / session change: jump to the LATEST message after paint
@@ -1016,6 +1097,31 @@ export default function Conversation({
         {session.history && <span className="chat-conv-tag">from history</span>}
         {session.draft && <span className="chat-conv-tag">new chat</span>}
         <div className="chat-conv-actions">
+          {isAtlas && (
+            <span className="atlas-conv-actions" role="group" aria-label="Atlas Operator">
+              <button type="button" className="chat-hbtn chat-hbtn-ic"
+                aria-label="Voice call with Atlas" title="Voice call"
+                onClick={() => setCallOpen(true)}>
+                <Phone size={15} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+              <button type="button" className="chat-hbtn chat-hbtn-ic"
+                aria-label="Delegation board" title="Delegation board"
+                onClick={() => setOperatorView("board")}>
+                <KanbanSquare size={15} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+              <button type="button" className="chat-hbtn chat-hbtn-ic"
+                aria-label="Atlas memory" title="Memory"
+                onClick={() => setOperatorView("memory")}>
+                <BrainCircuit size={15} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+              <button type="button" className="chat-hbtn chat-hbtn-ic"
+                aria-label="Operator settings: brain, caps, kill switch"
+                title="Brain, caps, kill switch"
+                onClick={() => setOperatorView("settings")}>
+                <Settings2 size={15} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </span>
+          )}
           <div className="chat-menu-wrap">
             <button
               className="chat-hbtn chat-hbtn-ic"
@@ -1176,6 +1282,41 @@ export default function Conversation({
               )}
             </div>
           )}
+          {isAtlas && (voice.phase !== "idle" || voice.error || voice.note || showMicNote) && (
+            <div className="chat-composer-note atlas-voice-note" role="status" aria-live="polite">
+              <span>
+                {voice.phase === "recording" &&
+                  `Listening… ${voice.seconds}s — release to send.`}
+                {voice.phase === "dictating" &&
+                  `Dictating (browser speech)… ${voice.seconds}s${voice.interim ? ` — “${voice.interim}”` : ""}`}
+                {voice.phase === "transcribing" && "Transcribing…"}
+                {voice.phase === "speaking" && "Atlas is speaking."}
+                {voice.phase === "idle" && (voice.error || voice.note ||
+                  (showMicNote ? MIC_IOS_NOTE : ""))}
+              </span>
+              {voice.phase === "speaking" && (
+                <button type="button" className="chat-link" onClick={voice.stopSpeaking}>
+                  Stop speaking
+                </button>
+              )}
+              {(voice.phase === "recording" || voice.phase === "dictating") && (
+                <button type="button" className="chat-link" onClick={voice.cancelCapture}>
+                  Cancel
+                </button>
+              )}
+              {showMicNote && voice.phase === "idle" && !voice.error && (
+                <button type="button" className="chat-link"
+                  onClick={() => { markMicNoteSeen(); setShowMicNote(false); }}>
+                  Got it
+                </button>
+              )}
+              {(voice.error || voice.note) && voice.phase === "idle" && (
+                <button type="button" className="chat-link" onClick={voice.clearError}>
+                  Dismiss
+                </button>
+              )}
+            </div>
+          )}
           {(attachError || voiceError || listening) && (
             <div
               className={`chat-composer-note ${listening ? "listening" : ""}`}
@@ -1198,7 +1339,9 @@ export default function Conversation({
             placeholder={
               readOnly
                 ? "This transcript is read-only"
-                : `Message ${session.display || session.agent}…`
+                : isAtlas
+                  ? "Ask Atlas, or tell it what to delegate…"
+                  : `Message ${session.display || session.agent}…`
             }
             title="Type / for agents, skills and plugins"
           />
@@ -1209,7 +1352,7 @@ export default function Conversation({
                 onChange={onFolderChange}
                 disabled={readOnly}
               />
-              <EffortSelect session={session} disabled={readOnly} />
+              {!isAtlas && <EffortSelect session={session} disabled={readOnly} />}
               <button
                 type="button"
                 className="chat-overflow-btn"
@@ -1257,8 +1400,12 @@ export default function Conversation({
                   if (files.length) void addFiles(files);
                 }}
               />
-              <ModelPicker agent={session.agent} sessionModel={session.model}
-                onModelChange={onModelChange} />
+              {isAtlas ? (
+                <BrainPill lane="voice" onClick={() => setOperatorView("settings")} />
+              ) : (
+                <ModelPicker agent={session.agent} sessionModel={session.model}
+                  onModelChange={onModelChange} />
+              )}
               <PermissionsButton
                 agent={session.agent}
                 mode={normalizeMode(session.permission_mode)}
@@ -1288,6 +1435,9 @@ export default function Conversation({
               </button>
             </div>
             <div className="chat-composer-right">
+              {isAtlas ? (
+                <PushToTalk voice={voice} disabled={readOnly} size={16} />
+              ) : (
               <button
                 type="button"
                 onClick={toggleVoice}
@@ -1306,6 +1456,7 @@ export default function Conversation({
                   ? <Square size={15} strokeWidth={1.75} aria-hidden="true" />
                   : <Mic size={16} strokeWidth={1.75} aria-hidden="true" />}
               </button>
+              )}
               {busy ? (
                 <button
                   className="chat-send stop"
@@ -1330,6 +1481,44 @@ export default function Conversation({
           </div>
         </div>
       </div>
+      {operatorView && (
+        <OperatorPanel
+          view={operatorView}
+          onView={setOperatorView}
+          onClose={() => {
+            setOperatorView(null);
+            setVoiceReplies(loadLocalSettings().voice_replies);
+          }}
+          onSelectSession={onSelectSession}
+        />
+      )}
+      {callOpen && isAtlas && (
+        <VoiceCall
+          voice={voice}
+          busy={busy}
+          activity={activity}
+          userCaption={
+            [...messages].reverse().find((m) => m.role === "user")?.content || ""
+          }
+          assistantCaption={(
+            streaming ||
+            [...messages].reverse().find((m) => m.role !== "user")?.content ||
+            ""
+          ).slice(-700)}
+          taskChip={
+            visibleApprovals.length
+              ? `${visibleApprovals.length} approval${visibleApprovals.length === 1 ? "" : "s"} waiting for your tap`
+              : busy
+                ? activity || "Atlas is working…"
+                : ""
+          }
+          onInterrupt={() => {
+            voice.stopSpeaking();
+            if (busy) onCancel();
+          }}
+          onClose={() => setCallOpen(false)}
+        />
+      )}
     </div>
   );
 }

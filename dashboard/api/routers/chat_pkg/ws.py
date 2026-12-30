@@ -10,6 +10,7 @@ from ... import security
 from ...services.chat import store
 from ...services.chat import runtime as agent_svc
 from ...services.chat import terminal as term_svc
+from ...services.chat.agents import RUNNABLE_AGENTS  # noqa: F401  (re-export, canonical registry)
 from ...services.chat.events import Client, hub
 from .sessions import _owner_of
 
@@ -17,7 +18,6 @@ REVALIDATE_SECONDS = 30
 MAX_FRAME_CHARS = 262144        # inbound WS frame cap
 MAX_TERMINAL_INPUT = 65536
 
-RUNNABLE_AGENTS = ("claude", "codex", "hermes", "opencode", "pi")
 
 
 

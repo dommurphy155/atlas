@@ -3,6 +3,9 @@
    Raw forms stay available behind "verbatim" disclosures in the UI. */
 
 const AGENT_NAMES: Record<string, string> = {
+  atlas: "Atlas",
+  opencode: "OpenCode",
+  pi: "Pi",
   hermes: "Hermes",
   claude: "Claude",
   codex: "Codex",

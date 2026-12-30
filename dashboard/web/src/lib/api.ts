@@ -144,6 +144,58 @@ async function req<T>(path: string, opts: RequestInit = {},
 }
 
 
+/* Binary variant (Atlas TTS audio). Same auth/CSRF/timeout discipline;
+   non-2xx throws ApiError with status so callers can fall back on
+   404/501 (endpoint not built yet) instead of breaking voice. */
+async function reqBlob(path: string, body: unknown,
+                       timeoutMs = 60_000): Promise<{ blob: Blob; contentType: string }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${BASE}/api${path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-csrf-token": csrfToken(),
+      },
+      credentials: "include",
+      signal: controller.signal,
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      let detail = res.statusText || `Request failed (${res.status})`;
+      try {
+        const j = JSON.parse(await res.text());
+        detail = j.error?.detail || j.detail || detail;
+      } catch { /* keep status fallback */ }
+      throw new ApiError(detail, res.status);
+    }
+    return {
+      blob: await res.blob(),
+      contentType: res.headers.get("content-type") || "",
+    };
+  } catch (e: unknown) {
+    throw toApiError(e);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function blobToBase64(blob: Blob): Promise<string> {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < buf.length; i += 0x8000)
+    bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/** True when an endpoint is simply not there yet (404/501): the
+ *  operator UI degrades to its local/browser fallback, honestly. */
+export function isUnavailable(e: unknown): boolean {
+  const s = asApiError(e).status;
+  return s === 404 || s === 501;
+}
+
 // ---------------------------------------------------------------------------
 // Response types (mirror dashboard/api dicts; extend as pages adopt them)
 // ---------------------------------------------------------------------------
@@ -849,6 +901,55 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ values }),
     }),
+  // Atlas Operator (agent="atlas"): brain routing, voice, memory,
+  // delegation board, Auto-Best caps, kill switch, undo. Every caller
+  // treats 404/501 as "backend lane not landed yet" and degrades
+  // honestly (browser speech / local settings / live-session board).
+  atlasBrain: (lane: "voice" | "planner" = "voice") =>
+    req<Record<string, unknown>>(`/chat/atlas/brain?lane=${lane}`),
+  // JSON base64 like attachments: CSRF middleware requires
+  // application/json mutations, so no multipart here either.
+  atlasTranscribe: (audioBase64: string, mimeType: string, filename: string) =>
+    req<Record<string, unknown>>("/chat/atlas/voice/transcribe", {
+      method: "POST",
+      body: JSON.stringify({
+        audio_base64: audioBase64, mime_type: mimeType, filename,
+      }),
+    }, 120_000),
+  atlasTts: (text: string) =>
+    reqBlob("/chat/atlas/voice/tts", { text }),
+  atlasMemory: (q = "") =>
+    req<Record<string, unknown>>(
+      `/chat/atlas/memory${q ? `?q=${encodeURIComponent(q)}` : ""}`),
+  atlasMemoryAdd: (body: Record<string, unknown>) =>
+    req<Record<string, unknown>>("/chat/atlas/memory", {
+      method: "POST", body: JSON.stringify(body),
+    }),
+  atlasMemoryPatch: (id: string, body: Record<string, unknown>) =>
+    req<Record<string, unknown>>(`/chat/atlas/memory/${encodeURIComponent(id)}`, {
+      method: "PATCH", body: JSON.stringify(body),
+    }),
+  atlasMemoryForget: (id: string) =>
+    req<Record<string, unknown>>(`/chat/atlas/memory/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  atlasDelegations: () =>
+    req<Record<string, unknown>>("/chat/atlas/delegations"),
+  atlasSettings: () =>
+    req<Record<string, unknown>>("/chat/atlas/settings"),
+  atlasSaveSettings: (body: Record<string, unknown>) =>
+    req<Record<string, unknown>>("/chat/atlas/settings", {
+      method: "PATCH", body: JSON.stringify(body),
+    }),
+  atlasKillSwitch: (engaged: boolean) =>
+    req<Record<string, unknown>>("/chat/atlas/kill-switch", {
+      method: "POST", body: JSON.stringify({ engaged }),
+    }),
+  atlasUndoState: () =>
+    req<Record<string, unknown>>("/chat/atlas/undo"),
+  atlasUndo: () =>
+    req<Record<string, unknown>>("/chat/atlas/undo", { method: "POST" }),
+
   // Git panel (Monitoring > Git)
   gitRepos: () => req<GitReposResult>("/git/repos"),
   gitRepoSearch: (q: string) =>

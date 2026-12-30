@@ -11,11 +11,11 @@ from ...deps import (
 )
 from ...services.chat import folders, store
 from ...services.chat import terminal as term_svc
+from ...services.chat.agents import RUNNABLE_AGENTS  # noqa: F401  (re-export, canonical registry)
 from ...services.chat.platform import get_platform
 from .sessions import _owner_of
 
 REVALIDATE_SECONDS = 30
-RUNNABLE_AGENTS = ("claude", "codex", "hermes", "opencode", "pi")
 
 
 

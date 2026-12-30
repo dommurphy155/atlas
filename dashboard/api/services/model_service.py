@@ -42,6 +42,23 @@ def providers() -> list[dict[str, str]]:
 
 
 def _serialise(model) -> dict[str, Any]:
+    # Pricing presence is load-bearing for the Atlas brain router:
+    # Model.prompt_price defaults a MISSING price to 0.0, so is_free
+    # alone cannot distinguish "verified $0" from "price unknown"
+    # (NVIDIA's catalogue publishes no pricing at all). Unknown pricing
+    # must never be treated as free, so surface whether both prices
+    # were actually published, plus the tool-calling evidence and the
+    # paid flag the catalogue parsers recorded.
+    pricing = getattr(model, "pricing", None)
+    pricing_known = (
+        isinstance(pricing, dict)
+        and pricing.get("prompt") not in (None, "")
+        and pricing.get("completion") not in (None, ""))
+    raw = getattr(model, "raw", None)
+    raw = raw if isinstance(raw, dict) else {}
+    supported = raw.get("supported_parameters")
+    supported = ([str(p).lower() for p in supported]
+                 if isinstance(supported, (list, tuple)) else [])
     return {
         "id": model.id,
         "name": model.name,
@@ -52,6 +69,13 @@ def _serialise(model) -> dict[str, Any]:
         "prompt_price": model.prompt_price,
         "completion_price": model.completion_price,
         "is_free": model.is_free,
+        "pricing_known": pricing_known,
+        "paid": bool(raw.get("paid")),
+        "supported_parameters": supported,
+        # True = catalogue advertises tools; False = advertises a
+        # parameter surface without tools; None = no evidence either way.
+        "tool_calling": (True if "tools" in supported
+                         else False if supported else None),
         "score_hint": round(model.score_hint, 3),
         "modalities": list(getattr(model, "modalities", []) or []),
     }

@@ -12,6 +12,8 @@ import {
 import { ChatEvent } from "./types";
 import { parseDiff } from "./diff";
 import DiffView from "./DiffView";
+import StatusCard from "./atlas/StatusCard";
+import type { StatusCard as StatusCardData } from "./atlas/operator";
 
 /* One activity row. A tool call and its result are one thing, not two: the
    caller merges them (see ./trail.ts) and hands over a single Call. A call that
@@ -23,6 +25,8 @@ export type Call = {
   arg?: string;
   status: "running" | "ok" | "failed";
   output?: string;
+  /** Operator status card parsed from tool_result meta {card:{…}}. */
+  card?: StatusCardData;
 };
 
 export default function ActivityRow({ call }: { call: Call }) {
@@ -30,6 +34,21 @@ export default function ActivityRow({ call }: { call: Call }) {
   const running = call.status === "running";
   const failed = call.status === "failed";
   const diff = parseDiff(call);
+  // Operator status card: the card IS the result presentation.
+  if (call.card) {
+    return (
+      <div className={`chat-act-card ${failed ? "bad" : ""}`}>
+        <StatusCard card={call.card} />
+        {failed && (
+          <div className="chat-act-body" role="alert">
+            <span className="chat-act-v" style={{ color: "var(--bad)" }}>
+              {toolLabel(call.name)} failed
+            </span>
+          </div>
+        )}
+      </div>
+    );
+  }
   // A diff payload arg is JSON; the header shows the file path instead.
   const headArg = diff ? diff.path : call.arg;
 
@@ -145,6 +164,8 @@ function toolLabel(name: string): string {
   if (n === "command_execution") return "Executing command";
   if (n === "terminal") return "Running command";
   if (n === "web_search") return "Searching the web";
+  if (n.startsWith("atlas.") || n.startsWith("operator."))
+    return n.replace(/^(atlas|operator)\./, "").replace(/[._]/g, " ");
   if (n.includes("mcp")) return "Calling tool";
   return name;
 }

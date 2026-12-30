@@ -43,6 +43,7 @@ export type PaneViewProps = {
   agentsError?: string;
   onRetryAgents?: () => void;
   onShortcuts?: () => void;
+  onSelectSession?: (s: Session) => void;
 };
 
 export default function PaneView(p: PaneViewProps) {
@@ -187,6 +188,7 @@ export default function PaneView(p: PaneViewProps) {
       user={p.user}
       proxyDown={p.proxyDown}
       onShortcuts={p.onShortcuts}
+      onSelectSession={p.onSelectSession}
     />
   );
 }

@@ -418,6 +418,17 @@
 .chat-main.panes-2 .pane-b {
   border-left: 1px solid var(--border-soft);
 }
+/* Split pane A collapsed to 0x0 (pre-existing, reproduced on main):
+   .chat-conv height:100% inside the column-flex pane (pane bar +
+   conversation) shrank to nothing when the split was added after the
+   conversation mounted. Basis 0% (not auto) is the fix: content-sized
+   basis collapses this flex column to 0x0 in Chromium. */
+.chat-pane > .chat-conv {
+  flex: 1 1 0%;
+  min-height: 0;
+  height: auto;
+  width: 100%;
+}
 
 /* Sessions */
 .chat-sessions {

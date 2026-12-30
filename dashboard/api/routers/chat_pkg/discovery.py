@@ -11,9 +11,9 @@ from ...deps import (
 )
 from ...services import harness_service, proxy_client, runtime_service
 from ...services.chat import providers
+from ...services.chat.agents import RUNNABLE_AGENTS  # noqa: F401  (re-export, canonical registry)
 
 REVALIDATE_SECONDS = 30
-RUNNABLE_AGENTS = ("claude", "codex", "hermes", "opencode", "pi")
 
 
 router = APIRouter(prefix="/api/chat", tags=["chat-discovery"])
@@ -61,6 +61,18 @@ def agents(request: Request) -> dict:
             items.append(item)
     except Exception:  # noqa: BLE001
         items = []
+    # Atlas Operator: in-process agent, always installed (it IS the
+    # dashboard), configured when a brain is available (keyless lane,
+    # any enabled key, or a configured local model) and the kill
+    # switch is off. Not a harness: no fake adapter, no setup entry.
+    try:
+        from ...services.atlas import brain as _atlas_brain
+        atlas_configured = _atlas_brain.configured()
+    except Exception:  # noqa: BLE001
+        atlas_configured = False
+    items = [{"name": "atlas", "display": "Atlas", "installed": True,
+              "configured": atlas_configured, "operator": True}] + [
+        i for i in items if i.get("name") != "atlas"]
     # Proxy truth rides along: Chat shows a stopped-proxy banner with
     # Start/Restart and greys the agent dots instead of green dots
     # over a dead proxy (swarm3). One short probe, never raises.
@@ -118,7 +130,7 @@ def commands(request: Request) -> dict:
     import shutil
     from pathlib import Path
 
-    agents = []
+    agents = [{"name": "atlas", "display": "Atlas"}]
     try:
         for name in harness_service.list_harnesses():
             adapter = harness_service._adapter(name)

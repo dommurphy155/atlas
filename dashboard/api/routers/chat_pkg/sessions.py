@@ -18,10 +18,10 @@ from ...services import config_service, harness_service, model_service, proxy_cl
 from ...services.chat import attachments as attach_svc
 from ...services.chat import folders, providers, rewind, store
 from ...services.chat import runtime as agent_svc
+from ...services.chat.agents import RUNNABLE_AGENTS, valid_atlas_model
 from ...services.chat.events import hub
 
 REVALIDATE_SECONDS = 30
-RUNNABLE_AGENTS = ("claude", "codex", "hermes", "opencode", "pi")
 
 
 router = APIRouter(prefix="/api/chat", tags=["chat-sessions"])
@@ -80,7 +80,11 @@ class Message(BaseModel):
     attachment_ids: list[str] = Field(default_factory=list, max_length=8)
     effort: str = Field(default="", max_length=16)
     # Native lane picked while draft/history ("" = leave as-is).
+    # For Atlas sessions this is the brain pin ("" = auto, or
+    # "provider/model-id"); see _valid_atlas_model.
     model: str = Field(default="", max_length=200)
+    # Atlas brain lane for this turn: "" (planner) | voice | planner.
+    lane: str = Field(default="", max_length=16)
 
 
 class Rename(BaseModel):
@@ -106,6 +110,29 @@ def _valid_mode(raw: str) -> str:
     if mode not in store.PERMISSION_MODES:
         raise HTTPException(400, "unsupported permission mode")
     return mode
+
+
+def _valid_atlas_model(raw: str) -> str:
+    """Atlas model lane: "" = smart/auto, or "provider/model-id" pinned.
+
+    The provider must be a registered one (keypool providers + local);
+    the model id itself is not catalogue-checked here — a pin to a
+    model the catalogue has not seen yet is honoured by the brain
+    router as an unknown-pricing candidate (paid boundary asks)."""
+    model = (raw or "").strip()
+    if not valid_atlas_model(model):
+        raise HTTPException(
+            400, "Atlas model must be '' (auto) or 'provider/model-id'")
+    if model:
+        provider = model.split("/", 1)[0].lower()
+        try:
+            from ...services import key_service
+            known = set(key_service.allowed_providers()) | {"local"}
+        except Exception:  # noqa: BLE001
+            known = set()
+        if known and provider not in known:
+            raise HTTPException(400, f"unknown Atlas brain provider {provider!r}")
+    return model
 
 
 def _valid_cwd(raw: str) -> str:
@@ -197,7 +224,9 @@ def sessions(request: Request, agent: str = "", limit: int = 20,
         store.replace_discovered(a, rows, limit=lim)
         return rows, err
 
-    agents = ([agent] if agent else
+    # Atlas sessions are owned rows only — never on-disk discovery.
+    agents = ([agent] if agent and agent != "atlas" else
+              [] if agent == "atlas" else
               [a for a in harness_service.list_harnesses()
                if a in RUNNABLE_AGENTS])
     discovery_error = ""
@@ -302,13 +331,15 @@ def new_session(body: NewSession, request: Request) -> dict:
     # chat_max_active = concurrent ACTIVE turns (busy), not history size.
     if len(agent_svc.busy_ids()) >= max(1, cap):
         raise HTTPException(429, "session limit reached")
-    if body.model and not providers._safe_arg(body.model):
-        raise HTTPException(400, "invalid model")
     agent = body.agent or default_agent
     if not agent:
         raise HTTPException(400, "no agent selected")
     if agent not in RUNNABLE_AGENTS:
         raise HTTPException(400, f"unknown agent {agent!r} (expected one of: {', '.join(RUNNABLE_AGENTS)})")
+    if agent == "atlas":
+        body.model = _valid_atlas_model(body.model)
+    elif body.model and not providers._safe_arg(body.model):
+        raise HTTPException(400, "invalid model")
     # Working folder: the picked one (validated), else the last folder
     # worked in, else home. Empty/root used to spawn agents at /.
     owner = _owner_of(request)
@@ -458,18 +489,38 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
     # (swarm3). The message is NOT stored, so resending after Start
     # cannot duplicate it. Agents with their own auth are untouched,
     # and a broken probe never blocks a send.
-    if body.model.strip():
-        from ...services.chat import native_models
-        lane = body.model.strip()
-        if providers._safe_arg(lane) and native_models.is_native_for(
-                sess_row.get("agent", ""), lane) \
-                and sess_row.get("model", "") != lane:
-            await asyncio.to_thread(store.update_session, target_id, model=lane)
-            sess_row = {**sess_row, "model": lane}
+    if body.model.strip() or sess_row.get("agent") == "atlas":
+        if sess_row.get("agent") == "atlas":
+            # Brain pin for this session ("" in the body leaves the
+            # stored pin alone; explicit auto is PATCH model="").
+            if body.model.strip():
+                pin = _valid_atlas_model(body.model)
+                if sess_row.get("model", "") != pin:
+                    await asyncio.to_thread(
+                        store.update_session, target_id, model=pin)
+                    sess_row = {**sess_row, "model": pin}
+        else:
+            from ...services.chat import native_models
+            lane = body.model.strip()
+            if providers._safe_arg(lane) and native_models.is_native_for(
+                    sess_row.get("agent", ""), lane) \
+                    and sess_row.get("model", "") != lane:
+                await asyncio.to_thread(store.update_session, target_id, model=lane)
+                sess_row = {**sess_row, "model": lane}
     def _proxy_down_for_agent() -> bool:
         # Native lane bypasses the Atlas proxy entirely.
         if (sess_row.get("model") or "").startswith("native:"):
             return False
+        if sess_row.get("agent") == "atlas":
+            # The operator loop talks to brains through the proxy
+            # (per-request _atlas_route); the fake brain needs none.
+            import os as _os
+            if _os.environ.get("ATLAS_FAKE_BRAIN", "").strip() in ("1", "true"):
+                return False
+            try:
+                return not proxy_client.reachable(timeout=1.0)
+            except Exception:  # noqa: BLE001
+                return False
         try:
             adapter = harness_service._adapter(sess_row.get("agent", ""))
             if not adapter.config_state().get("points_at_proxy"):
@@ -517,7 +568,7 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
             attach_svc.resolve_for_send, body.attachment_ids, owner)
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
-    if resolved:
+    if resolved and sess_row.get("agent") != "atlas":
         # Capability gate: never send image/video/voice to a model
         # that cannot take it — say so plainly instead of upstream 404.
         def _gate() -> str | None:
@@ -528,12 +579,15 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
         block = await asyncio.to_thread(_gate)
         if block:
             raise HTTPException(400, block)
+    if body.lane and body.lane not in ("voice", "planner"):
+        raise HTTPException(400, "lane must be voice or planner")
     if not await agent_svc.try_begin(target_id):
         raise HTTPException(409, "a turn is already running for this session")
 
     async def _run() -> None:
         try:
-            await agent_svc.send(target_id, body.content, resolved)
+            await agent_svc.send(target_id, body.content, resolved,
+                                 lane=body.lane or "planner")
         except Exception:  # noqa: BLE001 - a dead task must not strand "active"
             try:
                 await asyncio.to_thread(store.update_session, target_id, status="failed")
@@ -576,15 +630,18 @@ async def rename_session(sid: str, body: Rename, request: Request) -> dict:
     if body.effort is not None:
         fields["effort"] = store.normalize_effort(body.effort)
     if body.model is not None:
-        from ...services.chat import native_models
-        lane = body.model.strip()
-        if lane:
-            row = store.get_session(sid) or {}
-            if not providers._safe_arg(lane) or not native_models.is_native_for(
-                    row.get("agent", ""), lane):
-                raise HTTPException(
-                    400, "model lane does not belong to this agent")
-        fields["model"] = lane
+        row = store.get_session(sid) or {}
+        if row.get("agent") == "atlas":
+            fields["model"] = _valid_atlas_model(body.model)
+        else:
+            from ...services.chat import native_models
+            lane = body.model.strip()
+            if lane:
+                if not providers._safe_arg(lane) or not native_models.is_native_for(
+                        row.get("agent", ""), lane):
+                    raise HTTPException(
+                        400, "model lane does not belong to this agent")
+            fields["model"] = lane
     if not fields:
         raise HTTPException(400, "nothing to update")
     store.update_session(sid, **fields)

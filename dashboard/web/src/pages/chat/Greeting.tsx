@@ -27,6 +27,12 @@ function bucket(h: number): Bucket {
 }
 
 const LINES: Record<string, Record<Bucket, string[]>> = {
+  "atlas": {
+    "night": ["Night shift. Who needs delegating at {local_time}?", "All agents accounted for. What's the move?", "Quiet machine, loud ideas. Talk to me.", "Let's get it handled."],
+    "morning": ["Morning. What are we getting done?", "Agents ready. Give me the brief.", "Let's get it handled.", "What's first — delegate, check, or fix?"],
+    "afternoon": ["Back in. What's blocked?", "Tell me the outcome, I'll assign the work.", "Let's get it handled.", "Who's doing what, and what next?"],
+    "evening": ["Evening. Wrap-up or one more push?", "Let's get it handled before bed.", "What's still running tonight?", "Delegate it and go relax."]
+  },
   "claude": {
     "night": [
       "What we breaking at {local_time} now?",
@@ -277,6 +283,12 @@ const STARTERS = [
   "Explain how this codebase is put together",
   "Write a test for ",
 ];
+const ATLAS_STARTERS = [
+  "What are my agents doing, and is anything blocked?",
+  "Delegate a task: ",
+  "Remember: ",
+  "Switch the brain to the best free model",
+];
 
 export default function Greeting({
   agent,
@@ -313,7 +325,7 @@ export default function Greeting({
         style={brand ? { color: brand.color } : undefined}
         aria-hidden="true"
       >
-        <AgentIcon agent={agent} size={a === "hermes" ? 44 : 30} />
+        <AgentIcon agent={agent} size={a === "atlas" ? 56 : a === "hermes" ? 44 : 30} />
       </div>
       <h2 className="chat-greeting-head">
         Good {b}
@@ -339,7 +351,7 @@ export default function Greeting({
       </div>
       {onPick && (
         <div className="chat-greeting-actions">
-          {STARTERS.map((t) => (
+          {(a === "atlas" ? ATLAS_STARTERS : STARTERS).map((t) => (
             <button
               key={t}
               type="button"

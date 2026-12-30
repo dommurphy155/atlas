@@ -25,7 +25,13 @@ import { parseChatState, isRestorableId, type ChatState } from "./chatState";
 const RoomWorkspace = lazy(() => import("./room/RoomWorkspace"));
 import Shortcuts from "./Shortcuts";
 import { notifyEnabled, setNotifyEnabled } from "./notify";
-import { Agent, Session, Notification, Tab, PermissionMode } from "./types";
+import { Agent, Session, Notification, Tab, PermissionMode, AGENT_ORDER } from "./types";
+import BrainPill from "./atlas/BrainPill";
+import FloatingOverlay, { useWakeWord } from "./atlas/FloatingOverlay";
+import OperatorPanel, {
+  wakeEnabled,
+  type OperatorView,
+} from "./atlas/OperatorPanel";
 import {
   PaneKey,
   PANE_KEYS,
@@ -71,12 +77,10 @@ function shortPath(cwd: string): string {
   return `…/${parts.slice(-2).join("/")}`;
 }
 
-/* Agent pills at the top of chat (chat redesign): Claude Code / Codex /
-   Hermes / OpenCode in that order, then any other installed harness,
-   then Multi-Chat. Real logos, never recoloured by theme (.agent-logo
-   guard in chat.css). Switching is the existing switchAgent/multi
-   behaviour — this is only the chrome. */
-const AGENT_ORDER = ["claude", "codex", "hermes", "opencode", "pi"];
+/* Agent pills at the top of chat: Atlas Operator first, then Claude
+   Code / Codex / Hermes / OpenCode / Pi (AGENT_ORDER in types), then
+   any other installed harness, then Multi-Chat. Real logos, never
+   recoloured by theme (.agent-logo guard in chat.css). */
 function AgentPills({
   agents, active, onSelect, multiActive, onMulti, proxyDown, loading, error, onRetry,
 }: {
@@ -91,8 +95,8 @@ function AgentPills({
   onRetry: () => void;
 }) {
   const ordered = [...agents].sort((a, b) => {
-    const ia = AGENT_ORDER.indexOf(a.name);
-    const ib = AGENT_ORDER.indexOf(b.name);
+    const ia = AGENT_ORDER.indexOf(a.name as typeof AGENT_ORDER[number]);
+    const ib = AGENT_ORDER.indexOf(b.name as typeof AGENT_ORDER[number]);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
   });
   const rowRef = useRef<HTMLDivElement>(null);
@@ -129,13 +133,17 @@ function AgentPills({
         </span>
       )}
       {ordered.map((a) => {
-        const state = a.configured
-          ? proxyDown
-            ? "Routed to Atlas, but the proxy is stopped — replies will fail until it is started"
-            : "Routed to Atlas"
-          : a.installed
-            ? "Installed — not yet configured for Atlas"
-            : "Not installed";
+        const state = a.name === "atlas"
+          ? a.configured
+            ? "Atlas Operator — voice-first, can delegate to every agent"
+            : "Atlas Operator — no brain available yet (add a key, keyless lane or local model)"
+          : a.configured
+            ? proxyDown
+              ? "Routed to Atlas, but the proxy is stopped — replies will fail until it is started"
+              : "Routed to Atlas"
+            : a.installed
+              ? "Installed — not yet configured for Atlas"
+              : "Not installed";
         const dot = proxyDown && a.configured
           ? "var(--text-3)"
           : a.configured
@@ -148,7 +156,7 @@ function AgentPills({
           <button
             key={a.name}
             type="button"
-            className={`chat-agent-pill ${on ? "on" : ""}`}
+            className={`chat-agent-pill ${a.name === "atlas" ? "chat-agent-pill-operator" : ""} ${on ? "on" : ""}`}
             onClick={() => onSelect(a.name)}
             aria-pressed={on}
             tabIndex={on ? 0 : -1}
@@ -279,6 +287,17 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   const [searching, setSearching] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [notifyOn, setNotifyOn] = useState(() => notifyEnabled());
+  /* Atlas Operator chrome: floating overlay, panel, foreground wake. */
+  const [overlayOpen, setOverlayOpen] = useState(false);
+  const [operatorView, setOperatorView] = useState<OperatorView | null>(null);
+  const [wakeOn, setWakeOn] = useState(() => wakeEnabled());
+  useEffect(() => {
+    const onWake = (e: Event) =>
+      setWakeOn(!!(e as Event & { detail?: boolean }).detail);
+    window.addEventListener("atlas:wake-changed", onWake);
+    return () => window.removeEventListener("atlas:wake-changed", onWake);
+  }, []);
+  useWakeWord(wakeOn, () => setOverlayOpen(true));
   const lastAgentTab = useRef("");
   // Drafts live in a module registry, not React state: bump to repaint
   // the pane after a draft's permission mode changes.
@@ -346,7 +365,18 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   const loadAgents = useCallback(async () => {
     try {
       const a = await api.chatAgents();
-      const list: Agent[] = a.agents || [];
+      const rawList: Agent[] = a.agents || [];
+      // Atlas Operator is always the first pill, even before the
+      // backend lane registers it: synthesise an unconfigured entry
+      // so the UI (brain pill, voice, board) degrades honestly
+      // instead of the operator simply not existing.
+      const list: Agent[] = rawList.some((x) => x.name === "atlas")
+        ? rawList.map((x) =>
+            x.name === "atlas" ? { ...x, display: "Atlas", installed: true } : x)
+        : [
+            { name: "atlas", display: "Atlas", installed: true, configured: false },
+            ...rawList,
+          ];
       setAgents(list);
       if (a.proxy) setProxy(a.proxy);
       // Land on an agent that will actually work: routed first, then
@@ -759,6 +789,23 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     }
   };
 
+  /* Floating-overlay ask: send straight into an open Atlas pane;
+     otherwise switch to Atlas and prefill its composer (never a
+     silent send into a session the user hasn't seen). */
+  const askAtlas = (text: string) => {
+    const cur = sessionFor(activeTab);
+    if (!multiActive && cur?.agent === "atlas") {
+      void sendInto(text, "a", []);
+      return;
+    }
+    switchAgent("atlas");
+    window.setTimeout(() => {
+      window.dispatchEvent(
+        new window.CustomEvent<string>("atlas:fill-composer", { detail: text }));
+      document.querySelector<HTMLElement>(".chat-input")?.focus();
+    }, 120);
+  };
+
   const renderPane = (slot: PaneKey) => {
     const paneId = paneIds[PANE_KEYS.indexOf(slot)] || "";
     const t = tabs.find((x) => x.id === paneId);
@@ -885,6 +932,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
         onRetryAgents={() => void loadAgents()}
         proxyDown={proxyDown}
         onShortcuts={() => setShortcutsOpen(true)}
+        onSelectSession={(s) => { setActiveAgent(s.agent); void selectSession(s); }}
       />
     );
   };
@@ -1083,7 +1131,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
         error={agentsError}
         onRetry={() => void loadAgents()}
       />
-      <div className="chat-meta" aria-hidden="true">
+      <div className="chat-meta">
         <span className="chat-meta-left" title={!multiActive && activeSession?.cwd ? activeSession.cwd : undefined}>
           <strong>{multiActive ? "Multi-Chat" : activeSession?.title || "New chat"}</strong>
           {!multiActive && activeSession?.cwd ? <span className="chat-meta-path"> · {shortPath(activeSession.cwd)}</span> : null}
@@ -1091,9 +1139,13 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
         {/* No agent name here: the pills above already say which agent is
             active — repeating "Claude Code" small by the bell was stray. */}
         <span className="chat-meta-right">
-          {multiActive
-            ? "One room, every agent"
-            : activeSession?.model || ""}
+          {multiActive ? (
+            "One room, every agent"
+          ) : activeAgent === "atlas" || activeSession?.agent === "atlas" ? (
+            <BrainPill lane="voice" onClick={() => setOperatorView("settings")} />
+          ) : (
+            activeSession?.model || ""
+          )}
         </span>
       </div>
       </div>
@@ -1192,6 +1244,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
           loadingMore={sessionsLoadingMore}
           hasMore={sessionsHasMore}
           onLoadMore={() => void loadMoreSessions(activeAgent, PAGE_SIZE)}
+          onOpenOperator={(view) => setOperatorView(view)}
         />
         <div
           className={`chat-main panes-${paneCount}`}
@@ -1300,6 +1353,25 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
       </div>
 
         </>
+      )}
+
+      <FloatingOverlay
+        open={overlayOpen}
+        onOpenChange={setOverlayOpen}
+        onAsk={askAtlas}
+        onOpenPanel={(view) => setOperatorView(view)}
+      />
+      {operatorView && (
+        <OperatorPanel
+          view={operatorView}
+          onView={setOperatorView}
+          onClose={() => setOperatorView(null)}
+          onSelectSession={(s) => {
+            setMultiActive(false);
+            setActiveAgent(s.agent);
+            void selectSession(s);
+          }}
+        />
       )}
 
       <Shortcuts

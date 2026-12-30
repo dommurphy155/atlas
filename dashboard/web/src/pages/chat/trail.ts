@@ -2,6 +2,7 @@ import { ChatEvent, Message } from "./types";
 import { toEpochSeconds } from "../../lib/dates";
 import { Call } from "./ActivityRow";
 import { parseDiff } from "./diff";
+import { brainSwitchNotice, parseStatusCard } from "./atlas/operator";
 
 /* The conversation is a sequence of things that happened, in the order they
    happened. Two rules make that read correctly:
@@ -82,6 +83,7 @@ export function buildTrail(messages: Message[], events: ChatEvent[]): Item[] {
           ...calls[at],
           status: failed ? "failed" : "ok",
           output: ev.meta,
+          card: parseStatusCard(ev.meta) || undefined,
         };
         // Rewrite the item that points at this call object.
         const key = `c-${calls[at].id}-${at}`;
@@ -100,9 +102,17 @@ export function buildTrail(messages: Message[], events: ChatEvent[]): Item[] {
         name: ev.name || "tool",
         status: failed ? "failed" : "ok",
         output: ev.meta,
+        card: parseStatusCard(ev.meta) || undefined,
       };
       calls.push(call);
       items.push({ kind: "call", key: `c-${call.id}-${calls.length}`, call });
+      continue;
+    }
+    if (ev.kind === "status") {
+      // Brain switch announced in-transcript (meta {provider,model,reason}).
+      const notice = brainSwitchNotice(ev.meta);
+      if (notice)
+        items.push({ kind: "notice", key: `n-${ev.id}`, ev: { ...ev, text: notice } });
       continue;
     }
     if (ev.kind === "notice") {
@@ -132,7 +142,7 @@ export function buildTrail(messages: Message[], events: ChatEvent[]): Item[] {
     // File edits stand alone: stacking them would bury the diff view
     // behind a "N tool calls" fold.
     if (it.kind === "call" && it.call.status !== "running" &&
-        !parseDiff(it.call)) {
+        !parseDiff(it.call) && !it.call.card) {
       run.push(it.call);
       continue;
     }

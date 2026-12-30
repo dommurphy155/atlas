@@ -45,6 +45,8 @@ export function validateFile(
  *  degradation (video frames, Hermes one-shot paths) is never silent. */
 export function capabilityNote(agent: string): string {
   switch (agent) {
+    case "atlas":
+      return "Images go to the Atlas brain when it supports vision; otherwise Atlas says so and works from your text. Video is sent as extracted frames.";
     case "claude":
       return "Images go to Claude Code as native image blocks. Video is sent as extracted frames.";
     case "codex":

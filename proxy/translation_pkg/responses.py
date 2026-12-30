@@ -104,20 +104,33 @@ def prepare_chat_body(
     reasoning_mode: Optional[str] = None,
     *,
     harness=None,
+    provider: Optional[str] = None,
+    routed_model: Optional[str] = None,
 ) -> dict[str, Any]:
     """Normalize an incoming chat/completions body for OpenRouter.
 
     Accepts pure OpenAI, pure Anthropic, or mixed harness payloads.
     Emits only OpenRouter-safe chat/completions fields.
+
+    *provider*/*routed_model* carry an authorised per-request route
+    (proxy/routing.py): translation/compat follow that provider and
+    the routed model is exact (force-default bypassed for this request
+    only). Both None keeps the global active-provider behaviour.
     """
-    from ..config import get_default_model, get_force_default_model
+    from ..config import get_default_model, get_force_default_model, get_provider
 
     # Work on a shallow copy so we never mutate the caller's dict
     body = dict(body)
+    body.pop("_atlas_route", None)  # internal field: never upstream
+
+    _active = get_provider()
+    _provider = provider or _active
+    _default_model = (get_default_model() if _provider == _active
+                      else get_default_model(_provider))
 
     # Resolve reasoning normalization mode: cache > override > env default
-    _model = body.get("model", "") or get_default_model()
-    _mode = _resolve_reasoning_mode(_model, reasoning_mode)
+    _model = routed_model or body.get("model", "") or _default_model
+    _mode = _resolve_reasoning_mode(_model, reasoning_mode, provider=_provider)
 
     # ----- Codex / empty request handling -----
     if not body.get("messages") and not body.get("prompt"):
@@ -126,9 +139,13 @@ def prepare_chat_body(
 
     # Model resolution: per-provider force flag (default True) overrides every
     # request to the provider's default model. When False, the client's model
-    # passes through if present (for multi-model setups).
-    if get_force_default_model() or not body.get("model"):
-        body["model"] = get_default_model()
+    # passes through if present (for multi-model setups). A routed model is
+    # exact and bypasses the force flag for this request only.
+    if routed_model:
+        body["model"] = routed_model
+    elif (get_force_default_model() if _provider == _active
+          else get_force_default_model(_provider)) or not body.get("model"):
+        body["model"] = _default_model
 
     # ----- tools -----
     if "tools" in body:
@@ -206,7 +223,8 @@ def prepare_chat_body(
     body = _sanitize_body(body, target="openai")
 
     # ----- NVIDIA strict-compat: fold system/output_config/reasoning -----
-    if _base._is_nvidia():
+    # Zero-arg on the unrouted path preserves the historical seam.
+    if _base._is_nvidia() if provider is None else _base._is_nvidia(_provider):
         body = _apply_nvidia_compat(body)
 
     # ----- system prompt override (additive) -----
@@ -231,24 +249,38 @@ def prepare_messages_body(
     reasoning_mode: Optional[str] = None,
     *,
     harness=None,
+    provider: Optional[str] = None,
+    routed_model: Optional[str] = None,
 ) -> dict[str, Any]:
     """Normalize an incoming Anthropic /messages body for OpenRouter.
 
     Accepts pure Anthropic, pure OpenAI, or mixed harness payloads.
     Emits only OpenRouter-safe Anthropic-messages fields.
+
+    *provider*/*routed_model*: see prepare_chat_body.
     """
-    from ..config import get_default_model, get_force_default_model
+    from ..config import get_default_model, get_force_default_model, get_provider
 
     body = dict(body)
+    body.pop("_atlas_route", None)  # internal field: never upstream
+
+    _active = get_provider()
+    _provider = provider or _active
+    _default_model = (get_default_model() if _provider == _active
+                      else get_default_model(_provider))
 
     # Resolve reasoning normalization mode: cache > override > env default
-    _model = body.get("model", "") or get_default_model()
-    _mode = _resolve_reasoning_mode(_model, reasoning_mode)
+    _model = routed_model or body.get("model", "") or _default_model
+    _mode = _resolve_reasoning_mode(_model, reasoning_mode, provider=_provider)
 
     # Same model resolution policy as prepare_chat_body: force to default
-    # when per-provider flag is set or model is absent; otherwise pass through.
-    if get_force_default_model() or not body.get("model"):
-        body["model"] = get_default_model()
+    # when per-provider flag is set or model is absent; otherwise pass
+    # through. A routed model is exact (force bypassed, this request only).
+    if routed_model:
+        body["model"] = routed_model
+    elif (get_force_default_model() if _provider == _active
+          else get_force_default_model(_provider)) or not body.get("model"):
+        body["model"] = _default_model
 
     # Capture parallel_tool_calls before we may strip it
     parallel = body.get("parallel_tool_calls")
