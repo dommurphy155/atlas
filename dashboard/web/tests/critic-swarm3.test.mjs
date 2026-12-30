@@ -134,7 +134,7 @@ test("Defa truncation + 16px effort + Switch clipping + chrome merge", () => {
   assert.ok(css.includes(".chat-chrome-row"), "chrome merged one row");
   assert.ok(css.includes("display: contents"), "title/chips/actions share row");
   const conv = read("src/pages/chat/Conversation.tsx");
-  assert.ok(conv.includes("<span>Switch</span>"), "short Switch label");
+  assert.ok(conv.includes("<span>Switch to {a.display}</span>"), "Switch label names target agent");
   assert.ok(!conv.includes("Switch agent · {session.display"),
     "long clipped label gone");
 });

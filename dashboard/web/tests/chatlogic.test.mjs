@@ -14,7 +14,7 @@ function compileTs(relPath) {
     join(process.cwd(), "node_modules", ".bin", "esbuild"),
     // react is bundled (not external): the outfile lives in /tmp, where
     // bare "react" would not resolve for modules with runtime imports.
-    [join(process.cwd(), "src", relPath), "--bundle", "--format=esm",
+    [join(process.cwd(), "src", relPath), "--bundle", "--format=esm", "--loader:.png=dataurl", "--loader:.jpg=dataurl", "--loader:.svg=dataurl",
      "--outfile=" + out],
     { stdio: "pipe" },
   );
@@ -110,7 +110,7 @@ async function compileWorkspace() {
   execFileSync(
     join(process.cwd(), "node_modules", ".bin", "esbuild"),
     [join(process.cwd(), "src", "lib", "workspace.ts"), "--bundle",
-     "--format=esm",
+     "--format=esm", "--loader:.png=dataurl", "--loader:.jpg=dataurl", "--loader:.svg=dataurl",
      `--alias:react=${join(process.cwd(), "tests", "fake-react.mjs")}`,
      `--alias:react/jsx-runtime=${jsxStub}`,
      "--outfile=" + out],

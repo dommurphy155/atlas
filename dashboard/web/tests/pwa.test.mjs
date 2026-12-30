@@ -16,27 +16,30 @@ test("manifest: standalone Atlas, matte colours, relative start/scope", () => {
   assert.equal(m.name, "Atlas");
   assert.equal(m.short_name, "Atlas");
   assert.equal(m.display, "standalone");
-  assert.equal(m.theme_color, "#050303");
-  assert.equal(m.background_color, "#050303");
+  assert.equal(m.theme_color, "#04060f");
+  assert.equal(m.background_color, "#04060f");
   // Relative so the same build installs from / and from /atlas/.
   assert.equal(m.start_url, ".");
   assert.equal(m.scope, ".");
-  // SVG icons: the repo stays text-only (snapshot pushes are UTF-8 only).
+  // PNG icons (real Atlas mark); src may carry a cache-bust query.
   const purposes = m.icons.map((i) => i.purpose);
   assert.ok(purposes.includes("any"));
   assert.ok(purposes.includes("maskable"));
   for (const icon of m.icons) {
-    assert.ok(existsSync(join(web, "public", icon.src)), icon.src);
-    assert.equal(icon.type, "image/svg+xml");
+    assert.ok(existsSync(join(web, "public", icon.src.split("?")[0])), icon.src);
+    assert.equal(icon.type, "image/png");
   }
 });
 
-test("icons are valid SVG with the matte Atlas mark", () => {
-  for (const p of ["icons/icon.svg", "icons/maskable.svg"]) {
-    const svg = read(join("public", p));
-    assert.match(svg, /<svg[^>]*viewBox="0 0 512 512"/);
-    assert.match(svg, /#050303/);
-    assert.match(svg, /#c9712e/);
+test("icons are valid PNGs at their declared sizes", () => {
+  const dims = { "icons/icon-192.png": 192, "icons/icon-512.png": 512,
+    "icons/maskable-512.png": 512, "icons/apple-touch-icon.png": 180 };
+  for (const [p, size] of Object.entries(dims)) {
+    const buf = readFileSync(join(web, "public", p));
+    assert.deepEqual([...buf.subarray(0, 8)],
+      [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], p + " PNG signature");
+    assert.equal(buf.readUInt32BE(16), size, p + " width");
+    assert.equal(buf.readUInt32BE(20), size, p + " height");
   }
 });
 
@@ -57,11 +60,11 @@ test("service worker: api network-only, versioned cache, offline fallback", () =
 
 test("index.html: manifest, theme, iOS meta, viewport-fit", () => {
   const html = read("index.html");
-  assert.match(html, /rel="manifest" href="%BASE_URL%manifest\.webmanifest"/);
-  assert.match(html, /name="theme-color" content="#050303"/);
+  assert.match(html, /rel="manifest" href="%BASE_URL%manifest\.webmanifest\?v=\d+"/);
+  assert.match(html, /name="theme-color" content="#04060f"/);
   assert.match(html, /name="apple-mobile-web-app-capable" content="yes"/);
   assert.match(html, /apple-mobile-web-app-status-bar-style" content="black-translucent"/);
-  assert.match(html, /rel="apple-touch-icon"[^>]*icons\/icon\.svg/);
+  assert.match(html, /rel="apple-touch-icon"[^>]*icons\/apple-touch-icon\.png/);
   assert.match(html, /viewport-fit=cover/);
 });
 
@@ -96,7 +99,7 @@ test("composer: 16px input wins specificity, overflow menu + fades exist", () =>
   assert.match(css, /\.chat-composer textarea\.chat-input[\s\S]*?font-size: 16px/);
   assert.match(css, /\.chat-quick \.chat-quick-secondary \{ display: none; \}/);
   assert.match(css, /scroll-fade-r/);
-  assert.match(conv, /chat-quick-more/);
+  assert.match(conv, /chat-overflow-toggle/);
   assert.match(conv, /More composer actions/);
   assert.match(picker, /scrollIntoView/);
 });

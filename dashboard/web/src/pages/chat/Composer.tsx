@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import AgentIcon from "./AgentIcon";
 import PastedTextChips from "./PastedTextChips";
+import { useAutosizeTextarea } from "./autosize";
 import {
   isLargePaste, makePastedBlock, type PastedBlock,
 } from "./pastedText";
@@ -87,19 +88,10 @@ export default function Composer({
     setSel(0);
   }, [query]);
 
-  // Autosize BEFORE paint, and only when the height actually changes.
-  // The old post-paint effect set height:auto then scrollHeight on every
-  // keystroke: the box collapsed and regrew each character, the caret
-  // dropped below the text line and the button bar jumped around.
-  useLayoutEffect(() => {
-    const el = inputRef.current;
-    if (!el) return;
-    const max = parseFloat(getComputedStyle(el).maxHeight) || 168;
-    el.style.height = "auto";
-    const next = Math.min(el.scrollHeight, max);
-    el.style.height = `${next}px`;
-    el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
-  }, [value, inputRef]);
+  // Autosize via a hidden mirror (see autosize.ts): collapsing the
+  // live textarea to height:auto to measure it made iOS paint the
+  // caret on a phantom line below the text.
+  useAutosizeTextarea(inputRef, value, [pastedBlocks.length]);
 
   useEffect(() => {
     if (!open) return;

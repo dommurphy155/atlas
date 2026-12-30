@@ -12,6 +12,7 @@ import AgentIcon, { AGENT_BRAND } from "../AgentIcon";
 import FolderPicker from "../FolderPicker";
 import Markdown from "../Markdown";
 import PastedTextChips, { LongUserMessage } from "../PastedTextChips";
+import { useAutosizeTextarea } from "../autosize";
 import {
   composeWithPasted, isLargePaste, loadPastedBlocks, makePastedBlock,
   savePastedBlocks, type PastedBlock,
@@ -159,6 +160,7 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
   const [compareResult, setCompareResult] = useState<string>("");
   const [nowTick, setNowTick] = useState(() => Date.now());
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  useAutosizeTextarea(composerRef, composer, [pastedBlocks.length]);
   // Escape closes the inspector/board sheet at every width (swarm4:
   // sheet covered composer+Send and ignored Escape on iPad).
   useEffect(() => {
@@ -1454,7 +1456,7 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
             <textarea
               ref={composerRef}
               value={composer}
-              rows={2}
+              rows={1}
               placeholder="Message the room…"
               aria-label="Message the room"
               onPaste={(e) => {

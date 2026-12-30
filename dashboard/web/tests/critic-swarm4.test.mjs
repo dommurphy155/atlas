@@ -33,8 +33,9 @@ test("board Escape, terminal focus, roving, picker arrows, one-menu", () => {
   assert.ok(read("src/pages/chat/ModelPicker.tsx").includes('e.key === "ArrowDown"'));
   assert.ok(read("src/components/ui.tsx").includes('aria-label="Close dialog"'));
   const conv = read("src/pages/chat/Conversation.tsx");
-  assert.ok(conv.includes("chat-quick-more-label"));
-  assert.ok(conv.includes("setSessionMenu(false); setAgentMenu(false); setMoreMenu"));
+  assert.ok(conv.includes("chat-overflow-toggle"));
+  assert.ok(conv.includes("aria-expanded={moreMenu}"));
+  assert.ok(conv.includes("onClick={() => setMoreMenu((v) => !v)}"));
 });
 test("room folder/draft/proxy truth, typed path", () => {
   const room = read("src/pages/chat/room/RoomWorkspace.tsx");
@@ -48,10 +49,10 @@ test("room folder/draft/proxy truth, typed path", () => {
 test("overview/logs/keypool/bell dedupe and grouping", () => {
   const ov = read("src/pages/Overview.tsx");
   assert.ok(!ov.includes("unknown — proxy down"));
-  assert.ok(ov.includes("acc[k].count += 1"), "latest errors grouped");
+  assert.ok(ov.includes("acc[key].count += 1"), "latest errors grouped");
   assert.ok(read("src/pages/Logs.tsx").includes("last written"));
   const kp = read("src/pages/Keypool.tsx");
-  assert.ok(kp.includes("Health filters need the proxy running"));
+  assert.ok(kp.includes("Health filters unavailable"), "health filters explain proxy-down state");
   assert.ok(kp.includes("pool #"));
   const bell = read("src/pages/chat/NotificationCentre.tsx");
   assert.ok(bell.includes("Needs attention"));
@@ -64,6 +65,6 @@ test("security/git/config/models", () => {
   assert.ok(read("src/pages/Git.tsx").includes("runtime data / secrets"));
   const cfg = read("src/pages/Config.tsx");
   assert.ok(cfg.includes("Port must be 1–65535"));
-  assert.ok(cfg.includes('label="Password to apply"'));
+  assert.ok(!cfg.includes('label="Password to apply"'), "no password re-entry");
   assert.ok(read("src/pages/Models.tsx").includes("not a benchmark winner"));
 });

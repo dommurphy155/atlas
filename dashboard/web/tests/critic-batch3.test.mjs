@@ -133,10 +133,10 @@ test("item 10 contracts: login, audit, stop dialog, bell, taxonomy, config", () 
   const sidebar = read("src/components/Sidebar.tsx");
   assert.ok(!sidebar.includes("Providers & Routing"));
   assert.ok(!sidebar.includes("System Settings"));
-  assert.ok(sidebar.includes("pages</span>"), "group expand affordance");
+  assert.ok(sidebar.includes("nav-section-chev") && sidebar.includes("aria-expanded={isGroupOpen}"), "group expand affordance");
   const config = read("src/pages/Config.tsx");
   assert.ok(config.includes("Always use the default model"), "English labels");
-  assert.ok(config.includes("only needed to apply"), "preview password-free");
+  assert.ok(!config.includes("Password to apply"), "no password re-entry to apply");
   const centre = read("src/pages/chat/NotificationCentre.tsx");
   assert.ok(centre.includes("collapseNotifications"), "bell dedupe");
 });
