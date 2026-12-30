@@ -35,8 +35,14 @@ Environment=DASHBOARD_TRUSTED_PROXIES=127.0.0.1/32,::1/128
 # No new privileges
 NoNewPrivileges=yes
 
-# Private /tmp — isolate from system temp
-PrivateTmp=yes
+# NOT PrivateTmp: the dashboard spawns coding agents (claude/codex/hermes/
+# opencode/pi) as children, and agents write artefacts to /tmp expecting the
+# host path the operator sees from a shell. PrivateTmp=yes silently remaps
+# /tmp (and /var/tmp) to a service-private namespace that is invisible from
+# SSH and deleted on every dashboard restart — agent reports written there
+# vanish without error. Agents get operator-equivalent filesystem access, so
+# /tmp must be the real /tmp.
+PrivateTmp=no
 
 # Protect system directories
 ProtectSystem=strict
