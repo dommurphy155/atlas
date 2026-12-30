@@ -490,6 +490,11 @@ def warmup(force: bool = False) -> dict[str, Any]:
     may download the model; the passive path never does."""
     global _warm_state, _warm_model, _nv_probe_at
     settings = _settings()
+    # Resident Moonshine: first utterance must not pay model load.
+    if _moon_sessions is None and _has_module("onnxruntime"):
+        threading.Thread(target=lambda: _load_moonshine(),
+                         name="atlas-moonshine-warmup",
+                         daemon=True).start()
     # Background NVIDIA STT probe on call-open: if hosted speech is
     # down, the circuit opens before the first utterance instead of
     # adding its timeout to it. Throttled; silence WAV, no user audio.
