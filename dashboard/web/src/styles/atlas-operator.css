@@ -195,7 +195,7 @@ button.atlas-brain-pill:focus-visible,
 }
 .atlas-memory-add input[type="text"], .atlas-memory-add > input,
 .atlas-memory-search, .atlas-memory-item input,
-.atlas-caps input {
+.atlas-caps input, .atlas-caps select {
   min-height: 38px; padding: 8px 11px;
   border: 1px solid var(--border); border-radius: var(--r-2);
   background: var(--bg); color: var(--text); font: inherit; font-size: var(--t-sm);
@@ -255,6 +255,8 @@ button.atlas-brain-pill:focus-visible,
 }
 .atlas-caps-wide { grid-column: 1 / -1; }
 .atlas-caps input:disabled { opacity: .45; }
+.atlas-caps select { min-height: 38px; padding: 8px 11px; border: 1px solid var(--border); border-radius: var(--r-2); background: var(--bg); color: var(--text); font: inherit; font-size: var(--t-sm); }
+.atlas-caps input[type="range"] { padding: 0; min-height: 38px; accent-color: var(--accent); }
 .atlas-limits { margin: 0; font-size: var(--t-xs); line-height: 1.55; color: var(--text-3); }
 .atlas-settings-actions { display: flex; gap: 9px; flex-wrap: wrap; }
 .atlas-settings-actions .btn { display: inline-flex; align-items: center; gap: 7px; }

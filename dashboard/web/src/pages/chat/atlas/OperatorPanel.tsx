@@ -19,6 +19,8 @@ import BrainPill, { useBrain } from "./BrainPill";
 import {
   BOARD_COLUMNS,
   DEFAULT_SETTINGS,
+  EDGE_VOICES,
+  KOKORO_VOICES,
   WAKE_LIMITS,
   boardColumn,
   capsError,
@@ -494,6 +496,35 @@ function Settings() {
   const [confirmKill, setConfirmKill] = useState(false);
   const [undoLabel, setUndoLabel] = useState("");
   const [undoAvailable, setUndoAvailable] = useState<boolean | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const previewAudio = useRef<HTMLAudioElement | null>(null);
+
+  const previewVoice = async () => {
+    setPreviewing(true);
+    setError("");
+    try {
+      const { blob } = await api.atlasTts(
+        "Hello Dominic, this is Atlas. Checking Claude now.",
+        {
+          atlas_voice_provider: settings.voice_provider,
+          atlas_edge_voice: settings.edge_voice,
+          atlas_kokoro_voice: settings.kokoro_voice,
+          atlas_kokoro_blend_voice: settings.kokoro_blend_voice,
+          atlas_kokoro_blend_weight: String(Math.round(settings.kokoro_blend_weight)),
+          atlas_voice_speed: String(settings.voice_speed),
+        });
+      const url = URL.createObjectURL(blob);
+      previewAudio.current?.pause();
+      const audio = new Audio(url);
+      previewAudio.current = audio;
+      audio.onended = () => URL.revokeObjectURL(url);
+      await audio.play();
+    } catch (e) {
+      setError(`Voice preview failed: ${errorMessage(e)}`);
+    } finally {
+      setPreviewing(false);
+    }
+  };
 
   useEffect(() => {
     let live = true;
@@ -534,7 +565,20 @@ function Settings() {
     setSaved("");
     saveLocalSettings(settings);
     try {
-      const r = await api.atlasSaveSettings({ ...settings });
+      const r = await api.atlasSaveSettings({
+        atlas_brain_policy: settings.policy,
+        atlas_paid_per_turn_cap_usd: settings.per_turn_cap_usd === null
+          ? "0.5" : String(settings.per_turn_cap_usd),
+        atlas_paid_daily_cap_usd: settings.per_day_cap_usd === null
+          ? "2" : String(settings.per_day_cap_usd),
+        atlas_paid_allowlist: settings.paid_providers.join(","),
+        atlas_voice_provider: settings.voice_provider,
+        atlas_edge_voice: settings.edge_voice,
+        atlas_kokoro_voice: settings.kokoro_voice,
+        atlas_kokoro_blend_voice: settings.kokoro_blend_voice,
+        atlas_kokoro_blend_weight: String(Math.round(settings.kokoro_blend_weight)),
+        atlas_voice_speed: String(settings.voice_speed),
+      });
       setSettings(parseSettings(r));
       setSynced(true);
       setSaved("Saved.");
@@ -710,6 +754,94 @@ function Settings() {
           </span>
         </label>
         <p className="atlas-limits">{WAKE_LIMITS}</p>
+        <div className="atlas-caps">
+          <label>
+            Voice provider
+            <select
+              aria-label="Voice provider"
+              value={settings.voice_provider}
+              onChange={(e) => patch({ voice_provider: e.target.value })}
+            >
+              <option value="auto">Auto — Edge, then Piper, Kokoro, OpenAI</option>
+              <option value="edge">Edge neural (fast, Microsoft)</option>
+              <option value="piper">Piper (local, offline)</option>
+              <option value="kokoro">Kokoro-82M (local, slow on this VPS)</option>
+              <option value="openai">OpenAI (needs key)</option>
+              <option value="browser">Browser voice</option>
+            </select>
+          </label>
+          <label>
+            Edge voice
+            <select
+              aria-label="Edge voice"
+              value={settings.edge_voice}
+              onChange={(e) => patch({ edge_voice: e.target.value })}
+            >
+              {EDGE_VOICES.map((v) => (
+                <option key={v} value={v}>{v.replace("Neural", "")}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Kokoro voice (54, en-GB first)
+            <select
+              aria-label="Kokoro voice"
+              value={settings.kokoro_voice}
+              onChange={(e) => patch({ kokoro_voice: e.target.value })}
+            >
+              {KOKORO_VOICES.map((v) => (
+                <option key={v} value={v}>{v}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Blend in a second Kokoro voice
+            <select
+              aria-label="Kokoro blend voice"
+              value={settings.kokoro_blend_voice}
+              onChange={(e) => patch({ kokoro_blend_voice: e.target.value })}
+            >
+              <option value="">No blend</option>
+              {KOKORO_VOICES.map((v) => (
+                <option key={v} value={v}>{v}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Blend weight: {Math.round(settings.kokoro_blend_weight)}%
+            <input
+              type="range" min="0" max="100" step="5"
+              aria-label="Kokoro blend weight"
+              disabled={!settings.kokoro_blend_voice}
+              value={settings.kokoro_blend_weight}
+              onChange={(e) => patch({ kokoro_blend_weight: Number(e.target.value) })}
+            />
+          </label>
+          <label>
+            Speaking speed: {settings.voice_speed.toFixed(2)}×
+            <input
+              type="range" min="0.5" max="1.5" step="0.05"
+              aria-label="Speaking speed"
+              value={settings.voice_speed}
+              onChange={(e) => patch({ voice_speed: Number(e.target.value) })}
+            />
+          </label>
+        </div>
+        <div>
+          <button
+            type="button" className="btn" disabled={previewing}
+            onClick={() => void previewVoice()}
+          >
+            {previewing ? "Synthesising preview…" : "Preview voice"}
+          </button>
+        </div>
+        <p className="atlas-limits">
+          Kokoro voices are style vectors, so blending two makes a voice
+          neither preset gives alone. Pitch and emotion aren't editable in
+          Kokoro/Piper — voice choice, blend and speed are the controls.
+          Kokoro sounds great but takes ~4s+ per clause on this VPS, so
+          Auto keeps Edge first for live calls.
+        </p>
       </fieldset>
 
       <div className="atlas-settings-actions">

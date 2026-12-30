@@ -183,15 +183,23 @@ SETTING_DEFAULTS: dict[str, str] = {
     "atlas_edge_voice": "en-GB-RyanNeural",
     "atlas_piper_voice": "",
     "atlas_kokoro_voice": "bm_george",  # Kokoro en-GB male; bf_emma etc.
+    # Voice editability: speed applies to every TTS leg; Kokoro
+    # voices are style vectors, so a second voice can be blended in
+    # by weight (0 = pure primary voice).
+    "atlas_voice_speed": "1",
+    "atlas_kokoro_blend_voice": "",
+    "atlas_kokoro_blend_weight": "0",
 }
 
 SETTING_KEYS = frozenset(SETTING_DEFAULTS)
 
 _BOOL_KEYS = {"atlas_probe_enabled", "atlas_kill_switch"}
-_FLOAT_KEYS = {"atlas_paid_per_turn_cap_usd", "atlas_paid_daily_cap_usd"}
+_FLOAT_KEYS = {"atlas_paid_per_turn_cap_usd", "atlas_paid_daily_cap_usd",
+               "atlas_voice_speed"}
 _INT_KEYS = {"atlas_daily_token_cap", "atlas_max_steps",
              "atlas_delegate_wait_seconds",
-             "atlas_delegation_watch_timeout_seconds"}
+             "atlas_delegation_watch_timeout_seconds",
+             "atlas_kokoro_blend_weight"}
 
 
 def get_settings() -> dict[str, str]:
@@ -231,8 +239,10 @@ def validate_settings(values: dict[str, Any]) -> dict[str, str]:
                 f = float(v)
             except ValueError:
                 raise ValueError(f"{key} must be a number") from None
-            if not (0.0 <= f <= 1000.0):
-                raise ValueError(f"{key} must be between 0 and 1000")
+            lo_f, hi_f = ((0.5, 2.0) if key == "atlas_voice_speed"
+                          else (0.0, 1000.0))
+            if not (lo_f <= f <= hi_f):
+                raise ValueError(f"{key} must be between {lo_f} and {hi_f}")
             v = f"{f:.4f}".rstrip("0").rstrip(".") or "0"
         elif key in _INT_KEYS:
             try:
@@ -243,6 +253,7 @@ def validate_settings(values: dict[str, Any]) -> dict[str, str]:
                 "atlas_max_steps": (20, 1),
                 "atlas_delegate_wait_seconds": (300, 0),
                 "atlas_delegation_watch_timeout_seconds": (86400, 60),
+                "atlas_kokoro_blend_weight": (100, 0),
             }.get(key, (100_000_000, 0))
             if not (lo <= n <= hi):
                 raise ValueError(f"{key} must be between {lo} and {hi}")
@@ -272,8 +283,10 @@ def validate_settings(values: dict[str, Any]) -> dict[str, str]:
         elif key in ("atlas_stt_model", "atlas_tts_model", "atlas_tts_voice",
                      "atlas_voice_provider", "atlas_stt_provider",
                      "atlas_whisper_model", "atlas_edge_voice",
-                     "atlas_kokoro_voice"):
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", v):
+                     "atlas_kokoro_voice", "atlas_kokoro_blend_voice"):
+            if v == "" and key == "atlas_kokoro_blend_voice":
+                pass  # empty = no blend
+            elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", v):
                 raise ValueError(f"{key} is invalid")
             if key == "atlas_voice_provider" and v not in (
                     "auto", "edge", "piper", "kokoro", "openai",

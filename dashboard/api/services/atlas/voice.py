@@ -378,12 +378,20 @@ def _sentences(text: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()] or [text]
 
 
-async def _tts_edge(text: str, voice: str) -> bytes:
+def _speed(settings: dict[str, str]) -> float:
+    try:
+        return max(0.5, min(2.0, float(settings.get("atlas_voice_speed") or 1)))
+    except (TypeError, ValueError):
+        return 1.0
+
+
+async def _tts_edge(text: str, voice: str, speed: float = 1.0) -> bytes:
     import edge_tts
     chunks: list[bytes] = []
+    rate = f"{round((speed - 1) * 100):+d}%"
 
     async def collect() -> None:
-        communicate = edge_tts.Communicate(text, voice)
+        communicate = edge_tts.Communicate(text, voice, rate=rate)
         async for chunk in communicate.stream():
             if chunk.get("type") == "audio" and chunk.get("data"):
                 chunks.append(chunk["data"])
@@ -400,7 +408,8 @@ _piper_voice: Any = None
 _piper_voice_path_loaded = ""
 
 
-def _tts_piper_sync(text: str, voice_path: str) -> bytes:
+def _tts_piper_sync(text: str, voice_path: str,
+                    speed: float = 1.0) -> bytes:
     global _piper_voice, _piper_voice_path_loaded
     with _piper_lock:
         if _piper_voice is None or _piper_voice_path_loaded != voice_path:
@@ -415,8 +424,19 @@ def _tts_piper_sync(text: str, voice_path: str) -> bytes:
             wf.setframerate(voice.config.sample_rate)
             # Sentence by sentence: Piper's first chunk for one long
             # sentence measured 1.5-3.4s; short sentences ~0.5s.
+            # Piper length_scale is inverse speed (>1 = slower).
+            syn_config = None
+            if speed != 1.0:
+                try:
+                    from piper import SynthesisConfig
+                    syn_config = SynthesisConfig(length_scale=1.0 / speed)
+                except Exception:  # noqa: BLE001 — older piper-tts
+                    syn_config = None
             for sentence in _sentences(text):
-                for chunk in voice.synthesize(sentence):
+                chunks = (voice.synthesize(sentence, syn_config=syn_config)
+                          if syn_config is not None
+                          else voice.synthesize(sentence))
+                for chunk in chunks:
                     wf.writeframes(chunk.audio_int16_bytes)
         return buf.getvalue()
 
@@ -444,7 +464,8 @@ _kokoro_paths_loaded: tuple[str, str] | None = None
 
 
 def _tts_kokoro_sync(text: str, voice_name: str,
-                     paths: tuple[str, str]) -> bytes:
+                     paths: tuple[str, str], speed: float = 1.0,
+                     blend_voice: str = "", blend_weight: int = 0) -> bytes:
     global _kokoro_model, _kokoro_paths_loaded
     # Serialise: one model instance, and synthesis saturates the CPU
     # anyway (measured 600% during bench) — parallel legs only thrash.
@@ -454,6 +475,13 @@ def _tts_kokoro_sync(text: str, voice_name: str,
             _kokoro_model = Kokoro(paths[0], paths[1])
             _kokoro_paths_loaded = paths
         lang = "en-gb" if voice_name.startswith("b") else "en-us"
+        # Kokoro voices are style vectors: blend a second voice in
+        # by weight to make a voice neither preset gives alone.
+        voice: Any = voice_name
+        if blend_voice and blend_weight > 0:
+            w = max(0, min(100, blend_weight)) / 100.0
+            voice = (_kokoro_model.get_voice_style(voice_name) * (1 - w)
+                     + _kokoro_model.get_voice_style(blend_voice) * w)
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wf:
             wf.setnchannels(1)
@@ -461,20 +489,21 @@ def _tts_kokoro_sync(text: str, voice_name: str,
             wf.setframerate(24000)
             for sentence in _sentences(text):
                 samples, _sr = _kokoro_model.create(
-                    sentence, voice=voice_name, speed=1.0, lang=lang)
+                    sentence, voice=voice, speed=speed, lang=lang)
                 import numpy as np
                 pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2")
                 wf.writeframes(pcm.tobytes())
         return buf.getvalue()
 
 
-async def _tts_openai(text: str) -> bytes:
+async def _tts_openai(text: str, speed: float = 1.0,
+                      voice_override: str = "") -> bytes:
     key = _api_key()
     if not key:
         raise VoiceNotConfigured("no OpenAI key configured for voice")
     settings = _settings()
     model = settings.get("atlas_tts_model") or "gpt-4o-mini-tts"
-    voice = settings.get("atlas_tts_voice") or "alloy"
+    voice = voice_override or settings.get("atlas_tts_voice") or "alloy"
     import httpx
     try:
         async with httpx.AsyncClient(timeout=60.0, trust_env=False) as client:
@@ -483,7 +512,7 @@ async def _tts_openai(text: str) -> bytes:
                 headers={"Authorization": f"Bearer {key}",
                          "Content-Type": "application/json"},
                 json={"model": model, "voice": voice, "input": text,
-                      "response_format": "mp3"})
+                      "response_format": "mp3", "speed": speed})
     except Exception as exc:  # noqa: BLE001
         raise VoiceUpstreamError(f"tts request failed: {exc}") from None
     if resp.status_code >= 400:
@@ -491,7 +520,9 @@ async def _tts_openai(text: str) -> bytes:
     return resp.content
 
 
-async def tts(text: str) -> tuple[bytes, str, str, int]:
+async def tts(text: str,
+              overrides: dict[str, str] | None = None
+              ) -> tuple[bytes, str, str, int]:
     """TTS for one (usually sentence-sized) chunk.
 
     Returns (audio_bytes, content_type, provider, latency_ms). The
@@ -501,7 +532,11 @@ async def tts(text: str) -> tuple[bytes, str, str, int]:
     if not text:
         raise VoiceUpstreamError("empty text")
     settings = _settings()
+    if overrides:  # voice-picker preview of unsaved choices
+        settings = {**settings, **{k: v for k, v in overrides.items()
+                                    if k in atlas_store.SETTING_KEYS}}
     provider = settings.get("atlas_voice_provider") or "auto"
+    speed = _speed(settings)
     chain = {"auto": ["edge", "piper", "kokoro", "openai"],
              "edge": ["edge"], "piper": ["piper"],
              "kokoro": ["kokoro"], "openai": ["openai"],
@@ -519,7 +554,7 @@ async def tts(text: str) -> tuple[bytes, str, str, int]:
                 attempted = True
                 audio = await _tts_edge(
                     text, settings.get("atlas_edge_voice")
-                    or "en-GB-RyanNeural")
+                    or "en-GB-RyanNeural", speed)
                 return audio, "audio/mpeg", "edge", round(
                     (time.monotonic() - started) * 1000)
             if leg == "piper":
@@ -529,7 +564,7 @@ async def tts(text: str) -> tuple[bytes, str, str, int]:
                     continue
                 attempted = True
                 audio = await asyncio.to_thread(
-                    _tts_piper_sync, text, voice_path)
+                    _tts_piper_sync, text, voice_path, speed)
                 return audio, "audio/wav", "piper", round(
                     (time.monotonic() - started) * 1000)
             if leg == "kokoro":
@@ -538,17 +573,24 @@ async def tts(text: str) -> tuple[bytes, str, str, int]:
                     errors.append("kokoro model not installed")
                     continue
                 attempted = True
+                try:
+                    blend_w = int(settings.get(
+                        "atlas_kokoro_blend_weight") or 0)
+                except ValueError:
+                    blend_w = 0
                 audio = await asyncio.to_thread(
                     _tts_kokoro_sync, text,
                     settings.get("atlas_kokoro_voice") or "bm_george",
-                    paths)
+                    paths, speed,
+                    settings.get("atlas_kokoro_blend_voice") or "",
+                    blend_w)
                 return audio, "audio/wav", "kokoro", round(
                     (time.monotonic() - started) * 1000)
             if not _api_key():
                 errors.append("no OpenAI key configured for voice")
                 continue
             attempted = True
-            audio = await _tts_openai(text)
+            audio = await _tts_openai(text, speed)
             return audio, "audio/mpeg", "openai", round(
                 (time.monotonic() - started) * 1000)
         except VoiceNotConfigured as exc:

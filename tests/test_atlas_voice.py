@@ -156,7 +156,7 @@ class TestTtsChain:
         from dashboard.api.services.atlas import voice
         monkeypatch.setattr(voice, "_has_module", lambda name: True)
 
-        async def fake_edge(text, voice_name):
+        async def fake_edge(text, voice_name, speed=1.0):
             return f"mp3:{voice_name}:{text}".encode()
 
         monkeypatch.setattr(voice, "_tts_edge", fake_edge)
@@ -173,13 +173,13 @@ class TestTtsChain:
         monkeypatch.setattr(voice, "_piper_voice_path",
                             lambda settings=None: "/voices/en_GB.onnx")
 
-        async def broken_edge(text, voice_name):
+        async def broken_edge(text, voice_name, speed=1.0):
             raise RuntimeError("403 from unofficial endpoint")
 
         monkeypatch.setattr(voice, "_tts_edge", broken_edge)
         monkeypatch.setattr(
             voice, "_tts_piper_sync",
-            lambda text, path: b"RIFF-fake-wav")
+            lambda text, path, speed=1.0: b"RIFF-fake-wav")
         audio, content_type, provider, _latency = asyncio.run(
             voice.tts("All idle."))
         assert provider == "piper"
@@ -207,10 +207,10 @@ class TestTtsChain:
             lambda settings=None: ("/m/kokoro-v1.0.onnx", "/m/voices.bin"))
         monkeypatch.setattr(
             voice, "_tts_kokoro_sync",
-            lambda text, voice_name, paths:
-                f"RIFF:{voice_name}:{text}".encode())
+            lambda text, voice_name, paths, speed=1.0, blend="", weight=0:
+                f"RIFF:{voice_name}:{speed}:{blend}:{weight}:{text}".encode())
 
-        async def fake_edge(text, voice_name):
+        async def fake_edge(text, voice_name, speed=1.0):
             return b"mp3-edge"
 
         monkeypatch.setattr(voice, "_tts_edge", fake_edge)
@@ -250,7 +250,7 @@ class TestVoiceRoutes:
         monkeypatch.setattr(voice, "_transcribe_local",
                             lambda audio, model: "what are my agents doing")
 
-        async def fake_edge(text, voice_name):
+        async def fake_edge(text, voice_name, speed=1.0):
             return b"fake-mp3-bytes"
 
         monkeypatch.setattr(voice, "_tts_edge", fake_edge)
@@ -271,3 +271,38 @@ class TestVoiceRoutes:
         resp = client.get("/api/chat/atlas/status")
         assert resp.status_code == 200, resp.text
         assert resp.json()["voice"]["stt"]["ready"] == "whisper"
+
+
+class TestVoiceEditability:
+    def test_speed_and_blend_validation(self, atlas_db):
+        from dashboard.api.services.atlas import store
+        store.set_settings({"atlas_voice_speed": "1.25",
+                            "atlas_kokoro_blend_voice": "bm_lewis",
+                            "atlas_kokoro_blend_weight": "40"})
+        settings = store.get_settings()
+        assert settings["atlas_voice_speed"] == "1.25"
+        assert settings["atlas_kokoro_blend_weight"] == "40"
+        with pytest.raises(ValueError):
+            store.set_settings({"atlas_voice_speed": "3"})
+        with pytest.raises(ValueError):
+            store.set_settings({"atlas_kokoro_blend_weight": "101"})
+        store.set_settings({"atlas_kokoro_blend_voice": ""})
+
+    def test_preview_overrides_apply_without_saving(self, atlas_db, monkeypatch):
+        from dashboard.api.services.atlas import store, voice
+        monkeypatch.setattr(voice, "_has_module", lambda name: True)
+        seen = {}
+
+        async def fake_edge(text, voice_name, speed=1.0):
+            seen.update(voice=voice_name, speed=speed)
+            return b"mp3-preview"
+
+        monkeypatch.setattr(voice, "_tts_edge", fake_edge)
+        _a, _ct, provider, _l = asyncio.run(voice.tts(
+            "Preview.", {"atlas_voice_provider": "edge",
+                         "atlas_edge_voice": "en-GB-SoniaNeural",
+                         "atlas_voice_speed": "1.2"}))
+        assert provider == "edge"
+        assert seen == {"voice": "en-GB-SoniaNeural", "speed": 1.2}
+        # Preview must not persist the unsaved choices.
+        assert store.get_settings()["atlas_edge_voice"] == "en-GB-RyanNeural"

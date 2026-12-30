@@ -340,6 +340,8 @@ async def voice_transcribe(request: Request):
 
 class TtsBody(BaseModel):
     text: str = Field(max_length=voice_mod.MAX_TTS_CHARS)
+    # Voice-picker preview: unsaved provider/voice/speed/blend choices.
+    overrides: dict[str, str] = {}
 
 
 @router.post("/voice/tts")
@@ -348,7 +350,13 @@ async def voice_tts(body: TtsBody, request: Request):
     require_csrf(request)
     rate_limit(request, 60, window=60)
     try:
-        audio, content_type, provider, latency_ms = await voice_mod.tts(body.text)
+        overrides = atlas_store.validate_settings(body.overrides) \
+            if body.overrides else None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    try:
+        audio, content_type, provider, latency_ms = await voice_mod.tts(
+            body.text, overrides)
     except voice_mod.VoiceNotConfigured as exc:
         return _voice_fallback(str(exc))
     except voice_mod.VoiceUpstreamError as exc:

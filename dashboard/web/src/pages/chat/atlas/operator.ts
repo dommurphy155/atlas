@@ -20,6 +20,12 @@ export type OperatorSettings = {
   voice_replies: boolean;
   wake_foreground: boolean;
   kill_switch: boolean;
+  voice_provider: string; // auto|edge|piper|kokoro|openai|browser
+  edge_voice: string;
+  kokoro_voice: string;
+  kokoro_blend_voice: string;
+  kokoro_blend_weight: number; // 0-100, % of blend voice
+  voice_speed: number; // 0.5-2
 };
 
 export const DEFAULT_SETTINGS: OperatorSettings = {
@@ -30,7 +36,41 @@ export const DEFAULT_SETTINGS: OperatorSettings = {
   voice_replies: true,
   wake_foreground: false,
   kill_switch: false,
+  voice_provider: "auto",
+  edge_voice: "en-GB-RyanNeural",
+  kokoro_voice: "bm_george",
+  kokoro_blend_voice: "",
+  kokoro_blend_weight: 0,
+  voice_speed: 1,
 };
+
+/** Edge neural voices offered in the picker (en-GB first). */
+export const EDGE_VOICES = [
+  "en-GB-RyanNeural", "en-GB-SoniaNeural", "en-GB-LibbyNeural",
+  "en-GB-MaisieNeural", "en-GB-ThomasNeural",
+  "en-US-AriaNeural", "en-US-GuyNeural", "en-US-JennyNeural",
+  "en-US-ChristopherNeural", "en-US-EricNeural", "en-US-MichelleNeural",
+  "en-US-RogerNeural", "en-US-SteffanNeural", "en-US-AnaNeural",
+  "en-US-AndrewNeural", "en-US-AvaNeural", "en-US-BrianNeural",
+  "en-US-EmmaNeural",
+];
+
+/** All 54 Kokoro-82M voices, en-GB first. Prefix = lang+gender. */
+export const KOKORO_VOICES = [
+  "bm_george", "bm_daniel", "bm_fable", "bm_lewis",
+  "bf_emma", "bf_alice", "bf_isabella", "bf_lily",
+  "af_heart", "af_bella", "af_nicole", "af_sarah", "af_sky",
+  "af_alloy", "af_aoede", "af_jessica", "af_kore", "af_nova", "af_river",
+  "am_michael", "am_adam", "am_echo", "am_eric", "am_fenrir",
+  "am_liam", "am_onyx", "am_puck", "am_santa",
+  "ef_dora", "em_alex", "em_santa", "ff_siwis",
+  "hf_alpha", "hf_beta", "hm_omega", "hm_psi",
+  "if_sara", "im_nicola",
+  "jf_alpha", "jf_gongitsune", "jf_nezumi", "jf_tebukuro", "jm_kumo",
+  "pf_dora", "pm_alex", "pm_santa",
+  "zf_xiaobei", "zf_xiaoni", "zf_xiaoxiao", "zf_xiaoyi",
+  "zm_yunjian", "zm_yunxi", "zm_yunxia", "zm_yunyang",
+];
 
 export type MemoryItem = {
   id: string;
@@ -347,10 +387,30 @@ export function parseSettings(raw: unknown): OperatorSettings {
     ? ((raw as Record<string, unknown>).settings as Record<string, unknown>)
     : (raw as Record<string, unknown>);
   if (r.policy === "auto_best" || r.policy === "auto_free") out.policy = r.policy;
-  out.per_turn_cap_usd = num(r.per_turn_cap_usd);
-  out.per_day_cap_usd = num(r.per_day_cap_usd);
+  if (r.atlas_brain_policy === "auto_best" || r.atlas_brain_policy === "auto_free")
+    out.policy = r.atlas_brain_policy;
+  out.per_turn_cap_usd = num(r.per_turn_cap_usd ?? r.atlas_paid_per_turn_cap_usd);
+  out.per_day_cap_usd = num(r.per_day_cap_usd ?? r.atlas_paid_daily_cap_usd);
   if (Array.isArray(r.paid_providers))
     out.paid_providers = r.paid_providers.map(str).filter(Boolean);
+  if (typeof r.atlas_paid_allowlist === "string")
+    out.paid_providers = r.atlas_paid_allowlist.split(",").map((x) => x.trim()).filter(Boolean);
+  if (str(r.atlas_voice_provider)) out.voice_provider = str(r.atlas_voice_provider);
+  if (str(r.atlas_edge_voice)) out.edge_voice = str(r.atlas_edge_voice);
+  if (str(r.atlas_kokoro_voice)) out.kokoro_voice = str(r.atlas_kokoro_voice);
+  out.kokoro_blend_voice = str(r.atlas_kokoro_blend_voice);
+  const bw = num(r.atlas_kokoro_blend_weight);
+  if (bw !== null) out.kokoro_blend_weight = Math.max(0, Math.min(100, bw));
+  const vs = num(r.atlas_voice_speed);
+  if (vs !== null) out.voice_speed = Math.max(0.5, Math.min(2, vs));
+  if (str(r.voice_provider)) out.voice_provider = str(r.voice_provider);
+  if (str(r.edge_voice)) out.edge_voice = str(r.edge_voice);
+  if (str(r.kokoro_voice)) out.kokoro_voice = str(r.kokoro_voice);
+  if (typeof r.kokoro_blend_voice === "string") out.kokoro_blend_voice = r.kokoro_blend_voice;
+  const bw2 = num(r.kokoro_blend_weight);
+  if (bw2 !== null) out.kokoro_blend_weight = Math.max(0, Math.min(100, bw2));
+  const vs2 = num(r.voice_speed);
+  if (vs2 !== null) out.voice_speed = Math.max(0.5, Math.min(2, vs2));
   if (typeof r.voice_replies === "boolean") out.voice_replies = r.voice_replies;
   if (typeof r.wake_foreground === "boolean") out.wake_foreground = r.wake_foreground;
   if (typeof r.kill_switch === "boolean") out.kill_switch = r.kill_switch;

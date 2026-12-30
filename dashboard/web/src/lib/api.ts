@@ -919,8 +919,9 @@ export const api = {
         audio_base64: audioBase64, mime_type: mimeType, filename,
       }),
     }, 120_000),
-  atlasTts: (text: string) =>
-    reqBlob("/chat/atlas/voice/tts", { text }),
+  atlasTts: (text: string, overrides?: Record<string, string>) =>
+    reqBlob("/chat/atlas/voice/tts",
+      overrides ? { text, overrides } : { text }),
   atlasMemory: (q = "") =>
     req<Record<string, unknown>>(
       `/chat/atlas/memory${q ? `?q=${encodeURIComponent(q)}` : ""}`),
@@ -938,11 +939,13 @@ export const api = {
     }),
   atlasDelegations: () =>
     req<Record<string, unknown>>("/chat/atlas/delegations"),
+  // Backend contract: GET /status carries settings; POST /settings
+  // takes {values: {atlas_*: string}}.
   atlasSettings: () =>
-    req<Record<string, unknown>>("/chat/atlas/settings"),
-  atlasSaveSettings: (body: Record<string, unknown>) =>
+    req<Record<string, unknown>>("/chat/atlas/status"),
+  atlasSaveSettings: (values: Record<string, string>) =>
     req<Record<string, unknown>>("/chat/atlas/settings", {
-      method: "PATCH", body: JSON.stringify(body),
+      method: "POST", body: JSON.stringify({ values }),
     }),
   atlasKillSwitch: (engaged: boolean) =>
     req<Record<string, unknown>>("/chat/atlas/kill-switch", {
