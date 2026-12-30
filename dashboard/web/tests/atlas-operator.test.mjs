@@ -179,9 +179,9 @@ test("VAD: silence stays silent, speech starts, held silence ends turn", () => {
   const start = feed(vad, 0.09, 2050, 2600);
   assert.equal(start[0][0], "speech-start");
   assert.equal(vad.userSpeaking, true);
-  // Mid-sentence pause (400ms) must not chop the turn.
-  assert.deepEqual(feed(vad, 0.002, 2650, 3050), []);
-  assert.deepEqual(feed(vad, 0.09, 3100, 3600), []);
+  // Mid-sentence pause (350ms) must not chop the turn.
+  assert.deepEqual(feed(vad, 0.002, 2650, 3000), []);
+  assert.deepEqual(feed(vad, 0.09, 3050, 3600), []);
   const end = feed(vad, 0.002, 3650, 4800);
   assert.equal(end[0][0], "speech-end");
   assert.equal(vad.userSpeaking, false);

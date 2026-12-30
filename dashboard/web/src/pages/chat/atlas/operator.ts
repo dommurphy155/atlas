@@ -20,7 +20,10 @@ export type OperatorSettings = {
   voice_replies: boolean;
   wake_foreground: boolean;
   kill_switch: boolean;
-  voice_provider: string; // auto|edge|piper|kokoro|openai|browser
+  voice_provider: string; // auto|edge|piper|openai|browser (kokoro legacy pin)
+  stt_provider: string; // auto|whisper|openai|browser
+  voice_filler: boolean;
+  nvidia_voice: string;
   edge_voice: string;
   kokoro_voice: string;
   kokoro_blend_voice: string;
@@ -37,6 +40,9 @@ export const DEFAULT_SETTINGS: OperatorSettings = {
   wake_foreground: false,
   kill_switch: false,
   voice_provider: "auto",
+  stt_provider: "auto",
+  voice_filler: true,
+  nvidia_voice: "Magpie-Multilingual.EN-US.Aria",
   edge_voice: "en-GB-RyanNeural",
   kokoro_voice: "bm_george",
   kokoro_blend_voice: "",
@@ -396,6 +402,9 @@ export function parseSettings(raw: unknown): OperatorSettings {
   if (typeof r.atlas_paid_allowlist === "string")
     out.paid_providers = r.atlas_paid_allowlist.split(",").map((x) => x.trim()).filter(Boolean);
   if (str(r.atlas_voice_provider)) out.voice_provider = str(r.atlas_voice_provider);
+  if (str(r.atlas_stt_provider)) out.stt_provider = str(r.atlas_stt_provider);
+  if (str(r.atlas_voice_filler)) out.voice_filler = str(r.atlas_voice_filler) === "true";
+  if (str(r.atlas_nvidia_voice)) out.nvidia_voice = str(r.atlas_nvidia_voice);
   if (str(r.atlas_edge_voice)) out.edge_voice = str(r.atlas_edge_voice);
   if (str(r.atlas_kokoro_voice)) out.kokoro_voice = str(r.atlas_kokoro_voice);
   out.kokoro_blend_voice = str(r.atlas_kokoro_blend_voice);
@@ -404,6 +413,9 @@ export function parseSettings(raw: unknown): OperatorSettings {
   const vs = num(r.atlas_voice_speed);
   if (vs !== null) out.voice_speed = Math.max(0.5, Math.min(2, vs));
   if (str(r.voice_provider)) out.voice_provider = str(r.voice_provider);
+  if (str(r.stt_provider)) out.stt_provider = str(r.stt_provider);
+  if (typeof r.voice_filler === "boolean") out.voice_filler = r.voice_filler;
+  if (str(r.nvidia_voice)) out.nvidia_voice = str(r.nvidia_voice);
   if (str(r.edge_voice)) out.edge_voice = str(r.edge_voice);
   if (str(r.kokoro_voice)) out.kokoro_voice = str(r.kokoro_voice);
   if (typeof r.kokoro_blend_voice === "string") out.kokoro_blend_voice = r.kokoro_blend_voice;

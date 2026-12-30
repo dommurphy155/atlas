@@ -239,6 +239,8 @@ export function useOperatorVoice({
   const analyserCtx = useRef<AudioContext | null>(null);
   const utteranceHasSpeech = useRef(false);
   const dictationLoop = useRef(false);
+  const fillerTimer = useRef(0);
+  const enqueueRef = useRef<(text: string) => void>(() => {});
 
   const setMode = useCallback((next: VadMode) => {
     setModeState(next);
@@ -268,6 +270,24 @@ export function useOperatorVoice({
     }
     setPhase(callRef.current ? "listening" : "idle");
     onTranscriptRef.current(clean);
+    // Backchannel: if the brain has not started speaking within
+    // ~1.1s, say so — perceived latency drops even though the
+    // answer is still cooking. Cancelled the moment real speech
+    // is enqueued (see enqueueSpeech).
+    if (callRef.current) {
+      let fillerOn = true;
+      try {
+        const raw = localStorage.getItem("atlas.operator.settings.v1");
+        if (raw && JSON.parse(raw).voice_filler === false) fillerOn = false;
+      } catch { /* default on */ }
+      if (fillerOn) {
+        window.clearTimeout(fillerTimer.current);
+        fillerTimer.current = window.setTimeout(() => {
+          if (callRef.current && phaseRef.current !== "speaking")
+            enqueueRef.current("One moment.");
+        }, 1100);
+      }
+    }
   }, []);
 
   /* ---- recording one utterance (PTT or VAD-bounded) ---- */
@@ -546,6 +566,8 @@ export function useOperatorVoice({
     if (!stream) return;
     callRef.current = true;
     setCallActive(true);
+    // Warm local STT + filler cache while Dominic starts talking.
+    void api.atlasVoiceWarm().catch(() => {});
     setPhase("listening");
     if (modeRef.current === "handsfree") startVadLoop(stream);
   }, [openMic, startDictation, startVadLoop]);
@@ -747,7 +769,10 @@ export function useOperatorVoice({
   const fetchSentenceAudio = useCallback(async (text: string): Promise<Blob | null> => {
     if (ttsUnavailable.current) return null;
     try {
-      const { blob, contentType } = await api.atlasTts(text.slice(0, 1000));
+      // Filler phrases are pre-synthesised server-side: instant.
+      const { blob, contentType } = text.trim() === "One moment."
+        ? await api.atlasFiller(0)
+        : await api.atlasTts(text.slice(0, 1000));
       if (contentType.includes("audio/") && blob.size) return blob;
       throw new Error("empty TTS response");
     } catch (e) {
@@ -793,11 +818,15 @@ export function useOperatorVoice({
   runSpeechQueueRef.current = runSpeechQueue;
 
   const enqueueSpeech = useCallback((text: string) => {
+    if (text.trim() !== "One moment.")
+      window.clearTimeout(fillerTimer.current);
     const chunksToSpeak = sentenceChunks(text);
     if (!chunksToSpeak.length) return;
     speechQueue.current.push(...chunksToSpeak);
     void runSpeechQueue();
   }, [runSpeechQueue]);
+
+  enqueueRef.current = enqueueSpeech;
 
   const speak = useCallback(async (text: string) => {
     const clean = text.trim();

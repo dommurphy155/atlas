@@ -1,21 +1,39 @@
 """Server-side voice legs (STT/TTS) so any device can hold a call.
 
+Existing providers only — no new external service is introduced
+here. Speech reply/translation is NVIDIA (brain routing untouched,
+free to choose any existing provider): Parakeet TDT 0.6B ASR
+(en-GB; CTC 1.1B en-US selectable via settings) and
+Magpie TTS Multilingual via NVCF invocation endpoints, using the
+existing NVIDIA key. Measured 2026-12-30 on Dominic's VPS: key
+valid, functions ACTIVE, but hosted speech timed out (known
+outage since ~2026-12-15), so a circuit breaker skips NVIDIA in
+auto for 10 minutes after a failure and local Whisper/Edge/Piper
+carry the call with no added delay.
+
 Route (settings ``atlas_stt_provider`` / ``atlas_voice_provider``,
 both default ``auto``):
 
-* STT auto: local faster-whisper (int8 CPU, ``tiny.en`` default —
+* STT auto: NVIDIA speech if configured -> local faster-whisper
+  (int8 CPU, ``tiny.en`` default —
   measured ~1.3-1.7s for a 5.5s utterance on a 6-vCPU VPS, no key,
-  audio never leaves the box) -> OpenAI Whisper when a key is
-  configured -> 501 ``{fallback: "browser"}``.
-* TTS auto: Microsoft Edge neural voices via the ``edge-tts``
+  audio never leaves the box; ``base.en``/``small.en`` trade latency
+  for accuracy via ``atlas_whisper_model``) -> OpenAI Whisper only
+  when a key is already configured -> 501 ``{fallback: "browser"}``.
+  Partials (``transcribe(..., partial=True)``) are local-only,
+  greedy, and skip rather than queue behind a final pass.
+* TTS auto: NVIDIA speech if configured -> Microsoft Edge neural
+  voices via the ``edge-tts``
   package (no key; measured first-audio ~0.6-1.3s on the same VPS)
   -> local Piper when a voice model is present (fully offline,
-  licence-clean) -> local Kokoro-82M when its ONNX model is present
-  -> OpenAI TTS when a key is configured -> browser. Kokoro is
-  Apache-2.0 with 54 voices (8 en-GB) and sounds better than Piper,
-  but measured RTF 1.75-2.86 on Dominic's 6-vCPU VPS (4.3s for a
-  1.5s clause) — far too slow to lead a live call, so it is an
-  explicit pin / late fallback, never the auto default.
+  licence-clean) -> OpenAI TTS only when a key is already
+  configured -> browser. Kokoro-82M (Apache-2.0, 54 voices) measured
+  RTF 1.75-2.86 on Dominic's 6-vCPU VPS (4.3s for a 1.5s clause) —
+  far too slow for a live call, so it is an explicit pin only and
+  is NOT in the auto chain at all.
+* Filler phrases ("One moment." …) are pre-synthesised through the
+  same TTS chain and cached (memory + data-dir disk), so the call
+  UI can cover brain latency with instant audio.
 
 Caveats, stated plainly: ``edge-tts`` talks to Edge Read Aloud's
 unofficial endpoint. It is not a Microsoft API, carries no commercial
@@ -32,6 +50,7 @@ is lazy, so a dashboard without them still serves chat and answers
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import os
 import re
@@ -56,6 +75,25 @@ class VoiceUpstreamError(Exception):
     pass
 
 
+class VoiceBusyError(Exception):
+    """Local STT is mid-utterance; a partial should skip this tick
+    instead of queueing behind (and delaying) the final pass."""
+
+
+# Auto chains, existing providers only. Kokoro deliberately absent
+# from TTS auto (pin only); no hosted STT leg beyond OpenAI-if-keyed.
+STT_AUTO_CHAIN = ["nvidia", "whisper", "openai"]
+TTS_AUTO_CHAIN = ["nvidia", "edge", "piper", "openai"]
+
+FILLER_PHRASES = (
+    "One moment.",
+    "Let me check.",
+    "Working on it.",
+    "Give me a second.",
+    "Bear with me.",
+)
+
+
 def _settings() -> dict[str, str]:
     return atlas_store.get_settings()
 
@@ -69,6 +107,220 @@ def _api_key() -> str:
         return key_service.server_side_key("openai")
     except Exception:  # noqa: BLE001
         return ""
+
+
+def _nvidia_api_key() -> str:
+    """Existing NVIDIA key (env, else the configured key pool).
+    Server-side only; never serialised to the browser."""
+    for name in ("NVIDIA_API_KEY", "NV_API_KEY"):
+        env = os.environ.get(name, "").strip()
+        if env:
+            return env
+    try:
+        from .. import key_service
+        return key_service.server_side_key("nvidia")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+# NVCF hosted speech function IDs (build.nvidia.com, verified
+# ACTIVE via /v2/nvcf/functions 2026-12-30). Settings can override
+# if NVIDIA recreates a function.
+NV_STT_FUNCTION = "2b940e91-a70e-4483-a958-d50408b96589"  # parakeet-tdt-0_6b
+NV_TTS_FUNCTION = "877104f7-e885-42b9-8de8-f6e4c6303969"  # magpie-tts-multilingual
+NV_STT_MODEL = "nvidia/parakeet-tdt-0.6b"
+NV_TTS_MODEL = "nvidia/magpie-tts-multilingual"
+NV_DEFAULT_VOICE = "Magpie-Multilingual.EN-US.Aria"
+
+# Circuit breaker: leg -> monotonic time until which auto skips it.
+_nv_down_until: dict[str, float] = {}
+
+
+def _nv_down(leg: str) -> bool:
+    return time.monotonic() < _nv_down_until.get(leg, 0.0)
+
+
+def _nv_mark_down(leg: str) -> None:
+    _nv_down_until[leg] = time.monotonic() + 600.0
+
+
+def _nv_mark_up(leg: str) -> None:
+    _nv_down_until.pop(leg, None)
+
+
+def _nvidia_invocation(function_id: str) -> str:
+    return f"https://{function_id}.invocation.api.nvcf.nvidia.com/v1"
+
+
+# Short timeouts: a call must never wait on hosted speech. Warm
+# NVCF answers a short clause/utterance well inside these; a cold
+# or down worker (504 after ~62s upstream) is cut off here and the
+# breaker then skips the leg in auto for 10 minutes.
+NV_STT_TIMEOUT_S = 5.0
+NV_TTS_TIMEOUT_S = 4.0
+NV_FALLBACK_FUNCTIONS = {
+    "parakeet-tdt-0.6b": NV_STT_FUNCTION,
+    "parakeet-ctc-1_1b-asr": "1598d209-5e27-4d3c-8079-4751568b1081",
+    "parakeet-ctc-1.1b-asr": "1598d209-5e27-4d3c-8079-4751568b1081",
+    "magpie-tts-multilingual": NV_TTS_FUNCTION,
+    "nemotron-asr-streaming": "bb0837de-8c7b-481f-9ec8-ef5663e9c1fa",
+    "canary-1b-asr": "b0e8b4a5-217c-40b7-9b96-17d84e666317",
+}
+_nv_functions_cache: dict[str, Any] = {"at": 0.0, "by_name": {}}
+
+
+def _nv_reset() -> None:
+    """Test seam: clear breaker + function cache."""
+    _nv_down_until.clear()
+    _nv_functions_cache.update(at=0.0, by_name={})
+
+
+async def _nvidia_function_id(model: str, key: str,
+                              override: str = "") -> str:
+    """Resolve a speech model to its NVCF function id.
+
+    Settings override wins; else the NVCF functions API (cached
+    6h, ACTIVE only, name ``ai-<slug>``); else the verified
+    constants above. Resolution failure never blocks the call —
+    the fallback id is used and the breaker guards latency."""
+    if override:
+        return override
+    slug = model.rsplit("/", 1)[-1].strip().lower()
+    now = time.monotonic()
+    if now - _nv_functions_cache["at"] > 6 * 3600:
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=3.0,
+                                         trust_env=False) as client:
+                resp = await client.get(
+                    "https://api.nvcf.nvidia.com/v2/nvcf/functions",
+                    headers={"Authorization": f"Bearer {key}"})
+            if resp.status_code == 200:
+                by_name = {}
+                for fn in resp.json().get("functions") or []:
+                    if fn.get("status") == "ACTIVE" and fn.get("id"):
+                        by_name[str(fn.get("name") or "")] = str(fn["id"])
+                _nv_functions_cache.update(at=now, by_name=by_name)
+        except Exception:  # noqa: BLE001 — fall back to constants
+            _nv_functions_cache["at"] = now - 6 * 3600 + 300
+    by_name = _nv_functions_cache["by_name"]
+    for name in (f"ai-{slug.replace('.', '_')}", slug,
+                 f"ai-{slug}"):
+        if name in by_name:
+            return by_name[name]
+    return NV_FALLBACK_FUNCTIONS.get(slug, "")
+
+
+_nv_probe_at = 0.0
+_nv_probing = False
+
+
+def _nv_health_probe(settings: dict[str, str]) -> None:
+    """Background health check so the breaker is already open
+    before a call starts (status poll triggers it, max ~1/10min).
+    Any HTTP answer <500 counts as up; timeout/504 marks down.
+    Only with a plausible real key, so tests/fake keys never
+    touch the network."""
+    global _nv_probe_at, _nv_probing
+    key = _nvidia_api_key()
+    if len(key) < 30 or _nv_probing:
+        return
+    now = time.monotonic()
+    if now - _nv_probe_at < 600:
+        return
+    if _nv_down("stt") and _nv_down("tts"):
+        return
+    _nv_probe_at = now
+    _nv_probing = True
+
+    async def _probe() -> None:
+        global _nv_probing
+        try:
+            import httpx
+            tts_id = await _nvidia_function_id(
+                settings.get("atlas_nvidia_tts_model") or NV_TTS_MODEL,
+                key, settings.get("atlas_nvidia_tts_function") or "")
+            if tts_id and not _nv_down("tts"):
+                try:
+                    async with httpx.AsyncClient(
+                            timeout=NV_TTS_TIMEOUT_S,
+                            trust_env=False) as client:
+                        resp = await client.get(
+                            f"{_nvidia_invocation(tts_id)}"
+                            "/audio/list_voices",
+                            headers={"Authorization": f"Bearer {key}"})
+                    (_nv_mark_up if resp.status_code < 500
+                     else _nv_mark_down)("tts")
+                except Exception:  # noqa: BLE001
+                    _nv_mark_down("tts")
+            stt_id = await _nvidia_function_id(
+                settings.get("atlas_nvidia_stt_model") or NV_STT_MODEL,
+                key, settings.get("atlas_nvidia_stt_function") or "")
+            if stt_id and not _nv_down("stt"):
+                buf = io.BytesIO()
+                with wave.open(buf, "wb") as wf:
+                    wf.setnchannels(1); wf.setsampwidth(2)
+                    wf.setframerate(16000)
+                    wf.writeframes(b"\0\0" * 4800)
+                try:
+                    async with httpx.AsyncClient(
+                            timeout=NV_STT_TIMEOUT_S,
+                            trust_env=False) as client:
+                        resp = await client.post(
+                            f"{_nvidia_invocation(stt_id)}"
+                            "/audio/transcriptions",
+                            headers={"Authorization": f"Bearer {key}"},
+                            data={"language": settings.get(
+                                "atlas_nvidia_stt_language") or "en-GB"},
+                            files={"file": ("probe.wav", buf.getvalue(),
+                                            "audio/wav")})
+                    (_nv_mark_up if resp.status_code < 500
+                     else _nv_mark_down)("stt")
+                except Exception:  # noqa: BLE001
+                    _nv_mark_down("stt")
+        finally:
+            _nv_probing = False
+
+    threading.Thread(target=lambda: asyncio.run(_probe()),
+                     name="atlas-nvidia-speech-probe",
+                     daemon=True).start()
+
+
+def _pcm16_wav(pcm: bytes) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(16000)
+        wf.writeframes(pcm[:len(pcm) - (len(pcm) % 2)])
+    return buf.getvalue()
+
+
+def _to_wav16k(audio: bytes) -> bytes:
+    """Parakeet wants 16-bit mono WAV/OGG/OPUS; the browser sends
+    webm/opus or Safari mp4. Transcode via ffmpeg (already a host
+    dependency for whisper decode); pass WAV through untouched."""
+    if audio[:4] == b"RIFF":
+        return audio
+    import shutil
+    import subprocess
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return audio
+    try:
+        proc = subprocess.run(
+            [ffmpeg, "-v", "error", "-i", "pipe:0", "-ac", "1",
+             "-ar", "16000", "-f", "wav", "pipe:1"],
+            input=audio, capture_output=True, timeout=10)
+    except Exception:  # noqa: BLE001
+        return audio
+    return proc.stdout if proc.returncode == 0 and proc.stdout else audio
+
+
+def _nvidia_stt_configured(settings: dict[str, str]) -> bool:
+    return bool(_nvidia_api_key())
+
+
+def _nvidia_tts_configured(settings: dict[str, str]) -> bool:
+    return bool(_nvidia_api_key())
 
 
 def _has_module(name: str) -> bool:
@@ -101,6 +353,36 @@ def _piper_voice_path(settings: dict[str, str] | None = None) -> str:
     return str(found[0]) if found else ""
 
 
+def _stt_chain(provider: str) -> list[str]:
+    # Unknown/legacy values (e.g. a stored "groq" from an earlier
+    # build) fall back to auto rather than a dead leg.
+    return {"auto": list(STT_AUTO_CHAIN), "nvidia": ["nvidia"],
+            "whisper": ["whisper"],
+            "openai": ["openai"], "browser": []}.get(
+                provider, list(STT_AUTO_CHAIN))
+
+
+def _tts_chain(provider: str) -> list[str]:
+    return {"auto": list(TTS_AUTO_CHAIN), "nvidia": ["nvidia"],
+            "edge": ["edge"],
+            "piper": ["piper"], "kokoro": ["kokoro"],
+            "openai": ["openai"], "browser": []}.get(
+                provider, list(TTS_AUTO_CHAIN))
+
+
+def _whisper_model_cached(model_name: str) -> bool:
+    return (Path(_model_dir()) / (
+        "models--Systran--faster-whisper-" + model_name)).exists()
+
+
+def _int_setting(settings: dict[str, str], key: str, default: int,
+                 lo: int, hi: int) -> int:
+    try:
+        return max(lo, min(hi, int(settings.get(key) or default)))
+    except (TypeError, ValueError):
+        return default
+
+
 def status() -> dict[str, Any]:
     """What the voice legs can actually do right now (no network)."""
     settings = _settings()
@@ -108,39 +390,81 @@ def status() -> dict[str, Any]:
     tts_provider = settings.get("atlas_voice_provider") or "auto"
     whisper = _has_module("faster_whisper")
     edge = _has_module("edge_tts")
-    piper = _has_module("piper") and bool(_piper_voice_path(settings))
+    piper_path = _piper_voice_path(settings)
+    piper = _has_module("piper") and bool(piper_path)
     kokoro = _has_module("kokoro_onnx") and bool(_kokoro_paths(settings))
     openai = bool(_api_key())
-    # Fast lane: a Groq key (env only) opts STT into hosted Whisper
-    # Turbo (~216x realtime) ahead of local tiny.en.
-    groq = bool(os.environ.get("GROQ_API_KEY", "").strip())
-    stt_chain = {"auto": (["groq", "whisper", "openai"] if groq
-                          else ["whisper", "openai"]),
-                 "whisper": ["whisper"], "openai": ["openai"],
-                 "groq": ["groq"],
-                 "browser": []}.get(stt_provider, ["whisper", "openai"])
-    tts_chain = {"auto": ["edge", "piper", "kokoro", "openai"],
-                 "edge": ["edge"], "piper": ["piper"],
-                 "kokoro": ["kokoro"],
-                 "openai": ["openai"], "browser": []}.get(
-                     tts_provider, ["edge", "piper", "kokoro", "openai"])
-    available = {"whisper": whisper, "groq": groq, "edge": edge,
-                 "piper": piper, "kokoro": kokoro, "openai": openai}
-    stt_ready = next((p for p in stt_chain if available.get(p)), "")
-    if stt_ready == "whisper":
+    stt_chain = _stt_chain(stt_provider)
+    tts_chain = _tts_chain(tts_provider)
+    nv_stt = _nvidia_stt_configured(settings)
+    nv_tts = _nvidia_tts_configured(settings)
+    stt_available = {"nvidia": nv_stt, "whisper": whisper,
+                     "openai": openai}
+    tts_available = {"nvidia": nv_tts, "edge": edge, "piper": piper,
+                     "kokoro": kokoro, "openai": openai}
+    stt_ready = next((p for p in stt_chain if stt_available.get(p)), "")
+    # Warm the local fallback even when NVIDIA leads auto: if the
+    # hosted leg fails mid-call, local must not pay model load then.
+    if whisper and stt_provider in ("auto", "whisper"):
         warmup()
-    tts_ready = next((p for p in tts_chain if available.get(p)), "")
+    tts_ready = next((p for p in tts_chain if tts_available.get(p)), "")
+    model_name = settings.get("atlas_whisper_model") or "tiny.en"
+    if tts_ready == "nvidia":
+        tts_voice = (settings.get("atlas_nvidia_voice")
+                         or settings.get("atlas_nvidia_tts_voice")
+                         or NV_DEFAULT_VOICE)
+    elif tts_ready == "kokoro":
+        tts_voice = settings.get("atlas_kokoro_voice") or "bm_george"
+    elif tts_ready == "piper":
+        tts_voice = Path(piper_path).stem
+    elif tts_ready == "openai":
+        tts_voice = settings.get("atlas_tts_voice") or "alloy"
+    else:
+        tts_voice = settings.get("atlas_edge_voice") or "en-GB-RyanNeural"
+    fillers = filler_status(settings)
     return {
         "configured": bool(stt_ready or tts_ready),
         "stt": {"provider": stt_provider, "ready": stt_ready,
-                "model": settings.get("atlas_whisper_model") or "tiny.en",
-                "local": stt_ready == "whisper"},
+                "chain": stt_chain,
+                "model": ((settings.get("atlas_nvidia_stt_model") or NV_STT_MODEL)
+                          if stt_ready == "nvidia" else model_name),
+                "local": stt_ready == "whisper",
+                "partial_supported": whisper and stt_provider != "browser",
+                "model_cached": _whisper_model_cached(model_name),
+                "warmed": _warm_state == "ready"
+                          and _whisper_model_name == model_name,
+                "warming": _warm_state == "warming",
+                "beam_size": _int_setting(
+                    settings, "atlas_whisper_beam_size", 1, 1, 5),
+                "vad_min_silence_ms": _int_setting(
+                    settings, "atlas_whisper_vad_min_silence_ms",
+                    500, 100, 2000),
+                "nvidia_configured": nv_stt,
+                "nvidia_model":
+                    settings.get("atlas_nvidia_stt_model") or NV_STT_MODEL,
+                "fallback": "" if stt_ready else "browser",
+                "guidance": ("" if stt_ready else
+                             "add an NVIDIA key in Atlas, install "
+                             "requirements-voice.txt (faster-whisper), "
+                             "or configure an OpenAI key; otherwise "
+                             "browser speech is used")},
         "tts": {"provider": tts_provider, "ready": tts_ready,
-                "voice": (settings.get("atlas_kokoro_voice")
-                          or "bm_george") if tts_ready == "kokoro" else
-                         (settings.get("atlas_edge_voice")
-                          or "en-GB-RyanNeural"),
-                "local": tts_ready in ("piper", "kokoro")},
+                "chain": tts_chain,
+                "voice": tts_voice,
+                "local": tts_ready in ("piper", "kokoro"),
+                "nvidia_configured": nv_tts,
+                "nvidia_model":
+                    settings.get("atlas_nvidia_tts_model") or NV_TTS_MODEL,
+                "kokoro_auto": False,
+                "kokoro_available": kokoro,
+                "filler_cached": fillers["cached"],
+                "filler_total": fillers["total"],
+                "fallback": "" if tts_ready else "browser",
+                "guidance": ("" if tts_ready else
+                             "add an NVIDIA key in Atlas, install "
+                             "requirements-voice.txt (edge-tts/piper), "
+                             "or configure an OpenAI key; otherwise "
+                             "browser speech is used")},
     }
 
 
@@ -148,39 +472,51 @@ def configured() -> bool:
     return bool(status()["configured"])
 
 
-_warmup_started = False
+# Warm state for the local STT model: cold | warming | ready | error.
+_warm_state = "cold"
+_warm_model = ""
 
 
-def warmup() -> None:
+def warmup(force: bool = False) -> dict[str, Any]:
     """Preload the whisper model in the background (first utterance
-    otherwise pays ~3s of model load mid-call). Idempotent."""
-    global _warmup_started
-    import importlib.util
-    if _warmup_started or importlib.util.find_spec("faster_whisper") is None:
-        return
-    _warmup_started = True
+    otherwise pays ~3s of model load mid-call). Idempotent; safe to
+    call on call-open / status. ``force`` (explicit warm endpoint)
+    may download the model; the passive path never does."""
+    global _warm_state, _warm_model
     settings = _settings()
-    if (settings.get("atlas_stt_provider") or "auto") in ("browser", "openai"):
-        return
     model_name = settings.get("atlas_whisper_model") or "tiny.en"
-    # Only preload a model that is already on disk: status() must
-    # never trigger a 75MB download as a side effect. First-ever
-    # transcription downloads it (or set ATLAS_VOICE_WARMUP=1).
-    cached = Path(_model_dir()) / (
-        "models--Systran--faster-whisper-" + model_name)
-    if not cached.exists() and os.environ.get(
-            "ATLAS_VOICE_WARMUP", "").strip() != "1":
-        _warmup_started = False
-        return
+    if (settings.get("atlas_stt_provider") or "auto") in (
+            "browser", "openai", "nvidia"):
+        return {"state": "skipped", "model": model_name,
+                "reason": "stt provider pinned away from local whisper"}
+    if not _has_module("faster_whisper"):
+        return {"state": "unavailable", "model": model_name,
+                "reason": "faster-whisper not installed"}
+    if _warm_state == "ready" and _whisper_model_name == model_name:
+        return {"state": "ready", "model": model_name}
+    if _warm_state == "warming" and _warm_model == model_name:
+        return {"state": "warming", "model": model_name}
+    # Only preload a model that is already on disk on the passive
+    # path: status() must never trigger a 75MB+ download as a side
+    # effect. First-ever transcription (or force / ATLAS_VOICE_WARMUP=1)
+    # downloads it.
+    if not _whisper_model_cached(model_name) and not force and \
+            os.environ.get("ATLAS_VOICE_WARMUP", "").strip() != "1":
+        return {"state": "cold", "model": model_name,
+                "reason": "model not downloaded yet"}
+    _warm_state, _warm_model = "warming", model_name
 
     def _load() -> None:
+        global _warm_state
         try:
             _load_whisper(model_name)
+            _warm_state = "ready"
         except Exception:  # noqa: BLE001 — first call retries + reports
-            pass
+            _warm_state = "error"
 
     threading.Thread(target=_load, name="atlas-voice-warmup",
                      daemon=True).start()
+    return {"state": "warming", "model": model_name}
 
 
 # ---------------------------------------------------------------------------
@@ -202,22 +538,28 @@ def _model_dir() -> str:
         return str(Path.home() / ".cache" / "atlas-voice-models")
 
 
-def _load_whisper(name: str) -> Any:
-    """Cached model singleton; first call downloads weights (~75MB
-    for tiny.en) into the Atlas data dir."""
-    global _whisper_model, _whisper_model_name
-    with _whisper_lock:
-        if _whisper_model is not None and _whisper_model_name == name:
-            return _whisper_model
-        from faster_whisper import WhisperModel
-        # 2 threads measured fastest on the shared 6-vCPU VPS;
-        # more threads contended with the dashboard/agents.
-        threads = max(1, min(2, os.cpu_count() or 2))
-        _whisper_model = WhisperModel(
-            name, device="cpu", compute_type="int8",
-            cpu_threads=threads, download_root=_model_dir())
-        _whisper_model_name = name
+def _load_whisper_locked(name: str) -> Any:
+    """Cached model singleton; caller holds ``_whisper_lock``.
+    First call downloads weights (~75MB for tiny.en) into the
+    Atlas data dir."""
+    global _whisper_model, _whisper_model_name, _warm_state
+    if _whisper_model is not None and _whisper_model_name == name:
         return _whisper_model
+    from faster_whisper import WhisperModel
+    # 2 threads measured fastest on the shared 6-vCPU VPS;
+    # more threads contended with the dashboard/agents.
+    threads = max(1, min(2, os.cpu_count() or 2))
+    _whisper_model = WhisperModel(
+        name, device="cpu", compute_type="int8",
+        cpu_threads=threads, download_root=_model_dir())
+    _whisper_model_name = name
+    _warm_state = "ready"
+    return _whisper_model
+
+
+def _load_whisper(name: str) -> Any:
+    with _whisper_lock:
+        return _load_whisper_locked(name)
 
 
 def _decode_audio(audio: bytes):
@@ -244,17 +586,50 @@ def _decode_audio(audio: bytes):
         np.float32) / 32768.0
 
 
-def _transcribe_local(audio: bytes, model_name: str) -> str:
-    model = _load_whisper(model_name)
-    decoded = _decode_audio(audio)
+def _pcm16_samples(audio: bytes):
+    """Raw PCM16LE 16kHz mono -> float32, no ffmpeg round-trip.
+    This is the chunked/partial fast path: the client accumulates
+    PCM (AudioWorklet) and posts the cumulative buffer."""
+    import numpy as np
+    usable = len(audio) - (len(audio) % 2)
+    return np.frombuffer(audio[:usable], dtype="<i2").astype(
+        np.float32) / 32768.0
+
+
+def _transcribe_local(audio: bytes, model_name: str, *,
+                      partial: bool = False, pcm16: bool = False,
+                      settings: dict[str, str] | None = None) -> str:
+    settings = settings if settings is not None else _settings()
+    decoded = _pcm16_samples(audio) if pcm16 else _decode_audio(audio)
     # Inference is not thread-safe per model instance in practice;
-    # serialise utterances (one caller, short clips).
-    with _whisper_lock:
+    # serialise utterances (one caller, short clips). A partial
+    # never queues: if a final (or another partial) holds the model,
+    # skip this tick so the final pass is never delayed by previews.
+    if partial:
+        if not _whisper_lock.acquire(blocking=False):
+            raise VoiceBusyError("local stt busy")
+    else:
+        _whisper_lock.acquire()
+    try:
+        model = _load_whisper_locked(model_name)
+        beam = 1 if partial else _int_setting(
+            settings, "atlas_whisper_beam_size", 1, 1, 5)
         segments, _info = model.transcribe(
-            decoded, language="en", beam_size=1,
-            vad_filter=True, without_timestamps=True,
-            condition_on_previous_text=False, temperature=0.0)
-        return " ".join(s.text.strip() for s in segments).strip()
+            decoded, language="en", beam_size=beam, best_of=1,
+            vad_filter=True,
+            vad_parameters={
+                "threshold": 0.5,
+                "min_silence_duration_ms": _int_setting(
+                    settings, "atlas_whisper_vad_min_silence_ms",
+                    500, 100, 2000),
+                "speech_pad_ms": 200,
+            },
+            without_timestamps=True,
+            condition_on_previous_text=False, temperature=0.0,
+            hotwords=(settings.get("atlas_stt_hotwords") or None))
+        return " ".join(seg.text.strip() for seg in segments).strip()
+    finally:
+        _whisper_lock.release()
 
 
 async def _transcribe_openai(audio: bytes, filename: str,
@@ -285,80 +660,149 @@ async def _transcribe_openai(audio: bytes, filename: str,
             "provider": "openai", "model": model}
 
 
-async def _transcribe_groq(audio: bytes, filename: str,
-                           content_type: str, key: str) -> dict[str, Any]:
-    """Groq hosted Whisper Turbo: OpenAI-compatible, ~216x realtime,
-    free tier 10 req/min + 100/day. Key from env only."""
-    model = _settings().get("atlas_groq_stt_model") or "whisper-large-v3-turbo"
+async def _transcribe_nvidia(audio: bytes, filename: str,
+                             content_type: str,
+                             settings: dict[str, str]) -> dict[str, Any]:
+    """NVIDIA Parakeet ASR via NVCF invocation HTTP.
+
+    POST https://<function>.invocation.api.nvcf.nvidia.com/v1/
+    audio/transcriptions (multipart file + language). Short
+    timeout + circuit breaker: hosted speech was timing out
+    2026-12-30, and a call must never wait on it."""
+    key = _nvidia_api_key()
+    if not key:
+        raise VoiceNotConfigured("no NVIDIA key configured for voice")
+    model = (settings.get("atlas_nvidia_stt_model") or NV_STT_MODEL).strip()
+    function_id = (settings.get("atlas_nvidia_stt_function")
+                   or NV_STT_FUNCTION).strip()
     import httpx
     try:
-        async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=12.0, trust_env=False) as client:
             resp = await client.post(
-                "https://api.groq.com/openai/v1/audio/transcriptions",
+                f"{_nvidia_invocation(function_id)}/audio/transcriptions",
                 headers={"Authorization": f"Bearer {key}"},
-                data={"model": model, "response_format": "json",
-                      "language": "en", "temperature": "0"},
+                data={"language": settings.get("atlas_nvidia_stt_language")
+                      or "en-US"},
                 files={"file": (filename or "audio.webm", audio,
                                 content_type or "audio/webm")})
     except Exception as exc:  # noqa: BLE001
-        raise VoiceUpstreamError(f"groq transcription failed: {exc}") from None
-    if resp.status_code >= 400:
+        _nv_mark_down("stt")
         raise VoiceUpstreamError(
-            f"groq transcription upstream returned {resp.status_code}")
-    data = resp.json()
-    return {"text": str(data.get("text") or "").strip(),
-            "provider": "groq", "model": model}
+            f"nvidia transcription failed: {exc}") from None
+    if resp.status_code >= 400:
+        _nv_mark_down("stt")
+        raise VoiceUpstreamError(
+            f"nvidia transcription upstream returned {resp.status_code}")
+    try:
+        data = resp.json()
+    except ValueError:
+        _nv_mark_down("stt")
+        raise VoiceUpstreamError(
+            "nvidia transcription upstream returned bad JSON") from None
+    _nv_mark_up("stt")
+    text = data.get("text") or data.get("transcript") or ""
+    return {"text": str(text).strip(), "provider": "nvidia",
+            "model": model}
+
+
+# Last partial result, keyed by audio hash: a client ticking faster
+# than speech changes re-posts near-identical buffers; identical
+# bytes answer instantly instead of re-decoding.
+_partial_cache: dict[str, str] = {}
 
 
 async def transcribe(audio: bytes, filename: str = "audio.webm",
-                     content_type: str = "audio/webm") -> dict[str, Any]:
-    """Utterance STT. Returns {text, provider, model, latency_ms}."""
+                     content_type: str = "audio/webm", *,
+                     partial: bool = False,
+                     audio_format: str = "auto") -> dict[str, Any]:
+    """Utterance STT. Returns {text, provider, model, latency_ms,
+    partial, final} (+ busy:true when a partial was skipped).
+
+    ``partial=True`` is the chunked-preview path: local whisper
+    only (never a hosted leg per tick), greedy beam, cumulative
+    audio-so-far from the client — either a complete container
+    (webm/wav) or raw PCM16LE 16kHz mono with
+    ``audio_format="pcm16"``. MediaRecorder fragments after the
+    first are NOT standalone-decodable, hence cumulative."""
     if not audio:
         raise VoiceUpstreamError("empty audio upload")
     if len(audio) > MAX_AUDIO_BYTES:
         raise VoiceUpstreamError("audio upload too large")
+    pcm16 = audio_format == "pcm16" or content_type in (
+        "audio/L16", "audio/pcm", "application/x-pcm16")
     settings = _settings()
     provider = settings.get("atlas_stt_provider") or "auto"
-    groq_key = os.environ.get("GROQ_API_KEY", "").strip()
-    chain = {"auto": (["groq", "whisper", "openai"] if groq_key
-                      else ["whisper", "openai"]),
-             "whisper": ["whisper"], "groq": ["groq"],
-             "openai": ["openai"], "browser": []}.get(
-                 provider, ["whisper", "openai"])
+    # Partials never spend a hosted leg and never queue.
+    chain = ["whisper"] if partial else _stt_chain(provider)
+    if partial and provider == "browser":
+        chain = []
     started = time.monotonic()
+    model_name = settings.get("atlas_whisper_model") or "tiny.en"
+    cache_key = ""
+    if partial:
+        cache_key = hashlib.sha256(
+            model_name.encode() + b"\0" + audio).hexdigest()
+        hit = _partial_cache.get(cache_key)
+        if hit is not None:
+            return {"text": hit, "provider": "whisper-local",
+                    "model": model_name, "partial": True,
+                    "final": False, "cached": True,
+                    "latency_ms": round(
+                        (time.monotonic() - started) * 1000)}
     errors: list[str] = []
     attempted = False
     for leg in chain:
         try:
+            if leg == "nvidia":
+                if pcm16:
+                    errors.append("pcm16 audio needs local whisper")
+                    continue
+                if not _nvidia_stt_configured(settings):
+                    errors.append("nvidia speech not configured")
+                    continue
+                if provider == "auto" and _nv_down("stt"):
+                    errors.append("nvidia speech down (circuit open)")
+                    continue
+                attempted = True
+                result = await _transcribe_nvidia(
+                    audio, filename, content_type, settings)
+                result.update(partial=False, final=True, latency_ms=round(
+                    (time.monotonic() - started) * 1000))
+                return result
             if leg == "whisper":
                 if not _has_module("faster_whisper"):
                     errors.append("faster-whisper not installed")
                     continue
                 attempted = True
-                model_name = settings.get("atlas_whisper_model") or "tiny.en"
                 text = await asyncio.to_thread(
-                    _transcribe_local, audio, model_name)
+                    _transcribe_local, audio, model_name,
+                    partial=partial, pcm16=pcm16, settings=settings)
+                if partial:
+                    _partial_cache.clear()
+                    _partial_cache[cache_key] = text
                 return {"text": text, "provider": "whisper-local",
                         "model": model_name,
+                        "partial": partial, "final": not partial,
                         "latency_ms": round(
                             (time.monotonic() - started) * 1000)}
-            if leg == "groq":
-                if not groq_key:
-                    errors.append("no GROQ_API_KEY configured for voice")
-                    continue
-                attempted = True
-                result = await _transcribe_groq(
-                    audio, filename, content_type, groq_key)
-                result["latency_ms"] = round(
-                    (time.monotonic() - started) * 1000)
-                return result
+            if pcm16:
+                # Hosted leg needs a container; raw PCM is local-only.
+                errors.append("pcm16 audio needs local whisper")
+                continue
             if not _api_key():
                 errors.append("no OpenAI key configured for voice")
                 continue
             attempted = True
             result = await _transcribe_openai(audio, filename, content_type)
-            result["latency_ms"] = round((time.monotonic() - started) * 1000)
+            result.update(partial=False, final=True, latency_ms=round(
+                (time.monotonic() - started) * 1000))
             return result
+        except VoiceBusyError:
+            return {"text": "", "provider": "whisper-local",
+                    "model": model_name, "partial": True,
+                    "final": False, "busy": True,
+                    "latency_ms": round(
+                        (time.monotonic() - started) * 1000)}
         except VoiceNotConfigured as exc:
             errors.append(str(exc))
         except Exception as exc:  # noqa: BLE001 — try the next leg
@@ -520,6 +964,42 @@ async def _tts_openai(text: str, speed: float = 1.0,
     return resp.content
 
 
+async def _tts_nvidia(text: str, speed: float,
+                      settings: dict[str, str]) -> bytes:
+    """NVIDIA Magpie TTS via NVCF invocation HTTP.
+
+    POST .../v1/audio/synthesize (form text/language/voice).
+    Returns WAV. Short timeout + circuit breaker as STT."""
+    key = _nvidia_api_key()
+    if not key:
+        raise VoiceNotConfigured("no NVIDIA key configured for voice")
+    function_id = (settings.get("atlas_nvidia_tts_function")
+                   or NV_TTS_FUNCTION).strip()
+    voice_name = (settings.get("atlas_nvidia_voice")
+                  or settings.get("atlas_nvidia_tts_voice")
+                  or NV_DEFAULT_VOICE).strip()
+    import httpx
+    try:
+        async with httpx.AsyncClient(timeout=12.0, trust_env=False) as client:
+            resp = await client.post(
+                f"{_nvidia_invocation(function_id)}/audio/synthesize",
+                headers={"Authorization": f"Bearer {key}"},
+                data={"text": text, "language": "en-US",
+                      "voice": voice_name, "sample_rate_hz": "22050"})
+    except Exception as exc:  # noqa: BLE001
+        _nv_mark_down("tts")
+        raise VoiceUpstreamError(f"nvidia tts failed: {exc}") from None
+    if resp.status_code >= 400:
+        _nv_mark_down("tts")
+        raise VoiceUpstreamError(
+            f"nvidia tts upstream returned {resp.status_code}")
+    if not resp.content:
+        _nv_mark_down("tts")
+        raise VoiceUpstreamError("nvidia tts returned no audio")
+    _nv_mark_up("tts")
+    return resp.content
+
+
 async def tts(text: str,
               overrides: dict[str, str] | None = None
               ) -> tuple[bytes, str, str, int]:
@@ -537,16 +1017,26 @@ async def tts(text: str,
                                     if k in atlas_store.SETTING_KEYS}}
     provider = settings.get("atlas_voice_provider") or "auto"
     speed = _speed(settings)
-    chain = {"auto": ["edge", "piper", "kokoro", "openai"],
-             "edge": ["edge"], "piper": ["piper"],
-             "kokoro": ["kokoro"], "openai": ["openai"],
-             "browser": []}.get(
-                 provider, ["edge", "piper", "kokoro", "openai"])
+    # Auto = nvidia-if-configured -> edge -> piper ->
+    # openai-if-configured. Kokoro is pin only (too slow on the
+    # VPS to ever sit in the auto chain).
+    chain = _tts_chain(provider)
     started = time.monotonic()
     errors: list[str] = []
     attempted = False
     for leg in chain:
         try:
+            if leg == "nvidia":
+                if not _nvidia_tts_configured(settings):
+                    errors.append("nvidia speech not configured")
+                    continue
+                if provider == "auto" and _nv_down("tts"):
+                    errors.append("nvidia speech down (circuit open)")
+                    continue
+                attempted = True
+                audio = await _tts_nvidia(text, speed, settings)
+                return audio, "audio/wav", "nvidia", round(
+                    (time.monotonic() - started) * 1000)
             if leg == "edge":
                 if not _has_module("edge_tts"):
                     errors.append("edge-tts not installed")
@@ -602,3 +1092,137 @@ async def tts(text: str,
             "server tts failed (" + "; ".join(errors) + ")")
     raise VoiceNotConfigured(
         "server tts not configured (" + "; ".join(errors) + ")")
+
+
+# ---------------------------------------------------------------------------
+# Filler audio: pre-synthesised, cached cover for brain latency
+# ---------------------------------------------------------------------------
+_filler_mem: dict[str, tuple[bytes, str, str]] = {}
+_filler_lock = asyncio.Lock()
+_filler_warming = False
+
+
+def _filler_dir() -> Path:
+    try:
+        from ...config import DATA_DIR
+        return Path(DATA_DIR) / "voice" / "filler"
+    except Exception:  # noqa: BLE001
+        return Path.home() / ".cache" / "atlas-voice" / "filler"
+
+
+def _filler_key(text: str, settings: dict[str, str]) -> str:
+    """Cache key over everything that changes how the phrase sounds,
+    so a voice/speed/provider change regenerates instead of serving
+    the old voice."""
+    material = "\0".join([
+        text,
+        settings.get("atlas_voice_provider") or "auto",
+        settings.get("atlas_edge_voice") or "",
+        settings.get("atlas_piper_voice") or "",
+        settings.get("atlas_kokoro_voice") or "",
+        settings.get("atlas_kokoro_blend_voice") or "",
+        settings.get("atlas_kokoro_blend_weight") or "",
+        settings.get("atlas_tts_voice") or "",
+        settings.get("atlas_nvidia_tts_model") or NV_TTS_MODEL,
+        settings.get("atlas_nvidia_tts_voice") or "",
+        settings.get("atlas_voice_speed") or "1",
+    ])
+    return hashlib.sha256(material.encode()).hexdigest()[:32]
+
+
+def _filler_disk_lookup(key: str) -> tuple[bytes, str, str] | None:
+    try:
+        for path in sorted(_filler_dir().glob(key + "-*.*")):
+            provider = path.stem.split("-", 1)[1]
+            content_type = ("audio/wav" if path.suffix == ".wav"
+                            else "audio/mpeg")
+            data = path.read_bytes()
+            if data:
+                return data, content_type, provider
+    except OSError:
+        pass
+    return None
+
+
+def _filler_disk_store(key: str, audio: bytes, content_type: str,
+                       provider: str) -> None:
+    try:
+        directory = _filler_dir()
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        ext = ".wav" if content_type == "audio/wav" else ".mp3"
+        target = directory / f"{key}-{provider}{ext}"
+        tmp = target.with_suffix(ext + ".tmp")
+        tmp.write_bytes(audio)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, target)
+    except OSError:
+        pass  # disk cache is an optimisation; memory cache still hit
+
+
+def filler_status(settings: dict[str, str] | None = None) -> dict[str, Any]:
+    settings = settings if settings is not None else _settings()
+    cached = 0
+    for phrase in FILLER_PHRASES:
+        key = _filler_key(phrase, settings)
+        if key in _filler_mem or any(
+                _filler_dir().glob(key + "-*.*")):
+            cached += 1
+    return {"cached": cached, "total": len(FILLER_PHRASES),
+            "warming": _filler_warming,
+            "phrases": list(FILLER_PHRASES)}
+
+
+async def filler_audio(index: int) -> tuple[bytes, str, str, bool]:
+    """(audio, content_type, provider, cache_hit) for one filler.
+
+    Synthesises through the normal TTS chain on first use, then
+    serves from memory/disk — the point is zero synthesis latency
+    at the moment the call needs covering."""
+    if not 0 <= index < len(FILLER_PHRASES):
+        raise VoiceUpstreamError("unknown filler index")
+    text = FILLER_PHRASES[index]
+    settings = _settings()
+    key = _filler_key(text, settings)
+    hit = _filler_mem.get(key) or _filler_disk_lookup(key)
+    if hit:
+        _filler_mem[key] = hit
+        return hit[0], hit[1], hit[2], True
+    async with _filler_lock:
+        hit = _filler_mem.get(key) or _filler_disk_lookup(key)
+        if hit:
+            _filler_mem[key] = hit
+            return hit[0], hit[1], hit[2], True
+        audio, content_type, provider, _latency = await tts(text)
+        _filler_mem[key] = (audio, content_type, provider)
+        _filler_disk_store(key, audio, content_type, provider)
+        return audio, content_type, provider, False
+
+
+async def _warm_fillers() -> None:
+    global _filler_warming
+    try:
+        for i in range(len(FILLER_PHRASES)):
+            try:
+                await filler_audio(i)
+            except Exception:  # noqa: BLE001 — no TTS leg: stay uncached
+                return
+    finally:
+        _filler_warming = False
+
+
+def warm_fillers() -> dict[str, Any]:
+    """Kick off background filler synthesis (call-open hook).
+    Idempotent; returns immediately."""
+    global _filler_warming
+    status_now = filler_status()
+    if status_now["cached"] >= status_now["total"]:
+        return {**status_now, "warming": False}
+    if _filler_warming:
+        return {**status_now, "warming": True}
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return {**status_now, "warming": False}
+    _filler_warming = True
+    loop.create_task(_warm_fillers())
+    return {**status_now, "warming": True}

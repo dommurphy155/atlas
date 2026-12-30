@@ -173,13 +173,40 @@ SETTING_DEFAULTS: dict[str, str] = {
     "atlas_stt_model": "whisper-1",
     "atlas_tts_model": "gpt-4o-mini-tts",
     "atlas_tts_voice": "alloy",
-    # Voice legs: "auto" = local/no-key first (faster-whisper STT,
-    # Edge neural TTS, Piper local TTS), OpenAI only when a key is
-    # configured, browser speech as the last resort. Explicit values
-    # (whisper|openai / edge|piper|openai|browser) pin one leg.
+    # Voice legs — existing providers only, no new external service:
+    # STT auto = NVIDIA speech (when configured, below) -> local
+    # faster-whisper -> OpenAI only when a key is already configured
+    # -> browser. TTS auto = NVIDIA -> Edge -> Piper ->
+    # OpenAI-if-configured -> browser. Kokoro is an explicit pin
+    # only (measured too slow on the VPS to sit in the auto chain).
+    # Explicit values (nvidia|whisper|openai /
+    # nvidia|edge|piper|kokoro|openai|browser) pin one leg.
     "atlas_voice_provider": "auto",
     "atlas_stt_provider": "auto",
+    # tiny.en = fastest (measured ~1.3-1.7s/5.5s utterance);
+    # base.en = better accuracy, roughly 2-3x the decode time;
+    # small.en = better again, slower still. Pick per box.
     "atlas_whisper_model": "tiny.en",
+    # Final-pass beam (partials always greedy beam=1 for latency).
+    # 1 = greedy/fastest; 2-5 trades latency for accuracy.
+    "atlas_whisper_beam_size": "1",
+    # VAD silence that ends a speech chunk. faster-whisper's own
+    # default (2000ms) keeps long pauses in the decode; 500ms trims
+    # them, which is most of the win on short utterances.
+    "atlas_whisper_vad_min_silence_ms": "500",
+    # Vocabulary bias for names the model otherwise mangles.
+    "atlas_stt_hotwords": "Atlas Claude Codex Hermes OpenCode",
+    # NVIDIA speech (existing NVIDIA key, brain unchanged):
+    # Parakeet ASR + Magpie TTS via NVCF invocation endpoints.
+    # Circuit breaker in voice.py skips a down leg in auto.
+    "atlas_nvidia_stt_model": "nvidia/parakeet-tdt-0.6b",
+    "atlas_nvidia_stt_language": "en-GB",
+    "atlas_nvidia_stt_function": "",
+    "atlas_nvidia_tts_function": "",
+    "atlas_nvidia_tts_model": "nvidia/magpie-tts-multilingual",
+    "atlas_nvidia_voice": "Magpie-Multilingual.EN-US.Aria",
+    "atlas_nvidia_tts_voice": "",
+    "atlas_voice_filler": "true",
     "atlas_edge_voice": "en-GB-RyanNeural",
     "atlas_piper_voice": "",
     "atlas_kokoro_voice": "bm_george",  # Kokoro en-GB male; bf_emma etc.
@@ -193,13 +220,16 @@ SETTING_DEFAULTS: dict[str, str] = {
 
 SETTING_KEYS = frozenset(SETTING_DEFAULTS)
 
-_BOOL_KEYS = {"atlas_probe_enabled", "atlas_kill_switch"}
+_BOOL_KEYS = {"atlas_probe_enabled", "atlas_kill_switch",
+              "atlas_voice_filler"}
 _FLOAT_KEYS = {"atlas_paid_per_turn_cap_usd", "atlas_paid_daily_cap_usd",
                "atlas_voice_speed"}
 _INT_KEYS = {"atlas_daily_token_cap", "atlas_max_steps",
              "atlas_delegate_wait_seconds",
              "atlas_delegation_watch_timeout_seconds",
-             "atlas_kokoro_blend_weight"}
+             "atlas_kokoro_blend_weight",
+             "atlas_whisper_beam_size",
+             "atlas_whisper_vad_min_silence_ms"}
 
 
 def get_settings() -> dict[str, str]:
@@ -254,6 +284,8 @@ def validate_settings(values: dict[str, Any]) -> dict[str, str]:
                 "atlas_delegate_wait_seconds": (300, 0),
                 "atlas_delegation_watch_timeout_seconds": (86400, 60),
                 "atlas_kokoro_blend_weight": (100, 0),
+                "atlas_whisper_beam_size": (5, 1),
+                "atlas_whisper_vad_min_silence_ms": (2000, 100),
             }.get(key, (100_000_000, 0))
             if not (lo <= n <= hi):
                 raise ValueError(f"{key} must be between {lo} and {hi}")
@@ -283,22 +315,56 @@ def validate_settings(values: dict[str, Any]) -> dict[str, str]:
         elif key in ("atlas_stt_model", "atlas_tts_model", "atlas_tts_voice",
                      "atlas_voice_provider", "atlas_stt_provider",
                      "atlas_whisper_model", "atlas_edge_voice",
-                     "atlas_kokoro_voice", "atlas_kokoro_blend_voice"):
-            if v == "" and key == "atlas_kokoro_blend_voice":
-                pass  # empty = no blend
+                     "atlas_kokoro_voice", "atlas_kokoro_blend_voice",
+                     "atlas_nvidia_stt_model", "atlas_nvidia_tts_model",
+                     "atlas_nvidia_tts_voice", "atlas_nvidia_voice",
+                     "atlas_nvidia_stt_language",
+                     "atlas_nvidia_stt_function",
+                     "atlas_nvidia_tts_function"):
+            if v == "" and key in ("atlas_kokoro_blend_voice",
+                                   "atlas_nvidia_stt_model",
+                                   "atlas_nvidia_tts_model",
+                                   "atlas_nvidia_tts_voice", "atlas_nvidia_voice",
+                                   "atlas_nvidia_stt_language",
+                                   "atlas_nvidia_stt_function",
+                                   "atlas_nvidia_tts_function"):
+                pass  # empty = no blend / NVIDIA leg not configured
+            elif key in ("atlas_nvidia_stt_model",
+                         "atlas_nvidia_tts_model",
+                         "atlas_nvidia_tts_voice", "atlas_nvidia_voice",
+                         "atlas_nvidia_stt_language",
+                         "atlas_nvidia_stt_function",
+                         "atlas_nvidia_tts_function"):
+                if not re.fullmatch(
+                        r"[A-Za-z0-9][A-Za-z0-9._/-]{0,149}", v):
+                    raise ValueError(f"{key} is invalid")
             elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", v):
                 raise ValueError(f"{key} is invalid")
             if key == "atlas_voice_provider" and v not in (
-                    "auto", "edge", "piper", "kokoro", "openai",
-                    "browser"):
+                    "auto", "nvidia", "edge", "piper", "kokoro",
+                    "openai", "browser"):
                 raise ValueError(
-                    "atlas_voice_provider must be auto, edge, piper, "
-                    "kokoro, openai or browser")
+                    "atlas_voice_provider must be auto, nvidia, edge, "
+                    "piper, kokoro, openai or browser")
             if key == "atlas_stt_provider" and v not in (
-                    "auto", "whisper", "openai", "browser"):
+                    "auto", "nvidia", "whisper", "openai", "browser"):
                 raise ValueError(
-                    "atlas_stt_provider must be auto, whisper, openai "
-                    "or browser")
+                    "atlas_stt_provider must be auto, nvidia, "
+                    "whisper, openai or browser")
+            if key == "atlas_whisper_model" and v not in (
+                    "tiny.en", "base.en", "small.en", "medium.en",
+                    "tiny", "base", "small", "medium",
+                    "large-v3-turbo"):
+                # Allowlist, not free text: the value is handed to
+                # faster-whisper as a model id / cache path segment.
+                raise ValueError(
+                    "atlas_whisper_model must be tiny.en, base.en, "
+                    "small.en, medium.en, tiny, base, small, medium "
+                    "or large-v3-turbo")
+        elif key == "atlas_stt_hotwords":
+            if len(v) > 200 or not re.fullmatch(
+                    r"[A-Za-z0-9][A-Za-z0-9 .,_'-]*", v or "x"):
+                raise ValueError("atlas_stt_hotwords is invalid")
         elif key == "atlas_piper_voice":
             # Empty = auto-discover ~/.piper_voices/*.onnx. A value is
             # a plain voice name or an absolute .onnx path (authed

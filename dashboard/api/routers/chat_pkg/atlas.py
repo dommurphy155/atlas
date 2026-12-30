@@ -5,16 +5,29 @@ Contracts for the frontend lane:
   -> {provider, model, tier, cost_label, reason, available, lane,
       policy, kill_switch, chain: [...], paid_boundary: {...}|null}
 * ``POST /api/chat/atlas/voice/transcribe`` (multipart, field
-  ``file`` or ``audio``, or JSON base64) -> {text, provider, model,
-  latency_ms}; local faster-whisper first, OpenAI if keyed, else
+  ``file`` or ``audio``, or JSON base64; JSON may set
+  ``format: "pcm16"`` for raw PCM16LE 16kHz mono) -> {text,
+  provider, model, latency_ms, partial, final}; NVIDIA speech
+  if configured, else local faster-whisper, else OpenAI only if
+  already keyed, else
   501 {fallback: "browser", error}
-* ``POST /api/chat/atlas/voice/tts`` {text} -> audio bytes (Edge
-  neural, else Piper local, else OpenAI) with provider/latency
-  headers, or 501 {fallback: "browser", error}
+* ``POST /api/chat/atlas/voice/transcribe/partial`` same upload,
+  cumulative audio-so-far -> local-only greedy preview
+  {text, partial: true, final: false} (``busy: true`` = skipped
+  tick, keep the previous preview)
+* ``POST /api/chat/atlas/voice/tts`` {text} -> audio bytes
+  (NVIDIA if configured, else Edge neural, else Piper local,
+  else OpenAI-if-keyed; Kokoro pin only,
+  never auto) with provider/latency headers, or 501 fallback
+* ``POST /api/chat/atlas/voice/warm`` -> preload local STT model +
+  pre-synthesise filler phrases (call-open hook)
+* ``GET  /api/chat/atlas/voice/fillers`` / ``.../voice/filler/{i}``
+  -> cached filler phrases ("One moment." …) as instant audio
 * Status/settings/memory/audit/undo/kill-switch/paid-consents below.
 
 Raw provider keys never leave the server: voice uses the user's
-configured OpenAI key inside this process only.
+already-configured OpenAI key inside this process only. Existing
+providers only — no new external speech service.
 """
 from __future__ import annotations
 
@@ -298,20 +311,24 @@ def _voice_fallback(error: str) -> JSONResponse:
                         content={"fallback": "browser", "error": error})
 
 
-@router.post("/voice/transcribe")
-async def voice_transcribe(request: Request):
-    require_session(request)
-    require_csrf(request)
-    rate_limit(request, 30, window=60)
+async def _read_audio_upload(
+        request: Request) -> tuple[bytes, str, str, str]:
+    """(audio, filename, content_type, audio_format) from multipart,
+    raw audio/*, or JSON base64 (``format: "pcm16"`` = raw PCM16LE
+    16kHz mono, the chunked-partial fast path)."""
     body = await request.body()
     if len(body) > voice_mod.MAX_AUDIO_BYTES + 1024 * 1024:
         raise HTTPException(413, "audio upload too large")
     content_type = request.headers.get("content-type", "")
+    audio_format = "auto"
     try:
         if content_type.startswith("multipart/form-data"):
             audio, filename, part_type = _parse_multipart(body, content_type)
-        elif content_type.startswith("audio/"):
+        elif content_type.startswith("audio/") or \
+                content_type.startswith("application/x-pcm16"):
             audio, filename, part_type = body, "audio.webm", content_type
+            if "pcm" in content_type or "L16" in content_type:
+                audio_format = "pcm16"
         elif content_type.startswith("application/json"):
             # Frontend sends JSON base64 (CSRF middleware requires JSON
             # mutations); accept it alongside multipart.
@@ -322,20 +339,93 @@ async def voice_transcribe(request: Request):
                                    validate=True)
             filename = str(payload.get("filename") or "audio.webm")[:120]
             part_type = str(payload.get("mime_type") or "audio/webm")[:80]
+            fmt = str(payload.get("format")
+                      or payload.get("audio_format") or "auto")[:20]
+            audio_format = "pcm16" if fmt == "pcm16" else "auto"
             if not audio:
                 raise ValueError("empty audio_base64")
         else:
             raise ValueError("expected multipart or JSON base64 audio upload")
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+    return audio, filename, part_type, audio_format
+
+
+async def _transcribe_route(request: Request, partial: bool):
+    require_session(request)
+    require_csrf(request)
+    # Partials tick ~1/s during speech; finals are per-utterance.
+    rate_limit(request, 180 if partial else 30, window=60)
+    audio, filename, part_type, audio_format = \
+        await _read_audio_upload(request)
     try:
-        return await voice_mod.transcribe(audio, filename, part_type)
+        return await voice_mod.transcribe(
+            audio, filename, part_type, partial=partial,
+            audio_format=audio_format)
     except voice_mod.VoiceNotConfigured as exc:
         return _voice_fallback(str(exc))
     except voice_mod.VoiceUpstreamError as exc:
         return JSONResponse(status_code=502,
                             content={"fallback": "browser",
                                      "error": str(exc)})
+
+
+@router.post("/voice/transcribe")
+async def voice_transcribe(request: Request):
+    return await _transcribe_route(request, partial=False)
+
+
+@router.post("/voice/transcribe/partial")
+async def voice_transcribe_partial(request: Request):
+    return await _transcribe_route(request, partial=True)
+
+
+class WarmBody(BaseModel):
+    force: bool = False
+
+
+@router.post("/voice/warm")
+async def voice_warm(body: WarmBody, request: Request) -> dict:
+    """Call-open hook: preload the local STT model (``force`` may
+    download it) and pre-synthesise filler audio in the background."""
+    require_session(request)
+    require_csrf(request)
+    rate_limit(request, 20, window=60)
+    return {"stt": voice_mod.warmup(force=body.force),
+            "filler": voice_mod.warm_fillers()}
+
+
+@router.get("/voice/fillers")
+def voice_fillers(request: Request) -> dict:
+    require_session(request)
+    rate_limit(request, 60, window=60)
+    info = voice_mod.filler_status()
+    return {**info, "fillers": [
+        {"index": i, "text": text,
+         "url": f"/api/chat/atlas/voice/filler/{i}"}
+        for i, text in enumerate(info["phrases"])]}
+
+
+@router.get("/voice/filler/{index}")
+async def voice_filler(index: int, request: Request):
+    require_session(request)
+    rate_limit(request, 120, window=60)
+    if not 0 <= index < len(voice_mod.FILLER_PHRASES):
+        raise HTTPException(404, "unknown filler index")
+    try:
+        audio, content_type, provider, cache_hit = \
+            await voice_mod.filler_audio(index)
+    except voice_mod.VoiceNotConfigured as exc:
+        return _voice_fallback(str(exc))
+    except voice_mod.VoiceUpstreamError as exc:
+        return JSONResponse(status_code=502,
+                            content={"fallback": "browser",
+                                     "error": str(exc)})
+    return Response(
+        content=audio, media_type=content_type,
+        headers={"X-Atlas-Voice-Provider": provider,
+                 "X-Atlas-Filler-Cache": "hit" if cache_hit else "miss",
+                 "Cache-Control": "private, max-age=86400"})
 
 
 class TtsBody(BaseModel):

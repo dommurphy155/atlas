@@ -11,7 +11,7 @@
 // * Adaptive noise floor: threshold tracks the room, so a quiet
 //   room is sensitive and a noisy one does not false-trigger.
 // * Onset needs ~120ms above threshold (a cough/click is not a turn).
-// * End needs 450ms of silence (550ms after long utterances) after at least 350ms of speech —
+// * End needs 400ms of silence (500ms after long utterances) after at least 350ms of speech —
 //   natural pauses mid-sentence do not chop the turn, short
 //   commands ("stop", "yes") still count.
 // * While Atlas speaks, the bar is higher and sustained (~300ms):
@@ -41,7 +41,7 @@ export type VadConfig = {
 
 export const DEFAULT_VAD: VadConfig = {
   onsetMs: 120,
-  silenceMs: 450,
+  silenceMs: 400,
   minSpeechMs: 350,
   maxUtteranceMs: 30_000,
   bargeInMs: 300,
@@ -163,7 +163,7 @@ export class Vad {
     if (!this.belowSince) this.belowSince = now;
     const speechMs = this.belowSince - this.speechStartedAt;
     if (
-      now - this.belowSince >= this.cfg.silenceMs + (speechMs > 4000 ? 150 : 0) &&
+      now - this.belowSince >= this.cfg.silenceMs + (speechMs > 4000 ? 100 : 0) &&
       speechMs >= this.cfg.minSpeechMs
     ) {
       this.speaking = false;

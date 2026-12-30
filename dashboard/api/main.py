@@ -224,7 +224,8 @@ async def body_size_limit(request: Request, call_next):
                  if request.url.path.endswith("/api/chat/attachments")
                  else 26 * 1024 * 1024
                  if request.url.path.endswith(
-                     "/api/chat/atlas/voice/transcribe")
+                     ("/api/chat/atlas/voice/transcribe",
+                      "/api/chat/atlas/voice/transcribe/partial"))
                  else _config.MAX_BODY_BYTES)
         cl = request.headers.get("content-length")
         if cl:
@@ -333,7 +334,8 @@ async def csrf_protection(request: Request, call_next):
                 # the per-route session+CSRF double-submit still gate
                 # it; a cross-origin form cannot set the CSRF header.
                 if not (request.url.path.endswith(
-                        "/api/chat/atlas/voice/transcribe")
+                        ("/api/chat/atlas/voice/transcribe",
+                         "/api/chat/atlas/voice/transcribe/partial"))
                         and ctype == "multipart/form-data"):
                     return _error_response(
                         415, "Content-Type must be application/json")

@@ -130,7 +130,7 @@ class TestSttChain:
         monkeypatch.setattr(voice, "_has_module", lambda name: True)
         monkeypatch.setattr(
             voice, "_transcribe_local",
-            lambda audio, model: f"heard {len(audio)} bytes via {model}")
+            lambda audio, model, **kw: f"heard {len(audio)} bytes via {model}")
         result = asyncio.run(voice.transcribe(b"fake-audio"))
         assert result["provider"] == "whisper-local"
         assert result["model"] == "tiny.en"
@@ -248,7 +248,7 @@ class TestVoiceRoutes:
         from tests._chat_helpers import signed_in_client
         monkeypatch.setattr(voice, "_has_module", lambda name: True)
         monkeypatch.setattr(voice, "_transcribe_local",
-                            lambda audio, model: "what are my agents doing")
+                            lambda audio, model, **kw: "what are my agents doing")
 
         async def fake_edge(text, voice_name, speed=1.0):
             return b"fake-mp3-bytes"
@@ -306,3 +306,354 @@ class TestVoiceEditability:
         assert seen == {"voice": "en-GB-SoniaNeural", "speed": 1.2}
         # Preview must not persist the unsaved choices.
         assert store.get_settings()["atlas_edge_voice"] == "en-GB-RyanNeural"
+
+
+class TestNvidiaSpeechSlot:
+    """NVIDIA speech = configured slot on the existing key; brain
+    routing untouched. Unconfigured = skipped, no network attempt."""
+
+    def test_provider_values_and_settings_validation(self, atlas_db):
+        from dashboard.api.services.atlas import store
+        store.set_settings({"atlas_stt_provider": "nvidia",
+                            "atlas_voice_provider": "nvidia",
+                            "atlas_nvidia_stt_model": "nvidia/parakeet-x",
+                            "atlas_nvidia_tts_model": "nvidia/magpie-x",
+                            "atlas_nvidia_tts_voice": "en-GB-1"})
+        settings = store.get_settings()
+        assert settings["atlas_nvidia_stt_model"] == "nvidia/parakeet-x"
+        # Removed/never-added external legs stay rejected.
+        for key, bad in (("atlas_stt_provider", "groq"),
+                         ("atlas_stt_provider", "deepgram"),
+                         ("atlas_voice_provider", "groq"),
+                         ("atlas_voice_provider", "deepgram")):
+            with pytest.raises(ValueError):
+                store.set_settings({key: bad})
+        store.set_settings({"atlas_nvidia_stt_model": "",
+                            "atlas_nvidia_tts_model": ""})
+
+    def test_stt_auto_nvidia_first_then_local(self, atlas_db, monkeypatch):
+        from dashboard.api.services.atlas import store, voice
+        store.set_settings({"atlas_nvidia_stt_model": "nvidia/asr-x"})
+        monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "nvapi-test")
+        monkeypatch.setattr(voice, "_has_module", lambda name: True)
+        monkeypatch.setattr(voice, "_transcribe_local",
+                            lambda audio, model, **kw: "local text")
+
+        async def fake_nvidia(audio, filename, ctype, settings):
+            return {"text": "nvidia text", "provider": "nvidia",
+                    "model": settings["atlas_nvidia_stt_model"]}
+
+        monkeypatch.setattr(voice, "_transcribe_nvidia", fake_nvidia)
+        result = asyncio.run(voice.transcribe(b"audio"))
+        assert result["provider"] == "nvidia"
+        assert result["text"] == "nvidia text"
+        assert result["final"] is True
+
+        async def broken_nvidia(audio, filename, ctype, settings):
+            raise voice.VoiceUpstreamError("nvidia 500")
+
+        monkeypatch.setattr(voice, "_transcribe_nvidia", broken_nvidia)
+        result = asyncio.run(voice.transcribe(b"audio"))
+        assert result["provider"] == "whisper-local"
+
+    def test_stt_auto_unconfigured_nvidia_and_groq_env_ignored(
+            self, atlas_db, monkeypatch):
+        # No NVIDIA key: auto goes straight to local, and a stray
+        # GROQ_API_KEY no longer creates a leg.
+        from dashboard.api.services.atlas import voice
+        monkeypatch.setenv("GROQ_API_KEY", "gsk-should-be-ignored")
+        monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "")
+        monkeypatch.setattr(voice, "_has_module", lambda name: True)
+        monkeypatch.setattr(voice, "_transcribe_local",
+                            lambda audio, model, **kw: "local text")
+        result = asyncio.run(voice.transcribe(b"audio"))
+        assert result["provider"] == "whisper-local"
+        assert voice._stt_chain("auto") == ["nvidia", "whisper", "openai"]
+        assert voice._tts_chain("auto") == [
+            "nvidia", "edge", "piper", "openai"]
+        assert "kokoro" not in voice._tts_chain("auto")
+
+    def test_tts_auto_nvidia_first_then_edge(self, atlas_db, monkeypatch):
+        from dashboard.api.services.atlas import store, voice
+        store.set_settings({"atlas_nvidia_tts_model": "nvidia/tts-x"})
+        monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "nvapi-test")
+        monkeypatch.setattr(voice, "_has_module", lambda name: True)
+
+        async def fake_edge(text, voice_name, speed=1.0):
+            return b"mp3-edge"
+
+        monkeypatch.setattr(voice, "_tts_edge", fake_edge)
+
+        async def fake_nvidia(text, speed, settings):
+            return b"mp3-nvidia"
+
+        monkeypatch.setattr(voice, "_tts_nvidia", fake_nvidia)
+        _a, _ct, provider, _l = asyncio.run(voice.tts("All idle."))
+        assert provider == "nvidia"
+
+        async def broken_nvidia(text, speed, settings):
+            raise voice.VoiceUpstreamError("nvidia 500")
+
+        monkeypatch.setattr(voice, "_tts_nvidia", broken_nvidia)
+        audio, _ct, provider, _l = asyncio.run(voice.tts("All idle."))
+        assert provider == "edge"
+        assert audio == b"mp3-edge"
+
+    def test_kokoro_never_in_auto_even_when_edge_and_piper_fail(
+            self, atlas_db, monkeypatch):
+        from dashboard.api.services.atlas import voice
+        monkeypatch.setattr(voice, "_has_module", lambda name: True)
+        monkeypatch.setattr(voice, "_piper_voice_path",
+                            lambda settings=None: "")
+        monkeypatch.setattr(
+            voice, "_kokoro_paths",
+            lambda settings=None: ("/m/kokoro-v1.0.onnx", "/m/voices.bin"))
+        monkeypatch.setattr(voice, "_api_key", lambda: "")
+        called = []
+        monkeypatch.setattr(
+            voice, "_tts_kokoro_sync",
+            lambda *a, **kw: called.append(1) or b"RIFF")
+
+        async def broken_edge(text, voice_name, speed=1.0):
+            raise RuntimeError("403")
+
+        monkeypatch.setattr(voice, "_tts_edge", broken_edge)
+        with pytest.raises(voice.VoiceUpstreamError):
+            asyncio.run(voice.tts("All idle."))
+        assert called == []
+
+    def test_nvidia_upstream_shape_and_key_not_echoed(
+            self, atlas_db, monkeypatch):
+        import httpx
+
+        from dashboard.api.services.atlas import store, voice
+        store.set_settings({"atlas_nvidia_stt_model": "nvidia/asr-x",
+                            "atlas_nvidia_tts_model": "nvidia/tts-x",
+                            "atlas_nvidia_tts_voice": "en-GB-1"})
+        monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "nvapi-secret")
+        seen = {}
+
+        class FakeResp:
+            status_code = 200
+            content = b"mp3-bytes"
+
+            def json(self):
+                return {"text": " heard "}
+
+        class FakeClient:
+            def __init__(self, **kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def post(self, url, headers=None, data=None,
+                           files=None, json=None):
+                seen.setdefault("calls", []).append(
+                    {"url": url, "headers": headers, "data": data,
+                     "json": json})
+                return FakeResp()
+
+        monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+        settings = store.get_settings()
+        result = asyncio.run(voice._transcribe_nvidia(
+            b"audio", "a.webm", "audio/webm", settings))
+        assert result == {"text": "heard", "provider": "nvidia",
+                          "model": "nvidia/asr-x"}
+        audio = asyncio.run(voice._tts_nvidia("Hi.", 1.0, settings))
+        assert audio == b"mp3-bytes"
+        calls = seen["calls"]
+        assert calls[0]["url"].endswith("/v1/audio/transcriptions")
+        assert "invocation.api.nvcf.nvidia.com" in calls[0]["url"]
+        assert calls[0]["data"]["language"] == "en-US"
+        assert calls[1]["url"].endswith("/v1/audio/synthesize")
+        assert calls[1]["data"]["voice"] == "en-GB-1"
+        assert all(c["headers"]["Authorization"] == "Bearer nvapi-secret"
+                   for c in calls)
+        assert "nvapi-secret" not in str(result)
+
+    def test_status_reports_nvidia_and_chains(self, atlas_db, monkeypatch):
+        from dashboard.api.services.atlas import store, voice
+        monkeypatch.setattr(voice, "_has_module", lambda name: True)
+        monkeypatch.setattr(voice, "_piper_voice_path",
+                            lambda settings=None: "/voices/en_GB.onnx")
+        monkeypatch.setattr(voice, "_api_key", lambda: "")
+        monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "")
+        status = voice.status()
+        assert status["stt"]["chain"] == ["nvidia", "whisper", "openai"]
+        assert status["stt"]["nvidia_configured"] is False
+        assert status["stt"]["ready"] == "whisper"
+        assert status["tts"]["chain"] == [
+            "nvidia", "edge", "piper", "openai"]
+        assert status["tts"]["kokoro_auto"] is False
+        store.set_settings({"atlas_nvidia_stt_model": "nvidia/asr-x",
+                            "atlas_nvidia_tts_model": "nvidia/tts-x"})
+        monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "nvapi-test")
+        status = voice.status()
+        assert status["stt"]["ready"] == "nvidia"
+        assert status["stt"]["model"] == "nvidia/asr-x"
+        assert status["tts"]["ready"] == "nvidia"
+
+
+class TestLocalSttOptimisation:
+    def test_whisper_settings_validation(self, atlas_db):
+        from dashboard.api.services.atlas import store
+        store.set_settings({"atlas_whisper_model": "base.en",
+                            "atlas_whisper_beam_size": "3",
+                            "atlas_whisper_vad_min_silence_ms": "300"})
+        settings = store.get_settings()
+        assert settings["atlas_whisper_model"] == "base.en"
+        assert settings["atlas_whisper_beam_size"] == "3"
+        for bad in ({"atlas_whisper_model": "../../etc/passwd"},
+                    {"atlas_whisper_model": "huge.en"},
+                    {"atlas_whisper_beam_size": "9"},
+                    {"atlas_whisper_vad_min_silence_ms": "50"}):
+            with pytest.raises(ValueError):
+                store.set_settings(bad)
+
+    def test_transcribe_local_beam_vad_hotwords(self, atlas_db, monkeypatch):
+        from dashboard.api.services.atlas import store, voice
+        store.set_settings({"atlas_whisper_beam_size": "3",
+                            "atlas_whisper_vad_min_silence_ms": "300"})
+        seen = {}
+
+        class Seg:
+            text = " hello atlas "
+
+        class FakeModel:
+            def transcribe(self, decoded, **kw):
+                seen.update(kw)
+                seen["decoded"] = decoded
+                return [Seg()], None
+
+        monkeypatch.setattr(voice, "_load_whisper_locked",
+                            lambda name: FakeModel())
+        monkeypatch.setattr(voice, "_decode_audio", lambda audio: "samples")
+        text = voice._transcribe_local(b"audio", "tiny.en")
+        assert text == "hello atlas"
+        assert seen["beam_size"] == 3
+        assert seen["vad_filter"] is True
+        assert seen["vad_parameters"]["min_silence_duration_ms"] == 300
+        assert "Atlas" in seen["hotwords"]
+        # Partials are always greedy regardless of the final beam.
+        voice._transcribe_local(b"audio", "tiny.en", partial=True)
+        assert seen["beam_size"] == 1
+
+    def test_partial_local_only_busy_and_cached(self, atlas_db, monkeypatch):
+        from dashboard.api.services.atlas import voice
+        monkeypatch.setattr(voice, "_has_module", lambda name: True)
+        calls = []
+
+        def fake_local(audio, model, **kw):
+            calls.append(kw)
+            return "partial text"
+
+        monkeypatch.setattr(voice, "_transcribe_local", fake_local)
+        voice._partial_cache.clear()
+        result = asyncio.run(voice.transcribe(
+            b"\x00\x00" * 1600, partial=True, audio_format="pcm16"))
+        assert result["partial"] is True and result["final"] is False
+        assert result["provider"] == "whisper-local"
+        assert calls[0]["pcm16"] is True and calls[0]["partial"] is True
+        again = asyncio.run(voice.transcribe(
+            b"\x00\x00" * 1600, partial=True, audio_format="pcm16"))
+        assert again.get("cached") is True
+        assert len(calls) == 1
+
+        def busy_local(audio, model, **kw):
+            raise voice.VoiceBusyError("busy")
+
+        monkeypatch.setattr(voice, "_transcribe_local", busy_local)
+        voice._partial_cache.clear()
+        result = asyncio.run(voice.transcribe(b"other", partial=True))
+        assert result["busy"] is True and result["text"] == ""
+
+    def test_warmup_states(self, atlas_db, monkeypatch):
+        from dashboard.api.services.atlas import voice
+        monkeypatch.setattr(voice, "_has_module", lambda name: False)
+        assert voice.warmup()["state"] == "unavailable"
+        monkeypatch.setattr(voice, "_has_module", lambda name: True)
+        monkeypatch.setattr(voice, "_whisper_model_cached",
+                            lambda name: False)
+        monkeypatch.delenv("ATLAS_VOICE_WARMUP", raising=False)
+        voice._warm_state = "cold"
+        # Passive warm never downloads.
+        assert voice.warmup()["state"] == "cold"
+
+
+class TestFillerAudio:
+    def test_filler_synthesises_once_then_cache_hit(
+            self, atlas_db, monkeypatch, tmp_path):
+        from dashboard.api.services.atlas import voice
+        monkeypatch.setattr(voice, "_has_module", lambda name: True)
+        monkeypatch.setattr(voice, "_filler_dir",
+                            lambda: tmp_path / "filler")
+        voice._filler_mem.clear()
+        calls = []
+
+        async def fake_edge(text, voice_name, speed=1.0):
+            calls.append(text)
+            return f"mp3:{text}".encode()
+
+        monkeypatch.setattr(voice, "_tts_edge", fake_edge)
+        audio, ctype, provider, hit = asyncio.run(voice.filler_audio(0))
+        assert (provider, hit) == ("edge", False)
+        assert audio == b"mp3:One moment."
+        audio2, _ct, _p, hit2 = asyncio.run(voice.filler_audio(0))
+        assert hit2 is True and audio2 == audio
+        assert calls == ["One moment."]
+        # Disk cache survives a memory clear (restart).
+        voice._filler_mem.clear()
+        _a, _ct, _p, hit3 = asyncio.run(voice.filler_audio(0))
+        assert hit3 is True and len(calls) == 1
+        assert voice.filler_status()["cached"] == 1
+        with pytest.raises(voice.VoiceUpstreamError):
+            asyncio.run(voice.filler_audio(99))
+
+    def test_partial_filler_warm_routes(self, atlas_db, monkeypatch,
+                                         tmp_path):
+        import base64
+
+        from dashboard.api.services.atlas import voice
+        from tests._chat_helpers import signed_in_client
+        monkeypatch.setattr(voice, "_has_module", lambda name: True)
+        monkeypatch.setattr(voice, "_filler_dir",
+                            lambda: tmp_path / "filler")
+        voice._filler_mem.clear()
+        voice._partial_cache.clear()
+        monkeypatch.setattr(
+            voice, "_transcribe_local",
+            lambda audio, model, **kw: "partial words")
+
+        async def fake_edge(text, voice_name, speed=1.0):
+            return b"mp3-filler"
+
+        monkeypatch.setattr(voice, "_tts_edge", fake_edge)
+        client = signed_in_client("correct horse battery", step_up=False)
+
+        resp = client.post("/api/chat/atlas/voice/transcribe/partial",
+                           json={"audio_base64": base64.b64encode(
+                               b"\x00\x00" * 800).decode(),
+                               "format": "pcm16"})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["partial"] is True
+        assert resp.json()["text"] == "partial words"
+
+        resp = client.get("/api/chat/atlas/voice/fillers")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["fillers"][0]["text"] == "One moment."
+        resp = client.get("/api/chat/atlas/voice/filler/0")
+        assert resp.status_code == 200, resp.text
+        assert resp.content == b"mp3-filler"
+        assert resp.headers["x-atlas-filler-cache"] == "miss"
+        resp = client.get("/api/chat/atlas/voice/filler/0")
+        assert resp.headers["x-atlas-filler-cache"] == "hit"
+        assert client.get(
+            "/api/chat/atlas/voice/filler/99").status_code == 404
+
+        resp = client.post("/api/chat/atlas/voice/warm", json={})
+        assert resp.status_code == 200, resp.text
+        assert "stt" in resp.json() and "filler" in resp.json()

@@ -674,7 +674,7 @@ class TestVoiceAndBrainEndpoint:
         from dashboard.api.services.atlas import voice
         from tests._chat_helpers import signed_in_client
 
-        async def fake_transcribe(audio, filename, content_type):
+        async def fake_transcribe(audio, filename, content_type, **kw):
             assert audio == b"fakeaudio"
             return {"text": "hello atlas", "provider": "openai",
                     "model": "whisper-1"}

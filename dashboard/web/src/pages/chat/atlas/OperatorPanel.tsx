@@ -20,7 +20,6 @@ import {
   BOARD_COLUMNS,
   DEFAULT_SETTINGS,
   EDGE_VOICES,
-  KOKORO_VOICES,
   WAKE_LIMITS,
   boardColumn,
   capsError,
@@ -512,6 +511,7 @@ function Settings() {
           atlas_kokoro_blend_voice: settings.kokoro_blend_voice,
           atlas_kokoro_blend_weight: String(Math.round(settings.kokoro_blend_weight)),
           atlas_voice_speed: String(settings.voice_speed),
+          atlas_nvidia_voice: settings.nvidia_voice,
         });
       const url = URL.createObjectURL(blob);
       previewAudio.current?.pause();
@@ -578,6 +578,9 @@ function Settings() {
         atlas_kokoro_blend_voice: settings.kokoro_blend_voice,
         atlas_kokoro_blend_weight: String(Math.round(settings.kokoro_blend_weight)),
         atlas_voice_speed: String(settings.voice_speed),
+        atlas_stt_provider: settings.stt_provider,
+        atlas_voice_filler: String(settings.voice_filler),
+        atlas_nvidia_voice: settings.nvidia_voice,
       });
       setSettings(parseSettings(r));
       setSynced(true);
@@ -762,13 +765,43 @@ function Settings() {
               value={settings.voice_provider}
               onChange={(e) => patch({ voice_provider: e.target.value })}
             >
-              <option value="auto">Auto — Edge, then Piper, Kokoro, OpenAI</option>
+              <option value="auto">Auto — NVIDIA Magpie, then Edge, Piper, OpenAI</option>
+              <option value="nvidia">NVIDIA Magpie (existing NVIDIA key)</option>
               <option value="edge">Edge neural (fast, Microsoft)</option>
               <option value="piper">Piper (local, offline)</option>
-              <option value="kokoro">Kokoro-82M (local, slow on this VPS)</option>
               <option value="openai">OpenAI (needs key)</option>
               <option value="browser">Browser voice</option>
             </select>
+          </label>
+          <label>
+            Speech recognition
+            <select
+              aria-label="Speech recognition provider"
+              value={settings.stt_provider}
+              onChange={(e) => patch({ stt_provider: e.target.value })}
+            >
+              <option value="auto">Auto — NVIDIA Parakeet, then local Whisper</option>
+              <option value="nvidia">NVIDIA Parakeet (existing NVIDIA key)</option>
+              <option value="whisper">Local Whisper (offline)</option>
+              <option value="openai">OpenAI (needs key)</option>
+              <option value="browser">Browser dictation</option>
+            </select>
+          </label>
+          <label>
+            NVIDIA voice
+            <input
+              aria-label="NVIDIA voice"
+              value={settings.nvidia_voice}
+              onChange={(e) => patch({ nvidia_voice: e.target.value })}
+            />
+          </label>
+          <label className="atlas-check">
+            <input
+              type="checkbox"
+              checked={settings.voice_filler}
+              onChange={(e) => patch({ voice_filler: e.target.checked })}
+            />
+            Say “One moment” while Atlas thinks
           </label>
           <label>
             Edge voice
@@ -781,41 +814,6 @@ function Settings() {
                 <option key={v} value={v}>{v.replace("Neural", "")}</option>
               ))}
             </select>
-          </label>
-          <label>
-            Kokoro voice (54, en-GB first)
-            <select
-              aria-label="Kokoro voice"
-              value={settings.kokoro_voice}
-              onChange={(e) => patch({ kokoro_voice: e.target.value })}
-            >
-              {KOKORO_VOICES.map((v) => (
-                <option key={v} value={v}>{v}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Blend in a second Kokoro voice
-            <select
-              aria-label="Kokoro blend voice"
-              value={settings.kokoro_blend_voice}
-              onChange={(e) => patch({ kokoro_blend_voice: e.target.value })}
-            >
-              <option value="">No blend</option>
-              {KOKORO_VOICES.map((v) => (
-                <option key={v} value={v}>{v}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Blend weight: {Math.round(settings.kokoro_blend_weight)}%
-            <input
-              type="range" min="0" max="100" step="5"
-              aria-label="Kokoro blend weight"
-              disabled={!settings.kokoro_blend_voice}
-              value={settings.kokoro_blend_weight}
-              onChange={(e) => patch({ kokoro_blend_weight: Number(e.target.value) })}
-            />
           </label>
           <label>
             Speaking speed: {settings.voice_speed.toFixed(2)}×
@@ -836,11 +834,11 @@ function Settings() {
           </button>
         </div>
         <p className="atlas-limits">
-          Kokoro voices are style vectors, so blending two makes a voice
-          neither preset gives alone. Pitch and emotion aren't editable in
-          Kokoro/Piper — voice choice, blend and speed are the controls.
-          Kokoro sounds great but takes ~4s+ per clause on this VPS, so
-          Auto keeps Edge first for live calls.
+          Speech uses your existing NVIDIA key (Parakeet recognition,
+          Magpie voice) with local Whisper and Edge/Piper fallbacks.
+          The thinking brain still routes freely across your Atlas
+          providers. NVIDIA hosted speech is trial-grade and
+          credit/rate limited, so fallbacks stay armed.
         </p>
       </fieldset>
 

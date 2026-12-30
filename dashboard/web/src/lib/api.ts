@@ -181,6 +181,24 @@ async function reqBlob(path: string, body: unknown,
   }
 }
 
+async function reqBlobGet(path: string,
+                          timeoutMs = 30_000): Promise<{ blob: Blob; contentType: string }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${BASE}/api${path}`, {
+      credentials: "include", signal: controller.signal,
+    });
+    if (!res.ok) throw new ApiError(`Request failed (${res.status})`, res.status);
+    return { blob: await res.blob(),
+             contentType: res.headers.get("content-type") || "" };
+  } catch (e: unknown) {
+    throw toApiError(e);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function blobToBase64(blob: Blob): Promise<string> {
   const buf = new Uint8Array(await blob.arrayBuffer());
   let bin = "";
@@ -922,6 +940,12 @@ export const api = {
   atlasTts: (text: string, overrides?: Record<string, string>) =>
     reqBlob("/chat/atlas/voice/tts",
       overrides ? { text, overrides } : { text }),
+  atlasVoiceWarm: () =>
+    req<Record<string, unknown>>("/chat/atlas/voice/warm", {
+      method: "POST", body: JSON.stringify({ force: false }),
+    }),
+  atlasFiller: (index: number) =>
+    reqBlobGet(`/chat/atlas/voice/filler/${index}`),
   atlasMemory: (q = "") =>
     req<Record<string, unknown>>(
       `/chat/atlas/memory${q ? `?q=${encodeURIComponent(q)}` : ""}`),
