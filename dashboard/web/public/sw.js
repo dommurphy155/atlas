@@ -36,6 +36,13 @@ const PRECACHE = [
   "./icons/apple-touch-icon.png",
   "./favicon.ico",
   "./icons/favicon-32.png",
+  // Every hashed JS/CSS chunk of this build (stamped by vite.config.ts).
+  // Without this, a resident PWA running the previous shell lazy-loads
+  // e.g. Chat-<oldhash>.js after a deploy, the server 404s it (the file
+  // was replaced), and React.lazy crashes on _result.default. Precaching
+  // means the kept previous cache actually contains the previous
+  // build's chunks, visited or not.
+  ...__PRECACHE_ASSETS__,
 ];
 
 const SHELL_URL = new URL("./index.html", self.location.href).href;

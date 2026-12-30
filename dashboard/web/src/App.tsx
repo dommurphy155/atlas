@@ -1,5 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./lib/api";
+import { safeLazy } from "./lib/chunkReload";
 import atlasLogo from "./assets/atlas-logo.png";
 import Sidebar, { sectionForPage } from "./components/Sidebar";
 import PhoneNav from "./components/PhoneNav";
@@ -8,24 +9,24 @@ import PaneBoundary from "./components/PaneBoundary";
 import Overview from "./pages/Overview";
 /* Every non-landing page is its own chunk, loaded on first visit.
    Overview stays eager: it is the landing page. */
-const Keypool = lazy(() => import("./pages/Keypool"));
-const Models = lazy(() => import("./pages/Models"));
-const Live = lazy(() => import("./pages/Live"));
-const Analytics = lazy(() => import("./pages/Analytics"));
-const Config = lazy(() => import("./pages/Config"));
-const Appearance = lazy(() => import("./pages/Appearance"));
-const System = lazy(() => import("./pages/System"));
-const Logs = lazy(() => import("./pages/Logs"));
-const Security = lazy(() => import("./pages/Security"));
-const Setup = lazy(() => import("./pages/Setup"));
-const Login = lazy(() => import("./pages/Login"));
-const Harnesses = lazy(() => import("./pages/Harnesses"));
-const Git = lazy(() => import("./pages/Git"));
+const Keypool = safeLazy(() => import("./pages/Keypool"));
+const Models = safeLazy(() => import("./pages/Models"));
+const Live = safeLazy(() => import("./pages/Live"));
+const Analytics = safeLazy(() => import("./pages/Analytics"));
+const Config = safeLazy(() => import("./pages/Config"));
+const Appearance = safeLazy(() => import("./pages/Appearance"));
+const System = safeLazy(() => import("./pages/System"));
+const Logs = safeLazy(() => import("./pages/Logs"));
+const Security = safeLazy(() => import("./pages/Security"));
+const Setup = safeLazy(() => import("./pages/Setup"));
+const Login = safeLazy(() => import("./pages/Login"));
+const Harnesses = safeLazy(() => import("./pages/Harnesses"));
+const Git = safeLazy(() => import("./pages/Git"));
 /* Chat (xterm + markdown) is the heavy chunk: load it on first visit. */
-const Chat = lazy(() => import("./pages/chat/Chat"));
+const Chat = safeLazy(() => import("./pages/chat/Chat"));
 /* Docs is a big static text page: load it on first visit too. */
-const DocsPage = lazy(() => import("./pages/DocsPage"));
-const Palette = lazy(() => import("./components/Palette"));
+const DocsPage = safeLazy(() => import("./pages/DocsPage"));
+const Palette = safeLazy(() => import("./components/Palette"));
 
 function Lazy({ children }: { children: React.ReactNode }) {
   return (

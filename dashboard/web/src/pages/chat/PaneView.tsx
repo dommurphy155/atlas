@@ -1,8 +1,9 @@
-import { lazy, Suspense } from "react";
+import { Suspense } from "react";
+import { safeLazy } from "../../lib/chunkReload";
 import { MessageSquare } from "lucide-react";
 import Conversation from "./Conversation";
 /* xterm only loads when a terminal tab is actually opened. */
-const TerminalPane = lazy(() => import("./TerminalPane"));
+const TerminalPane = safeLazy(() => import("./TerminalPane"));
 import type { Agent, PermissionMode, Session, Tab } from "./types";
 import type { PaneKey, Slot } from "./slotState";
 

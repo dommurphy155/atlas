@@ -1,6 +1,7 @@
-import { Fragment, lazy, Suspense, useEffect, useRef, useState, useCallback } from "react";
+import { Fragment, Suspense, useEffect, useRef, useState, useCallback } from "react";
 import { Bell, ChevronLeft, ChevronRight, PanelLeft, X } from "lucide-react";
 import { api, errorMessage } from "../../lib/api";
+import { safeLazy } from "../../lib/chunkReload";
 import { usePolling } from "../../lib/usePolling";
 import { useToast } from "../../components/Toast";
 import ProxyAction from "../../components/ProxyAction";
@@ -22,7 +23,7 @@ import { useChatActions } from "./useChatActions";
 import PaneView from "./PaneView";
 import { parseChatState, isRestorableId, type ChatState } from "./chatState";
 /* Multi-Chat room loads on first switch to it. */
-const RoomWorkspace = lazy(() => import("./room/RoomWorkspace"));
+const RoomWorkspace = safeLazy(() => import("./room/RoomWorkspace"));
 import Shortcuts from "./Shortcuts";
 import { notifyEnabled, setNotifyEnabled } from "./notify";
 import { Agent, Session, Notification, Tab, PermissionMode, AGENT_ORDER } from "./types";

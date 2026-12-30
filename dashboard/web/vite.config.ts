@@ -13,6 +13,7 @@ import { join } from "node:path";
 function stampServiceWorker(): Plugin {
   let outDir = "dist";
   let buildId = "";
+  let precacheAssets: string[] = [];
   return {
     name: "atlas-stamp-sw",
     apply: "build",
@@ -24,13 +25,28 @@ function stampServiceWorker(): Plugin {
         .update(Object.keys(bundle).sort().join("\n"))
         .digest("hex")
         .slice(0, 12);
+      // Every hashed JS/CSS chunk, so the worker precaches the whole
+      // build — a resident PWA on the previous shell can then lazy-load
+      // its (now replaced) chunks from the kept previous cache instead
+      // of 404ing into a React.lazy _result.default crash.
+      precacheAssets = Object.keys(bundle)
+        .filter((name) => /^assets\/.+\.(?:js|css)$/.test(name))
+        .sort()
+        .map((name) => `./${name}`);
     },
     closeBundle() {
       const swPath = join(outDir, "sw.js");
       const sw = readFileSync(swPath, "utf8");
       if (!sw.includes("__BUILD_ID__"))
         throw new Error("sw.js is missing the __BUILD_ID__ stamp placeholder");
-      writeFileSync(swPath, sw.replaceAll("__BUILD_ID__", buildId));
+      if (!sw.includes("__PRECACHE_ASSETS__"))
+        throw new Error("sw.js is missing the __PRECACHE_ASSETS__ stamp placeholder");
+      writeFileSync(
+        swPath,
+        sw
+          .replaceAll("__BUILD_ID__", buildId)
+          .replaceAll("__PRECACHE_ASSETS__", JSON.stringify(precacheAssets)),
+      );
     },
   };
 }
