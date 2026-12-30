@@ -366,7 +366,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   const lastMutationAt = useRef(0);
   const termSinks = useRef<Map<string, (d: string) => void>>(new Map());
   const subscribeRef = useRef<(sid: string, after: number) => void>(() => {});
-  const reloadRef = useRef<(sid: string, key: PaneKey, atSeqOrAgent?: number | string, maybeAgent?: string) => Promise<void>>(async () => {});
+  const reloadRef = useRef<(sid: string, key: PaneKey, atSeqOrAgent?: number | string, maybeAgent?: string, replace?: boolean) => Promise<void>>(async () => {});
   const terminalInFlight = useRef(false);
   const seenNotifications = useRef<Set<string>>(new Set());
   const slotRef = useRef<Record<PaneKey, Slot>>({
@@ -483,7 +483,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   const apply = useFrameApply({
     termSinks, seenNotifications, setNotifications, setUnread, sessionsRef,
     slotRef, setSlot, setSessions, setTabs, loadSessions,
-    activeAgentRef, reload: (sid: string, key: PaneKey, a?: number | string) => reloadRef.current(sid, key, a), streamBufHasContent, subscribe: (sid, after) => subscribeRef.current(sid, after),
+    activeAgentRef, reload: (sid: string, key: PaneKey, a?: number | string, ag?: string, rep?: boolean) => reloadRef.current(sid, key, a, ag, rep), streamBufHasContent, subscribe: (sid, after) => subscribeRef.current(sid, after),
   });
 
   const { send, subscribe, unsubscribe } = useChatSocket(apply);
@@ -799,12 +799,12 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
         : await api.chatRetryMessage(sid, mid);
       if (r.removed_messages > 0 || r.mechanism !== "fresh")
         toast(r.detail);
-      void reload(sid, slot);
+      void reload(sid, slot, undefined, undefined, true);
     } catch (e) {
       toast(`Could not resend: ${errorMessage(e)}`, "bad");
       set((prev) =>
         prev.sid === sid ? { ...prev, busy: false, activity: "" } : prev);
-      void reload(sid, slot);
+      void reload(sid, slot, undefined, undefined, true);
       throw e;
     }
   };

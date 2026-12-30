@@ -1663,3 +1663,24 @@ body.kb-open .chat-composer { padding-bottom: 8px; }
   .chat-act-k { width: auto; flex: none; }
   .chat-act-v { width: 100%; }
 }
+
+/* Footer flush (2026-12-29, Dominic's PWA red-line): the composer
+   carried 18px bottom padding AND .content-chat added the safe-area
+   inset under it — stacked dead space below the composer at every
+   size. One source now: content carries none, the composer carries
+   max(10px, safe-area) so it sits flush above the home indicator
+   and 10px off the edge everywhere else. kb-open keeps its 8px
+   (higher specificity above). */
+.main .content-chat { padding-bottom: 0; }
+.chat-composer { padding-bottom: max(10px, env(safe-area-inset-bottom, 0px)); }
+@media (max-width: 640px) {
+  /* Phone bottom nav already carries the safe-area inset. */
+  .chat-composer { padding-bottom: 10px; }
+}
+/* Tool boxes flush to the very left of the message column (avatar
+   edge), full column width, at every size — no indent, no shrink. */
+.chat-stack, .chat-act {
+  margin-inline: 0;
+  align-self: stretch;
+  flex: none;
+}

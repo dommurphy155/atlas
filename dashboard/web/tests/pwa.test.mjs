@@ -44,7 +44,7 @@ test("service worker: api network-only, versioned cache, offline fallback", () =
   const sw = read("public/sw.js");
   assert.match(sw, /isApiPath\(url\.pathname\)\) return;/);
   assert.match(sw, /pathname\.includes\("\/api\/"\)/);
-  assert.match(sw, /const VERSION = "atlas-shell-v\d+";/);
+  assert.match(sw, /const VERSION = "atlas-shell-__BUILD_ID__";/);
   assert.match(sw, /skipWaiting\(\)/);
   assert.match(sw, /clients\.claim\(\)/);
   assert.match(sw, /offline\.html/);
@@ -99,4 +99,39 @@ test("composer: 16px input wins specificity, overflow menu + fades exist", () =>
   assert.match(conv, /chat-quick-more/);
   assert.match(conv, /More composer actions/);
   assert.match(picker, /scrollIntoView/);
+});
+
+test("update flow: resident PWA hears about deploys (no stale shell)", () => {
+  const reg = read("src/pwa/register.ts");
+  const prompt = read("src/pwa/PwaPrompt.tsx");
+  const vite = read("vite.config.ts");
+  // Every build stamps a new worker version — no manual bump to forget.
+  assert.match(vite, /atlas-stamp-sw/);
+  assert.match(vite, /__BUILD_ID__/);
+  // Resident app checks on foreground + periodically, not just load.
+  assert.match(reg, /registration\.update\(\)/);
+  assert.match(reg, /visibilitychange/);
+  assert.match(reg, /controllerchange/);
+  // Update listener registers in standalone too (only install
+  // offers are browser-tab-only) — the stale-shell root cause.
+  assert.doesNotMatch(prompt, /useEffect\(\(\) => \{\s*if \(isStandalone\(\)\) return;/);
+  assert.match(prompt, /window\.addEventListener\(SW_UPDATE_EVENT, onUpdate\);/);
+});
+
+test("footer flush + live turn never blanks on refetch", () => {
+  const css = read("src/styles/chat-responsive.css");
+  const slot = read("src/pages/chat/useSlotOps.ts");
+  const pane = read("src/pages/chat/PaneView.tsx");
+  // Single safe-area source under the composer.
+  assert.match(css, /\.main \.content-chat \{ padding-bottom: 0; \}/);
+  assert.match(css, /\.chat-composer \{ padding-bottom: max\(10px, env\(safe-area-inset-bottom/);
+  // Tool boxes flush left, full width.
+  assert.match(css, /\.chat-stack, \.chat-act \{[^}]*margin-inline: 0;/);
+  // Snapshot/resync refetch merges live events, never clears busy.
+  assert.match(slot, /mergeEvents/);
+  assert.match(slot, /const terminal = atSeq !== undefined;/);
+  assert.doesNotMatch(slot, /\["done", "failed", "idle"\]\.includes\(r\.session/);
+  // Slot busy wins over a stale done/failed list row.
+  assert.match(pane, /status: data\.busy/);
+  assert.doesNotMatch(pane, /s\.status !== "done" && s\.status !== "failed"/);
 });

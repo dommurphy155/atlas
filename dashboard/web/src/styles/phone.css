@@ -322,3 +322,17 @@
   .topbar { padding-inline: 8px; gap: 4px; }
   .topbar-right { gap: 4px; }
 }
+
+/* Page-head column layout (<=900px, shell): the smart-resize
+   flex:1 1 220px title basis above is for the ROW layout — in column
+   direction it became 220px of dead height, pushing actions (e.g.
+   Appearance "Reset all") to the bottom of a huge empty header.
+   Title takes its natural height; actions sit right under it. */
+@media (max-width: 900px) {
+  .page-head > div:first-child { flex: none; }
+  .page-head { align-items: stretch; }
+  .page-actions { align-self: flex-start; width: auto; max-width: 100%; }
+}
+@media (max-width: 640px) {
+  .page-actions { align-self: stretch; width: 100%; }
+}

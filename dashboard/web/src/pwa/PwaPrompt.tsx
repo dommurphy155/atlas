@@ -60,7 +60,12 @@ export default function PwaPrompt() {
   const [authed, setAuthed] = useState(false);
 
   useEffect(() => {
-    if (isStandalone()) return;
+    // Update notices MUST register in the installed PWA too: gating
+    // this whole effect on standalone meant the PWA never heard about
+    // a new service worker and sat on a stale shell (old fullscreen
+    // button, old tool-box indent, old footer) until force-closed.
+    // Only the install offers below are browser-tab-only.
+    const standalone = isStandalone();
     const onPrompt = (e: Event) => {
       e.preventDefault();
       if (!stored(INSTALL_DISMISSED_KEY)) {
@@ -70,11 +75,13 @@ export default function PwaPrompt() {
     const onInstalled = () => setInstallEvent(null);
     const onUpdate = () => setUpdateReady(true);
     const onFirstChat = () => setEligible(true);
-    window.addEventListener("beforeinstallprompt", onPrompt);
-    window.addEventListener("appinstalled", onInstalled);
+    if (!standalone) {
+      window.addEventListener("beforeinstallprompt", onPrompt);
+      window.addEventListener("appinstalled", onInstalled);
+    }
     window.addEventListener(SW_UPDATE_EVENT, onUpdate);
     window.addEventListener(FIRST_CHAT_SENT_EVENT, onFirstChat);
-    if (isIosSafari() && !stored(IOS_HINT_KEY)) {
+    if (!standalone && isIosSafari() && !stored(IOS_HINT_KEY)) {
       setIosHint(true);
     }
     return () => {

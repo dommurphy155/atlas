@@ -3,6 +3,26 @@ import { api, errorMessage } from "../../lib/api";
 import type { ChatEvent, Message, Session } from "./types";
 import { emptySlot, loading, transcriptCache, PANE_KEYS, type PaneKey, type Slot } from "./slotState";
 
+/* Merge a fetched transcript with what is already live in the slot.
+   A refetch (snapshot on resubscribe, resync, seq-gap, same-session
+   loadInto) must never blank a turn in flight: live tool events the
+   DB copy has not caught up with, and optimistic bubbles, survive;
+   fetched rows win for anything they already contain. */
+function mergeMessages(fetched: Message[], live: Message[]): Message[] {
+  const optimistic = live.filter(
+    (m) =>
+      m.id.startsWith("u-") &&
+      !fetched.some((f) => f.role === m.role && f.content === m.content),
+  );
+  return [...fetched, ...optimistic];
+}
+function mergeEvents(fetched: ChatEvent[], live: ChatEvent[]): ChatEvent[] {
+  const key = (e: ChatEvent) => `${e.kind}|${e.text || e.id || ""}`;
+  const have = new Set(fetched.map(key));
+  const extra = live.filter((e) => !have.has(key(e)));
+  return extra.length ? [...fetched, ...extra] : fetched;
+}
+
 export type SlotOpsDeps = {
   sessionsRef: MutableRefObject<Session[]>;
   setSlot: (key: PaneKey) => Dispatch<SetStateAction<Slot>>;
@@ -62,20 +82,32 @@ export function useSlotOps(d: SlotOpsDeps) {
     // Paint the cached transcript immediately, then refresh in place — one
     // request, never the duplicate the old prefetch-then-fetch path made.
     const cached = transcriptCache.get(s.id);
-    set({
-      ...emptySlot(),
-      sid: s.id,
-      busy: s.status === "active",
-      messages: cached?.messages ?? [],
-      events: cached?.events ?? [],
-    });
+    const live = slotRef.current[slot];
+    if (live.sid === s.id && (live.busy || live.streaming || live.thinking)) {
+      // Reopening/reloading the session already streaming in this
+      // pane: resetting to emptySlot wiped thinking + live tool
+      // calls and left a blank turn. Keep the live slot; the fetch
+      // below merges into it.
+    } else {
+      set({
+        ...emptySlot(),
+        sid: s.id,
+        busy: s.status === "active",
+        messages: cached?.messages ?? [],
+        events: cached?.events ?? [],
+      });
+    }
     subscribe(s.id, 0);
     loading.add(s.id);
     try {
       const data = await fetchTranscript(s);
       set((prev) =>
         prev.sid === s.id
-          ? { ...prev, messages: data.messages, events: data.events }
+          ? {
+              ...prev,
+              messages: mergeMessages(data.messages, prev.messages),
+              events: mergeEvents(data.events, prev.events),
+            }
           : prev,
       );
     } catch (e: unknown) {
@@ -94,7 +126,7 @@ export function useSlotOps(d: SlotOpsDeps) {
 
 
 
-  async function reload(sid: string, key: PaneKey, atSeqOrAgent?: number | string, maybeAgent?: string) {
+  async function reload(sid: string, key: PaneKey, atSeqOrAgent?: number | string, maybeAgent?: string, replace = false) {
     const atSeq = typeof atSeqOrAgent === "number" ? atSeqOrAgent : undefined;
     const agent = maybeAgent || (typeof atSeqOrAgent === "string" ? atSeqOrAgent : "");
     try {
@@ -115,37 +147,25 @@ export function useSlotOps(d: SlotOpsDeps) {
         // landed: keep its buffer rather than clobbering it with the DB view.
         if (atSeq !== undefined && cur.after > atSeq) return prev;
         const fetched = (r.messages || []) as Message[];
-        // Keep optimistic bubbles the DB has not caught up with yet
-        // (snapshot reload right after a draft materialises / a send):
-        // dropping them made the just-sent message vanish until the
-        // turn ended. Once the persisted copy is present (same role +
-        // content), the optimistic twin is retired instead.
-        const optimistic = cur.messages.filter(
-          (m) =>
-            m.id.startsWith("u-") &&
-            !fetched.some(
-              (f) => f.role === m.role && f.content === m.content,
-            ),
-        );
+        // Only the status-triggered refetch (atSeq set) ends the
+        // turn. A snapshot/resync/seq-gap refetch landing mid-turn
+        // must not clear busy/streaming/thinking/activity or drop
+        // live tool events the DB copy lags — that blanked the
+        // thinking tag + tool stream until the turn finished. A
+        // lost terminal status frame is still covered: the list row
+        // goes done and PaneView stops showing Thinking… then.
+        const terminal = atSeq !== undefined;
         return {
           ...cur,
           after: Math.max(cur.after, atSeq ?? 0),
-          messages: [...fetched, ...optimistic],
-          events: (r.events || []) as ChatEvent[],
-          // Terminal refetch ends the turn; so does a server session
-          // already in a terminal state (done/failed) — a lost status
-          // frame must not wedge the UI at "Thinking…" forever after
-          // the reply landed. Mid-turn snapshot/resync (status active)
-          // preserves buffer + busy.
-          streaming: atSeq !== undefined
-            || ["done", "failed", "idle"].includes(r.session?.status ?? "")
-            ? "" : cur.streaming,
-          busy: atSeq !== undefined
-            || ["done", "failed", "idle"].includes(r.session?.status ?? "")
-            ? false : cur.busy,
-          activity: atSeq !== undefined
-            || ["done", "failed", "idle"].includes(r.session?.status ?? "")
-            ? "" : cur.activity,
+          // Truncation refetch replaces: merging would resurrect the
+          // rewound messages/tool events it exists to remove.
+          messages: replace ? fetched : mergeMessages(fetched, cur.messages),
+          events: replace ? ((r.events || []) as ChatEvent[]) : mergeEvents((r.events || []) as ChatEvent[], cur.events),
+          streaming: terminal ? "" : cur.streaming,
+          thinking: terminal ? "" : cur.thinking,
+          busy: terminal ? false : cur.busy,
+          activity: terminal ? "" : cur.activity,
         };
       });
     } catch {

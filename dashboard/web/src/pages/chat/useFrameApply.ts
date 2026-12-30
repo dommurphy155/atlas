@@ -16,7 +16,7 @@ type FrameDeps = {
   setTabs: (f: (prev: Tab[]) => Tab[]) => void;
   loadSessions: (agent: string, quiet?: boolean) => Promise<void>;
   activeAgentRef: { current: string };
-  reload: (sid: string, key: PaneKey, atSeqOrAgent?: number | string) => Promise<void>;
+  reload: (sid: string, key: PaneKey, atSeqOrAgent?: number | string, maybeAgent?: string, replace?: boolean) => Promise<void>;
   streamBufHasContent: (key: PaneKey) => boolean;
   subscribe: (sid: string, after: number) => void;
 };
@@ -120,7 +120,7 @@ export function useFrameApply(deps: FrameDeps) {
         set((prev) => prev.sid === targetSid
           ? { ...prev, streaming: "", activity: "Thinking…", busy: true }
           : prev);
-        void reload(cur.sid, k);
+        void reload(cur.sid, k, undefined, undefined, true);
       });
       return;
     }

@@ -529,7 +529,7 @@
   .room-greeting h2 { font-size: 24px; }
   .room-greeting p { font-size: 13px; line-height: 1.55; margin-bottom: 12px; }
   .room-greeting-chips button { min-height: 40px; }
-  .room-composer { padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px)); }
+  .room-composer { padding: 8px 8px max(8px, env(safe-area-inset-bottom, 0px)); }
   .room-composer-box { padding: 8px 10px; }
   .room-composer-box textarea { font-size: 16px; min-height: 38px; }
   .room-send { width: 42px; height: 42px; }

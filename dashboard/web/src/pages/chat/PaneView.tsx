@@ -158,11 +158,12 @@ export default function PaneView(p: PaneViewProps) {
     <Conversation
       key={s.id}
       session={{ ...s, status: data.busy
-        && s.status !== "done" && s.status !== "failed"
+        // Slot is the authority on busy, both ways: a stale list row
+        // still saying done/failed from the PREVIOUS turn must not
+        // hide Thinking…/tool stream mid-turn (it vanished blank),
+        // and a stale "active" row (lost status frame) must not keep
+        // it spinning after the reply landed and the slot went idle.
         ? "active"
-        // Slot is the authority on busy: a stale "active" list row
-        // (lost status frame) must not keep Thinking… spinning after
-        // the reply landed and the slot went idle.
         : s.status === "active" ? "done" : s.status }}
       agents={p.agents}
       messages={data.messages}

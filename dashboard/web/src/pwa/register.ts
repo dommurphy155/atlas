@@ -21,6 +21,25 @@ export function registerServiceWorker(): void {
     navigator.serviceWorker
       .register("sw.js", { scope: "./", updateViaCache: "none" })
       .then((registration) => {
+        // A resident PWA/tab never navigates, so the browser's
+        // navigation-time update check never runs and deploys were
+        // invisible until force-close. Check on return-to-foreground
+        // and periodically while visible; updateViaCache:"none" makes
+        // each check hit the network for sw.js.
+        const checkForUpdate = () => {
+          if (document.visibilityState === "visible")
+            void registration.update().catch(() => {});
+        };
+        document.addEventListener("visibilitychange", checkForUpdate);
+        window.addEventListener("focus", checkForUpdate);
+        window.setInterval(checkForUpdate, 60_000);
+        // New worker claimed this page: surface the reload offer even
+        // if updatefound was missed (e.g. installed while backgrounded).
+        let hadController = !!navigator.serviceWorker.controller;
+        navigator.serviceWorker.addEventListener("controllerchange", () => {
+          if (hadController) window.dispatchEvent(new Event(SW_UPDATE_EVENT));
+          hadController = true;
+        });
         registration.addEventListener("updatefound", () => {
           const worker = registration.installing;
           if (!worker) return;

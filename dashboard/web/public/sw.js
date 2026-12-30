@@ -22,7 +22,7 @@
  */
 "use strict";
 
-const VERSION = "atlas-shell-v5";
+const VERSION = "atlas-shell-__BUILD_ID__"; // stamped per build (vite.config.ts)
 const CACHE = VERSION;
 
 const PRECACHE = [
@@ -62,14 +62,12 @@ self.addEventListener("activate", (event) => {
         // "Importing a module script failed" in open tabs. The page
         // also auto-reloads on that error now — this stops it needing
         // to. Older shells beyond the previous one are pruned.
-        const shells = keys
-          .filter((key) => key.startsWith("atlas-shell-v"))
-          .sort(
-            (a, b) =>
-              Number(b.slice("atlas-shell-v".length)) -
-              Number(a.slice("atlas-shell-v".length)),
-          );
-        const keep = new Set([CACHE, ...shells.slice(0, 2)]);
+        // CacheStorage keys come back in creation order: keep this
+        // shell plus the most recent previous one, prune the rest.
+        const shells = keys.filter(
+          (key) => key.startsWith("atlas-shell-") && key !== CACHE,
+        );
+        const keep = new Set([CACHE, ...shells.slice(-1)]);
         return Promise.all(
           keys
             .filter((key) => key.startsWith("atlas-") && !keep.has(key))
