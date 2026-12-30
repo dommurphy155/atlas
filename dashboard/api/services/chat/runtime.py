@@ -241,7 +241,7 @@ class Session:
             stderr=(asyncio.subprocess.PIPE if self._transport == "acp"
                     else asyncio.subprocess.STDOUT),
             env=providers.child_env(self._agent(), providers._mode(turn), turn.effort,
-                                    model=turn.model),
+                                    model=turn.model, cwd=cwd),
             cwd=cwd,
             limit=STREAM_LIMIT,
             **kwargs,
@@ -411,16 +411,33 @@ class Session:
         # Effective working folder for this turn (all harnesses spawn
         # there): picked folder wins; empty/root/deleted falls back
         # to last-used/home. Persist the correction + recency.
-        cwd = folders.resolve_cwd(sess.get("owner", ""), sess.get("cwd", ""))
+        cwd, folder_note = folders.resolve_cwd_notice(
+            sess.get("owner", ""), sess.get("cwd", ""))
         if cwd != sess.get("cwd", ""):
             store.update_session(self.id, cwd=cwd)
         folders.record_recent(sess.get("owner", ""), cwd)
+        if folder_note:
+            # Picked folder vanished and another was substituted:
+            # say so in the transcript, never silently.
+            self._handle(providers.Event("notice", text=folder_note),
+                         turn_id, [])
         turn = providers.Turn(prompt=harness_prompt, model=sess.get("model", ""),
                               ref=ref, session_id=self.id,
                               cwd=cwd,
                               permission_mode=store.session_permission_mode(sess),
                               effort=store.normalize_effort(sess.get("effort")),
-                              attachments=attachments)
+                              attachments=attachments,
+                              # Pi history must follow folder changes:
+                              # resume the exact session file, not the
+                              # current folder's slug lookup.
+                              session_file=(providers.pi_session_file(
+                                  ref or self.id)
+                                  if adapter.name == "pi" else ""))
+        if adapter.name == "opencode" and ref:
+            # OpenCode resume ignores spawn cwd/--dir and works in the
+            # session's creation folder; relocate the stored directory
+            # so a folder change actually moves the agent.
+            providers.opencode_relocate_session(ref, cwd)
         # A fresh Claude session must be created under Atlas's own id so the
         # row id and the CLI session id agree from the first turn.
         if adapter.name == "claude" and not ref:
@@ -974,6 +991,14 @@ class Session:
         if ev.kind == "server_request":
             self._answer_server_request(ev, turn_id)
             return
+        if ev.kind == "notice":
+            # Atlas-generated transcript note (e.g. folder fallback):
+            # visible and persisted like an error row, but it is not a
+            # failure and must not poison _last_error / turn status.
+            frame = self._emit("notice", turn_id, message=ev.text)
+            store.add_event(self.id, "notice", text=ev.text,
+                            turn_id=turn_id, seq=frame.get("seq"))
+            return
         if ev.kind == "error":
             if ev.text:
                 self._last_error = ev.text[:2000]
@@ -1435,7 +1460,7 @@ async def codex_fork_before(session_id: str, prior_user_texts: list[str],
     proc = await asyncio.create_subprocess_exec(
         *argv, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-        env=providers.child_env("codex", mode), cwd=cwd,
+        env=providers.child_env("codex", mode, cwd=cwd), cwd=cwd,
         limit=STREAM_LIMIT, **kwargs)
     seq = 0
 

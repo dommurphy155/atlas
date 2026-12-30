@@ -100,7 +100,7 @@ class PosixPlatform(Platform):
                 cwd=cwd or os.path.expanduser("~"),
                 # Child gets its own session + controlling tty.
                 preexec_fn=os.setsid, close_fds=True,
-                env=self._child_env(),
+                env=self._child_env(cwd or os.path.expanduser("~")),
             )
         except BaseException:
             # Spawn failure must not leak the pty fds — the caller has no
@@ -114,13 +114,15 @@ class PosixPlatform(Platform):
         h.proc = proc
         return h
 
-    def _child_env(self) -> dict:
+    def _child_env(self, cwd: str = "") -> dict:
         env = {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
             "HOME": os.path.expanduser("~"),
             "TERM": "xterm-256color",
             "LANG": os.environ.get("LANG", "C.UTF-8"),
             "SHELL": os.environ.get("SHELL", "/bin/bash"),
+            # PWD names the folder the shell actually opens in.
+            "PWD": cwd or os.path.expanduser("~"),
         }
         return env
 

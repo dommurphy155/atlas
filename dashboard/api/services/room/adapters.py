@@ -556,7 +556,7 @@ class ClaudeRoomAdapter(RoomAdapter):
             if session_id:
                 self.ref = session_id
             await self._spawn(argv, cwd=self.cwd,
-                              env=providers.child_env("claude", "ask"))
+                              env=providers.child_env("claude", "ask", cwd=self.cwd))
         full_prompt = assemble_activation(
             "claude", prompt=prompt, envelope=envelope, digest=digest,
             pinned=pinned, recent=recent, artifact_refs=artifact_refs)
@@ -770,7 +770,7 @@ class CodexRoomAdapter(RoomAdapter):
             if argv is None:
                 raise RuntimeError("codex executable not available")
             await self._spawn(argv, cwd=self.snapshot_cwd,
-                              env=providers.child_env("codex", "ask"))
+                              env=providers.child_env("codex", "ask", cwd=self.snapshot_cwd))
             self._ready = False
         if not self._ready:
             await self._rpc("initialize", {"clientInfo": {
@@ -1047,7 +1047,7 @@ class HermesRoomAdapter(RoomAdapter):
             room_cwd=self.room_cwd)
         if not home:
             return None
-        env = providers.child_env("hermes", "ask")
+        env = providers.child_env("hermes", "ask", cwd=self.cwd)
         env["HERMES_HOME"] = home
         return env
 

@@ -215,3 +215,15 @@ test("notify: only hidden tab, granted, long turn or approval", () => {
   assert.equal(notifyMod.shouldNotify({ ...base, permission: "default", kind: "approval" }), false);
   assert.equal(notifyMod.shouldNotify({ ...base, enabled: false, kind: "approval" }), false);
 });
+
+const trail = await compileTs("pages/chat/trail.ts");
+
+test("notice events stand alone in the trail (folder fallback note)", () => {
+  const items = trail.buildTrail(
+    [{ id: "m1", role: "user", content: "hi", ts: 1 }],
+    [{ id: "e1", kind: "notice", text: "Folder /gone no longer exists — this chat is now working in /root.", ts: 2 }],
+  );
+  assert.equal(items.length, 2);
+  assert.equal(items[1].kind, "notice");
+  assert.match(items[1].ev.text, /no longer exists/);
+});

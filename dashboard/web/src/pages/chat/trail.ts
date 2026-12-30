@@ -21,7 +21,8 @@ export type Item =
   | { kind: "msg"; key: string; msg: Message }
   | { kind: "call"; key: string; call: Call }
   | { kind: "stack"; key: string; calls: Call[] }
-  | { kind: "error"; key: string; ev: ChatEvent };
+  | { kind: "error"; key: string; ev: ChatEvent }
+  | { kind: "notice"; key: string; ev: ChatEvent };
 
 const idOf = (e: ChatEvent) => e.text || e.id || "";
 
@@ -102,6 +103,10 @@ export function buildTrail(messages: Message[], events: ChatEvent[]): Item[] {
       };
       calls.push(call);
       items.push({ kind: "call", key: `c-${call.id}-${calls.length}`, call });
+      continue;
+    }
+    if (ev.kind === "notice") {
+      items.push({ kind: "notice", key: `n-${ev.id}`, ev });
       continue;
     }
     if (ev.kind === "error" || (ev.kind === "done" && ev.status === "failed")) {

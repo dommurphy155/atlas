@@ -29,7 +29,7 @@ import {
 } from "./pastedText";
 import Greeting from "./Greeting";
 import ModelPicker from "./ModelPicker";
-import ActivityRow, { ErrorRow, Call } from "./ActivityRow";
+import ActivityRow, { ErrorRow, NoticeRow, Call } from "./ActivityRow";
 import Markdown from "./Markdown";
 import Menu from "./Menu";
 import PermissionsButton, { normalizeMode } from "./permissions";
@@ -955,6 +955,12 @@ export default function Conversation({
           );
         }
         if (it.kind === "stack") return <ToolStack key={it.key} calls={it.calls} />;
+        if (it.kind === "notice")
+          return (
+            <div key={it.key}>
+              <NoticeRow ev={it.ev} />
+            </div>
+          );
         if (it.kind === "error")
           return (
             <div key={it.key}>

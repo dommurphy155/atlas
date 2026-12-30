@@ -180,13 +180,24 @@ def resolve_cwd(owner: str, raw: str) -> str:
     """Effective cwd for a turn/session: a valid picked folder wins;
     empty, ``/`` or a since-deleted folder falls back to the default
     instead of spawning at root or crashing the turn."""
+    return resolve_cwd_notice(owner, raw)[0]
+
+
+def resolve_cwd_notice(owner: str, raw: str) -> tuple[str, str]:
+    """resolve_cwd plus a user-visible note when a picked folder has
+    vanished. Substituting another folder silently left the user
+    believing the agent was still working in the folder they picked;
+    the harness reports the new cwd to the model, but the human must
+    see the change too. Empty/root picks are not a disappearance."""
     raw = (raw or "").strip()
     if raw and raw != "/":
         try:
-            return validate_folder(raw)
+            return validate_folder(raw), ""
         except ValueError:
-            pass
-    return default_folder(owner)
+            cwd = default_folder(owner)
+            return cwd, (f"Folder {raw} no longer exists — "
+                         f"this chat is now working in {cwd}.")
+    return default_folder(owner), ""
 
 
 def _children(path: str):

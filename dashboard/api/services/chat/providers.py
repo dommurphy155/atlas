@@ -224,7 +224,7 @@ def _mode(turn: "Turn") -> str:
 
 
 def child_env(agent: str = "", mode: str = "", effort: str = "",
-              model: str = "") -> dict[str, str]:
+              model: str = "", cwd: str = "") -> dict[str, str]:
     """Environment for agent processes.
 
     Agents need a realistic environment (USER, TMPDIR, XDG_*, TZ, …) — a
@@ -234,6 +234,14 @@ def child_env(agent: str = "", mode: str = "", effort: str = "",
     dashboard.
     """
     env = dict(os.environ)
+    # PWD must name the folder the agent actually spawns in. Inheriting
+    # the dashboard's PWD (stale if it was launched from a shell) tells
+    # the model/tools a different folder than the process cwd. Unknown
+    # cwd: drop it — shells derive PWD from the real directory.
+    if cwd:
+        env["PWD"] = cwd
+    else:
+        env.pop("PWD", None)
     path = env.get("PATH", "")
     for d in _extra_paths():
         if d not in path:
@@ -500,6 +508,8 @@ class Turn:
     # [{id, kind, name, mime, path, images: [{path, mime}], note}].
     # Video arrives as extracted frame images; see attachments.py.
     attachments: list[dict[str, Any]] = field(default_factory=list)
+    # Pi only: explicit session file to resume (see pi_session_file).
+    session_file: str = ""
 
 
 # Ref/model/session-id values land in provider argv. Anything outside a
@@ -1528,6 +1538,53 @@ class HermesAdapter(Adapter):
 # ---------------------------------------------------------------------------
 # OpenCode
 # ---------------------------------------------------------------------------
+def opencode_relocate_session(ref: str, cwd: str) -> bool:
+    """Point an existing OpenCode session at ``cwd``. Returns True if
+    the stored directory changed.
+
+    OpenCode sessions remember their creation directory and resume
+    ignores both the process cwd and ``--dir`` (verified live: resume
+    in folder B still ran tools in folder A, fork included), so a
+    folder change in Atlas silently kept the agent in the old folder.
+    The directory is plain metadata in opencode.db (``session`` and
+    ``session_v2``); updating it before resume moves the session with
+    its history intact (also verified live). Best-effort: any failure
+    leaves resume as-is rather than breaking the turn.
+    """
+    if not ref or not cwd or not _safe_arg(ref):
+        return False
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    base = Path(xdg) if xdg else Path.home() / ".local" / "share"
+    db_path = base / "opencode" / "opencode.db"
+    if not db_path.is_file():
+        return False
+    import sqlite3
+
+    changed = False
+    try:
+        conn = sqlite3.connect(str(db_path), timeout=5)
+        try:
+            for table in ("session", "session_v2"):
+                try:
+                    row = conn.execute(
+                        f"SELECT directory FROM {table} WHERE id=?",
+                        (ref,)).fetchone()
+                except sqlite3.Error:
+                    continue
+                if row and row[0] != cwd:
+                    conn.execute(
+                        f"UPDATE {table} SET directory=?, path=? "
+                        "WHERE id=?",
+                        (cwd, cwd.lstrip("/"), ref))
+                    changed = True
+            conn.commit()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
+    return changed
+
+
 class OpenCodeAdapter(Adapter):
     """One-shot `opencode run --format json` per turn.
 
@@ -1559,6 +1616,10 @@ class OpenCodeAdapter(Adapter):
         if model and not _safe_arg(model):
             return None
         cmd = [exe, "run", "--format", "json", "--thinking"]
+        if turn.cwd:
+            # Explicit directory: spawn cwd alone is ignored on resume
+            # (session directory wins — see opencode_relocate_session).
+            cmd += ["--dir", turn.cwd]
         if _mode(turn) in ("approve_for_me", "full"):
             cmd.append("--auto")
         if model:
@@ -1660,6 +1721,31 @@ class OpenCodeAdapter(Adapter):
 
 
 
+def pi_session_file(ref: str) -> str:
+    """Existing Pi session file for ``ref``, wherever it was created.
+
+    Pi stores sessions under a per-cwd slug
+    (``~/.pi/agent/sessions/--root-atlas--/<ts>_<id>.jsonl``) and
+    ``--session-id`` only looks in the *current* folder's slug, so
+    changing a chat's folder silently started a fresh, empty Pi
+    conversation. ``--session <path>`` resumes the exact file from
+    any cwd (verified live), so Atlas resolves the file itself and
+    history follows the chat across folder changes. Newest match
+    wins if the old behaviour already forked the id across slugs.
+    """
+    if not ref or not _safe_arg(ref):
+        return ""
+    base = Path.home() / ".pi" / "agent" / "sessions"
+    try:
+        hits = [p for p in base.glob(f"*/*_{ref}.jsonl") if p.is_file()]
+        hits += [p for p in base.glob(f"*/{ref}.jsonl") if p.is_file()]
+    except OSError:
+        return ""
+    if not hits:
+        return ""
+    return str(max(hits, key=lambda p: p.stat().st_mtime))
+
+
 # ---------------------------------------------------------------------------
 # Pi (Earendil)
 # ---------------------------------------------------------------------------
@@ -1707,15 +1793,21 @@ class PiAdapter(Adapter):
         else:
             cmd = [exe, "--offline", "--mode", "json", "-p",
                    "--model", "atlas/atlas"]
-        if ref:
+        if turn.session_file and os.path.isfile(turn.session_file):
+            # Resume the exact file: --session-id alone would look in
+            # the current folder's slug and silently lose history
+            # after a folder change (see pi_session_file).
+            cmd += ["--session", turn.session_file]
+        elif ref:
             cmd += ["--session-id", ref]
         if _mode(turn) == "ask":
             cmd.append("--no-tools")
         if turn.effort in ("low", "medium", "high", "xhigh", "max"):
             cmd += ["--thinking", turn.effort]
-        # `--` ends option parsing: a prompt starting with "-" is a
-        # message, never a flag.
-        cmd += ["--", prompt]
+        # No `--` separator: current Pi rejects it ("Unknown option:
+        # --"), which failed every Pi turn. A prompt starting with
+        # "-" gets a leading space so it stays a message, not a flag.
+        cmd.append(prompt if not prompt.startswith("-") else " " + prompt)
         return cmd
 
     def parse(self, line: str) -> list[Event]:
@@ -1818,4 +1910,5 @@ __all__ = ["Adapter", "Event", "Turn", "get", "names", "which", "child_env",
            "ClaudeAdapter", "CodexAdapter", "HermesAdapter", "OpenCodeAdapter", "PiAdapter",
            "codex_policy", "codex_sandbox_policy", "codex_thread_params",
            "codex_turn_params", "codex_approval_result",
-           "hermes_acp_available", "hermes_approval_record"]
+           "hermes_acp_available", "hermes_approval_record", "pi_session_file",
+           "opencode_relocate_session"]

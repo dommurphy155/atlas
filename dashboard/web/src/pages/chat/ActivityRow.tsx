@@ -106,6 +106,25 @@ export function ErrorRow({ ev }: { ev: ChatEvent }) {
   );
 }
 
+/* An Atlas transcript note (e.g. the picked folder vanished and the
+   chat moved): visible, calm, not a failure. */
+export function NoticeRow({ ev }: { ev: ChatEvent }) {
+  const text = ev.text || ev.meta || "";
+  return (
+    <div className="chat-act">
+      <div className="chat-act-head static">
+        <Info size={13} strokeWidth={1.75} />
+        <span className="chat-act-label">Note</span>
+      </div>
+      {text && (
+        <div className="chat-act-body">
+          <pre className="chat-act-v mono">{text}</pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function iconFor(name: string) {
   const n = name.toLowerCase();
   if (n.includes("read")) return <Search size={12} strokeWidth={1.75} />;

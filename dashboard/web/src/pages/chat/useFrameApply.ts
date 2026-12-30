@@ -246,6 +246,18 @@ export function useFrameApply(deps: FrameDeps) {
             },
           ];
           break;
+        case "notice":
+          next.events = [
+            ...cur.events,
+            {
+              id: str(f.id) || `nt-${cur.events.length}`,
+              session_id: sid,
+              kind: "notice",
+              text: optStr(f.message) || optStr(f.text),
+              ts: Date.now() / 1000,
+            },
+          ];
+          break;
         case "error":
           next.events = [
             ...cur.events,
