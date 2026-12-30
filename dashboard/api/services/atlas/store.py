@@ -182,6 +182,7 @@ SETTING_DEFAULTS: dict[str, str] = {
     "atlas_whisper_model": "tiny.en",
     "atlas_edge_voice": "en-GB-RyanNeural",
     "atlas_piper_voice": "",
+    "atlas_kokoro_voice": "bm_george",  # Kokoro en-GB male; bf_emma etc.
 }
 
 SETTING_KEYS = frozenset(SETTING_DEFAULTS)
@@ -270,14 +271,16 @@ def validate_settings(values: dict[str, Any]) -> dict[str, str]:
                 v += ".md"
         elif key in ("atlas_stt_model", "atlas_tts_model", "atlas_tts_voice",
                      "atlas_voice_provider", "atlas_stt_provider",
-                     "atlas_whisper_model", "atlas_edge_voice"):
+                     "atlas_whisper_model", "atlas_edge_voice",
+                     "atlas_kokoro_voice"):
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", v):
                 raise ValueError(f"{key} is invalid")
             if key == "atlas_voice_provider" and v not in (
-                    "auto", "edge", "piper", "openai", "browser"):
+                    "auto", "edge", "piper", "kokoro", "openai",
+                    "browser"):
                 raise ValueError(
                     "atlas_voice_provider must be auto, edge, piper, "
-                    "openai or browser")
+                    "kokoro, openai or browser")
             if key == "atlas_stt_provider" and v not in (
                     "auto", "whisper", "openai", "browser"):
                 raise ValueError(

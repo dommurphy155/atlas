@@ -191,9 +191,41 @@ class TestTtsChain:
         monkeypatch.setattr(voice, "_has_module", lambda name: False)
         monkeypatch.setattr(voice, "_piper_voice_path",
                             lambda settings=None: "")
+        monkeypatch.setattr(voice, "_kokoro_paths",
+                            lambda settings=None: None)
         monkeypatch.setattr(voice, "_api_key", lambda: "")
         with pytest.raises(voice.VoiceNotConfigured):
             asyncio.run(voice.tts("All idle."))
+
+    def test_kokoro_pin_and_auto_never_leads(self, atlas_db, monkeypatch):
+        # Kokoro measured RTF 1.75-2.86 on the VPS: explicit pin
+        # works, auto still leads with Edge.
+        from dashboard.api.services.atlas import store, voice
+        monkeypatch.setattr(voice, "_has_module", lambda name: True)
+        monkeypatch.setattr(
+            voice, "_kokoro_paths",
+            lambda settings=None: ("/m/kokoro-v1.0.onnx", "/m/voices.bin"))
+        monkeypatch.setattr(
+            voice, "_tts_kokoro_sync",
+            lambda text, voice_name, paths:
+                f"RIFF:{voice_name}:{text}".encode())
+
+        async def fake_edge(text, voice_name):
+            return b"mp3-edge"
+
+        monkeypatch.setattr(voice, "_tts_edge", fake_edge)
+        _a, _ct, provider, _l = asyncio.run(voice.tts("All idle."))
+        assert provider == "edge"
+        store.set_settings({"atlas_voice_provider": "kokoro"})
+        audio, content_type, provider, _l = asyncio.run(
+            voice.tts("All idle."))
+        assert provider == "kokoro"
+        assert content_type == "audio/wav"
+        assert b"bm_george" in audio
+        status = voice.status()
+        assert status["tts"]["ready"] == "kokoro"
+        assert status["tts"]["local"] is True
+        assert status["tts"]["voice"] == "bm_george"
 
     def test_status_reports_ready_legs(self, atlas_db, monkeypatch):
         from dashboard.api.services.atlas import voice

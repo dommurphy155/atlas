@@ -10,3 +10,6 @@
 faster-whisper==1.2.1   # local STT (CTranslate2 int8); model ~75MB tiny.en
 edge-tts==7.4.3         # Microsoft Edge neural TTS, no key
 piper-tts==1.6.0        # local TTS fallback; needs a voice .onnx (~63MB)
+kokoro-onnx==0.7.0      # Kokoro-82M local TTS (Apache-2.0); needs kokoro-v1.0.onnx
+                        # (~311MB) + voices-v1.0.bin (~27MB) in <voice-models>/kokoro/
+                        # Measured RTF 1.75-2.86 on 6-vCPU VPS: opt-in pin, not auto lead

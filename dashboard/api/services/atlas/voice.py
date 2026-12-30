@@ -10,7 +10,12 @@ both default ``auto``):
 * TTS auto: Microsoft Edge neural voices via the ``edge-tts``
   package (no key; measured first-audio ~0.6-1.3s on the same VPS)
   -> local Piper when a voice model is present (fully offline,
-  licence-clean) -> OpenAI TTS when a key is configured -> browser.
+  licence-clean) -> local Kokoro-82M when its ONNX model is present
+  -> OpenAI TTS when a key is configured -> browser. Kokoro is
+  Apache-2.0 with 54 voices (8 en-GB) and sounds better than Piper,
+  but measured RTF 1.75-2.86 on Dominic's 6-vCPU VPS (4.3s for a
+  1.5s clause) — far too slow to lead a live call, so it is an
+  explicit pin / late fallback, never the auto default.
 
 Caveats, stated plainly: ``edge-tts`` talks to Edge Read Aloud's
 unofficial endpoint. It is not a Microsoft API, carries no commercial
@@ -104,6 +109,7 @@ def status() -> dict[str, Any]:
     whisper = _has_module("faster_whisper")
     edge = _has_module("edge_tts")
     piper = _has_module("piper") and bool(_piper_voice_path(settings))
+    kokoro = _has_module("kokoro_onnx") and bool(_kokoro_paths(settings))
     openai = bool(_api_key())
     # Fast lane: a Groq key (env only) opts STT into hosted Whisper
     # Turbo (~216x realtime) ahead of local tiny.en.
@@ -113,12 +119,13 @@ def status() -> dict[str, Any]:
                  "whisper": ["whisper"], "openai": ["openai"],
                  "groq": ["groq"],
                  "browser": []}.get(stt_provider, ["whisper", "openai"])
-    tts_chain = {"auto": ["edge", "piper", "openai"],
+    tts_chain = {"auto": ["edge", "piper", "kokoro", "openai"],
                  "edge": ["edge"], "piper": ["piper"],
+                 "kokoro": ["kokoro"],
                  "openai": ["openai"], "browser": []}.get(
-                     tts_provider, ["edge", "piper", "openai"])
+                     tts_provider, ["edge", "piper", "kokoro", "openai"])
     available = {"whisper": whisper, "groq": groq, "edge": edge,
-                 "piper": piper, "openai": openai}
+                 "piper": piper, "kokoro": kokoro, "openai": openai}
     stt_ready = next((p for p in stt_chain if available.get(p)), "")
     if stt_ready == "whisper":
         warmup()
@@ -129,9 +136,11 @@ def status() -> dict[str, Any]:
                 "model": settings.get("atlas_whisper_model") or "tiny.en",
                 "local": stt_ready == "whisper"},
         "tts": {"provider": tts_provider, "ready": tts_ready,
-                "voice": (settings.get("atlas_edge_voice")
+                "voice": (settings.get("atlas_kokoro_voice")
+                          or "bm_george") if tts_ready == "kokoro" else
+                         (settings.get("atlas_edge_voice")
                           or "en-GB-RyanNeural"),
-                "local": tts_ready == "piper"},
+                "local": tts_ready in ("piper", "kokoro")},
     }
 
 
@@ -412,6 +421,53 @@ def _tts_piper_sync(text: str, voice_path: str) -> bytes:
         return buf.getvalue()
 
 
+def _kokoro_paths(settings: dict[str, str] | None = None) -> tuple[str, str] | None:
+    """(model, voices) ONNX files, else None. Env ATLAS_KOKORO_DIR
+    wins; default is <voice-models>/kokoro/ beside the whisper cache.
+    Files are operator-installed (~311MB fp32 + 27MB voices); Atlas
+    never downloads them as a side effect."""
+    dirs = []
+    env = os.environ.get("ATLAS_KOKORO_DIR", "").strip()
+    if env:
+        dirs.append(Path(env).expanduser())
+    dirs.append(Path(_model_dir()) / "kokoro")
+    for d in dirs:
+        model, voices = d / "kokoro-v1.0.onnx", d / "voices-v1.0.bin"
+        if model.is_file() and voices.is_file():
+            return str(model), str(voices)
+    return None
+
+
+_kokoro_lock = threading.Lock()
+_kokoro_model: Any = None
+_kokoro_paths_loaded: tuple[str, str] | None = None
+
+
+def _tts_kokoro_sync(text: str, voice_name: str,
+                     paths: tuple[str, str]) -> bytes:
+    global _kokoro_model, _kokoro_paths_loaded
+    # Serialise: one model instance, and synthesis saturates the CPU
+    # anyway (measured 600% during bench) — parallel legs only thrash.
+    with _kokoro_lock:
+        if _kokoro_model is None or _kokoro_paths_loaded != paths:
+            from kokoro_onnx import Kokoro
+            _kokoro_model = Kokoro(paths[0], paths[1])
+            _kokoro_paths_loaded = paths
+        lang = "en-gb" if voice_name.startswith("b") else "en-us"
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(24000)
+            for sentence in _sentences(text):
+                samples, _sr = _kokoro_model.create(
+                    sentence, voice=voice_name, speed=1.0, lang=lang)
+                import numpy as np
+                pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2")
+                wf.writeframes(pcm.tobytes())
+        return buf.getvalue()
+
+
 async def _tts_openai(text: str) -> bytes:
     key = _api_key()
     if not key:
@@ -446,9 +502,11 @@ async def tts(text: str) -> tuple[bytes, str, str, int]:
         raise VoiceUpstreamError("empty text")
     settings = _settings()
     provider = settings.get("atlas_voice_provider") or "auto"
-    chain = {"auto": ["edge", "piper", "openai"], "edge": ["edge"],
-             "piper": ["piper"], "openai": ["openai"],
-             "browser": []}.get(provider, ["edge", "piper", "openai"])
+    chain = {"auto": ["edge", "piper", "kokoro", "openai"],
+             "edge": ["edge"], "piper": ["piper"],
+             "kokoro": ["kokoro"], "openai": ["openai"],
+             "browser": []}.get(
+                 provider, ["edge", "piper", "kokoro", "openai"])
     started = time.monotonic()
     errors: list[str] = []
     attempted = False
@@ -473,6 +531,18 @@ async def tts(text: str) -> tuple[bytes, str, str, int]:
                 audio = await asyncio.to_thread(
                     _tts_piper_sync, text, voice_path)
                 return audio, "audio/wav", "piper", round(
+                    (time.monotonic() - started) * 1000)
+            if leg == "kokoro":
+                paths = _kokoro_paths(settings)
+                if not _has_module("kokoro_onnx") or not paths:
+                    errors.append("kokoro model not installed")
+                    continue
+                attempted = True
+                audio = await asyncio.to_thread(
+                    _tts_kokoro_sync, text,
+                    settings.get("atlas_kokoro_voice") or "bm_george",
+                    paths)
+                return audio, "audio/wav", "kokoro", round(
                     (time.monotonic() - started) * 1000)
             if not _api_key():
                 errors.append("no OpenAI key configured for voice")
