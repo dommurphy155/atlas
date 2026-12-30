@@ -66,6 +66,24 @@ class TestVoiceBrainExclusion:
         assert voice.selected is None
         assert "voice lane" in voice.reason
 
+    def test_tilde_glm_pin_rejected_for_voice(self, atlas_db):
+        # OpenRouter's real GLM id starts with "~" (~z-ai/glm-latest:free).
+        # The pin parser must accept it so the voice gate can refuse it,
+        # instead of silently treating the pin as Auto.
+        from dashboard.api.services.atlas import brain
+        from dashboard.api.services.chat.agents import parse_atlas_pin
+        assert parse_atlas_pin("openrouter/~z-ai/glm-latest:free") == (
+            "openrouter", "~z-ai/glm-latest:free")
+        voice = brain.choose(
+            "voice", pin="openrouter/~z-ai/glm-latest:free",
+            candidates=[_cand(provider="openrouter",
+                              model="~z-ai/glm-latest:free",
+                              tier="free", cost_class="free"),
+                        _cand(model="nvidia/nemotron-3.5-lightning:free")],
+            excluded=[])
+        assert voice.selected is None
+        assert "voice lane" in voice.reason
+
     def test_slow_planner_shapes_excluded(self):
         from dashboard.api.services.atlas.brain import voice_excluded_reason
         for model in ("nvidia/nemotron-3-ultra-550b-a55b:free",

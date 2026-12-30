@@ -104,7 +104,8 @@ export default function BrainPill({
             // paid boundary answer honestly instead of pinning a
             // brain that can never run.
             const check = parseBrain(await api.atlasBrain(lane, next));
-            if (!check || !check.available) {
+            if (!check || !check.available ||
+                check.provider !== provider || check.model !== model) {
               return check?.reason
                 ? `Can't pin that for ${lane}: ${check.reason}`
                 : `Can't pin that for ${lane} — the brain router refused it.`;

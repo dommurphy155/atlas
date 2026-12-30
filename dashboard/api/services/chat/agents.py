@@ -37,7 +37,7 @@ def is_harness(agent: str) -> bool:
 # proxy request body, never argv, but keep a conservative charset so a
 # stored pin can never smuggle whitespace/control characters downstream.
 _PIN_PROVIDER_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
-_PIN_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]{0,199}$")
+_PIN_MODEL_RE = re.compile(r"^[~A-Za-z0-9][A-Za-z0-9._:/@+~\[\]-]{0,199}$")
 
 
 def parse_atlas_pin(model: str) -> tuple[str, str] | None:

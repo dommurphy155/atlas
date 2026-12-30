@@ -45,6 +45,7 @@ test("top pill and brain pill both use the shared dropdown", () => {
   // Voice-lane pin is checked with the router before pinning.
   assert.match(brainPill, /api\.atlasBrain\(lane, next\)/);
   assert.match(brainPill, /Can't pin that for/);
+  assert.match(brainPill, /check\.provider !== provider/);
 });
 
 test("keyboard: Escape closes, arrows move, search is labelled", () => {
