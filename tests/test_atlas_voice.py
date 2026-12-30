@@ -270,6 +270,8 @@ class TestVoiceRoutes:
             return b"fake-mp3-bytes"
 
         monkeypatch.setattr(voice, "_tts_edge", fake_edge)
+        monkeypatch.setattr(voice, "_piper_voice_path",
+                            lambda settings=None: "")
         client = signed_in_client("correct horse battery", step_up=False)
         resp = client.post("/api/chat/atlas/voice/transcribe", json={
             "audio_base64": base64.b64encode(b"audio").decode(),
@@ -614,6 +616,8 @@ class TestFillerAudio:
             return f"mp3:{text}".encode()
 
         monkeypatch.setattr(voice, "_tts_edge", fake_edge)
+        monkeypatch.setattr(voice, "_piper_voice_path",
+                            lambda settings=None: "")
         audio, ctype, provider, hit = asyncio.run(voice.filler_audio(0))
         assert (provider, hit) == ("edge", False)
         assert audio == b"mp3:One moment."
@@ -647,6 +651,8 @@ class TestFillerAudio:
             return b"mp3-filler"
 
         monkeypatch.setattr(voice, "_tts_edge", fake_edge)
+        monkeypatch.setattr(voice, "_piper_voice_path",
+                            lambda settings=None: "")
         client = signed_in_client("correct horse battery", step_up=False)
 
         resp = client.post("/api/chat/atlas/voice/transcribe/partial",
