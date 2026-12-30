@@ -330,3 +330,31 @@ test("call screen: brain dropdown, unlocked TTS audio, in-call speaks", () => {
   const css = read("src/styles/shell.css");
   assert.match(css, /\.model-dropdown-panel \{\n  position:fixed; z-index:120;/);
 });
+
+test("agent-name correction: Jonas Clor -> ask Claude", () => {
+  assert.equal(
+    op.correctAgentNames("Jonas Clor to read the Codex and Atlas folder"),
+    "ask Claude to read the Codex and Atlas folder");
+  assert.equal(op.correctAgentNames("ask clor to check"),
+    "ask Claude to check");
+  assert.equal(op.correctAgentNames("tell claw to fix it"),
+    "tell Claude to fix it");
+  assert.equal(op.correctAgentNames("Jonas is coming for tea"),
+    "Jonas is coming for tea");
+  assert.equal(op.correctAgentNames("the cloud is grey"),
+    "the cloud is grey");
+});
+
+test("CSRF stale-cookie recovery: refresh + retry once in api client", () => {
+  const api = readFileSync("src/lib/api.ts", "utf8");
+  assert.match(api, /export function refreshCsrf/);
+  assert.match(api, /\/api\/auth\/me/);
+  assert.match(api, /isCsrfError/);
+  // Both JSON (STT) and blob (TTS) paths retry after refresh.
+  assert.match(api, /reqOnce/);
+  assert.match(api, /reqBlobOnce/);
+  assert.match(api, /session security token went stale/);
+  const voice = readFileSync(
+    "src/pages/chat/atlas/useOperatorVoice.ts", "utf8");
+  assert.match(voice, /correctAgentNames\(text\.trim\(\)\)/);
+});

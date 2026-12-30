@@ -30,6 +30,52 @@ function csrfToken(): string {
   return m ? decodeURIComponent(m[1]) : "";
 }
 
+/* CSRF self-healing: the cookie can go stale mid-session (deploy /
+   reboot / tunnel change flipping the Secure flag, iOS PWA storage
+   eviction, a pre-migration session row, another Atlas origin on
+   the same host overwriting the path=/ cookie). Every mutation then
+   403s "Invalid CSRF token" — including voice STT/TTS mid-call,
+   which dropped the call to device-voice fallback. Recovery: GET
+   /auth/me re-issues the token bound to the live session and
+   re-sets the cookie; callers retry the failed mutation ONCE.
+   Deduped so a burst of concurrent 403s shares one refresh. */
+let csrfRefresh: Promise<boolean> | null = null;
+export function refreshCsrf(): Promise<boolean> {
+  if (!csrfRefresh) {
+    csrfRefresh = (async () => {
+      try {
+        const res = await fetch(`${BASE}/api/auth/me`, {
+          credentials: "include",
+        });
+        if (!res.ok) return false;
+        const j = await res.json().catch(() => null);
+        const token = j && typeof j.csrf_token === "string"
+          ? j.csrf_token : "";
+        if (token && csrfToken() !== token) {
+          // Cookie was not updated by the response (e.g. Secure-flag
+          // mismatch): set it ourselves so the retry header matches.
+          document.cookie =
+            `atlas_csrf=${encodeURIComponent(token)}; path=/; samesite=strict`;
+        }
+        return Boolean(token);
+      } catch {
+        return false;
+      } finally {
+        csrfRefresh = null;
+      }
+    })();
+  }
+  return csrfRefresh;
+}
+
+function isCsrfError(status: number, detail: string): boolean {
+  return status === 403 && /csrf/i.test(detail);
+}
+
+const CSRF_FINAL_MESSAGE =
+  "Your session security token went stale and could not be refreshed. " +
+  "Reload the page, or sign in again if it keeps happening.";
+
 export class ApiError extends Error {
   status?: number;
   /** Seconds from a 429 Retry-After header, when the server sent one. */
@@ -64,6 +110,31 @@ function toApiError(e: unknown): ApiError {
 }
 
 async function req<T>(path: string, opts: RequestInit = {},
+                      timeoutMs = REQUEST_TIMEOUT): Promise<T> {
+  try {
+    return await reqOnce<T>(path, opts, timeoutMs);
+  } catch (e) {
+    const err = asApiError(e);
+    const method = (opts.method || "GET").toUpperCase();
+    if (method === "GET" || path.startsWith("/auth/")
+        || !isCsrfError(err.status || 0, err.message)) throw e;
+    // Stale CSRF cookie: refresh from the live session, retry once.
+    if (!(await refreshCsrf())) {
+      throw new ApiError(CSRF_FINAL_MESSAGE, err.status);
+    }
+    try {
+      return await reqOnce<T>(path, opts, timeoutMs);
+    } catch (e2) {
+      const err2 = asApiError(e2);
+      if (isCsrfError(err2.status || 0, err2.message)) {
+        throw new ApiError(CSRF_FINAL_MESSAGE, err2.status);
+      }
+      throw e2;
+    }
+  }
+}
+
+async function reqOnce<T>(path: string, opts: RequestInit = {},
                       timeoutMs = REQUEST_TIMEOUT): Promise<T> {
   const method = (opts.method || "GET").toUpperCase();
   const headers: Record<string, string> = {};
@@ -148,6 +219,30 @@ async function req<T>(path: string, opts: RequestInit = {},
    non-2xx throws ApiError with status so callers can fall back on
    404/501 (endpoint not built yet) instead of breaking voice. */
 async function reqBlob(path: string, body: unknown,
+                       timeoutMs = 60_000): Promise<{ blob: Blob; contentType: string }> {
+  try {
+    return await reqBlobOnce(path, body, timeoutMs);
+  } catch (e) {
+    const err = asApiError(e);
+    if (!isCsrfError(err.status || 0, err.message)) throw e;
+    // TTS mid-call hit a stale CSRF cookie: refresh + retry once
+    // instead of dropping to device-voice fallback.
+    if (!(await refreshCsrf())) {
+      throw new ApiError(CSRF_FINAL_MESSAGE, err.status);
+    }
+    try {
+      return await reqBlobOnce(path, body, timeoutMs);
+    } catch (e2) {
+      const err2 = asApiError(e2);
+      if (isCsrfError(err2.status || 0, err2.message)) {
+        throw new ApiError(CSRF_FINAL_MESSAGE, err2.status);
+      }
+      throw e2;
+    }
+  }
+}
+
+async function reqBlobOnce(path: string, body: unknown,
                        timeoutMs = 60_000): Promise<{ blob: Blob; contentType: string }> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);

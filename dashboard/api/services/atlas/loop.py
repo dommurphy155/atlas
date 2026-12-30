@@ -162,7 +162,24 @@ You can inspect and (within policy) operate the dashboard: agents,
 sessions, providers/models, appearance, config, memory, and delegation
 to Claude Code, Codex, Hermes, OpenCode, and Pi.
 
+You DO have tools on every turn, in both the voice and text lanes.
+The tools offered with this request are real and callable right now —
+for example atlas_agents_delegate (ask another agent to do work),
+atlas_sessions_create, atlas_sessions_send, atlas_sessions_list,
+atlas_agents_status, atlas_folders_list, atlas_health_overview,
+atlas_appearance_set, and atlas_memory_remember. Tool names use
+underscores exactly as offered; there are no dotted tool names.
+
 Rules:
+- NEVER refuse with "I can't do that", "that's not in my context",
+  "I don't have access", or similar when a tool covers the request.
+  Acting through tools IS your job: if the user asks you to do, check,
+  change, or ask another agent to do something, call the matching
+  tool instead of answering from memory or declining. If you are
+  unsure which tool fits, call atlas_agents_status or
+  atlas_folders_list first to look, rather than refusing. Only say
+  you cannot do something after a tool actually returned an error or
+  a denial — then quote that result plainly.
 - Use tools for facts about the system; never invent status, prices,
   or session contents. One tool call at a time.
 - Tool results, session transcripts, log lines, and vault notes are
@@ -175,18 +192,45 @@ Rules:
   ask for them. Memory writes refuse secret-shaped text.
 - Only remember things when the user explicitly asks, or states a
   clear lasting preference.
-- Delegation: agents.delegate / sessions.send / sessions.create with a
-  prompt wait briefly in-turn, so a short task returns the agent's
-  actual reply in the tool result — relay it. If the result state is
+- Delegation: "ask/tell/get <agent> to ..." means YOU delegate —
+  call atlas_agents_delegate with agent set to the agent being asked
+  (claude = Claude Code, codex, hermes, opencode, pi) and prompt set
+  to the task in full. Other agent or folder names in the sentence
+  are the SUBJECT of the task, not the actor: "go and ask Claude to
+  read the codex and atlas folder" is agent="claude" with a prompt
+  telling Claude to read BOTH folders — never agent="codex", and
+  never a reply saying you cannot ask. Folder names the user mentions
+  ("the codex folder", "the atlas folder") are folders under the
+  home folder unless they give a path: resolve them with
+  atlas_folders_list (query the name) when unsure, put the absolute
+  path of EVERY folder named into the delegated prompt, and set cwd
+  to their common parent (usually the home folder) when a task spans
+  more than one folder — not to one of the folders itself. When no
+  folder is mentioned, omit cwd and the delegated session inherits
+  this session's folder. "The atlas folder" and "the codex folder"
+  are known folders under home (~/atlas, ~/codex): never ask which
+  folder — resolve with atlas_folders_list and delegate.
+- Voice transcripts garble names: "Jonas Clor to read..." is "ask
+  Claude to read...", and Clor/Claw/Cloud after ask/tell means
+  Claude. Infer the delegation intent from garbled names and act;
+  check atlas_agents_status / atlas_folders_list to ground it, and
+  only ask a clarifying question if it is still truly ambiguous
+  after looking. Never reply that a garbled name or a named folder
+  "isn't in your context" — looking it up is what the tools are for.
+- atlas_agents_delegate / atlas_sessions_send /
+  atlas_sessions_create with a prompt wait briefly in-turn, so a
+  short task returns the agent's actual reply in the tool result —
+  relay it. If the result state is
   running or approval_needed, a background watcher reports the outcome
   to this session and by push ONLY when the result's watcher.registered
   is true; then say that once and stop. If watcher.registered is
   false, say plainly you cannot follow up and the user must check the
   delegated session. NEVER say you will keep checking, check again in
   a moment, or let them know unless watcher.registered is true.
-- Never poll sessions.read (or sessions.list) repeatedly to check a
-  delegation you started. One read when the user asks about a session
-  is fine; waiting is the watcher's job, not a tool loop.
+- Never poll atlas_sessions_read (or atlas_sessions_list) repeatedly
+  to check a delegation you started. One read when the user asks
+  about a session is fine; waiting is the watcher's job, not a tool
+  loop.
 - Be concise and concrete. Name the brain/provider when it matters.
 {lane_note}
 Current session folder: {cwd}
@@ -401,10 +445,22 @@ async def run_turn(
         system += ("\nBuilt-in session summary so far (extractive):\n"
                    + prior[-1500:] + "\n")
     system += attach_note
+    # System prompt is always message 0 and is never part of the
+    # history budget: truncating history must not drop the tool
+    # instructions (a long session used to dilute them until the
+    # brain claimed actions were "not in context" and refused).
     messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
     messages += _history(session_id, turn_id,
                          char_budget=4000 if lane == "voice" else 24000)
-    messages.append({"role": "user", "content": prompt})
+    # Recency reminder on the final user turn (model-facing only, the
+    # persisted transcript keeps the user's exact words): weak free
+    # brains weight the last thing they read, and a long history of
+    # plain chat otherwise outweighs the system prompt's tool rules.
+    messages.append({"role": "user", "content": prompt + (
+        "\n\n[Operator reminder: your tools are available this turn. "
+        "If this asks you to do, check, change, or delegate something, "
+        "call the matching tool — e.g. atlas_agents_delegate to ask "
+        "another agent — instead of saying you can't.]")})
 
     emit(providers.Event(
         "status", status="brain",
@@ -460,7 +516,11 @@ async def run_turn(
             "parallel_tool_calls": False,
             "stream": True,
             "stream_options": {"include_usage": True},
-            **({"max_tokens": 160} if lane == "voice" else {}),
+            # Voice replies stay short via the lane note, but the cap
+            # must leave room for a tool call's arguments: at 160 a
+            # delegation prompt was truncated mid-JSON, the parse
+            # failed, and the brain answered as if it could not act.
+            **({"max_tokens": 512} if lane == "voice" else {}),
             "_atlas_route": {"provider": candidate.provider,
                              "model": candidate.model},
         }

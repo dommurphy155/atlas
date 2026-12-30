@@ -348,6 +348,39 @@ def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def csrf_for_session(sid: str) -> str:
+    """The CSRF token bound to session ``sid``, minting+persisting
+    one if the row has none.
+
+    Sessions minted before the v3 migration carry csrf_token=NULL:
+    still valid for reads, but every mutation failed "Invalid CSRF
+    token" forever, with no recovery short of logging out. The same
+    healing covers a lost/overwritten CSRF cookie (iOS PWA storage
+    eviction, Secure-flag flip across a deploy/tunnel change, a
+    second Atlas origin on the same host): /auth/me re-issues the
+    session's real token so the frontend can refresh + retry once
+    instead of surfacing the raw error mid-call. Returns "" for an
+    unknown/revoked session — never mints for a dead session.
+    """
+    if not sid:
+        return ""
+    digest = _hash_token(sid)
+    with db.write_lock() as conn:
+        row = conn.execute(
+            "SELECT csrf_token FROM sessions WHERE id = ? AND revoked = 0",
+            (digest,),
+        ).fetchone()
+        if row is None:
+            return ""
+        if row["csrf_token"]:
+            return str(row["csrf_token"])
+        token = secrets.token_urlsafe(32)
+        conn.execute(
+            "UPDATE sessions SET csrf_token = ? WHERE id = ?",
+            (token, digest))
+        return token
+
+
 def csrf_valid(sid: str, token: str) -> bool:
     """True only if ``token`` is the CSRF value issued to session ``sid``.
 

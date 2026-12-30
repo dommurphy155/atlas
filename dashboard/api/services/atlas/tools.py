@@ -992,7 +992,7 @@ async def _delegate_flow(ctx: ToolContext, row: dict[str, Any],
         result["instruction"] = (
             "The delegated turn finished inside this turn. Relay its "
             "reply (or failure) to the user now; do not poll "
-            "sessions.read and do not promise further follow-up.")
+            "atlas_sessions_read and do not promise further follow-up.")
     elif state == "approval_needed":
         result["delegation"]["approvals"] = snap.get("approvals") or []
         result["instruction"] = (
@@ -1011,7 +1011,7 @@ async def _delegate_flow(ctx: ToolContext, row: dict[str, Any],
             "watcher is registered: it will append the result to this "
             "session and push-notify the user on completion, failure, "
             "or approval-needed. Tell the user that, then stop — do "
-            "not poll sessions.read and do not say you will keep "
+            "not poll atlas_sessions_read and do not say you will keep "
             "checking in this turn."
             if watch is not None else
             "Still running, but the background watcher could NOT be "
@@ -1027,17 +1027,41 @@ async def _delegate_flow(ctx: ToolContext, row: dict[str, Any],
 _DELEGATE_TASKS: set = set()
 
 
+_AGENT_ALIASES = {
+    "claude-code": "claude", "claude_code": "claude",
+    "claude code": "claude", "claudecode": "claude",
+    "open-code": "opencode", "open_code": "opencode",
+    "open code": "opencode",
+}
+
+
+def _normalise_agent(raw: Any) -> str:
+    agent = str(raw or "").strip().lower()
+    return _AGENT_ALIASES.get(agent, agent)
+
+
 def _create_session(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     from ..chat import folders
     from ..chat import store as chat_store
     from ..chat.agents import RUNNABLE_AGENTS
-    agent = str(args.get("agent") or "").lower()
+    agent = _normalise_agent(args.get("agent"))
     if agent not in RUNNABLE_AGENTS:
         raise ValueError(f"unknown agent {agent!r}")
     owner = _owner(ctx)
     cwd_raw = str(args.get("cwd") or "").strip()
-    cwd = folders.validate_folder(cwd_raw) if cwd_raw \
-        else folders.default_folder(owner)
+    if cwd_raw:
+        cwd = folders.validate_folder(cwd_raw)
+    elif ctx.cwd:
+        # Inherit the operator session's folder. Falling back to the
+        # most-recent folder sent delegations to whatever folder was
+        # used last, so "read the codex and atlas folder" ran in an
+        # unrelated cwd and read the wrong thing.
+        try:
+            cwd = folders.validate_folder(ctx.cwd)
+        except ValueError:
+            cwd = folders.default_folder(owner)
+    else:
+        cwd = folders.default_folder(owner)
     mode = str(args.get("permission_mode") or "").strip().lower()
     if mode and mode not in chat_store.PERMISSION_MODES:
         raise ValueError("unsupported permission_mode")
@@ -1089,9 +1113,14 @@ async def _agents_delegate(ctx: ToolContext, args: dict[str, Any]) -> dict[str, 
     # Delegation prompt is assembled here from the operator's intent;
     # any quoted untrusted content stays delimited inside it.
     created = await asyncio.to_thread(_create_session, ctx, args)
+    from ..chat import folders
     framed = (f"[Delegated by Atlas Operator on behalf of the user. "
-              f"Work in {created.get('cwd') or 'the session folder'}.]\n\n"
-              f"{prompt}")
+              f"Work in {created.get('cwd') or 'the session folder'}. "
+              f"Home folder is {folders.home_dir()}: folder names in "
+              f"the task (e.g. 'the codex folder', 'the atlas "
+              f"folder') mean {folders.home_dir()}/codex and "
+              f"{folders.home_dir()}/atlas unless a full path is "
+              f"given.]\n\n{prompt}")
     flow = await _delegate_flow(ctx, created, framed)
     return {"session": _session_public(created, _busy_ids()), **flow,
             "card": {"kind": "delegation", "title": "Delegated",
@@ -1381,7 +1410,9 @@ for _spec in [
              _models_catalogue),
     ToolSpec("atlas.folders.list", 0,
              "Home, default, and recent working folders; optional "
-             "folder search query.",
+             "folder search query. Use this to resolve a folder the "
+             "user named ('the codex folder', 'the atlas folder') to "
+             "an absolute path instead of asking which folder.",
              _schema({"query": _STR}), _folders_list, card="folders"),
     ToolSpec("atlas.approvals.pending", 0,
              "Approval cards currently waiting on the user.",
@@ -1512,7 +1543,13 @@ for _spec in [
     # T2 consequential reversible
     ToolSpec("atlas.agents.delegate", 2,
              "Delegate a task: create a session for a named agent and "
-             "send it the prompt. Waits briefly in-turn so short tasks "
+             "send it the prompt. 'Ask Claude to read the codex and "
+             "atlas folder' is agent='claude' (the agent being asked; "
+             "other names are the subject), prompt naming BOTH "
+             "folders by absolute path (~/codex, ~/atlas — resolve "
+             "with atlas_folders_list if unsure), cwd=home/common "
+             "parent for multi-folder tasks; omit cwd to inherit "
+             "this session's folder. Waits briefly in-turn so short tasks "
              "return the real reply; if still running, a background "
              "watcher reports completion/failure/approval-needed to "
              "this session and by push. The result states the watcher "
