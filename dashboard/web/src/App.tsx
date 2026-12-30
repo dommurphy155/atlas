@@ -38,6 +38,11 @@ function Lazy({ children }: { children: React.ReactNode }) {
   );
 }
 import { ToastProvider } from "./components/Toast";
+import FloatingOverlay from "./pages/chat/atlas/FloatingOverlay";
+import { setWakeEnabled, useWakeWord, wakeEnabled } from "./pages/chat/atlas/wake";
+import type { OperatorView } from "./pages/chat/atlas/OperatorPanel";
+import type { Session } from "./pages/chat/types";
+const OperatorPanel = safeLazy(() => import("./pages/chat/atlas/OperatorPanel"));
 import { ActiveCtx, usePageAwake } from "./lib/usePolling";
 import { useWorkspace } from "./lib/workspace";
 
@@ -97,6 +102,28 @@ export default function App() {
     }
   });
   const ws = useWorkspace();
+  /* Atlas Operator chrome is dashboard-wide: floating logo, wake word
+     (default on, arms until first gesture) and panel live here, not
+     only in Chat. Ask/talk/session-select route into Chat via a
+     pending slot + event so they work before Chat has ever mounted. */
+  const [overlayOpen, setOverlayOpen] = useState(false);
+  const [operatorView, setOperatorView] = useState<OperatorView | null>(null);
+  const [wakeOn, setWakeOn] = useState(() => wakeEnabled());
+  useEffect(() => {
+    const onWake = (e: Event) =>
+      setWakeOn(!!(e as Event & { detail?: boolean }).detail);
+    const onPanel = (e: Event) => {
+      const view = (e as Event & { detail?: OperatorView }).detail;
+      if (view) setOperatorView(view);
+    };
+    window.addEventListener("atlas:wake-changed", onWake);
+    window.addEventListener("atlas:operator-open-panel", onPanel);
+    return () => {
+      window.removeEventListener("atlas:wake-changed", onWake);
+      window.removeEventListener("atlas:operator-open-panel", onPanel);
+    };
+  }, []);
+  const wakeState = useWakeWord(wakeOn && phase === "app", () => setOverlayOpen(true));
 
   useEffect(() => {
     const onMulti = (e: Event) =>
@@ -127,6 +154,25 @@ export default function App() {
   }, [boot]);
 
   const go = useCallback((p: string) => ws.open(p), [ws]);
+  const operatorAsk = useCallback((text: string) => {
+    try { sessionStorage.setItem("atlas.operator.pendingAsk", text); } catch { /* noop */ }
+    go("chat");
+    window.dispatchEvent(
+      new window.CustomEvent<string>("atlas:operator-ask", { detail: text }));
+  }, [go]);
+  const operatorTalk = useCallback(() => {
+    try { sessionStorage.setItem("atlas.operator.pendingCall", "1"); } catch { /* noop */ }
+    go("chat");
+    window.dispatchEvent(new Event("atlas:operator-talk"));
+  }, [go]);
+  const operatorSelect = useCallback((sess: Session) => {
+    try {
+      sessionStorage.setItem("atlas.operator.pendingSelect", JSON.stringify(sess));
+    } catch { /* noop */ }
+    go("chat");
+    window.dispatchEvent(
+      new window.CustomEvent<Session>("atlas:operator-select", { detail: sess }));
+  }, [go]);
 
   /* Hidden panes stay mounted (state survives) but must not be focusable:
      display:none alone still leaves their controls in the tab order in some
@@ -276,6 +322,29 @@ export default function App() {
           </div>
         </main>
       </div>
+      <FloatingOverlay
+        open={overlayOpen}
+        onOpenChange={setOverlayOpen}
+        onAsk={operatorAsk}
+        onTalk={operatorTalk}
+        onOpenPanel={(view) => setOperatorView(view)}
+        wakeOn={wakeOn}
+        wakeState={wakeState}
+        onWakeToggle={setWakeEnabled}
+      />
+      {operatorView && (
+        <Suspense fallback={null}>
+          <OperatorPanel
+            view={operatorView}
+            onView={setOperatorView}
+            onClose={() => setOperatorView(null)}
+            onSelectSession={(sess) => {
+              setOperatorView(null);
+              operatorSelect(sess);
+            }}
+          />
+        </Suspense>
+      )}
       <PhoneNav
         page={ws.page}
         multi={multi}

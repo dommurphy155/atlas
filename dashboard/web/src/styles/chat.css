@@ -702,7 +702,24 @@
   border-color: var(--border-soft);
 }
 .chat-hbtn-ic {
-  padding: 5px 7px;
+  /* Icon-only: centre both axes regardless of appearance (density
+     line-height, text scale, touch min-size stretching the box).
+     Was padding 5px 7px + inline-flex default justify + inline SVG
+     baseline — icons sat low-left, worst at 44px touch size. */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  padding: 0;
+  line-height: 0;
+  text-align: center;
+}
+.chat-hbtn-ic svg {
+  display: block;
+  flex: none;
+  margin: 0;
 }
 
 .chat-messages {

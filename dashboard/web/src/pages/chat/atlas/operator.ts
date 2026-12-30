@@ -37,7 +37,7 @@ export const DEFAULT_SETTINGS: OperatorSettings = {
   per_day_cap_usd: null,
   paid_providers: [],
   voice_replies: true,
-  wake_foreground: false,
+  wake_foreground: true, // default ON (Dominic); explicit off persists
   kill_switch: false,
   voice_provider: "auto",
   stt_provider: "auto",
@@ -509,4 +509,111 @@ export const MIC_IOS_NOTE =
   "On iPad/iPhone the mic permission lasts only for this launch of Atlas — iOS asks again next time you open the app. That is an iOS limit, not Atlas forgetting. Text always works.";
 
 export const WAKE_LIMITS =
-  "Foreground only: wake listening runs only while Atlas is open and on screen, with the mic held open. iOS stops it the moment you leave the app — there is no background wake word in a web app. Browser speech recognition may send audio to Apple/Google to transcribe.";
+  "On by default, foreground only: say “Atlas” anywhere in the dashboard while it is open and on screen. Browsers will not open the mic before your first tap or keypress, so listening arms on load and starts after that first gesture (or immediately if mic permission is already granted). iOS grants mic permission per launch, so it asks again next time you open the app, and stops listening the moment you leave — there is no background wake word in a web app. Browser speech recognition may send audio to Apple/Google to transcribe. Turn it off any time with the toggle in the floating panel or here.";
+
+/* ------------------------------------------------------------------ */
+/* Floating button geometry (pure, unit-tested). The FAB docks to a   */
+/* left/right edge; offset is the 0..1 ratio of its travel down the   */
+/* viewport so rotation/resize keeps it where the user left it.       */
+/* ------------------------------------------------------------------ */
+export type FabDock = { edge: "left" | "right"; offset: number };
+export const FAB_SIZE = 54;
+export const FAB_MARGIN = 12;
+export const FAB_DRAG_THRESHOLD = 6;
+export const DEFAULT_FAB_DOCK: FabDock = { edge: "right", offset: 0.78 };
+
+const clampN = (n: number, lo: number, hi: number) =>
+  Math.min(hi, Math.max(lo, n));
+
+export function parseFabDock(raw: unknown): FabDock {
+  if (!raw || typeof raw !== "object") return { ...DEFAULT_FAB_DOCK };
+  const r = raw as Record<string, unknown>;
+  const offset = num(r.offset);
+  return {
+    edge: r.edge === "left" ? "left" : "right",
+    offset: offset === null ? DEFAULT_FAB_DOCK.offset : clampN(offset, 0, 1),
+  };
+}
+
+/** Clamp a FAB top-left inside the viewport (safe margins included by caller). */
+export type ViewRect = { x: number; y: number; w: number; h: number };
+
+export function clampFabPos(
+  x: number, y: number, vw: number, vh: number,
+  size = FAB_SIZE, margin = FAB_MARGIN, origin = { x: 0, y: 0 },
+): { x: number; y: number } {
+  return {
+    x: clampN(x, origin.x + margin,
+      Math.max(origin.x + margin, origin.x + vw - size - margin)),
+    y: clampN(y, origin.y + margin,
+      Math.max(origin.y + margin, origin.y + vh - size - margin)),
+  };
+}
+
+export function dockPosition(
+  dock: FabDock, vw: number, vh: number,
+  size = FAB_SIZE, margin = FAB_MARGIN, origin = { x: 0, y: 0 },
+): { x: number; y: number } {
+  const travel = Math.max(0, vh - size - margin * 2);
+  return clampFabPos(
+    origin.x + (dock.edge === "left" ? margin : vw - size - margin),
+    origin.y + margin + clampN(dock.offset, 0, 1) * travel,
+    vw, vh, size, margin, origin,
+  );
+}
+
+/** Nearest edge for a dropped FAB; offset from its clamped height. */
+export function snapDock(
+  x: number, y: number, vw: number, vh: number,
+  size = FAB_SIZE, margin = FAB_MARGIN, origin = { x: 0, y: 0 },
+): FabDock {
+  const c = clampFabPos(x, y, vw, vh, size, margin, origin);
+  const travel = Math.max(1, vh - size - margin * 2);
+  return {
+    edge: c.x + size / 2 < origin.x + vw / 2 ? "left" : "right",
+    offset: clampN((c.y - origin.y - margin) / travel, 0, 1),
+  };
+}
+
+export function isFabDrag(dx: number, dy: number): boolean {
+  return Math.hypot(dx, dy) > FAB_DRAG_THRESHOLD;
+}
+
+/**
+ * Panel top-left: beside the FAB's edge, bottom-aligned with it when
+ * there is room, always clamped inside the viewport margins. Panel
+ * size is measured after render; CSS caps it to the viewport first.
+ */
+export function panelPosition(
+  fab: { x: number; y: number },
+  panel: { w: number; h: number },
+  vw: number, vh: number,
+  size = FAB_SIZE, margin = FAB_MARGIN, origin = { x: 0, y: 0 },
+): { x: number; y: number } {
+  const leftSide = fab.x + size / 2 < origin.x + vw / 2;
+  const x = origin.x + (leftSide ? margin : vw - margin - panel.w);
+  /* Above the FAB when it fits (FAB stays visible/tappable to close),
+     below it when docked high, else bottom-aligned and clamped. */
+  const above = fab.y - 8 - panel.h;
+  const below = fab.y + size + 8;
+  const y = above >= origin.y + margin ? above
+    : below + panel.h <= origin.y + vh - margin ? below
+    : fab.y + size - panel.h;
+  return {
+    x: clampN(x, origin.x + margin,
+      Math.max(origin.x + margin, origin.x + vw - margin - panel.w)),
+    y: clampN(y, origin.y + margin,
+      Math.max(origin.y + margin, origin.y + vh - margin - panel.h)),
+  };
+}
+
+/**
+ * Wake may fire only on the phrase, outside the TTS echo-guard window
+ * and while Atlas itself is not speaking — its own voice saying
+ * "Atlas" must never wake it.
+ */
+export function wakeShouldFire(
+  transcript: string, now: number, guardUntil: number, ttsSpeaking: boolean,
+): boolean {
+  return !ttsSpeaking && now >= guardUntil && wakePhraseHeard(transcript);
+}

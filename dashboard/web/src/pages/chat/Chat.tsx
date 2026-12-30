@@ -28,11 +28,6 @@ import Shortcuts from "./Shortcuts";
 import { notifyEnabled, setNotifyEnabled } from "./notify";
 import { Agent, Session, Notification, Tab, PermissionMode, AGENT_ORDER } from "./types";
 import BrainPill from "./atlas/BrainPill";
-import FloatingOverlay, { useWakeWord } from "./atlas/FloatingOverlay";
-import OperatorPanel, {
-  wakeEnabled,
-  type OperatorView,
-} from "./atlas/OperatorPanel";
 import {
   PaneKey,
   PANE_KEYS,
@@ -288,17 +283,8 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   const [searching, setSearching] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [notifyOn, setNotifyOn] = useState(() => notifyEnabled());
-  /* Atlas Operator chrome: floating overlay, panel, foreground wake. */
-  const [overlayOpen, setOverlayOpen] = useState(false);
-  const [operatorView, setOperatorView] = useState<OperatorView | null>(null);
-  const [wakeOn, setWakeOn] = useState(() => wakeEnabled());
-  useEffect(() => {
-    const onWake = (e: Event) =>
-      setWakeOn(!!(e as Event & { detail?: boolean }).detail);
-    window.addEventListener("atlas:wake-changed", onWake);
-    return () => window.removeEventListener("atlas:wake-changed", onWake);
-  }, []);
-  useWakeWord(wakeOn, () => setOverlayOpen(true));
+  /* Atlas Operator chrome (floating logo, wake, panel) is mounted
+     dashboard-wide in App; ask/talk/select arrive as events below. */
   const lastAgentTab = useRef("");
   // Drafts live in a module registry, not React state: bump to repaint
   // the pane after a draft's permission mode changes.
@@ -807,6 +793,56 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     }, 120);
   };
 
+  /* Dashboard-wide operator routing (App owns the floating logo):
+     consume pending ask/talk/select on mount and on live events. */
+  const operatorRef = useRef({ askAtlas, switchAgent, selectSession });
+  operatorRef.current = { askAtlas, switchAgent, selectSession };
+  useEffect(() => {
+    const take = (key: string): string | null => {
+      try {
+        const v = sessionStorage.getItem(key);
+        if (v !== null) sessionStorage.removeItem(key);
+        return v;
+      } catch { return null; }
+    };
+    const doAsk = (text: string) => { if (text) operatorRef.current.askAtlas(text); };
+    const doTalk = () => {
+      operatorRef.current.switchAgent("atlas");
+      window.setTimeout(
+        () => window.dispatchEvent(new Event("atlas:operator-open-call")), 180);
+    };
+    const doSelect = (sess: Session) => {
+      setMultiActive(false);
+      setActiveAgent(sess.agent);
+      void operatorRef.current.selectSession(sess);
+    };
+    const pendingAsk = take("atlas.operator.pendingAsk");
+    if (pendingAsk) doAsk(pendingAsk);
+    const pendingSelect = take("atlas.operator.pendingSelect");
+    if (pendingSelect) {
+      try { doSelect(JSON.parse(pendingSelect) as Session); }
+      catch { /* stale pending copy */ }
+    }
+    const onAsk = (e: Event) => {
+      take("atlas.operator.pendingAsk");
+      doAsk((e as Event & { detail?: string }).detail || "");
+    };
+    const onTalk = () => doTalk();
+    const onSelect = (e: Event) => {
+      take("atlas.operator.pendingSelect");
+      const sess = (e as Event & { detail?: Session }).detail;
+      if (sess) doSelect(sess);
+    };
+    window.addEventListener("atlas:operator-ask", onAsk);
+    window.addEventListener("atlas:operator-talk", onTalk);
+    window.addEventListener("atlas:operator-select", onSelect);
+    return () => {
+      window.removeEventListener("atlas:operator-ask", onAsk);
+      window.removeEventListener("atlas:operator-talk", onTalk);
+      window.removeEventListener("atlas:operator-select", onSelect);
+    };
+  }, []);
+
   const renderPane = (slot: PaneKey) => {
     const paneId = paneIds[PANE_KEYS.indexOf(slot)] || "";
     const t = tabs.find((x) => x.id === paneId);
@@ -1143,7 +1179,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
           {multiActive ? (
             "One room, every agent"
           ) : activeAgent === "atlas" || activeSession?.agent === "atlas" ? (
-            <BrainPill lane="voice" onClick={() => setOperatorView("settings")} />
+            <BrainPill lane="voice" onClick={() => window.dispatchEvent(new window.CustomEvent<string>("atlas:operator-open-panel", { detail: "settings" }))} />
           ) : (
             activeSession?.model || ""
           )}
@@ -1245,7 +1281,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
           loadingMore={sessionsLoadingMore}
           hasMore={sessionsHasMore}
           onLoadMore={() => void loadMoreSessions(activeAgent, PAGE_SIZE)}
-          onOpenOperator={(view) => setOperatorView(view)}
+          onOpenOperator={(view) => window.dispatchEvent(new window.CustomEvent<string>("atlas:operator-open-panel", { detail: view }))}
         />
         <div
           className={`chat-main panes-${paneCount}`}
@@ -1354,25 +1390,6 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
       </div>
 
         </>
-      )}
-
-      <FloatingOverlay
-        open={overlayOpen}
-        onOpenChange={setOverlayOpen}
-        onAsk={askAtlas}
-        onOpenPanel={(view) => setOperatorView(view)}
-      />
-      {operatorView && (
-        <OperatorPanel
-          view={operatorView}
-          onView={setOperatorView}
-          onClose={() => setOperatorView(null)}
-          onSelectSession={(s) => {
-            setMultiActive(false);
-            setActiveAgent(s.agent);
-            void selectSession(s);
-          }}
-        />
       )}
 
       <Shortcuts

@@ -498,3 +498,86 @@ test("CSRF stale-cookie recovery: refresh + retry once in api client", () => {
     "src/pages/chat/atlas/useOperatorVoice.ts", "utf8");
   assert.match(voice, /correctAgentNames\(text\.trim\(\)\)/);
 });
+
+// --- Floating FAB / panel fit / wake default (bugs 5, 6, 9) ---
+test("wake defaults ON; explicit off in settings payload respected", () => {
+  assert.equal(op.DEFAULT_SETTINGS.wake_foreground, true);
+  assert.equal(op.parseSettings(null).wake_foreground, true);
+  assert.equal(op.parseSettings({}).wake_foreground, true);
+  assert.equal(
+    op.parseSettings({ wake_foreground: false }).wake_foreground, false);
+  assert.match(op.WAKE_LIMITS, /On by default/);
+  assert.match(op.WAKE_LIMITS, /first tap/);
+});
+
+test("wake guard: Atlas TTS / echo tail cannot self-wake", () => {
+  assert.equal(op.wakeShouldFire("Atlas, hello", 5000, 0, false), true);
+  assert.equal(op.wakeShouldFire("this is Atlas", 5000, 0, true), false);
+  assert.equal(op.wakeShouldFire("Atlas", 5000, 6500, false), false);
+  assert.equal(op.wakeShouldFire("atlasstack", 5000, 0, false), false);
+});
+
+test("FAB dock/snap/clamp incl. visual-viewport pan (keyboard)", () => {
+  // iPad portrait, keyboard panned visual rect: origin x=0,y=380.
+  const v = { x: 0, y: 380, w: 820, h: 560 };
+  const docked = op.dockPosition({ edge: "right", offset: 1 }, v.w, v.h,
+    op.FAB_SIZE, op.FAB_MARGIN, v);
+  assert.equal(docked.x, 820 - 54 - 12);
+  assert.ok(docked.y >= v.y + 12 && docked.y + 54 <= v.y + v.h - 12);
+  // Drop left-of-centre snaps left; offset survives round-trip.
+  const snap = op.snapDock(40, v.y + 200, v.w, v.h, op.FAB_SIZE, op.FAB_MARGIN, v);
+  assert.equal(snap.edge, "left");
+  const back = op.dockPosition(snap, v.w, v.h, op.FAB_SIZE, op.FAB_MARGIN, v);
+  assert.equal(back.x, 12);
+  assert.ok(Math.abs(back.y - (v.y + 200)) <= 1);
+  // Wild drags clamp inside the visible rect, never off the left.
+  const c = op.clampFabPos(-500, -500, v.w, v.h, op.FAB_SIZE, op.FAB_MARGIN, v);
+  assert.deepEqual(c, { x: 12, y: v.y + 12 });
+  assert.deepEqual(op.parseFabDock({ edge: "left", offset: 9 }),
+    { edge: "left", offset: 1 });
+  assert.deepEqual(op.parseFabDock("junk"), op.DEFAULT_FAB_DOCK);
+  assert.equal(op.isFabDrag(3, 3), false);
+  assert.equal(op.isFabDrag(10, 0), true);
+});
+
+test("panel position always inside visual rect (phone/iPad/desktop)", () => {
+  for (const v of [
+    { x: 0, y: 0, w: 390, h: 844 },
+    { x: 0, y: 380, w: 820, h: 560 },   // iPad + keyboard pan
+    { x: 120, y: 0, w: 700, h: 900 },   // pinch pan right
+    { x: 0, y: 0, w: 1440, h: 900 },
+  ]) {
+    for (const edge of ["left", "right"]) {
+      const fab = op.dockPosition({ edge, offset: 0.9 }, v.w, v.h,
+        op.FAB_SIZE, op.FAB_MARGIN, v);
+      const panel = { w: Math.min(410, v.w - 24), h: Math.min(640, v.h - 24) };
+      const pos = op.panelPosition(fab, panel, v.w, v.h,
+        op.FAB_SIZE, op.FAB_MARGIN, v);
+      assert.ok(pos.x >= v.x + 12, `left clip ${JSON.stringify({ v, edge, pos })}`);
+      assert.ok(pos.x + panel.w <= v.x + v.w - 12 + 0.001);
+      assert.ok(pos.y >= v.y + 12);
+      assert.ok(pos.y + panel.h <= v.y + v.h - 12 + 0.001);
+    }
+  }
+});
+
+test("operator CSS: vv-clamped panel, internal scroll, centred icons", () => {
+  const css = read("src/styles/atlas-operator.css");
+  assert.match(css, /\.atlas-overlay \{[^}]*max-height: calc\(var\(--vv-h/);
+  assert.match(css, /\.atlas-overlay \{[^}]*overflow-y: auto/);
+  assert.match(css, /\.atlas-panel-scrim \{[^}]*left: var\(--vv-left/);
+  assert.match(css, /\.atlas-panel \{[^}]*min-width: 0/);
+  assert.match(css, /\.atlas-fab \{[^}]*touch-action: none/);
+  assert.match(css, /wake-listening/);
+  const chat = read("src/styles/chat.css");
+  assert.match(chat, /\.chat-hbtn-ic \{[^}]*justify-content: center/);
+  assert.match(chat, /\.chat-hbtn-ic \{[^}]*line-height: 0/);
+  assert.match(chat, /\.chat-hbtn-ic svg \{[^}]*display: block/);
+  const wake = read("src/pages/chat/atlas/wake.ts");
+  assert.match(wake, /localStorage\.getItem\(WAKE_KEY\) !== "0"/);
+  assert.match(wake, /pointerdown/); // gesture-armed, no load prompt
+  assert.match(wake, /atlas:voice-phase/); // TTS self-trigger guard
+  const app = read("src/App.tsx");
+  assert.match(app, /<FloatingOverlay/); // dashboard-wide mount
+  assert.match(app, /useWakeWord\(wakeOn && phase === "app"/);
+});

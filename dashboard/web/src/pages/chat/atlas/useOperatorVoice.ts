@@ -630,6 +630,14 @@ export function useOperatorVoice({
   const startedAt = useRef(0);
   const phaseRef = useRef<VoicePhase>("idle");
   phaseRef.current = phase;
+  /* Wake-word guard: broadcast phase so the dashboard-wide wake
+     recognizer pauses while Atlas speaks/records (its own TTS saying
+     "Atlas" must never wake it) and resumes after. */
+  useEffect(() => {
+    window.dispatchEvent(
+      new window.CustomEvent<string>("atlas:voice-phase", { detail: phase }),
+    );
+  }, [phase]);
   const onTranscriptRef = useRef(onTranscript);
   onTranscriptRef.current = onTranscript;
   const busyRef = useRef(busy);

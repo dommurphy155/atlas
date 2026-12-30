@@ -788,6 +788,22 @@ export default function Conversation({
      open (or voice replies are on), deduped per watch+state so a
      replayed frame never speaks twice. The message itself is already
      in the transcript via the watcher's append + pane reload. */
+  /* "Talk to Atlas" from the dashboard-wide floating panel: App sets
+     a pending flag + Chat switches to Atlas; this pane opens the
+     call when it is (or becomes) the Atlas conversation. */
+  useEffect(() => {
+    if (!isAtlas) return;
+    const open = () => {
+      try { sessionStorage.removeItem("atlas.operator.pendingCall"); }
+      catch { /* noop */ }
+      setCallOpen(true);
+    };
+    try {
+      if (sessionStorage.getItem("atlas.operator.pendingCall") === "1") open();
+    } catch { /* noop */ }
+    window.addEventListener("atlas:operator-open-call", open);
+    return () => window.removeEventListener("atlas:operator-open-call", open);
+  }, [isAtlas]);
   const callOpenRef = useRef(false);
   useEffect(() => { callOpenRef.current = callOpen; }, [callOpen]);
   const voiceRepliesRef = useRef(voiceReplies);
