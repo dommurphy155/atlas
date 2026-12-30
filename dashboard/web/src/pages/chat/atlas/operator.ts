@@ -181,6 +181,15 @@ export function sentenceChunks(text: string, maxLen = 220): string[] {
     .trim();
   if (!flat) return [];
   const sentences = flat.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [flat];
+  // First-audio latency: split a long first sentence at its first
+  // clause so TTS starts on a short chunk, not the whole sentence.
+  if (sentences.length && sentences[0].trim().length > 60) {
+    const first = sentences[0].trim();
+    const cut = first.indexOf(", ", 25);
+    if (cut > 0 && cut < 90) {
+      sentences.splice(0, 1, first.slice(0, cut + 1), first.slice(cut + 2));
+    }
+  }
   const out: string[] = [];
   for (const s of sentences) {
     let rest = s.trim();

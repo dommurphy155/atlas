@@ -105,14 +105,19 @@ def status() -> dict[str, Any]:
     edge = _has_module("edge_tts")
     piper = _has_module("piper") and bool(_piper_voice_path(settings))
     openai = bool(_api_key())
-    stt_chain = {"auto": ["whisper", "openai"],
+    # Fast lane: a Groq key (env only) opts STT into hosted Whisper
+    # Turbo (~216x realtime) ahead of local tiny.en.
+    groq = bool(os.environ.get("GROQ_API_KEY", "").strip())
+    stt_chain = {"auto": (["groq", "whisper", "openai"] if groq
+                          else ["whisper", "openai"]),
                  "whisper": ["whisper"], "openai": ["openai"],
+                 "groq": ["groq"],
                  "browser": []}.get(stt_provider, ["whisper", "openai"])
     tts_chain = {"auto": ["edge", "piper", "openai"],
                  "edge": ["edge"], "piper": ["piper"],
                  "openai": ["openai"], "browser": []}.get(
                      tts_provider, ["edge", "piper", "openai"])
-    available = {"whisper": whisper, "edge": edge,
+    available = {"whisper": whisper, "groq": groq, "edge": edge,
                  "piper": piper, "openai": openai}
     stt_ready = next((p for p in stt_chain if available.get(p)), "")
     if stt_ready == "whisper":
@@ -238,7 +243,7 @@ def _transcribe_local(audio: bytes, model_name: str) -> str:
     with _whisper_lock:
         segments, _info = model.transcribe(
             decoded, language="en", beam_size=1,
-            vad_filter=False, without_timestamps=True,
+            vad_filter=True, without_timestamps=True,
             condition_on_previous_text=False, temperature=0.0)
         return " ".join(s.text.strip() for s in segments).strip()
 
@@ -271,6 +276,31 @@ async def _transcribe_openai(audio: bytes, filename: str,
             "provider": "openai", "model": model}
 
 
+async def _transcribe_groq(audio: bytes, filename: str,
+                           content_type: str, key: str) -> dict[str, Any]:
+    """Groq hosted Whisper Turbo: OpenAI-compatible, ~216x realtime,
+    free tier 10 req/min + 100/day. Key from env only."""
+    model = _settings().get("atlas_groq_stt_model") or "whisper-large-v3-turbo"
+    import httpx
+    try:
+        async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
+            resp = await client.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {key}"},
+                data={"model": model, "response_format": "json",
+                      "language": "en", "temperature": "0"},
+                files={"file": (filename or "audio.webm", audio,
+                                content_type or "audio/webm")})
+    except Exception as exc:  # noqa: BLE001
+        raise VoiceUpstreamError(f"groq transcription failed: {exc}") from None
+    if resp.status_code >= 400:
+        raise VoiceUpstreamError(
+            f"groq transcription upstream returned {resp.status_code}")
+    data = resp.json()
+    return {"text": str(data.get("text") or "").strip(),
+            "provider": "groq", "model": model}
+
+
 async def transcribe(audio: bytes, filename: str = "audio.webm",
                      content_type: str = "audio/webm") -> dict[str, Any]:
     """Utterance STT. Returns {text, provider, model, latency_ms}."""
@@ -280,7 +310,10 @@ async def transcribe(audio: bytes, filename: str = "audio.webm",
         raise VoiceUpstreamError("audio upload too large")
     settings = _settings()
     provider = settings.get("atlas_stt_provider") or "auto"
-    chain = {"auto": ["whisper", "openai"], "whisper": ["whisper"],
+    groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+    chain = {"auto": (["groq", "whisper", "openai"] if groq_key
+                      else ["whisper", "openai"]),
+             "whisper": ["whisper"], "groq": ["groq"],
              "openai": ["openai"], "browser": []}.get(
                  provider, ["whisper", "openai"])
     started = time.monotonic()
@@ -300,6 +333,16 @@ async def transcribe(audio: bytes, filename: str = "audio.webm",
                         "model": model_name,
                         "latency_ms": round(
                             (time.monotonic() - started) * 1000)}
+            if leg == "groq":
+                if not groq_key:
+                    errors.append("no GROQ_API_KEY configured for voice")
+                    continue
+                attempted = True
+                result = await _transcribe_groq(
+                    audio, filename, content_type, groq_key)
+                result["latency_ms"] = round(
+                    (time.monotonic() - started) * 1000)
+                return result
             if not _api_key():
                 errors.append("no OpenAI key configured for voice")
                 continue

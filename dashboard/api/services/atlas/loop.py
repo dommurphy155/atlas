@@ -403,7 +403,7 @@ async def run_turn(
     system += attach_note
     messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
     messages += _history(session_id, turn_id,
-                         char_budget=8000 if lane == "voice" else 24000)
+                         char_budget=4000 if lane == "voice" else 24000)
     messages.append({"role": "user", "content": prompt})
 
     emit(providers.Event(
@@ -460,6 +460,7 @@ async def run_turn(
             "parallel_tool_calls": False,
             "stream": True,
             "stream_options": {"include_usage": True},
+            **({"max_tokens": 160} if lane == "voice" else {}),
             "_atlas_route": {"provider": candidate.provider,
                              "model": candidate.model},
         }
