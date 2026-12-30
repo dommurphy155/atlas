@@ -310,8 +310,20 @@ async def voice_transcribe(request: Request):
             audio, filename, part_type = _parse_multipart(body, content_type)
         elif content_type.startswith("audio/"):
             audio, filename, part_type = body, "audio.webm", content_type
+        elif content_type.startswith("application/json"):
+            # Frontend sends JSON base64 (CSRF middleware requires JSON
+            # mutations); accept it alongside multipart.
+            import base64 as _b64
+            import json as _json
+            payload = _json.loads(body or b"{}")
+            audio = _b64.b64decode(str(payload.get("audio_base64") or ""),
+                                   validate=True)
+            filename = str(payload.get("filename") or "audio.webm")[:120]
+            part_type = str(payload.get("mime_type") or "audio/webm")[:80]
+            if not audio:
+                raise ValueError("empty audio_base64")
         else:
-            raise ValueError("expected multipart/form-data audio upload")
+            raise ValueError("expected multipart or JSON base64 audio upload")
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     try:
