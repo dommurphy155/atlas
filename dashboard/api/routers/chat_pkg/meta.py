@@ -11,7 +11,7 @@ from ...deps import (
     require_csrf,
     require_session,
 )
-from ...services.chat import native_models, push, store
+from ...services.chat import approval_rules, native_models, push, store
 from .sessions import _owner_of
 from .terminals import _resolve_shell
 
@@ -223,3 +223,29 @@ def native_models_route(request: Request, agent: str = "") -> dict:
     require_session(request)
     rate_limit(request, 60, window=60)
     return native_models.catalogue(agent)
+
+
+# ---------------------------------------------------------------------------
+# Remembered approval rules ("Don't ask again", explicit + revocable)
+# ---------------------------------------------------------------------------
+@router.get("/approval-rules")
+def approval_rules_list(request: Request) -> dict:
+    require_session(request)
+    rate_limit(request, 60, window=60)
+    return {"rules": approval_rules.list_rules()}
+
+
+@router.delete("/approval-rules/{rule_id}")
+def approval_rule_revoke(rule_id: str, request: Request) -> dict:
+    require_session(request)
+    require_csrf(request)
+    if len(rule_id) > 64 or not approval_rules.revoke_rule(rule_id):
+        raise HTTPException(404, "unknown rule")
+    return {"ok": True}
+
+
+@router.post("/approval-rules/clear")
+def approval_rules_clear(request: Request) -> dict:
+    require_session(request)
+    require_csrf(request)
+    return {"ok": True, "cleared": approval_rules.clear_rules()}

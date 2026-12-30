@@ -229,7 +229,9 @@ def test_runtime_resolve_approval_writes_control_response(store_env):
         ev = providers.get("claude").parse(CONTROL_LINE)[0]
         live._register_approval(ev, "turn-1")
         assert "req-1" in live.pending_approvals
-        # Don't ask again: suggestions go back as updatedPermissions.
+        # Don't ask again: Atlas owns the remembered rule (exact,
+        # scoped, revocable); Claude only hears allow-once, so
+        # revoking the Atlas rule genuinely revokes permission.
         assert await live.resolve_approval("req-1", "always")
         assert not live.pending_approvals
         record = json.loads(live.proc.stdin.written[0])
@@ -237,28 +239,38 @@ def test_runtime_resolve_approval_writes_control_response(store_env):
         assert record["type"] == "control_response"
         assert record["response"]["request_id"] == "req-1"
         assert resp["behavior"] == "allow"
-        assert resp["updatedPermissions"][0]["directories"] == ["/tmp"]
+        assert "updatedPermissions" not in resp
+        from dashboard.api.services.chat import approval_rules
+        listed = approval_rules.list_rules()
+        assert len(listed) == 1 and listed[0]["agent"] == "claude"
         # Second resolve is a no-op (already answered).
         assert not await live.resolve_approval("req-1", "deny")
-        # Deny path.
+        # Same action again: remembered rule auto-allows, audited.
+        live._register_approval(ev, "turn-1")
+        await asyncio.sleep(0.05)
+        assert not live.pending_approvals
+        resp = json.loads(live.proc.stdin.written[1])["response"]["response"]
+        assert resp["behavior"] == "allow"
+        # Revoke, then deny/timeout paths card normally again.
+        assert approval_rules.revoke_rule(listed[0]["id"])
         live._register_approval(ev, "turn-1")
         assert await live.resolve_approval("req-1", "deny")
-        resp = json.loads(live.proc.stdin.written[1])["response"]["response"]
+        resp = json.loads(live.proc.stdin.written[2])["response"]["response"]
         assert resp["behavior"] == "deny"
         # Timeout resolves as deny, recorded distinctly for the card.
         live._register_approval(ev, "turn-1")
         assert await live.resolve_approval("req-1", "timeout")
-        resp = json.loads(live.proc.stdin.written[2])["response"]["response"]
+        resp = json.loads(live.proc.stdin.written[3])["response"]["response"]
         assert resp["behavior"] == "deny"
         assert "timed out" in resp["message"]
 
     asyncio.run(run())
     kinds = [e["kind"] for e in store_env.list_events(sess["id"])]
-    assert kinds.count("approval_request") == 3
-    assert kinds.count("approval_decision") == 3
+    assert kinds.count("approval_request") == 4
+    assert kinds.count("approval_decision") == 4
     decisions = [e["status"] for e in store_env.list_events(sess["id"])
                  if e["kind"] == "approval_decision"]
-    assert decisions == ["always", "deny", "timeout"]
+    assert decisions == ["always", "remembered", "deny", "timeout"]
 
 
 # ---------------------------------------------------------------------------

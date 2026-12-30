@@ -391,7 +391,7 @@ def _permission_event(obj: dict[str, Any],
             (raw or {}).get("description") or "") if isinstance(raw, dict)
         else "",
         "input": inp,
-        "detail": detail[:1000],
+        "detail": detail[:20000],
         "options": [{"optionId": str(o["optionId"]),
                      "kind": str(o.get("kind") or ""),
                      "name": str(o.get("name") or "")} for o in options],
@@ -411,7 +411,7 @@ def _diff_detail(tool_call: dict[str, Any]) -> str:
     for item in tool_call.get("content") or []:
         if isinstance(item, dict) and item.get("type") == "diff":
             new = str(item.get("newText") or "")
-            return f"{item.get('path') or ''}\n{new}"[:1000]
+            return f"{item.get('path') or ''}\n{new}"[:20000]
     return ""
 
 

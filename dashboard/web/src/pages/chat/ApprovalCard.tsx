@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Hand } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, ChevronDown, Copy, Hand, Maximize2, Minimize2 } from "lucide-react";
 import { api, errorMessage } from "../../lib/api";
 import type { ChatEvent } from "./types";
 
@@ -10,6 +10,7 @@ export type Approval = {
   detail: string;
   reason: string;
   canAlways: boolean;
+  scope: string;
   expiresAt: number; // epoch seconds, 0 = unknown
   decision: string; // "" pending | allow | always | deny | timeout
 };
@@ -38,6 +39,7 @@ export function approvalsFromEvents(events: ChatEvent[]): Approval[] {
         detail: String(meta.detail || ""),
         reason: String(meta.reason || ""),
         canAlways: Boolean(meta.can_always),
+        scope: String(meta.scope || ""),
         expiresAt: Number(meta.expires_at || 0),
         decision: "",
       });
@@ -61,10 +63,96 @@ export function approvalsFromEvents(events: ChatEvent[]): Approval[] {
 
 const DECISION_LABEL: Record<string, string> = {
   allow: "Allowed once",
-  always: "Allowed — won't ask again for this",
+  always: "Allowed — remembered for this exact action (Security → Remembered approvals)",
+  remembered: "Allowed by remembered rule",
   deny: "Denied",
   timeout: "Expired — denied automatically",
 };
+
+
+/* Long commands (60-line heredocs) must never become a wall of text
+   that pushes the composer away: capped scrollable box, explicit
+   scroll hint with line count, expand to a larger still-capped box,
+   copy-full. Shared by solo + Multi-Chat cards. */
+export function ApprovalDetail({ detail }: { detail: string }) {
+  const ref = useRef<HTMLPreElement>(null);
+  const [overflows, setOverflows] = useState(false);
+  const [atBottom, setAtBottom] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const lines = detail ? detail.split("\n").length : 0;
+
+  function measure() {
+    const el = ref.current;
+    if (!el) return;
+    setOverflows(el.scrollHeight > el.clientHeight + 4);
+    setAtBottom(el.scrollTop + el.clientHeight >= el.scrollHeight - 4);
+  }
+  useEffect(() => {
+    measure();
+    const t = setTimeout(measure, 60);
+    window.addEventListener("resize", measure);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener("resize", measure);
+    };
+  }, [detail, expanded]);
+
+  if (!detail) return null;
+  return (
+    <div className="approval-detail-wrap">
+      <pre
+        ref={ref}
+        className={`approval-detail ${expanded ? "expanded" : ""}`}
+        onScroll={measure}
+        tabIndex={0}
+        aria-label={`Full command, ${lines} lines`}
+      >
+        {detail}
+      </pre>
+      <div className="approval-detail-bar">
+        {overflows && !atBottom ? (
+          <span className="approval-detail-hint">
+            <ChevronDown size={12} strokeWidth={2} aria-hidden="true" />
+            Scroll to see full command · {lines} lines
+          </span>
+        ) : (
+          <span className="approval-detail-hint muted">
+            {lines > 1 ? `${lines} lines` : ""}
+          </span>
+        )}
+        <span className="approval-detail-tools">
+          <button
+            type="button"
+            className="approval-detail-btn"
+            title="Copy full command"
+            aria-label="Copy full command"
+            onClick={() => {
+              void navigator.clipboard?.writeText(detail).then(() => {
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1600);
+              });
+            }}
+          >
+            {copied ? <Check size={13} /> : <Copy size={13} />}
+            {copied ? "Copied" : "Copy"}
+          </button>
+          {overflows && (
+            <button
+              type="button"
+              className="approval-detail-btn"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((v) => !v)}
+            >
+              {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              {expanded ? "Shrink" : "Expand"}
+            </button>
+          )}
+        </span>
+      </div>
+    </div>
+  );
+}
 
 export default function ApprovalCard({
   sessionId,
@@ -132,14 +220,16 @@ export default function ApprovalCard({
           </span>
         )}
       </div>
-      {approval.detail && (
-        <pre className="approval-detail">{approval.detail}</pre>
-      )}
+      <ApprovalDetail detail={approval.detail} />
       {shownDecision ? (
         <div className="approval-decision">
           {DECISION_LABEL[shownDecision] || shownDecision}
         </div>
       ) : (
+        <>
+        {approval.canAlways && approval.scope && (
+          <div className="approval-scope">{approval.scope}</div>
+        )}
         <div className="approval-actions">
           <button
             type="button"
@@ -168,6 +258,7 @@ export default function ApprovalCard({
             Deny
           </button>
         </div>
+        </>
       )}
       {error && <div className="approval-error">{error}</div>}
     </div>

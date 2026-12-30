@@ -4,6 +4,7 @@ import { Card, PageHead, Badge, Empty, KV, Modal, LoadError, ago } from "../comp
 import { absTime, absTimeSec, isoTime } from "../lib/dates";
 import { AlertTriangle, Check } from "lucide-react";
 import { useToast } from "../components/Toast";
+import ApprovalRules from "./ApprovalRules";
 
 export default function Security() {
   const [d, setD] = useState<SecurityResult | null>(null);
@@ -208,6 +209,8 @@ export default function Security() {
           </div>
         </Card>
       </div>
+
+      <ApprovalRules />
 
       <Card
         title="Audit trail"

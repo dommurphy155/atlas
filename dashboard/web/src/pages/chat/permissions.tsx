@@ -1,5 +1,6 @@
 import { Check, ChevronDown, Hand, ShieldAlert, ShieldCheck } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { api } from "../../lib/api";
 import GlassMenu from "./GlassMenu";
 import type { PermissionMode } from "./types";
 
@@ -49,9 +50,11 @@ function ModeIcon({ mode, size = 18 }: { mode: PermissionMode; size?: number }) 
    Hermes (ACP) prompt mid-turn with approval cards. Hermes needs
    its ACP extra installed; without it the one-shot fallback blocks
    actions needing approval instead of asking, and says so in chat. */
-function harnessNote(agent: string): string {
+function harnessNote(agent: string, classifierAvailable: boolean): string {
   if (agent === "claude")
-    return "Claude's auto-approve classifier can't run through Atlas routing (it times out and blocks shell commands), so Approve for me asks with approval cards instead. Full access never asks.";
+    return classifierAvailable
+      ? ""
+      : "Approve for me asks with approval cards on this routing — Claude's auto-approve classifier needs real Anthropic routing. Full access never asks.";
   if (agent === "opencode")
     return "OpenCode runs headless: Ask auto-rejects permission prompts instead of asking; Approve/Full auto-approve.";
   if (agent === "hermes")
@@ -74,7 +77,22 @@ export default function PermissionsButton({
   modes?: PermissionMode[];
 }) {
   const [open, setOpen] = useState(false);
-  const note = harnessNote(agent);
+  // Classifier warning only when it matters: routing to real
+  // Anthropic (with a key) enables Claude auto mode, so no note.
+  // Unknown state keeps the honest note.
+  const [classifierAvailable, setClassifierAvailable] = useState(false);
+  useEffect(() => {
+    if (agent !== "claude" || !open) return;
+    let live = true;
+    api.modelProviders()
+      .then((r) => {
+        if (live) setClassifierAvailable(
+          Boolean(r.claude_classifier_available));
+      })
+      .catch(() => { /* keep the honest note */ });
+    return () => { live = false; };
+  }, [agent, open]);
+  const note = harnessNote(agent, classifierAvailable);
   return (
     <div className="chat-menu-wrap perm-wrap">
       <button

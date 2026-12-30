@@ -26,6 +26,7 @@ import signal
 import time
 from typing import Any
 
+from . import approval_rules
 from . import attachments as attach_svc
 from . import folders, providers, push, store
 from .events import hub
@@ -114,10 +115,10 @@ def _approval_summary(payload: dict[str, Any]) -> dict[str, str]:
                 detail = v
                 break
         if not detail and inp:
-            detail = json.dumps(inp)[:400]
+            detail = json.dumps(inp)[:20000]
     description = str(payload.get("description") or "")
     title = f"{tool}: {description}" if description else tool
-    return {"tool": tool, "title": title[:300], "detail": detail[:1000],
+    return {"tool": tool, "title": title[:300], "detail": detail[:20000],
             "reason": str(payload.get("decision_reason") or "")[:300]}
 
 
@@ -161,6 +162,7 @@ class Session:
         self._stderr_task: asyncio.Task | None = None
         self._stderr_tail: list[str] = []
         self._proc_model = ""
+        self._proc_classifier = False
         # Events parsed while awaiting a handshake response; drained by
         # send() before the read loop so ordering is preserved.
         self._queued_events: list[providers.Event] = []
@@ -190,7 +192,8 @@ class Session:
             if adapter.name == "codex" or (
                     self._proc_mode == providers._mode(turn)
                     and self._proc_cwd == (turn.cwd or "")
-                    and self._proc_model == (turn.model or "")):
+                    and self._proc_model == (turn.model or "")
+                    and self._proc_classifier == providers.claude_classifier_available()):
                 self._proc_mode = providers._mode(turn)
                 self._proc_cwd = turn.cwd or ""
                 return []
@@ -249,6 +252,7 @@ class Session:
         self._proc_mode = providers._mode(turn)
         self._proc_cwd = cwd
         self._proc_model = turn.model or ""
+        self._proc_classifier = providers.claude_classifier_available()
         if self._transport == "acp":
             self._stderr_tail = []
             self._stderr_task = asyncio.get_running_loop().create_task(
@@ -1116,34 +1120,61 @@ class Session:
             timeout = APPROVAL_TIMEOUT
         timeout = max(5.0, min(timeout, APPROVAL_TIMEOUT))
         expires_at = time.time() + timeout
+        sess = store.get_session(self.id) or {}
+        agent = str(sess.get("agent") or self._agent() or "")
+        cwd = str(self._proc_cwd or sess.get("cwd") or "")
+        summary = _approval_summary(payload)
+        # Atlas-owned remembered rules: exact action, agent+tool+folder
+        # scoped, 30-day expiry, revocable in Security. Dangerous
+        # actions are never rememberable and never rule-allowed.
+        dangerous = approval_rules.is_dangerous(payload)
+        can_always = not dangerous
+        scope = approval_rules.scope_text(agent, summary["tool"], cwd)
+        matched = None
+        if not dangerous:
+            try:
+                matched = approval_rules.match_rule(
+                    agent=agent, tool=summary["tool"], payload=payload,
+                    cwd=cwd)
+            except Exception:  # noqa: BLE001 - rules must never wedge a turn
+                log.exception("approval rule match failed sid=%s", self.id)
         entry: dict[str, Any] = {"payload": payload,
                                  "expires_at": expires_at,
-                                 "turn_id": turn_id, "timer": None}
+                                 "turn_id": turn_id, "timer": None,
+                                 "agent": agent, "cwd": cwd,
+                                 "tool": summary["tool"],
+                                 "rule_id": (matched or {}).get("id", "")}
         self.pending_approvals[request_id] = entry
-        try:
-            entry["timer"] = asyncio.get_running_loop().create_task(
-                self._approval_expiry(request_id, timeout))
-        except RuntimeError:
-            pass
         # Client frame: summary only. permission_suggestions and the
         # raw input stay server-side; the client sends a decision enum.
-        summary = _approval_summary(payload)
         frame = self._emit(
             "approval_request", turn_id, approval_id=request_id,
             tool=summary["tool"], title=summary["title"],
             detail=summary["detail"], reason=summary["reason"],
-            can_always=bool(payload.get("permission_suggestions")
-                            or payload.get("can_always")),
+            can_always=can_always, scope=scope,
             expires_at=int(expires_at))
         store.add_event(
             self.id, "approval_request", name=summary["tool"],
             text=request_id, status="pending",
             meta=json.dumps({**summary, "approval_id": request_id,
-                             "can_always": bool(
-                                 payload.get("permission_suggestions")
-                                 or payload.get("can_always")),
+                             "can_always": can_always, "scope": scope,
                              "expires_at": int(expires_at)}),
             turn_id=turn_id, seq=frame.get("seq"))
+        if matched:
+            # Audit trail stays (request + decision events); no card
+            # wait, no push. Resolve on the loop so stdin write order
+            # matches a manual decision.
+            try:
+                asyncio.get_running_loop().create_task(
+                    self.resolve_approval(request_id, "remembered"))
+            except RuntimeError:
+                pass
+            return
+        try:
+            entry["timer"] = asyncio.get_running_loop().create_task(
+                self._approval_expiry(request_id, timeout))
+        except RuntimeError:
+            pass
         # Approvals expire (auto-deny), so a closed PWA must hear about
         # them promptly — high urgency, same tag shape as the page-level
         # notification so the two collapse into one on the device.
@@ -1176,10 +1207,26 @@ class Session:
         if timer is not None and timer is not asyncio.current_task():
             timer.cancel()
         payload = entry["payload"]
+        rule_id = str(entry.get("rule_id") or "")
+        if decision == "always":
+            # Atlas owns the remembered rule (exact, scoped, revocable);
+            # the harness itself only ever hears allow-once, so revoking
+            # the Atlas rule genuinely revokes the permission.
+            try:
+                rule = approval_rules.create_rule(
+                    agent=str(entry.get("agent") or self._agent()),
+                    tool=str(entry.get("tool") or
+                             _approval_summary(payload)["tool"]),
+                    payload=payload, cwd=str(entry.get("cwd") or ""))
+                rule_id = str((rule or {}).get("id") or "")
+            except Exception:  # noqa: BLE001
+                log.exception("approval rule create failed sid=%s", self.id)
+        harness_decision = ("allow" if decision in ("always", "remembered")
+                            else decision)
         if payload.get("provider") == "hermes":
-            if decision not in ("allow", "always"):
+            if harness_decision not in ("allow", "always"):
                 decision = "timeout" if decision == "timeout" else "deny"
-            record = providers.hermes_approval_record(payload, decision)
+            record = providers.hermes_approval_record(payload, harness_decision)
             proc = self.proc
             if proc is not None and proc.returncode is None \
                     and proc.stdin is not None \
@@ -1197,15 +1244,16 @@ class Session:
                             name=str(payload.get("tool_name") or ""),
                             text=request_id, status=decision,
                             meta=json.dumps({"approval_id": request_id,
-                                             "decision": decision}),
+                                             "decision": decision,
+                                             "rule_id": rule_id}),
                             turn_id=entry["turn_id"], seq=frame.get("seq"))
             return True
         if payload.get("provider") == "codex":
-            if decision not in ("allow", "always"):
+            if harness_decision not in ("allow", "always"):
                 decision = "timeout" if decision == "timeout" else "deny"
             record = {"id": payload.get("rpc_id"),
                       "result": providers.codex_approval_result(
-                          payload, decision)}
+                          payload, harness_decision)}
             proc = self.proc
             if proc is not None and proc.returncode is None \
                     and proc.stdin is not None \
@@ -1223,16 +1271,14 @@ class Session:
                             name=str(payload.get("tool_name") or ""),
                             text=request_id, status=decision,
                             meta=json.dumps({"approval_id": request_id,
-                                             "decision": decision}),
+                                             "decision": decision,
+                                             "rule_id": rule_id}),
                             turn_id=entry["turn_id"], seq=frame.get("seq"))
             return True
-        if decision in ("allow", "always"):
+        if harness_decision == "allow":
             response: dict[str, Any] = {
                 "behavior": "allow",
                 "updatedInput": payload.get("input") or {}}
-            if decision == "always" and payload.get("permission_suggestions"):
-                response["updatedPermissions"] = \
-                    payload["permission_suggestions"]
         else:
             decision = "timeout" if decision == "timeout" else "deny"
             response = {"behavior": "deny",
@@ -1260,7 +1306,8 @@ class Session:
                         name=str(payload.get("tool_name") or ""),
                         text=request_id, status=decision,
                         meta=json.dumps({"approval_id": request_id,
-                                         "decision": decision}),
+                                         "decision": decision,
+                                         "rule_id": rule_id}),
                         turn_id=entry["turn_id"], seq=frame.get("seq"))
         return True
 

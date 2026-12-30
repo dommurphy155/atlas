@@ -241,7 +241,11 @@ def test_runtime_resolve_hermes_approval(store_env):
         assert await live.resolve_approval(request_id, "always")
         record = json.loads(live.proc.stdin.written[0])
         assert record["id"] == 0
-        assert record["result"]["outcome"]["optionId"] == "allow_always"
+        # Atlas owns remembered rules; Hermes hears allow-once. Recursive
+        # delete is never rememberable, so no rule is created either.
+        assert record["result"]["outcome"]["optionId"] == "allow_once"
+        from dashboard.api.services.chat import approval_rules
+        assert approval_rules.list_rules() == []
         # Deny path on a fresh ask.
         ev2 = _feed(ctx, EDIT_ASK)[0]
         live._register_approval(ev2, "turn-1")
@@ -256,5 +260,6 @@ def test_runtime_resolve_hermes_approval(store_env):
     req = [e for e in store_env.list_events(sess["id"])
            if e["kind"] == "approval_request"][0]
     meta = json.loads(req["meta"])
-    assert meta["can_always"] is True
+    # Recursive delete: never rememberable, no Don't-ask-again.
+    assert meta["can_always"] is False
     assert meta["detail"] == "rm -rf ./victim"

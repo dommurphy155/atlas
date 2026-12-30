@@ -18,6 +18,7 @@ import {
   savePastedBlocks, type PastedBlock,
 } from "../pastedText";
 import PermissionsButton from "../permissions";
+import { ApprovalDetail } from "../ApprovalCard";
 import type { PermissionMode } from "../types";
 import { absTime, relTime } from "../../../lib/dates";
 import {
@@ -623,9 +624,9 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
           <span>{identityOf(a.agent).name}</span></>}
         {a.risk && <span className="room-pill attention">{a.risk}</span>}
       </div>
-      <div className="room-approval-action">
-        {a.action || a.command || a.detail || a.kind || "Approval requested"}
-      </div>
+      <ApprovalDetail
+        detail={a.action || a.command || a.detail || a.kind || "Approval requested"}
+      />
       {(a.scope || a.why) && (
         <div className="room-approval-meta">
           {a.scope && <span>Scope: {a.scope}</span>}

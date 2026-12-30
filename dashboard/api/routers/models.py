@@ -25,6 +25,8 @@ def providers(request: Request) -> dict:
         "providers": model_service.providers(),
         "active": config_service.read_runtime_provider(),
         "resolved": config_service.resolved(),
+        "claude_classifier_available":
+            config_service.claude_classifier_available(),
     }
 
 

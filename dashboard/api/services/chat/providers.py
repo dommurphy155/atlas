@@ -673,6 +673,16 @@ def _usage_meta(usage: Any, cost_usd: Any = None,
 # ---------------------------------------------------------------------------
 # Claude Code
 # ---------------------------------------------------------------------------
+
+def claude_classifier_available() -> bool:
+    """See config_service.claude_classifier_available (lazy import:
+    config_service must not import the chat package)."""
+    try:
+        from ...services import config_service
+        return bool(config_service.claude_classifier_available())
+    except Exception:  # noqa: BLE001
+        return os.environ.get("ATLAS_CLAUDE_AUTO_MODE", "").strip() == "1"
+
 class ClaudeAdapter(Adapter):
     name = "claude"
     display = "Claude Code"
@@ -716,8 +726,7 @@ class ClaudeAdapter(Adapter):
         mode = _mode(turn)
         if mode == "full":
             cmd.append("--dangerously-skip-permissions")
-        elif mode == "approve_for_me" and os.environ.get(
-                "ATLAS_CLAUDE_AUTO_MODE", "").strip() == "1":
+        elif mode == "approve_for_me" and claude_classifier_available():
             cmd += ["--permission-mode", "auto",
                     "--permission-prompt-tool", "stdio"]
         else:  # ask, and approve_for_me without a usable classifier

@@ -315,6 +315,12 @@ export interface ProvidersResult {
   providers: Array<{ key: string; label: string; description?: string; category?: string; tier?: string; requires_key?: boolean; behavior_profile?: string }>;
   active: { provider?: string; model?: string; selected_at?: number; timestamp?: number; [k: string]: unknown };
   resolved: ResolvedConfig;
+  claude_classifier_available?: boolean;
+}
+export interface ApprovalRule {
+  id: string; agent: string; tool: string; pattern: string[];
+  detail: string; cwd: string; created_at: number; expires_at: number;
+  last_used: number; use_count: number;
 }
 export interface CatalogueResult { models: Array<{ id: string; [k: string]: unknown }>; [k: string]: unknown }
 export interface AnalyticsModel { model: string; requests: number; errors: number; error_rate: number; provider?: string }
@@ -752,6 +758,12 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ effort }),
     }),
+  approvalRules: () => req<{ rules: ApprovalRule[] }>("/chat/approval-rules"),
+  approvalRuleRevoke: (id: string) =>
+    req<OkResult>(`/chat/approval-rules/${id}`, { method: "DELETE" }),
+  approvalRulesClear: () =>
+    req<{ ok: boolean; cleared: number }>("/chat/approval-rules/clear",
+      { method: "POST" }),
   chatApprovalDecision: (sid: string, approvalId: string,
                          decision: "allow" | "always" | "deny") =>
     req<OkResult>(`/chat/sessions/${sid}/approvals/${approvalId}`, {

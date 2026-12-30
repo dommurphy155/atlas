@@ -13,6 +13,7 @@ import re
 import sys
 import tempfile
 import time
+from pathlib import Path
 from typing import Any
 
 from ..config import ENV_EXAMPLE, ENV_FILE, REPO_ROOT
@@ -364,3 +365,27 @@ def example_keys() -> list[str]:
     if not ENV_EXAMPLE.exists():
         return []
     return [k for k in parse_env(ENV_EXAMPLE.read_text(errors="replace")) if k]
+
+
+def claude_classifier_available() -> bool:
+    """True when Claude Code's auto-mode safety classifier can work.
+
+    The classifier is a separate Opus-class API call. Routed through
+    Atlas to a free/slow provider it times out and auto mode fails
+    closed, so Approve-for-me uses approval cards instead. It only
+    works when routing is real Anthropic with a key present, or the
+    operator explicitly opted in with ATLAS_CLAUDE_AUTO_MODE=1.
+    """
+    if os.environ.get("ATLAS_CLAUDE_AUTO_MODE", "").strip() == "1":
+        return True
+    runtime = read_runtime_provider()
+    if str(runtime.get("provider") or "").lower() != "anthropic":
+        return False
+    try:
+        cfg = _proxy_config()
+        key_file = Path(cfg.PROVIDERS["anthropic"].key_file)
+        return any(line.strip() and not line.strip().startswith("#")
+                   for line in key_file.read_text(
+                       encoding="utf-8", errors="ignore").splitlines())
+    except Exception:  # noqa: BLE001 - unknown routing = no classifier
+        return False

@@ -189,10 +189,13 @@ def test_runtime_resolve_codex_approval(store_env):
         ev = providers.get("codex").parse(CMD_APPROVAL)[0]
         live._register_approval(ev, "turn-1")
         assert "codex:call-abc" in live.pending_approvals
-        # Don't ask again -> acceptForSession, answered by rpc id.
+        # Don't ask again -> Atlas remembered rule; Codex hears
+        # accept (once), answered by rpc id. Revoke truly revokes.
         assert await live.resolve_approval("codex:call-abc", "always")
         record = json.loads(live.proc.stdin.written[0])
-        assert record == {"id": 0, "result": {"decision": "acceptForSession"}}
+        assert record == {"id": 0, "result": {"decision": "accept"}}
+        from dashboard.api.services.chat import approval_rules
+        assert len(approval_rules.list_rules()) == 1
         # Deny -> decline; timeout -> decline recorded as timeout.
         live._register_approval(ev, "turn-1")
         assert await live.resolve_approval("codex:call-abc", "deny")
