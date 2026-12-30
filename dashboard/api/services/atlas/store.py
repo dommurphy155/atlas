@@ -162,6 +162,10 @@ SETTING_DEFAULTS: dict[str, str] = {
     "atlas_paid_daily_cap_usd": "2.00",
     "atlas_daily_token_cap": "0",            # 0 = no operator token cap
     "atlas_max_steps": "8",
+    # Delegation: bounded in-turn wait before Atlas replies
+    # "still running", and how long the background watcher follows up.
+    "atlas_delegate_wait_seconds": "75",
+    "atlas_delegation_watch_timeout_seconds": "7200",
     "atlas_probe_enabled": "true",
     "atlas_kill_switch": "false",
     "atlas_vault_path": "",
@@ -176,7 +180,9 @@ SETTING_KEYS = frozenset(SETTING_DEFAULTS)
 
 _BOOL_KEYS = {"atlas_probe_enabled", "atlas_kill_switch"}
 _FLOAT_KEYS = {"atlas_paid_per_turn_cap_usd", "atlas_paid_daily_cap_usd"}
-_INT_KEYS = {"atlas_daily_token_cap", "atlas_max_steps"}
+_INT_KEYS = {"atlas_daily_token_cap", "atlas_max_steps",
+             "atlas_delegate_wait_seconds",
+             "atlas_delegation_watch_timeout_seconds"}
 
 
 def get_settings() -> dict[str, str]:
@@ -224,8 +230,11 @@ def validate_settings(values: dict[str, Any]) -> dict[str, str]:
                 n = int(v)
             except ValueError:
                 raise ValueError(f"{key} must be an integer") from None
-            hi = 20 if key == "atlas_max_steps" else 100_000_000
-            lo = 1 if key == "atlas_max_steps" else 0
+            hi, lo = {
+                "atlas_max_steps": (20, 1),
+                "atlas_delegate_wait_seconds": (300, 0),
+                "atlas_delegation_watch_timeout_seconds": (86400, 60),
+            }.get(key, (100_000_000, 0))
             if not (lo <= n <= hi):
                 raise ValueError(f"{key} must be between {lo} and {hi}")
             v = str(n)

@@ -90,9 +90,23 @@ async def _topics_ticker() -> None:
 async def _lifespan(_app: FastAPI):
     _startup()
     ticker = asyncio.create_task(_topics_ticker())
+    # Delegation watcher: resume persisted watches from before the
+    # restart (rows in atlas_delegation_watch) and follow them up.
+    try:
+        from .services.atlas import watcher as _watcher
+        _watcher.ensure()
+        _watcher.start_service()
+    except Exception:  # noqa: BLE001 — never block boot on the watcher
+        import logging
+        logging.warning("delegation watcher start failed", exc_info=True)
     try:
         yield
     finally:
+        try:
+            from .services.atlas import watcher as _watcher
+            await _watcher.stop_service()
+        except Exception:  # noqa: BLE001
+            pass
         ticker.cancel()
         try:
             await ticker

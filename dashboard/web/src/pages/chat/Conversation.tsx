@@ -722,6 +722,32 @@ export default function Conversation({
     voiceTurnAfter.current = null;
     if (voiceReplies) void voiceRef.current.speak(lastAssistant.content);
   }, [isAtlas, messages, session.status, voiceReplies]);
+  /* Delegation watcher outcomes: speak them when a voice call is
+     open (or voice replies are on), deduped per watch+state so a
+     replayed frame never speaks twice. The message itself is already
+     in the transcript via the watcher's append + pane reload. */
+  const callOpenRef = useRef(false);
+  useEffect(() => { callOpenRef.current = callOpen; }, [callOpen]);
+  const voiceRepliesRef = useRef(voiceReplies);
+  useEffect(() => { voiceRepliesRef.current = voiceReplies; }, [voiceReplies]);
+  const spokenDelegations = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!isAtlas) return;
+    const onDelegation = (e: Event) => {
+      const detail = (e as Event & {
+        detail?: { sid?: string; watchId?: string; state?: string;
+                   speakText?: string };
+      }).detail;
+      if (!detail || detail.sid !== session.id || !detail.speakText) return;
+      if (!callOpenRef.current && !voiceRepliesRef.current) return;
+      const key = `${detail.watchId || ""}:${detail.state || ""}`;
+      if (spokenDelegations.current.has(key)) return;
+      spokenDelegations.current.add(key);
+      void voiceRef.current.speak(detail.speakText);
+    };
+    window.addEventListener("atlas:delegation", onDelegation);
+    return () => window.removeEventListener("atlas:delegation", onDelegation);
+  }, [isAtlas, session.id]);
   const [sessionMenu, setSessionMenu] = useState(false);
   const [moreMenu, setMoreMenu] = useState(false);
   const quickFade = useScrollFade<HTMLDivElement>([session.agent]);
