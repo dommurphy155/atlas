@@ -432,8 +432,8 @@ class TestNvidiaSpeechSlot:
         import httpx
 
         from dashboard.api.services.atlas import store, voice
-        store.set_settings({"atlas_nvidia_stt_model": "nvidia/asr-x",
-                            "atlas_nvidia_tts_model": "nvidia/tts-x",
+        store.set_settings({"atlas_nvidia_stt_model": "nvidia/parakeet-tdt-0.6b",
+                            "atlas_nvidia_tts_model": "nvidia/magpie-tts-multilingual",
                             "atlas_nvidia_voice": "en-GB-1"})
         monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "nvapi-secret")
         seen = {}
@@ -467,7 +467,7 @@ class TestNvidiaSpeechSlot:
         result = asyncio.run(voice._transcribe_nvidia(
             b"audio", "a.webm", "audio/webm", settings))
         assert result == {"text": "heard", "provider": "nvidia",
-                          "model": "nvidia/asr-x"}
+                          "model": "nvidia/parakeet-tdt-0.6b"}
         audio = asyncio.run(voice._tts_nvidia("Hi.", 1.0, settings))
         assert audio == b"mp3-bytes"
         calls = seen["calls"]
