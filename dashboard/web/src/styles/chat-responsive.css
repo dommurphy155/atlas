@@ -1462,6 +1462,7 @@ html[data-awake="0"] *::after {
   .chat-tabbar { min-height:44px; }
   .chat-conv-head { padding:6px 10px; min-height:44px; }
   .chat-model-btn, .chat-hbtn { min-height:44px; }
+  .chat-hbtn-ic { min-width:44px; } /* square touch box, icon centred */
   .chat-send { width:44px; height:44px; }
   .chat-quick button, .effort-wrap select { min-height:44px; }
   .chat-greeting { padding:10px; }

@@ -30,6 +30,16 @@ export function trackVisualViewport() {
     raf = 0;
     const root = document.documentElement;
     if (!editableFocused()) baseline = Math.max(baseline, vv.height);
+    /* Always publish the visual rect: fixed overlays (operator FAB/
+       panel/call) must clamp inside what is actually visible. With
+       the iPad keyboard up iOS pans the visual viewport, so a panel
+       positioned against the layout viewport clips off the left.
+       Only overlay CSS consumes these vars — the chat shell still
+       keys off --vvh/kb-open below, so no scroll twitch returns. */
+    root.style.setProperty("--vv-w", `${Math.round(vv.width)}px`);
+    root.style.setProperty("--vv-h", `${Math.round(vv.height)}px`);
+    root.style.setProperty("--vv-left", `${Math.round(vv.offsetLeft)}px`);
+    root.style.setProperty("--vv-top", `${Math.round(vv.offsetTop)}px`);
     const kbOpen = editableFocused() && vv.height < baseline - 120;
     if (kbOpen) {
       root.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
@@ -39,7 +49,9 @@ export function trackVisualViewport() {
       // Leaving --vvh set kept .main-chat at keyboard height with a dead
       // gap at the bottom after the keyboard was dismissed.
       root.style.removeProperty("--vvh");
-      root.style.removeProperty("--vv-top");
+      /* --vv-top stays: overlay clamping needs the pan offset even
+         with the keyboard closed (pinch-zoom pan). Chat shell only
+         reads it under .kb-open, where it equals offsetTop anyway. */
     }
     document.body.classList.toggle("kb-open", kbOpen);
   };
@@ -47,6 +59,9 @@ export function trackVisualViewport() {
     if (!raf) raf = requestAnimationFrame(apply);
   };
   vv.addEventListener("resize", queue);
+  /* Pan (keyboard focus scroll / pinch) moves offsetLeft/Top without
+     a resize; overlays must follow or they clip off-screen. */
+  vv.addEventListener("scroll", queue);
   window.addEventListener("orientationchange", () => {
     baseline = vv.height;
     queue();

@@ -1,38 +1,149 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowUp, X } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { ArrowUp, Mic, MicOff, Phone, X } from "lucide-react";
 import atlasLogo from "../../../assets/atlas-logo.png";
-import { speechCtor, type SpeechRecognitionLike } from "../attachments";
 import BrainPill from "./BrainPill";
-import { wakePhraseHeard } from "./operator";
+import {
+  FAB_MARGIN,
+  FAB_SIZE,
+  clampFabPos,
+  dockPosition,
+  isFabDrag,
+  panelPosition,
+  parseFabDock,
+  snapDock,
+  type FabDock,
+  type ViewRect,
+} from "./operator";
 import type { OperatorView } from "./OperatorPanel";
+import type { WakeState } from "./wake";
 
-/* Floating operator overlay: summon Atlas from any chat without
-   leaving it. Quick actions and the ask box route into the Atlas
-   session (the parent owns sending); board/memory/settings open the
-   operator panel. */
+/* Floating operator: summon Atlas from anywhere in the dashboard.
+ *
+ * The logo button drags anywhere (pointer capture + rAF transform,
+ * no layout thrash) and snaps to the nearest left/right edge on
+ * release; edge+offset persist. A drag past the threshold never
+ * opens the panel. The panel is measured and clamped inside the
+ * VISUAL viewport — with the iPad keyboard up iOS pans that rect,
+ * and layout-viewport positioning clipped the panel off the left.
+ * CSS additionally caps panel size to the visual viewport with
+ * internal scroll, so appearance extremes (text scale, density,
+ * radius) can never push it off-screen. */
+
 const QUICK = [
   "What's blocked?",
   "What are my agents doing?",
   "Summarise the latest work",
   "Delegate a task: ",
 ];
+const FAB_KEY = "atlas.operator.fab.v1";
+
+function loadDock(): FabDock {
+  try {
+    const raw = localStorage.getItem(FAB_KEY);
+    return parseFabDock(raw ? JSON.parse(raw) : null);
+  } catch {
+    return parseFabDock(null);
+  }
+}
+function saveDock(dock: FabDock): void {
+  try { localStorage.setItem(FAB_KEY, JSON.stringify(dock)); }
+  catch { /* best-effort */ }
+}
+
+/** Actually-visible rect (keyboard/pinch pan included). */
+function viewRect(): ViewRect {
+  const vv = window.visualViewport;
+  if (vv) return { x: vv.offsetLeft, y: vv.offsetTop, w: vv.width, h: vv.height };
+  return { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
+}
+
+const WAKE_COPY: Record<WakeState, string> = {
+  off: "Wake word off — tap the logo any time.",
+  armed: "Wake word on — starts listening after your first tap (browser mic rule). Then just say “Atlas” anywhere in the dashboard.",
+  listening: "Listening — say “Atlas” anywhere in the dashboard.",
+  paused: "Wake word on — paused while Atlas talks or the app is hidden.",
+  blocked: "Mic blocked — allow microphone access for Atlas, then toggle wake off and on.",
+  unsupported: "This browser has no speech recognition, so no wake word here. Tap the logo instead.",
+};
 
 export default function FloatingOverlay({
   open,
   onOpenChange,
   onAsk,
+  onTalk,
   onOpenPanel,
+  wakeOn,
+  wakeState,
+  onWakeToggle,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onAsk: (text: string) => void;
+  onTalk: () => void;
   onOpenPanel: (view: OperatorView) => void;
+  wakeOn: boolean;
+  wakeState: WakeState;
+  onWakeToggle: (on: boolean) => void;
 }) {
   const [draft, setDraft] = useState("");
+  const [dock, setDock] = useState<FabDock>(loadDock);
+  const [pos, setPos] = useState(() => {
+    const v = viewRect();
+    return dockPosition(loadDock(), v.w, v.h, FAB_SIZE, FAB_MARGIN, v);
+  });
+  const [snapping, setSnapping] = useState(false);
+  const [panelPos, setPanelPos] = useState<{ x: number; y: number } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const fabRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
+  const posRef = useRef(pos);
+  posRef.current = pos;
+  const dockRef = useRef(dock);
+  dockRef.current = dock;
+  const dragRef = useRef<{
+    id: number; startX: number; startY: number;
+    fromX: number; fromY: number; moved: boolean; raf: number;
+    x: number; y: number;
+  } | null>(null);
+  const suppressClickUntil = useRef(0);
+
+  const placeFromDock = useCallback((d: FabDock) => {
+    const v = viewRect();
+    setPos(dockPosition(d, v.w, v.h, FAB_SIZE, FAB_MARGIN, v));
+  }, []);
+
+  /* Follow the visual viewport (rotation, keyboard pan, resize):
+     re-dock so the button is never stranded off-screen. */
+  useEffect(() => {
+    let raf = 0;
+    const onResize = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        if (!dragRef.current) placeFromDock(dockRef.current);
+      });
+    };
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", onResize);
+    vv?.addEventListener("scroll", onResize);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
+      vv?.removeEventListener("resize", onResize);
+      vv?.removeEventListener("scroll", onResize);
+    };
+  }, [placeFromDock]);
 
   useEffect(() => {
-    if (open) inputRef.current?.focus();
+    if (open) inputRef.current?.focus({ preventScroll: true });
   }, [open ]);
 
   useEffect(() => {
@@ -44,18 +155,89 @@ export default function FloatingOverlay({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onOpenChange]);
 
-  if (!open)
-    return (
-      <button
-        type="button"
-        className="atlas-fab"
-        aria-label="Open Atlas Operator overlay"
-        title="Atlas Operator — ask, delegate, check what's blocked"
-        onClick={() => onOpenChange(true)}
-      >
-        <img src={atlasLogo} alt="" aria-hidden="true" draggable={false} />
-      </button>
-    );
+  /* Measure then clamp the panel inside the visual rect. Runs before
+     paint; re-runs on viewport changes while open (keyboard opening
+     for the ask box must not clip it). */
+  const placePanel = useCallback(() => {
+    const el = panelRef.current;
+    if (!el) return;
+    const v = viewRect();
+    setPanelPos(panelPosition(
+      posRef.current,
+      { w: el.offsetWidth, h: el.offsetHeight },
+      v.w, v.h, FAB_SIZE, FAB_MARGIN, v,
+    ));
+  }, []);
+  useLayoutEffect(() => {
+    if (!open) { setPanelPos(null); return; }
+    placePanel();
+    let raf = 0;
+    const onResize = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(placePanel);
+    };
+    window.addEventListener("resize", onResize);
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", onResize);
+    vv?.addEventListener("scroll", onResize);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", onResize);
+      vv?.removeEventListener("resize", onResize);
+      vv?.removeEventListener("scroll", onResize);
+    };
+  }, [open, placePanel, pos]);
+
+  const onPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    dragRef.current = {
+      id: e.pointerId, startX: e.clientX, startY: e.clientY,
+      fromX: posRef.current.x, fromY: posRef.current.y,
+      moved: false, raf: 0, x: posRef.current.x, y: posRef.current.y,
+    };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* noop */ }
+  };
+  const onPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const d = dragRef.current;
+    if (!d || e.pointerId !== d.id) return;
+    const dx = e.clientX - d.startX;
+    const dy = e.clientY - d.startY;
+    if (!d.moved && !isFabDrag(dx, dy)) return;
+    if (!d.moved) {
+      d.moved = true;
+      setSnapping(false);
+      fabRef.current?.classList.add("dragging");
+    }
+    const v = viewRect();
+    const c = clampFabPos(d.fromX + dx, d.fromY + dy, v.w, v.h, FAB_SIZE, FAB_MARGIN, v);
+    d.x = c.x;
+    d.y = c.y;
+    /* Transform-only, rAF-coalesced: finger-follow at display rate
+       with zero layout work. */
+    if (!d.raf) {
+      d.raf = requestAnimationFrame(() => {
+        d.raf = 0;
+        if (fabRef.current)
+          fabRef.current.style.transform = `translate3d(${d.x}px, ${d.y}px, 0)`;
+      });
+    }
+  };
+  const endDrag = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const d = dragRef.current;
+    if (!d || e.pointerId !== d.id) return;
+    dragRef.current = null;
+    if (d.raf) cancelAnimationFrame(d.raf);
+    fabRef.current?.classList.remove("dragging");
+    if (!d.moved) return; // plain click: onClick toggles
+    suppressClickUntil.current = Date.now() + 350;
+    const v = viewRect();
+    const next = snapDock(d.x, d.y, v.w, v.h, FAB_SIZE, FAB_MARGIN, v);
+    setDock(next);
+    saveDock(next);
+    setSnapping(true);
+    placeFromDock(next);
+    window.setTimeout(() => setSnapping(false), 320);
+  };
 
   const submit = () => {
     const text = draft.trim();
@@ -65,150 +247,157 @@ export default function FloatingOverlay({
     onAsk(text);
   };
 
+  const wakeClass = wakeOn ? ` wake-${wakeState}` : "";
+
   return (
-    <aside className="atlas-overlay" aria-label="Atlas Operator overlay">
-      <header className="atlas-overlay-head">
+    <>
+      <button
+        ref={fabRef}
+        type="button"
+        className={`atlas-fab${wakeClass}${snapping ? " snapping" : ""}`}
+        style={{ transform: `translate3d(${pos.x}px, ${pos.y}px, 0)` }}
+        aria-label={
+          open
+            ? "Close Atlas Operator"
+            : `Open Atlas Operator${wakeState === "listening" ? " — wake word listening, say Atlas" : ""}. Drag to move.`
+        }
+        aria-expanded={open}
+        title="Atlas Operator — ask, delegate, check what's blocked. Drag to move."
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onClick={() => {
+          if (Date.now() < suppressClickUntil.current) return;
+          onOpenChange(!open);
+        }}
+        onKeyDown={(e) => {
+          const step = e.shiftKey ? 0.25 : 0.1;
+          let next: FabDock | null = null;
+          if (e.key === "ArrowLeft") next = { ...dockRef.current, edge: "left" };
+          else if (e.key === "ArrowRight") next = { ...dockRef.current, edge: "right" };
+          else if (e.key === "ArrowUp")
+            next = { ...dockRef.current, offset: Math.max(0, dockRef.current.offset - step) };
+          else if (e.key === "ArrowDown")
+            next = { ...dockRef.current, offset: Math.min(1, dockRef.current.offset + step) };
+          if (next) {
+            e.preventDefault();
+            setDock(next);
+            saveDock(next);
+            setSnapping(true);
+            placeFromDock(next);
+            window.setTimeout(() => setSnapping(false), 320);
+          }
+        }}
+        onContextMenu={(e) => e.preventDefault()}
+      >
+        <span className="atlas-fab-ring" aria-hidden="true" />
         <img src={atlasLogo} alt="" aria-hidden="true" draggable={false} />
-        <div>
-          <h3>Atlas Operator</h3>
-          <p>Ask, delegate, or check what's blocked</p>
-        </div>
-        <button
-          type="button"
-          className="chat-hbtn chat-hbtn-ic"
-          aria-label="Close Atlas Operator overlay"
-          onClick={() => onOpenChange(false)}
+        {wakeOn && wakeState !== "unsupported" && (
+          <span className="atlas-fab-dot" aria-hidden="true" />
+        )}
+      </button>
+
+      {open && (
+        <aside
+          ref={panelRef}
+          className="atlas-overlay"
+          aria-label="Atlas Operator overlay"
+          style={panelPos
+            ? { left: panelPos.x, top: panelPos.y }
+            : { left: FAB_MARGIN, top: FAB_MARGIN, visibility: "hidden" }}
         >
-          <X size={16} strokeWidth={1.75} aria-hidden="true" />
-        </button>
-      </header>
-      <BrainPill lane="voice" onClick={() => { onOpenChange(false); onOpenPanel("settings"); }} />
-      <div className="atlas-overlay-quick">
-        {QUICK.map((q) => (
-          <button
-            key={q}
-            type="button"
-            onClick={() => {
-              if (q.endsWith(": ")) {
-                setDraft(q);
-                inputRef.current?.focus();
-              } else {
-                onOpenChange(false);
-                onAsk(q);
-              }
+          <header className="atlas-overlay-head">
+            <img src={atlasLogo} alt="" aria-hidden="true" draggable={false} />
+            <div className="atlas-overlay-titles">
+              <h3>Atlas Operator</h3>
+              <p>Ask, delegate, or check what's blocked</p>
+            </div>
+            <button
+              type="button"
+              className="chat-hbtn chat-hbtn-ic atlas-icon-btn"
+              aria-label="Close Atlas Operator overlay"
+              onClick={() => onOpenChange(false)}
+            >
+              <X size={16} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </header>
+          <BrainPill lane="voice" onClick={() => { onOpenChange(false); onOpenPanel("settings"); }} />
+          <div className="atlas-overlay-wake">
+            <span className={`atlas-wake-dot${wakeClass}`} aria-hidden="true" />
+            <p role="status">{WAKE_COPY[wakeOn ? wakeState : "off"]}</p>
+            <button
+              type="button"
+              className="atlas-wake-toggle"
+              aria-pressed={wakeOn}
+              aria-label={wakeOn ? "Turn wake word off" : "Turn wake word on"}
+              onClick={() => onWakeToggle(!wakeOn)}
+            >
+              {wakeOn
+                ? <Mic size={15} strokeWidth={1.75} aria-hidden="true" />
+                : <MicOff size={15} strokeWidth={1.75} aria-hidden="true" />}
+              {wakeOn ? "On" : "Off"}
+            </button>
+          </div>
+          <div className="atlas-overlay-quick">
+            {QUICK.map((q) => (
+              <button
+                key={q}
+                type="button"
+                onClick={() => {
+                  if (q.endsWith(": ")) {
+                    setDraft(q);
+                    inputRef.current?.focus({ preventScroll: true });
+                  } else {
+                    onOpenChange(false);
+                    onAsk(q);
+                  }
+                }}
+              >
+                {q.trim()}
+              </button>
+            ))}
+          </div>
+          <div className="atlas-overlay-links">
+            <button type="button" className="chat-link atlas-talk-link" onClick={() => { onOpenChange(false); onTalk(); }}>
+              <Phone size={14} strokeWidth={1.75} aria-hidden="true" /> Talk to Atlas
+            </button>
+            <button type="button" className="chat-link" onClick={() => { onOpenChange(false); onOpenPanel("board"); }}>
+              Delegation board
+            </button>
+            <button type="button" className="chat-link" onClick={() => { onOpenChange(false); onOpenPanel("memory"); }}>
+              Memory
+            </button>
+            <button type="button" className="chat-link" onClick={() => { onOpenChange(false); onOpenPanel("settings"); }}>
+              Brain &amp; caps
+            </button>
+          </div>
+          <form
+            className="atlas-overlay-ask"
+            onSubmit={(e) => {
+              e.preventDefault();
+              submit();
             }}
           >
-            {q.trim()}
-          </button>
-        ))}
-      </div>
-      <div className="atlas-overlay-links">
-        <button type="button" className="chat-link" onClick={() => { onOpenChange(false); onOpenPanel("board"); }}>
-          Delegation board
-        </button>
-        <button type="button" className="chat-link" onClick={() => { onOpenChange(false); onOpenPanel("memory"); }}>
-          Memory
-        </button>
-        <button type="button" className="chat-link" onClick={() => { onOpenChange(false); onOpenPanel("settings"); }}>
-          Brain &amp; caps
-        </button>
-      </div>
-      <form
-        className="atlas-overlay-ask"
-        onSubmit={(e) => {
-          e.preventDefault();
-          submit();
-        }}
-      >
-        <label className="sr-only" htmlFor="atlas-overlay-input">Ask Atlas</label>
-        <input
-          id="atlas-overlay-input"
-          ref={inputRef}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          placeholder="Ask Atlas…"
-        />
-        <button
-          type="submit"
-          className="chat-send"
-          disabled={!draft.trim()}
-          aria-label="Ask Atlas"
-        >
-          <ArrowUp size={16} strokeWidth={2} aria-hidden="true" />
-        </button>
-      </form>
-    </aside>
+            <label className="sr-only" htmlFor="atlas-overlay-input">Ask Atlas</label>
+            <input
+              id="atlas-overlay-input"
+              ref={inputRef}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder="Ask Atlas…"
+            />
+            <button
+              type="submit"
+              className="chat-send atlas-icon-btn"
+              disabled={!draft.trim()}
+              aria-label="Ask Atlas"
+            >
+              <ArrowUp size={16} strokeWidth={2} aria-hidden="true" />
+            </button>
+          </form>
+        </aside>
+      )}
+    </>
   );
-}
-
-/* Foreground wake word, opt-in only. Runs browser speech recognition
-   ONLY while enabled and the page is visible; stops on hide, on
-   disable, and the moment "Atlas" is heard. No background mic exists
-   in a PWA — the settings copy says so plainly. */
-export function useWakeWord(enabled: boolean, onWake: () => void): void {
-  const onWakeRef = useRef(onWake);
-  onWakeRef.current = onWake;
-
-  useEffect(() => {
-    if (!enabled) return;
-    const Ctor = speechCtor();
-    if (!Ctor) return;
-    let stopped = false;
-    let rec: SpeechRecognitionLike | null = null;
-    let restartTimer = 0;
-
-    const start = () => {
-      if (stopped || document.hidden || rec) return;
-      const r = new Ctor();
-      rec = r;
-      r.lang = navigator.language || "en-GB";
-      r.interimResults = true;
-      r.continuous = true;
-      r.onresult = (e) => {
-        for (let i = e.resultIndex; i < e.results.length; i++) {
-          if (wakePhraseHeard(e.results[i][0].transcript)) {
-            stop();
-            onWakeRef.current();
-            return;
-          }
-        }
-      };
-      r.onerror = () => {
-        rec = null;
-        schedule();
-      };
-      r.onend = () => {
-        if (rec === r) rec = null;
-        schedule();
-      };
-      try {
-        r.start();
-      } catch {
-        rec = null;
-        schedule();
-      }
-    };
-    const schedule = () => {
-      if (stopped) return;
-      window.clearTimeout(restartTimer);
-      restartTimer = window.setTimeout(start, 1200);
-    };
-    const stop = () => {
-      const r = rec;
-      rec = null;
-      try { r?.stop(); } catch { /* noop */ }
-    };
-    const onVisibility = () => {
-      if (document.hidden) stop();
-      else start();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    start();
-    return () => {
-      stopped = true;
-      window.clearTimeout(restartTimer);
-      document.removeEventListener("visibilitychange", onVisibility);
-      stop();
-    };
-  }, [enabled]);
 }

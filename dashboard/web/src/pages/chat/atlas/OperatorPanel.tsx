@@ -35,15 +35,22 @@ import {
 export type OperatorView = "board" | "memory" | "settings";
 
 const SETTINGS_KEY = "atlas.operator.settings.v1";
-export const WAKE_KEY = "atlas.operator.wake.v1";
+export { WAKE_KEY, wakeEnabled, setWakeEnabled } from "./wake";
+import { WAKE_KEY, wakeEnabled } from "./wake";
 const KNOWN_AGENTS = ["atlas", "claude", "codex", "hermes", "opencode", "pi"];
 
 export function loadLocalSettings(): OperatorSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    return raw ? parseSettings(JSON.parse(raw)) : { ...DEFAULT_SETTINGS };
+    const s = raw ? parseSettings(JSON.parse(raw)) : { ...DEFAULT_SETTINGS };
+    /* Wake is default-ON and the wake key is authoritative: an old
+       saved settings blob (written when wake defaulted off, or saved
+       for an unrelated change) must not silently keep it off. Only
+       an explicit toggle-off (stored "0") disables it. */
+    s.wake_foreground = wakeEnabled();
+    return s;
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return { ...DEFAULT_SETTINGS, wake_foreground: wakeEnabled() };
   }
 }
 
@@ -57,14 +64,6 @@ function saveLocalSettings(s: OperatorSettings): void {
       detail: s.wake_foreground,
     }),
   );
-}
-
-export function wakeEnabled(): boolean {
-  try {
-    return localStorage.getItem(WAKE_KEY) === "1";
-  } catch {
-    return false;
-  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -517,7 +516,14 @@ function Settings() {
       previewAudio.current?.pause();
       const audio = new Audio(url);
       previewAudio.current = audio;
-      audio.onended = () => URL.revokeObjectURL(url);
+      /* Preview says "this is Atlas" — hold the wake guard while it
+         plays so Atlas cannot wake itself. */
+      const phase = (detail: string) =>
+        window.dispatchEvent(new window.CustomEvent<string>(
+          "atlas:voice-phase", { detail }));
+      audio.onended = () => { URL.revokeObjectURL(url); phase("idle"); };
+      audio.onpause = () => phase("idle");
+      phase("speaking");
       await audio.play();
     } catch (e) {
       setError(`Voice preview failed: ${errorMessage(e)}`);
@@ -531,7 +537,14 @@ function Settings() {
     api.atlasSettings()
       .then((r) => {
         if (!live) return;
-        setSettings(parseSettings(r));
+        /* Server payload has no wake/voice-replies fields; parsing it
+           wholesale reset wake to the default and lost an explicit
+           off. Local-only fields stay local. */
+        setSettings((local) => ({
+          ...parseSettings(r),
+          wake_foreground: local.wake_foreground,
+          voice_replies: local.voice_replies,
+        }));
         setSynced(true);
       })
       .catch((e) => {
@@ -582,7 +595,11 @@ function Settings() {
         atlas_voice_filler: String(settings.voice_filler),
         atlas_nvidia_voice: settings.nvidia_voice,
       });
-      setSettings(parseSettings(r));
+      setSettings((local) => ({
+        ...parseSettings(r),
+        wake_foreground: local.wake_foreground,
+        voice_replies: local.voice_replies,
+      }));
       setSynced(true);
       setSaved("Saved.");
     } catch (e) {
@@ -753,7 +770,7 @@ function Settings() {
             onChange={(e) => patch({ wake_foreground: e.target.checked })}
           />
           <span>
-            Wake word while Atlas is open — say “Atlas” to open the operator.
+            Wake word (on by default) — say “Atlas” anywhere in the dashboard to open the operator. Starts after your first tap; toggle it here or in the floating panel.
           </span>
         </label>
         <p className="atlas-limits">{WAKE_LIMITS}</p>
