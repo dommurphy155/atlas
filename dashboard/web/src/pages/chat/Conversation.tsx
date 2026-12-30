@@ -1483,7 +1483,7 @@ export default function Conversation({
                 }}
               />
               {isAtlas ? (
-                <BrainPill lane="voice" onClick={() => setOperatorView("settings")} />
+                <BrainPill lane="voice" pin={session.model || ""} onPinChange={onModelChange} />
               ) : (
                 <ModelPicker agent={session.agent} sessionModel={session.model}
                   onModelChange={onModelChange} />

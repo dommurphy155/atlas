@@ -1649,3 +1649,81 @@ a.nav-item { text-decoration: none; box-sizing: border-box; }
 @media (prefers-reduced-motion: reduce) {
   .nav-section-chev { transition: none; }
 }
+
+/* Provider/model dropdown (TopBar pill + Atlas Brain pill).
+   Free first, paid last; each provider expands to 5 visible models
+   with internal scroll. Logos verbatim, never recoloured. */
+.mdl-logo { display:inline-flex; align-items:center; justify-content:center; flex:none;
+  width:24px; height:24px; border-radius:6px; background:#0a0a0c;
+  border:1px solid var(--border-soft); overflow:hidden; }
+.mdl-logo svg, .mdl-logo img { filter:none !important; display:block; }
+.mdl-logo-initial { font-weight:700; font-size:12px; color:var(--text-2); }
+.model-dropdown-root { display:inline-flex; min-width:0; }
+.model-dropdown-panel {
+  position:fixed; z-index:60; display:flex; flex-direction:column; gap:8px;
+  padding:12px; border:1px solid var(--border); border-radius:14px;
+  background:var(--surface); box-shadow:0 16px 40px rgba(0,0,0,.5);
+  overflow:hidden;
+}
+.model-dropdown-search {
+  display:flex; align-items:center; gap:8px; flex:none;
+  border:1px solid var(--border); border-radius:10px; padding:0 10px;
+  background:var(--surface-2); color:var(--text-3);
+}
+.model-dropdown-search input {
+  flex:1; min-width:0; height:36px; border:0; outline:0; background:none;
+  color:var(--text); font:inherit; font-size:13px;
+}
+.model-dropdown-search:focus-within { border-color:var(--accent-line); }
+.model-dropdown-note { font-size:12px; color:var(--text-2); line-height:1.5; margin:0; }
+.model-dropdown-note.paid { color:var(--bad, #e5534b); }
+.model-dropdown-auto {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  width:100%; padding:10px 12px; border:1px solid var(--border);
+  border-radius:10px; background:var(--surface-2); color:var(--text);
+  font:inherit; font-size:13px; cursor:pointer; text-align:left;
+}
+.model-dropdown-auto.on { border-color:var(--accent-line); background:var(--accent-wash); cursor:default; }
+.model-dropdown-scroll { overflow-y:auto; min-height:0; padding-right:2px; }
+.model-dropdown-tier { margin-bottom:10px; }
+.model-dropdown-heading {
+  font-size:11px; font-weight:700; letter-spacing:.05em; margin:6px 2px;
+  color:var(--text-2);
+}
+.model-dropdown-heading.paid { color:var(--bad, #e5534b); }
+.model-dropdown-provider { border:1px solid var(--border-soft); border-radius:10px; margin-bottom:6px; overflow:hidden; }
+.model-dropdown-provider-btn {
+  display:flex; align-items:center; gap:9px; width:100%; min-height:44px;
+  padding:7px 10px; border:0; background:var(--surface-2); color:var(--text);
+  font:inherit; font-size:13px; font-weight:600; cursor:pointer; text-align:left;
+}
+.model-dropdown-provider-btn:hover { background:var(--surface-3, var(--surface-2)); }
+.model-dropdown-provider-btn:focus-visible,
+.model-dropdown-model:focus-visible,
+.model-dropdown-auto:focus-visible {
+  outline:2px solid var(--accent); outline-offset:-2px;
+}
+.model-dropdown-provider-label { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.model-dropdown-chev { flex:none; transition:transform .15s; transform:rotate(-90deg); }
+.model-dropdown-chev.open { transform:none; }
+@media (prefers-reduced-motion: reduce) { .model-dropdown-chev { transition:none; } }
+.model-dropdown-models { padding:8px; display:flex; flex-direction:column; gap:8px; }
+/* Exactly 5 model rows visible; the rest scroll inside. */
+.model-dropdown-model-scroll {
+  max-height:calc(5 * 54px + 4 * 6px); overflow-y:auto;
+  display:flex; flex-direction:column; gap:6px; padding-right:2px;
+  scrollbar-width:thin;
+}
+.model-dropdown-model {
+  display:flex; align-items:center; gap:8px; width:100%; min-height:54px;
+  flex:none; padding:7px 10px; border:1px solid var(--border-soft);
+  border-radius:9px; background:none; color:var(--text); font:inherit;
+  cursor:pointer; text-align:left;
+}
+.model-dropdown-model:hover:not(:disabled) { border-color:var(--accent-line); }
+.model-dropdown-model.on { border-color:var(--accent-line); background:var(--accent-wash); cursor:default; }
+.model-dropdown-model:disabled:not(.on) { opacity:.55; cursor:not-allowed; }
+.model-dropdown-model-main { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
+.model-dropdown-model-id { font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.model-dropdown-model-sub { font-size:11px; color:var(--text-3); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.model-dropdown-count { font-size:11px; color:var(--text-3); margin:0; }

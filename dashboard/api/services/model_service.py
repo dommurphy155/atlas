@@ -32,13 +32,30 @@ def _models_mod():
     return m
 
 
-def providers() -> list[dict[str, str]]:
+def providers() -> list[dict[str, Any]]:
     m = _models_mod()
-    return [{"key": p.key, "label": p.label, "description": p.description,
-             "category": p.category, "tier": p.tier,
-             "behavior_profile": p.behavior_profile,
-             "requires_key": p.requires_key}
-            for p in m.PROVIDER_MENU]
+    # has_key lets model pickers label no-key providers honestly
+    # instead of offering models that cannot run. Counts only —
+    # key values never leave key_service.
+    try:
+        from . import key_service
+    except Exception:  # noqa: BLE001 — picker degrades, page stays up
+        key_service = None  # type: ignore[assignment]
+    out = []
+    for p in m.PROVIDER_MENU:
+        has_key = not p.requires_key
+        if p.requires_key and key_service is not None:
+            try:
+                has_key = key_service.configured_counts(p.key)["enabled"] > 0
+            except Exception:  # noqa: BLE001
+                has_key = False
+        out.append({"key": p.key, "label": p.label,
+                    "description": p.description,
+                    "category": p.category, "tier": p.tier,
+                    "behavior_profile": p.behavior_profile,
+                    "requires_key": p.requires_key,
+                    "has_key": has_key})
+    return out
 
 
 def _serialise(model) -> dict[str, Any]:

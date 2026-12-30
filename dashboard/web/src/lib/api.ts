@@ -364,7 +364,7 @@ export interface LocalActionResult {
   [k: string]: unknown;
 }
 export interface ProvidersResult {
-  providers: Array<{ key: string; label: string; description?: string; category?: string; tier?: string; requires_key?: boolean; behavior_profile?: string }>;
+  providers: Array<{ key: string; label: string; description?: string; category?: string; tier?: string; requires_key?: boolean; has_key?: boolean; behavior_profile?: string }>;
   active: { provider?: string; model?: string; selected_at?: number; timestamp?: number; [k: string]: unknown };
   resolved: ResolvedConfig;
   claude_classifier_available?: boolean;
@@ -907,8 +907,9 @@ export const api = {
   // delegation board, Auto-Best caps, kill switch, undo. Every caller
   // treats 404/501 as "backend lane not landed yet" and degrades
   // honestly (browser speech / local settings / live-session board).
-  atlasBrain: (lane: "voice" | "planner" = "voice") =>
-    req<Record<string, unknown>>(`/chat/atlas/brain?lane=${lane}`),
+  atlasBrain: (lane: "voice" | "planner" = "voice", pin = "") =>
+    req<Record<string, unknown>>(
+      `/chat/atlas/brain?lane=${lane}${pin ? `&model=${encodeURIComponent(pin)}` : ""}`),
   // JSON base64 like attachments: CSRF middleware requires
   // application/json mutations, so no multipart here either.
   atlasTranscribe: (audioBase64: string, mimeType: string, filename: string) =>

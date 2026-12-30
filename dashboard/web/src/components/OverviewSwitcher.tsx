@@ -9,6 +9,7 @@ import {
 } from "../lib/api";
 import type { CatalogueModel } from "../lib/modelCatalogue";
 import { Badge, Modal } from "./ui";
+import ModelDropdown from "./ModelDropdown";
 import { useToast } from "./Toast";
 
 /* Overview v2 hero switcher (mockup 1) + the global TopBar pill.
@@ -24,81 +25,91 @@ type ProviderMeta = ProvidersResult["providers"][number];
 const TIERS = [
   ["free", "FREE TIER"],
   ["no_api_key", "NO API KEY REQUIRED"],
-  ["paid", "PAID TIER — billed to your account"],
   ["local", "LOCAL MODELS"],
+  ["paid", "PAID TIER — billed to your account"],
 ] as const;
 
 const tierOf = (p: ProviderMeta) => p.tier || p.category || "";
 const isPaid = (p: ProviderMeta | undefined) => !!p && tierOf(p) === "paid";
 
-/** Global current provider+model pill for the TopBar. Read-only;
-    click goes to the Models page. Polls slowly — the routing file
-    only changes on an explicit switch. */
+/** Global current provider+model pill for the TopBar. Click opens
+    the provider/model dropdown (free first, paid last, 5 models
+    visible per provider); picking hot-switches routing. Polls
+    slowly — the routing file only changes on an explicit switch. */
 export function CurrentModelPill() {
+  const toast = useToast();
   const [label, setLabel] = useState("");
   const [paid, setPaid] = useState(false);
+  const [provider, setProvider] = useState("");
+  const [model, setModel] = useState("");
+  const load = useCallback(() =>
+    api
+      .modelProviders()
+      .then((b) => {
+        const prov = b.active?.provider || b.resolved?.provider || "";
+        const mod = b.active?.model || b.resolved?.default_model || "";
+        const meta = (b.providers || []).find((p) => p.key === prov);
+        setProvider(prov);
+        setModel(mod);
+        setLabel(
+          prov || mod
+            ? `${meta?.label || prov} · ${mod || "no model set"}`
+            : "",
+        );
+        setPaid(isPaid(meta));
+      })
+      .catch(() => {}), []);
   useEffect(() => {
-    let live = true;
-    const load = () =>
-      api
-        .modelProviders()
-        .then((b) => {
-          if (!live) return;
-          const provider = b.active?.provider || b.resolved?.provider || "";
-          const model = b.active?.model || b.resolved?.default_model || "";
-          const meta = (b.providers || []).find((p) => p.key === provider);
-          setLabel(
-            provider || model
-              ? `${meta?.label || provider} · ${model || "no model set"}`
-              : "",
-          );
-          setPaid(isPaid(meta));
-        })
-        .catch(() => {});
     void load();
     // Skip hidden tabs: every poll pays tunnel latency + counts
     // against the ngrok request quota. 60s is plenty for a badge/pill.
     const t = setInterval(() => { if (!document.hidden) void load(); }, 60000);
+    const onSwitched = () => void load();
+    window.addEventListener("atlas:model-switched", onSwitched);
     return () => {
-      live = false;
       clearInterval(t);
+      window.removeEventListener("atlas:model-switched", onSwitched);
     };
-  }, []);
+  }, [load]);
   if (!label) return null;
   return (
-    <button
-      type="button"
-      className="palette-trigger topbar-model-pill"
-      style={{ maxWidth: 320 }}
-      title={`Current model: ${label}${paid ? " (PAID — billed)" : ""} — open Models`}
-      aria-label={`Current model ${label}${paid ? ", paid tier, billed" : ""}. Open Models page.`}
-      onClick={() => {
-        location.hash = "#/models";
+    <ModelDropdown
+      triggerClassName="palette-trigger topbar-model-pill"
+      ariaLabel={`Current model ${label}${paid ? ", paid tier, billed" : ""}. Choose provider and model`}
+      title={`Current model: ${label}${paid ? " (PAID — billed)" : ""} — click to choose`}
+      currentProvider={provider}
+      currentModel={model}
+      note="One model for every harness through the Atlas proxy. Switching hot-applies — no restart, in-flight streams survive."
+      trigger={
+        <>
+          <span
+            aria-hidden="true"
+            style={{
+              width: 7, height: 7, borderRadius: "50%", flex: "none",
+              background: paid ? "var(--bad, #e5534b)" : "var(--ok)",
+            }}
+          />
+          <span
+            className="mono"
+            style={{
+              overflow: "hidden", textOverflow: "ellipsis",
+              whiteSpace: "nowrap", fontSize: 11.5,
+            }}
+          >
+            {label}
+          </span>
+          {paid && <Badge tone="bad">PAID</Badge>}
+        </>
+      }
+      onSelect={async (prov, mod) => {
+        if (!mod) return "Pick a model.";
+        await api.switchModel(prov, mod, "");
+        toast(`Switched to ${mod} — hot-applied`);
+        window.dispatchEvent(new Event("atlas:model-switched"));
+        await load();
+        return null;
       }}
-    >
-      <span
-        aria-hidden="true"
-        style={{
-          width: 7,
-          height: 7,
-          borderRadius: "50%",
-          flex: "none",
-          background: paid ? "var(--bad, #e5534b)" : "var(--ok)",
-        }}
-      />
-      <span
-        className="mono"
-        style={{
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          whiteSpace: "nowrap",
-          fontSize: 11.5,
-        }}
-      >
-        {label}
-      </span>
-      {paid && <Badge tone="bad">PAID</Badge>}
-    </button>
+    />
   );
 }
 

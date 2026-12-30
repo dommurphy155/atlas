@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { BrainCircuit } from "lucide-react";
 import { api, isUnavailable } from "../../../lib/api";
 import { brainLabel, brainTitle, parseBrain, type BrainInfo } from "./operator";
+import ModelDropdown from "../../../components/ModelDropdown";
 
 /* The brain pill: always-visible provider/model/cost for Atlas.
    GET /api/chat/atlas/brain?lane=voice. A 404/501 (backend lane not
@@ -47,11 +48,16 @@ export default function BrainPill({
   onClick,
   brain: brainProp,
   unavailable: unavailableProp,
+  pin,
+  onPinChange,
 }: {
   lane?: "voice" | "planner";
   onClick?: () => void;
   brain?: BrainInfo | null;
   unavailable?: boolean;
+  /** Session brain pin: "" = Auto smart routing, else provider/model. */
+  pin?: string;
+  onPinChange?: (pin: string) => void;
 }) {
   const own = useBrain(lane);
   const brain = brainProp !== undefined ? brainProp : own.brain;
@@ -74,6 +80,43 @@ export default function BrainPill({
       )}
     </>
   );
+  if (onPinChange) {
+    const slash = (pin || "").indexOf("/");
+    const pinProvider = slash > 0 ? (pin || "").slice(0, slash) : "";
+    const pinModel = slash > 0 ? (pin || "").slice(slash + 1) : "";
+    return (
+      <ModelDropdown
+        triggerClassName="atlas-brain-pill"
+        ariaLabel={`${label}. Choose Atlas brain model or Auto`}
+        title={`${title} Click to pin a brain or return to Auto.`}
+        currentProvider={pinProvider}
+        currentModel={pinModel}
+        autoOption
+        autoLabel="Auto — smart brain routing (recommended)"
+        note={lane === "voice"
+          ? "Pinning sets this Atlas session's brain. Voice lane refuses slow planner models (GLM, thinking/reasoner, huge models) — you'll get a clear message instead of a laggy call."
+          : "Pinning sets this Atlas session's brain. Auto smart-routes per turn."}
+        trigger={inner}
+        onSelect={async (provider, model) => {
+          const next = model ? `${provider}/${model}` : "";
+          if (next) {
+            // Ask the router first: voice-lane exclusions and the
+            // paid boundary answer honestly instead of pinning a
+            // brain that can never run.
+            const check = parseBrain(await api.atlasBrain(lane, next));
+            if (!check || !check.available) {
+              return check?.reason
+                ? `Can't pin that for ${lane}: ${check.reason}`
+                : `Can't pin that for ${lane} — the brain router refused it.`;
+            }
+          }
+          onPinChange(next);
+          void own.refresh();
+          return null;
+        }}
+      />
+    );
+  }
   if (!onClick)
     return (
       <span className="atlas-brain-pill" title={title} role="status">
