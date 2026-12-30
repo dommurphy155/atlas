@@ -7,6 +7,7 @@ import {
   type SpeechRecognitionLike,
 } from "../attachments";
 import {
+  correctAgentNames,
   extensionForMime,
   isIOSLike,
   pickMimeType,
@@ -697,7 +698,10 @@ export function useOperatorVoice({
   }, []);
 
   const deliver = useCallback((text: string) => {
-    const clean = text.trim();
+    // Browser-dictation transcripts bypass the server STT name
+    // correction; apply the same fix here so "Jonas Clor" reaches
+    // the brain as "ask Claude" whichever lane transcribed it.
+    const clean = correctAgentNames(text.trim());
     if (clean) finalTranscriptRef.current = clean;
     setInterim("");
     updateDebug({ interim: "", finalTranscript: finalTranscriptRef.current });

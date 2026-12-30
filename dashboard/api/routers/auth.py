@@ -210,9 +210,24 @@ def logout(request: Request, response: Response) -> dict:
 
 
 @router.get("/auth/me")
-def me(request: Request) -> dict:
+def me(request: Request, response: Response) -> dict:
     sess = require_session(request)
     admin = security.get_admin() or {}
+    # Heal CSRF desync: return the token bound to THIS session (minting
+    # one for pre-v3 rows that have none) and re-set the cookie, rather
+    # than echoing whatever stale/missing cookie arrived. This is the
+    # frontend's refresh endpoint after an "Invalid CSRF token" 403 —
+    # echoing the cookie made recovery impossible. Safe to disclose to
+    # the authenticated same-origin caller: the cookie is JS-readable
+    # by design (double-submit), and a cross-origin caller cannot read
+    # this response.
+    csrf = security.csrf_for_session(
+        request.cookies.get(SESSION_COOKIE, ""))
+    if csrf:
+        response.set_cookie(
+            CSRF_COOKIE, csrf, httponly=False, secure=COOKIE_SECURE,
+            samesite="strict", max_age=SESSION_ABSOLUTE_SECONDS, path="/",
+        )
     return {
         "username": admin.get("username", "admin"),
         "email": admin.get("email") or "",
@@ -220,7 +235,7 @@ def me(request: Request) -> dict:
         "session": {
             k: sess[k] for k in ("created_at", "expires_at", "ip") if k in sess
         },
-        "csrf_token": request.cookies.get(CSRF_COOKIE, ""),
+        "csrf_token": csrf,
     }
 
 

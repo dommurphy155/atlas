@@ -763,3 +763,148 @@ class TestPaidConsentReuse:
         choice = brain.choose("planner", candidates=[paid])
         assert [c.model for c in choice.chain] == ["gpt-paid"]
         assert choice.paid_boundary is None
+
+
+# ---------------------------------------------------------------------------
+# Dogfood 2026-12-30 regressions: "not in context" refusal, garbled
+# delegation ("Jonas Clor"), stale CSRF mid-call
+# ---------------------------------------------------------------------------
+class TestOperatorRefusalRegressions:
+    def _run_turn_capture(self, atlas_session, monkeypatch, lane, prompt):
+        from dashboard.api.services.atlas import brain, loop
+        transport = _scripted_transport([[_text_chunk("ok")]])
+        loop.set_transport(transport)
+        choice = brain.BrainChoice(
+            lane=lane, policy="auto_free",
+            chain=[_cand(reason="test brain")])
+        monkeypatch.setattr(brain, "choose",
+                            lambda lane_, pin="": choice)
+        try:
+            result = asyncio.run(loop.run_turn(
+                session_id=atlas_session["id"], turn_id="t-test",
+                prompt=prompt, cwd="/tmp", permission_mode="ask",
+                lane=lane, emit=lambda ev: None))
+        finally:
+            loop.set_transport(None)
+        assert result["status"] == "done", result
+        return transport.calls[0]
+
+    @pytest.mark.parametrize("lane", ["voice", "planner"])
+    def test_tools_always_offered_both_lanes(
+            self, atlas_db, atlas_session, monkeypatch, lane):
+        from dashboard.api.services.chat import store as chat_store
+        # Long history must truncate history, never the system prompt
+        # or the tool list.
+        for i in range(40):
+            chat_store.add_message(
+                atlas_session["id"], "user", f"old question {i} " * 200)
+            chat_store.add_message(
+                atlas_session["id"], "assistant", f"old answer {i} " * 200)
+        payload = self._run_turn_capture(
+            atlas_session, monkeypatch, lane,
+            "go and ask Claude to read the codex and atlas folder")
+        names = {t["function"]["name"] for t in payload["tools"]}
+        assert "atlas_agents_delegate" in names
+        assert "atlas_folders_list" in names
+        assert "atlas_agents_status" in names
+        assert payload["tool_choice"] == "auto"
+        system = payload["messages"][0]
+        assert system["role"] == "system"
+        assert "atlas_agents_delegate" in system["content"]
+        assert "not in my context" in system["content"]
+        assert "Jonas Clor" in system["content"]
+        assert "~/atlas" in system["content"]
+        # Final user turn carries the recency reminder.
+        assert "tools are available this turn" in \
+            payload["messages"][-1]["content"]
+        if lane == "voice":
+            # Room for a delegation tool call's arguments.
+            assert payload["max_tokens"] >= 512
+
+    def test_stt_garbled_delegation_corrected(self, atlas_db):
+        from dashboard.api.services.atlas import voice
+        fix = voice._correct_agent_names
+        assert fix("Jonas Clor to read the Codex and Atlas folder") == \
+            "ask Claude to read the Codex and Atlas folder"
+        assert fix("ask clor to check the build") == \
+            "ask Claude to check the build"
+        assert fix("tell claw to fix it") == "tell Claude to fix it"
+        assert fix("ask hermez to look") == "ask Hermes to look"
+        # Ordinary speech untouched.
+        assert fix("Jonas is coming for tea") == \
+            "Jonas is coming for tea"
+        assert fix("the cloud is grey over Wigan") == \
+            "the cloud is grey over Wigan"
+
+    def test_delegate_claude_reads_codex_and_atlas_folders(
+            self, atlas_db, atlas_session, monkeypatch, tmp_path):
+        from dashboard.api.services.atlas import tools
+        from dashboard.api.services.chat import runtime
+        from dashboard.api.services.chat import store as chat_store
+        (tmp_path / "codex").mkdir()
+        (tmp_path / "atlas").mkdir()
+        sent = {}
+
+        async def fake_send(session_id, prompt, attachments=None, **kw):
+            sent["session_id"] = session_id
+            sent["prompt"] = prompt
+            return {"ok": True, "status": "done"}
+
+        monkeypatch.setattr(runtime, "send", fake_send)
+        ctx = _ctx(atlas_session, mode="full")
+        ctx.cwd = str(tmp_path)
+        result = asyncio.run(tools.execute(
+            ctx, "atlas_agents_delegate",
+            {"agent": "Claude Code",
+             "prompt": f"Read the {tmp_path}/codex and "
+                       f"{tmp_path}/atlas folders and summarise both."}))
+        assert result["ok"], result
+        # Actor is Claude (alias normalised), not Codex.
+        assert result["session"]["agent"] == "claude"
+        # cwd omitted -> inherits operator session folder (the common
+        # parent), not the most-recent folder.
+        row = chat_store.get_session(result["session"]["id"])
+        assert row["cwd"] == str(tmp_path)
+        async def drain():
+            await asyncio.sleep(0.05)
+        asyncio.run(drain())
+        assert f"{tmp_path}/codex" in sent["prompt"]
+        assert f"{tmp_path}/atlas" in sent["prompt"]
+        assert "Home folder is" in sent["prompt"]
+
+
+class TestCsrfHealing:
+    def test_me_reissues_token_for_null_csrf_row(self, atlas_db):
+        """Pre-v3 session rows (csrf_token NULL) 403'd every mutation
+        forever; /auth/me now mints + returns + cookies the token."""
+        from dashboard.api import db as dash_db
+        from tests._chat_helpers import signed_in_client
+        client = signed_in_client("correct horse battery", step_up=False)
+        with dash_db.connect() as conn:
+            conn.execute("UPDATE sessions SET csrf_token = NULL")
+        client.cookies.delete("atlas_csrf")
+        client.cookies.set("atlas_csrf", "stale-value")
+        client.headers["x-csrf-token"] = "stale-value"
+        bad = client.post("/api/chat/settings",
+                          json={"values": {"chat_default_agent": "atlas"}})
+        assert bad.status_code == 403, bad.text
+        me = client.get("/api/auth/me")
+        assert me.status_code == 200, me.text
+        token = me.json()["csrf_token"]
+        assert token and token != "stale-value"
+        assert f"atlas_csrf={token}" in me.headers.get("set-cookie", "")
+        client.headers["x-csrf-token"] = token
+        ok = client.post("/api/chat/settings",
+                         json={"values": {"chat_default_agent": "atlas"}})
+        assert ok.status_code == 200, ok.text
+
+    def test_me_returns_db_token_not_stale_cookie(self, atlas_db):
+        from tests._chat_helpers import signed_in_client
+        client = signed_in_client("correct horse battery", step_up=False)
+        real = client.headers["x-csrf-token"]
+        client.cookies.delete("atlas_csrf")
+        client.cookies.set("atlas_csrf", "stale-value")
+        me = client.get("/api/auth/me")
+        assert me.status_code == 200, me.text
+        assert me.json()["csrf_token"] == real
+        assert f"atlas_csrf={real}" in me.headers.get("set-cookie", "")

@@ -826,7 +826,22 @@ def _transcript_score(text: str, duration_s: float = 0.0) -> float:
 # Agent names STT mangles. Conservative: unambiguous mishearings
 # always, ambiguous words (cloud/pie/open code) only next to an
 # agent-ish verb, so ordinary speech is left alone.
+# Dogfood 2026-12-30: "go and ask Claude to read the codex and atlas
+# folder" transcribed as "Jonas Clor to read the Codex and Atlas
+# folder" and the brain refused ("not in my context"). "Clor" and
+# friends are Claude mishearings; "Jonas Clor" is the whole
+# "go and ask Claude" phrase compressed by the STT.
+_CLAUDE_MISHEARINGS = (
+    r"clor|clore|claw|claws|clod|claud|clawed|klaude|klaud|clord|"
+    r"chord|clorey|clory")
 _AGENT_NAME_FIXES: list[tuple[str, Any]] = [
+    (rf"\bjonas\s+(?:{_CLAUDE_MISHEARINGS}|cloud)\b", "ask Claude"),
+    (rf"\b(?:go\s+and\s+|go\s+)?(ask|tell|get|have)\s+"
+     rf"(?:{_CLAUDE_MISHEARINGS})\b",
+     lambda m: f"{m.group(1)} Claude"),
+    (rf"\b({_CLAUDE_MISHEARINGS})\s+code\b", "Claude Code"),
+    # Bare non-word mishearings are unambiguous anywhere.
+    (r"\b(?:clor|clore|klaude|klaud|clord)\b", "Claude"),
     (r"\bcloud code\b", "Claude Code"),
     (r"\bclawed code\b", "Claude Code"),
     (r"\bclaud code\b", "Claude Code"),
@@ -865,10 +880,53 @@ _AGENT_NAME_FIXES: list[tuple[str, Any]] = [
 ]
 
 
+_AGENT_NAMES = ("Claude", "Codex", "Hermes", "OpenCode", "Atlas", "Pi")
+# Ordinary words that sit near agent names by edit distance and must
+# never be rewritten ("ask the..." / "tell me to...").
+_FUZZY_STOPWORDS = frozenset(
+    "the and for you are with that this what when where which code "
+    "folder read check look tell ask get have please thanks there "
+    "their them then than into from about would could should".split())
+
+
+def _fuzzy_agent_names(text: str) -> str:
+    """Last-resort fuzzy pass for mishearings the table doesn't know.
+
+    Only in delegation position — right after ask/tell/get/have, or
+    right before "to <verb>" — and only for a token that is close to
+    exactly one agent name and is not an ordinary word. Anything
+    else is left for the operator prompt's garbled-name inference.
+    """
+    import difflib
+
+    tokens = re.split(r"(\W+)", text)
+    words = [i for i, t in enumerate(tokens) if t.isalpha()]
+    for pos, idx in enumerate(words):
+        word = tokens[idx]
+        low = word.lower()
+        if len(low) < 3 or low in _FUZZY_STOPWORDS:
+            continue
+        if low in {n.lower() for n in _AGENT_NAMES}:
+            continue
+        prev = tokens[words[pos - 1]].lower() if pos else ""
+        nxt = (tokens[words[pos + 1]].lower()
+               if pos + 1 < len(words) else "")
+        if prev not in ("ask", "tell", "get", "have") and nxt != "to":
+            continue
+        scored = sorted(
+            ((difflib.SequenceMatcher(None, low, name.lower()).ratio(),
+              name) for name in _AGENT_NAMES),
+            reverse=True)
+        best, runner_up = scored[0], scored[1]
+        if best[0] >= 0.62 and best[0] - runner_up[0] >= 0.08:
+            tokens[idx] = best[1]
+    return "".join(tokens)
+
+
 def _correct_agent_names(text: str) -> str:
     for pattern, replacement in _AGENT_NAME_FIXES:
         text = re.sub(pattern, replacement, text, flags=re.IGNORECASE)
-    return text
+    return _fuzzy_agent_names(text)
 
 
 def _log_stt(provider: str, model: str, started: float, partial: bool,

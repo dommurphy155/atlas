@@ -377,4 +377,4 @@ class TestDelegateFlow:
         from dashboard.api.services.atlas import loop
         assert "watcher.registered" in loop._SYSTEM
         assert "NEVER say you will keep checking" in loop._SYSTEM
-        assert "Never poll sessions.read" in loop._SYSTEM
+        assert "Never poll atlas_sessions_read" in loop._SYSTEM

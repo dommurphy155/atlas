@@ -195,6 +195,46 @@ export function extensionForMime(mime: string): string {
   return "webm";
 }
 
+/**
+ * Agent-name correction for transcripts that never touch the server
+ * STT (browser dictation fallback). Mirrors the server table in
+ * services/atlas/voice.py: unambiguous mishearings always, ambiguous
+ * words only after ask/tell/get/have. Dogfood: "go and ask Claude
+ * to read the codex and atlas folder" arrived as "Jonas Clor to
+ * read the Codex and Atlas folder" and the brain refused.
+ */
+const CLAUDE_MISHEARINGS =
+  "clor|clore|claw|claws|clod|claud|clawed|klaude|klaud|clord|chord";
+export function correctAgentNames(text: string): string {
+  let out = text;
+  out = out.replace(
+    new RegExp(`\\bjonas\\s+(?:${CLAUDE_MISHEARINGS}|cloud)\\b`, "gi"),
+    "ask Claude");
+  out = out.replace(
+    new RegExp(
+      `\\b(?:go\\s+and\\s+|go\\s+)?(ask|tell|get|have)\\s+` +
+        `(?:${CLAUDE_MISHEARINGS})\\b`, "gi"),
+    "$1 Claude");
+  out = out.replace(
+    new RegExp(`\\b(?:${CLAUDE_MISHEARINGS})\\s+code\\b`, "gi"),
+    "Claude Code");
+  out = out.replace(/\b(?:clor|clore|klaude|klaud|clord)\b/gi, "Claude");
+  out = out.replace(/\b(ask|tell|get|have)\s+cloud\b/gi, "$1 Claude");
+  out = out.replace(/\b(ask|tell|get|have)\s+kodak'?s?\b/gi, "$1 Codex");
+  out = out.replace(/\b(?:code x|co dex|code ex)\b/gi, "Codex");
+  out = out.replace(/\b(?:hermis|hermy's|ermes)\b/gi, "Hermes");
+  out = out.replace(
+    /\b(ask|tell|get|have|using|use|with|to|and)\s+open code\b/gi,
+    "$1 OpenCode");
+  out = out.replace(/\b(ask|tell|get|have)\s+pie\b/gi, "$1 Pi");
+  out = out.replace(/\bclaude\b/gi, "Claude");
+  out = out.replace(/\bcodex\b/gi, "Codex");
+  out = out.replace(/\bhermes\b/gi, "Hermes");
+  out = out.replace(/\bopencode\b/gi, "OpenCode");
+  out = out.replace(/\batlas\b/gi, "Atlas");
+  return out;
+}
+
 /** Transcript text from a transcribe response of any plausible shape. */
 export function transcriptOf(raw: unknown): string {
   if (typeof raw === "string") return raw.trim();
