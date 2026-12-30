@@ -686,6 +686,9 @@ export default function Conversation({
   const [showMicNote, setShowMicNote] = useState(
     () => isAtlas && isIOS() && !micNoteSeen());
   const voiceTurnAfter = useRef<string | null>(null);
+  /* Wake-word turn: reply is spoken even if voice-replies is off —
+     he talked to Atlas, Atlas talks back (in place, no menu). */
+  const wakeTurn = useRef(false);
   const spokenUpTo = useRef(0);
   /* Stable spoken-reply identity: every voice turn gets a sequence
      number so sentence ids (turn + offset) dedupe across panes and
@@ -701,6 +704,33 @@ export default function Conversation({
   sendRef.current = onSend;
   const onCancelRef = useRef(onCancel);
   onCancelRef.current = onCancel;
+  const handleVoiceText = (text: string, wake = false) => {
+    // Deterministic local "stop": never model-mediated (kill-switch
+    // rule). Interrupts speech and any running turn instead of
+    // sending the word as a message.
+    if (/^(atlas[, ]+)?stop[.!]?$/i.test(text.trim())) {
+      voiceTurnAfter.current = null;
+      spokenUpTo.current = 0;
+      voiceRef.current.stopSpeaking();
+      onCancelRef.current();
+      return;
+    }
+    if (proxyDownRef.current) {
+      setAttachError(
+        "The Atlas proxy is stopped, so that voice message cannot be sent yet. Start it from the banner above.");
+      return;
+    }
+    const lastAssistant = [...messagesRef.current]
+      .reverse().find((m) => m.role !== "user");
+    voiceTurnAfter.current = lastAssistant?.id ?? "";
+    wakeTurn.current = wake;
+    spokenUpTo.current = 0;
+    voiceTurnSeq.current += 1;
+    streamedText.current = "";
+    // Voice turns MUST carry lane=voice: without it the backend
+    // planner lane answered calls (GLM dogfood bug).
+    sendRef.current(text, [], "voice");
+  };
   const voice = useOperatorVoice({
     busy: session.status === "active",
     // Barge-in (talking over Atlas speaking/thinking): cancel the
@@ -711,32 +741,7 @@ export default function Conversation({
       spokenUpTo.current = 0;
       if (sessionActiveRef.current) onCancelRef.current();
     },
-    onTranscript: (text) => {
-      // Deterministic local "stop": never model-mediated (kill-switch
-      // rule). Interrupts speech and any running turn instead of
-      // sending the word as a message.
-      if (/^(atlas[, ]+)?stop[.!]?$/i.test(text.trim())) {
-        voiceTurnAfter.current = null;
-        spokenUpTo.current = 0;
-        voiceRef.current.stopSpeaking();
-        onCancelRef.current();
-        return;
-      }
-      if (proxyDownRef.current) {
-        setAttachError(
-          "The Atlas proxy is stopped, so that voice message cannot be sent yet. Start it from the banner above.");
-        return;
-      }
-      const lastAssistant = [...messagesRef.current]
-        .reverse().find((m) => m.role !== "user");
-      voiceTurnAfter.current = lastAssistant?.id ?? "";
-      spokenUpTo.current = 0;
-      voiceTurnSeq.current += 1;
-      streamedText.current = "";
-      // Voice turns MUST carry lane=voice: without it the backend
-      // planner lane answered calls (GLM dogfood bug).
-      sendRef.current(text, [], "voice");
-    },
+    onTranscript: (text) => handleVoiceText(text),
   });
   const voiceRef = useRef(voice);
   voiceRef.current = voice;
@@ -744,12 +749,31 @@ export default function Conversation({
   proxyDownRef.current = proxyDown;
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
+  /* Wake-word command routed by Chat (App captured it in place):
+     same voice-turn path as a call transcript, reply spoken. */
+  const handleVoiceTextRef = useRef(handleVoiceText);
+  handleVoiceTextRef.current = handleVoiceText;
+  useEffect(() => {
+    if (!isAtlas) return;
+    const onVoiceSend = (e: Event) => {
+      const detail = (e as Event & {
+        detail?: { text?: string; sid?: string };
+      }).detail;
+      if (!detail?.text) return;
+      if (detail.sid && detail.sid !== session.id) return;
+      handleVoiceTextRef.current(detail.text, true);
+    };
+    window.addEventListener("atlas:operator-voice-send", onVoiceSend);
+    return () =>
+      window.removeEventListener("atlas:operator-voice-send", onVoiceSend);
+  }, [isAtlas, session.id]);
   /* Speak the reply to a voice turn sentence-by-sentence AS IT
      STREAMS (first sentence is audible while the brain writes the
      rest), then flush the remainder when the turn lands. Server
      TTS first, speechSynthesis fallback — useOperatorVoice owns it. */
   useEffect(() => {
-    if (!isAtlas || voiceTurnAfter.current === null || (!voiceReplies && !callOpen)) return;
+    if (!isAtlas || voiceTurnAfter.current === null ||
+        (!voiceReplies && !callOpen && !wakeTurn.current)) return;
     const group =
       `${session.id}:turn${voiceTurnSeq.current}:${voiceMountNonce.current}`;
     if (streaming) {
@@ -771,6 +795,7 @@ export default function Conversation({
       .reverse().find((m) => m.role !== "user" && m.content.trim());
     if (!lastAssistant || lastAssistant.id === voiceTurnAfter.current) return;
     voiceTurnAfter.current = null;
+    wakeTurn.current = false;
     // Offset is into the streamed text; if the final message
     // diverged from it, never re-speak sentences already heard.
     const remainder = remainderToSpeak(

@@ -191,14 +191,19 @@ export default function VoiceCall({
         }}
       >
         <span className="atlas-orb-glow" aria-hidden="true" />
-        <img
-          ref={orbRef}
-          className="atlas-orb agent-logo"
-          src={atlasLogo}
-          alt=""
-          aria-hidden="true"
-          draggable={false}
-        />
+        {/* Circle barrier: the logo (360x267) sits CONTAINED with
+            padding inside it — never cover-cropped against the
+            edge. Reactive scale grows the img within the frame. */}
+        <span className="atlas-orb-frame" aria-hidden="true">
+          <img
+            ref={orbRef}
+            className="atlas-orb agent-logo"
+            src={atlasLogo}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+          />
+        </span>
       </button>
       <h2 className="atlas-call-title">Atlas Operator</h2>
 

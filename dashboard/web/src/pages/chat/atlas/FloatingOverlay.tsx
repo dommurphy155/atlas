@@ -65,8 +65,10 @@ function viewRect(): ViewRect {
 
 const WAKE_COPY: Record<WakeState, string> = {
   off: "Wake word off — tap the logo any time.",
-  armed: "Wake word on — starts listening after your first tap (browser mic rule). Then just say “Atlas” anywhere in the dashboard.",
-  listening: "Listening — say “Atlas” anywhere in the dashboard.",
+  armed: "Wake word on — starts listening after your first tap (browser mic rule). Then say “Atlas” and your command anywhere in the dashboard — the logo pulses while it listens, no menu opens.",
+  listening: "Listening silently — say “Atlas” then your command, anywhere in the dashboard. Click the logo for the menu.",
+  capturing: "Listening — say your command.",
+  speaking: "Atlas is replying.",
   paused: "Wake word on — paused while Atlas talks or the app is hidden.",
   blocked: "Mic blocked — allow microphone access for Atlas, then toggle wake off and on.",
   unsupported: "This browser has no speech recognition, so no wake word here. Tap the logo instead.",
@@ -108,8 +110,8 @@ export default function FloatingOverlay({
   dockRef.current = dock;
   const dragRef = useRef<{
     id: number; startX: number; startY: number;
-    fromX: number; fromY: number; moved: boolean; raf: number;
-    x: number; y: number;
+    fromX: number; fromY: number; moved: boolean;
+    x: number; y: number; view: ViewRect;
   } | null>(null);
   const suppressClickUntil = useRef(0);
 
@@ -193,40 +195,45 @@ export default function FloatingOverlay({
     dragRef.current = {
       id: e.pointerId, startX: e.clientX, startY: e.clientY,
       fromX: posRef.current.x, fromY: posRef.current.y,
-      moved: false, raf: 0, x: posRef.current.x, y: posRef.current.y,
+      moved: false, x: posRef.current.x, y: posRef.current.y,
+      // Cache the visual rect once: reading visualViewport on every
+      // pointermove forces style/layout work mid-drag (10fps feel).
+      view: viewRect(),
     };
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* noop */ }
   };
   const onPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
     const d = dragRef.current;
     if (!d || e.pointerId !== d.id) return;
-    const dx = e.clientX - d.startX;
-    const dy = e.clientY - d.startY;
+    /* Latest coalesced point only: high-rate touch/pen delivers
+       several moves per frame; processing each one (or waiting a
+       rAF) is what made the logo trail the finger at ~10fps. */
+    const coalesced = e.nativeEvent.getCoalescedEvents?.();
+    const point = coalesced && coalesced.length
+      ? coalesced[coalesced.length - 1]
+      : e;
+    const dx = point.clientX - d.startX;
+    const dy = point.clientY - d.startY;
     if (!d.moved && !isFabDrag(dx, dy)) return;
     if (!d.moved) {
       d.moved = true;
-      setSnapping(false);
+      fabRef.current?.classList.remove("snapping");
       fabRef.current?.classList.add("dragging");
     }
-    const v = viewRect();
+    const v = d.view;
     const c = clampFabPos(d.fromX + dx, d.fromY + dy, v.w, v.h, FAB_SIZE, FAB_MARGIN, v);
     d.x = c.x;
     d.y = c.y;
-    /* Transform-only, rAF-coalesced: finger-follow at display rate
-       with zero layout work. */
-    if (!d.raf) {
-      d.raf = requestAnimationFrame(() => {
-        d.raf = 0;
-        if (fabRef.current)
-          fabRef.current.style.transform = `translate3d(${d.x}px, ${d.y}px, 0)`;
-      });
-    }
+    /* Direct compositor transform write, no React state, no rAF
+       hop: the browser paints the latest position next frame.
+       .dragging strips shadow/transition/wave paint meanwhile. */
+    if (fabRef.current)
+      fabRef.current.style.transform = `translate3d(${c.x}px, ${c.y}px, 0)`;
   };
   const endDrag = (e: React.PointerEvent<HTMLButtonElement>) => {
     const d = dragRef.current;
     if (!d || e.pointerId !== d.id) return;
     dragRef.current = null;
-    if (d.raf) cancelAnimationFrame(d.raf);
     fabRef.current?.classList.remove("dragging");
     if (!d.moved) return; // plain click: onClick toggles
     suppressClickUntil.current = Date.now() + 350;
@@ -259,7 +266,7 @@ export default function FloatingOverlay({
         aria-label={
           open
             ? "Close Atlas Operator"
-            : `Open Atlas Operator${wakeState === "listening" ? " — wake word listening, say Atlas" : ""}. Drag to move.`
+            : `Open Atlas Operator${wakeState === "capturing" ? " — listening for your command" : wakeState === "listening" ? " — wake word on, say Atlas then a command" : ""}. Drag to move.`
         }
         aria-expanded={open}
         title="Atlas Operator — ask, delegate, check what's blocked. Drag to move."
@@ -291,11 +298,12 @@ export default function FloatingOverlay({
         }}
         onContextMenu={(e) => e.preventDefault()}
       >
-        <span className="atlas-fab-ring" aria-hidden="true" />
+        {/* Waves only while capturing a wake command or speaking
+            the reply. Silent wake listening = plain logo, no
+            spinner/ring/dot (Dominic dogfood). */}
+        <span className="atlas-fab-wave" aria-hidden="true" />
+        <span className="atlas-fab-wave atlas-fab-wave-2" aria-hidden="true" />
         <img src={atlasLogo} alt="" aria-hidden="true" draggable={false} />
-        {wakeOn && wakeState !== "unsupported" && (
-          <span className="atlas-fab-dot" aria-hidden="true" />
-        )}
       </button>
 
       {open && (

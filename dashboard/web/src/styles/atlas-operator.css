@@ -327,39 +327,42 @@ button.atlas-brain-pill:focus-visible,
   will-change: transform;
 }
 .atlas-fab.snapping { transition: transform 280ms var(--ease); }
-.atlas-fab.dragging { cursor: grabbing; }
+.atlas-fab.dragging {
+  cursor: grabbing;
+  /* Cheap paint while dragging: big soft shadows + wave animation
+     repaint every frame on iPad and tank the drag to ~10fps. */
+  box-shadow: 0 2px 10px rgba(0,0,0,.45);
+  transition: none;
+}
+.atlas-fab.dragging img { transition: none; }
+.atlas-fab.dragging .atlas-fab-wave { animation: none; opacity: 0; }
 .atlas-fab img {
   width: 100%; height: 100%; object-fit: cover; display: block;
   border-radius: 50%; pointer-events: none;
 }
-/* Wake flow/wave pulse around the logo while listening/outputting. */
-.atlas-fab-ring {
-  position: absolute; inset: -5px; border-radius: 50%;
-  border: 2px solid transparent; pointer-events: none; opacity: 0;
+/* Wake waves: ONLY while capturing a command after "Atlas" or
+   speaking the reply — pulsing rings + slight enlarge. Silent
+   wake listening leaves the logo completely normal (no spinner,
+   Dominic dogfood). The FAB's own transform is its dock position,
+   so enlarge scales the img, never the button. */
+.atlas-fab img { transition: transform 260ms var(--ease); }
+.atlas-fab-wave {
+  position: absolute; inset: -2px; border-radius: 50%;
+  border: 2px solid var(--accent); pointer-events: none; opacity: 0;
 }
-.atlas-fab.wake-listening .atlas-fab-ring,
-.atlas-fab.wake-paused .atlas-fab-ring {
-  opacity: 1;
-  border-color: var(--accent-line);
-  border-top-color: var(--accent);
-  animation: atlas-fab-flow 2.6s linear infinite;
+.atlas-fab.wake-capturing img,
+.atlas-fab.wake-speaking img { transform: scale(1.14); }
+.atlas-fab.wake-capturing .atlas-fab-wave,
+.atlas-fab.wake-speaking .atlas-fab-wave {
+  animation: atlas-fab-wave 1.6s ease-out infinite;
 }
-.atlas-fab.wake-listening { box-shadow: var(--shadow-pop), 0 0 0 4px var(--accent-wash); }
-@keyframes atlas-fab-flow {
-  from { transform: rotate(0deg) scale(1); }
-  50% { transform: rotate(180deg) scale(1.06); }
-  to { transform: rotate(360deg) scale(1); }
+.atlas-fab.wake-capturing .atlas-fab-wave-2,
+.atlas-fab.wake-speaking .atlas-fab-wave-2 { animation-delay: .8s; }
+@keyframes atlas-fab-wave {
+  0% { transform: scale(1); opacity: .75; }
+  70% { opacity: .18; }
+  100% { transform: scale(1.55); opacity: 0; }
 }
-.atlas-fab-dot {
-  position: absolute; right: 1px; bottom: 1px;
-  width: 12px; height: 12px; border-radius: 50%;
-  border: 2px solid var(--surface); background: var(--text-3);
-  pointer-events: none;
-}
-.atlas-fab.wake-listening .atlas-fab-dot { background: var(--ok); }
-.atlas-fab.wake-armed .atlas-fab-dot,
-.atlas-fab.wake-paused .atlas-fab-dot { background: var(--warn); }
-.atlas-fab.wake-blocked .atlas-fab-dot { background: var(--bad); }
 .atlas-overlay {
   /* JS clamps left/top inside the visual rect; CSS caps size to it
      (safe-area included) and scrolls internally, so no appearance
@@ -397,7 +400,9 @@ button.atlas-brain-pill:focus-visible,
   flex: none; width: 9px; height: 9px; border-radius: 50%;
   background: var(--text-3);
 }
-.atlas-wake-dot.wake-listening {
+.atlas-wake-dot.wake-listening,
+.atlas-wake-dot.wake-capturing,
+.atlas-wake-dot.wake-speaking {
   background: var(--ok); box-shadow: 0 0 0 0 var(--ok-wash);
   animation: atlas-wake-pulse 1.8s ease-out infinite;
 }
@@ -498,7 +503,8 @@ button.atlas-brain-pill:focus-visible,
 }
 .atlas-orb-wrap {
   position: relative; width: 248px; height: 248px; flex: none;
-  margin: 14px auto 4px;
+  margin: 14px auto 4px; padding: 0;
+  display: grid; place-items: center;
   border: 0; background: none; cursor: pointer; border-radius: 50%;
 }
 .atlas-orb-glow {
@@ -506,12 +512,22 @@ button.atlas-brain-pill:focus-visible,
   pointer-events: none;
   background: radial-gradient(circle, var(--accent-wash), transparent 68%);
 }
+.atlas-orb-frame {
+  /* The profile-picture barrier: a clean circle the whole logo
+     fits inside. Overflow hidden + centred grid; the img is
+     contained at 76% so even max reactive scale (1.16x = 88%)
+     never touches or crosses the edge. */
+  width: 184px; height: 184px; border-radius: 50%;
+  display: grid; place-items: center; overflow: hidden;
+  background: radial-gradient(circle at 50% 42%, #0b1020, #04060c 72%);
+  border: 1px solid var(--accent-line);
+  box-shadow: var(--glow-shadow);
+}
 .atlas-orb {
   --orb-glow: 0;
-  width: 168px; height: 168px; border-radius: 50%; object-fit: cover;
-  box-shadow:
-    0 0 calc(46px + var(--orb-glow) * 64px) var(--accent-wash),
-    var(--glow-shadow);
+  width: 76%; height: auto; max-height: 76%;
+  object-fit: contain; display: block;
+  filter: drop-shadow(0 0 calc(14px + var(--orb-glow) * 26px) var(--accent-wash));
   will-change: transform;
 }
 .atlas-call-title { margin: 8px 0 0; font-size: var(--t-2xl); }
@@ -605,14 +621,14 @@ button.atlas-brain-pill:focus-visible,
   .atlas-caps { grid-template-columns: 1fr; }
   .atlas-memory-item { flex-direction: column; }
   .atlas-orb-wrap { width: 212px; height: 212px; }
-  .atlas-orb { width: 144px; height: 144px; }
+  .atlas-orb-frame { width: 156px; height: 156px; }
   .atlas-captions { font-size: var(--t-md); }
   .atlas-card-row { flex-direction: column; gap: 2px; }
   .atlas-card-row dd { text-align: left; }
 }
 @media (prefers-reduced-motion: reduce) {
   .atlas-wave i,
-  .atlas-fab-ring,
+  .atlas-fab-wave,
   .atlas-wake-dot { animation: none !important; }
   .atlas-orb { transform: none !important; }
   .atlas-fab.snapping { transition: none; }

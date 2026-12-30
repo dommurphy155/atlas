@@ -770,7 +770,7 @@ function Settings() {
             onChange={(e) => patch({ wake_foreground: e.target.checked })}
           />
           <span>
-            Wake word (on by default) — say “Atlas” anywhere in the dashboard to open the operator. Starts after your first tap; toggle it here or in the floating panel.
+            Wake word (on by default) — say “Atlas” then your command anywhere in the dashboard; the logo pulses and Atlas answers in place, no menu. Click the logo for the menu. Starts after your first tap; toggle it here or in the floating panel.
           </span>
         </label>
         <p className="atlas-limits">{WAKE_LIMITS}</p>

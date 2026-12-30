@@ -793,10 +793,43 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     }, 120);
   };
 
+  /* Wake-word command ("Atlas, …"): talk in place — no menu, no
+     page change. Ensure an Atlas conversation is mounted (open
+     pane, else most recent Atlas session, else a fresh draft),
+     then hand the words to that Conversation's voice-turn path so
+     the reply is spoken like a call reply. */
+  const voiceCommand = async (text: string) => {
+    if (!text.trim()) return;
+    const send = (sid = "") => window.dispatchEvent(
+      new window.CustomEvent<{ text: string; sid: string }>(
+        "atlas:operator-voice-send", { detail: { text, sid } }));
+    const openAtlas = paneIds
+      .map((id) => sessionFor(id))
+      .find((s) => s?.agent === "atlas");
+    if (openAtlas && !multiActive) {
+      send(openAtlas.id);
+      return;
+    }
+    setMultiActive(false);
+    setActiveAgent("atlas");
+    let sid = "";
+    try {
+      const list = await api.chatSessions("atlas", 1, 0);
+      const latest = (list.sessions || [])[0];
+      if (latest) {
+        sid = latest.id;
+        await selectSession(latest);
+      } else switchAgent("atlas");
+    } catch {
+      switchAgent("atlas");
+    }
+    window.setTimeout(() => send(sid), 350);
+  };
+
   /* Dashboard-wide operator routing (App owns the floating logo):
      consume pending ask/talk/select on mount and on live events. */
-  const operatorRef = useRef({ askAtlas, switchAgent, selectSession });
-  operatorRef.current = { askAtlas, switchAgent, selectSession };
+  const operatorRef = useRef({ askAtlas, switchAgent, selectSession, voiceCommand });
+  operatorRef.current = { askAtlas, switchAgent, selectSession, voiceCommand };
   useEffect(() => {
     const take = (key: string): string | null => {
       try {
@@ -818,6 +851,8 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     };
     const pendingAsk = take("atlas.operator.pendingAsk");
     if (pendingAsk) doAsk(pendingAsk);
+    const pendingVoice = take("atlas.operator.pendingVoiceCommand");
+    if (pendingVoice) void operatorRef.current.voiceCommand(pendingVoice);
     const pendingSelect = take("atlas.operator.pendingSelect");
     if (pendingSelect) {
       try { doSelect(JSON.parse(pendingSelect) as Session); }
@@ -833,13 +868,20 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
       const sess = (e as Event & { detail?: Session }).detail;
       if (sess) doSelect(sess);
     };
+    const onVoiceCommand = (e: Event) => {
+      take("atlas.operator.pendingVoiceCommand");
+      void operatorRef.current.voiceCommand(
+        (e as Event & { detail?: string }).detail || "");
+    };
     window.addEventListener("atlas:operator-ask", onAsk);
     window.addEventListener("atlas:operator-talk", onTalk);
     window.addEventListener("atlas:operator-select", onSelect);
+    window.addEventListener("atlas:operator-voice-command", onVoiceCommand);
     return () => {
       window.removeEventListener("atlas:operator-ask", onAsk);
       window.removeEventListener("atlas:operator-talk", onTalk);
       window.removeEventListener("atlas:operator-select", onSelect);
+      window.removeEventListener("atlas:operator-voice-command", onVoiceCommand);
     };
   }, []);
 

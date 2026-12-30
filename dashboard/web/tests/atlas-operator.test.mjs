@@ -568,7 +568,17 @@ test("operator CSS: vv-clamped panel, internal scroll, centred icons", () => {
   assert.match(css, /\.atlas-panel-scrim \{[^}]*left: var\(--vv-left/);
   assert.match(css, /\.atlas-panel \{[^}]*min-width: 0/);
   assert.match(css, /\.atlas-fab \{[^}]*touch-action: none/);
-  assert.match(css, /wake-listening/);
+  // Silent wake listening = plain logo: no rotating ring/spinner.
+  assert.doesNotMatch(css, /atlas-fab-ring/);
+  assert.doesNotMatch(css, /wake-listening \.atlas-fab-wave/);
+  assert.match(css, /wake-capturing \.atlas-fab-wave/);
+  assert.match(css, /wake-speaking \.atlas-fab-wave/);
+  assert.match(css, /@keyframes atlas-fab-wave/);
+  // Call orb: logo contained with padding inside circle barrier.
+  assert.match(css, /\.atlas-orb-frame \{[^}]*border-radius: 50%/);
+  assert.match(css, /\.atlas-orb-frame \{[^}]*overflow: hidden/);
+  assert.match(css, /\.atlas-orb \{[^}]*object-fit: contain/);
+  assert.doesNotMatch(css, /\.atlas-orb \{[^}]*object-fit: cover/);
   const chat = read("src/styles/chat.css");
   assert.match(chat, /\.chat-hbtn-ic \{[^}]*justify-content: center/);
   assert.match(chat, /\.chat-hbtn-ic \{[^}]*line-height: 0/);
@@ -580,4 +590,36 @@ test("operator CSS: vv-clamped panel, internal scroll, centred icons", () => {
   const app = read("src/App.tsx");
   assert.match(app, /<FloatingOverlay/); // dashboard-wide mount
   assert.match(app, /useWakeWord\(wakeOn && phase === "app"/);
+  // Wake must NOT open the menu; it captures a command in place.
+  assert.doesNotMatch(app, /useWakeWord\([^)]*setOverlayOpen/);
+  assert.match(app, /atlas:operator-voice-command/);
+  assert.match(wake, /"capturing"/);
+  assert.match(wake, /"speaking"/);
+});
+
+// --- Wake command capture + filler timing (Dominic dogfood) ---
+test("wake command extraction: one breath, wake-only, no wake", () => {
+  assert.equal(op.wakeCommandFrom("Atlas, check what Claude is doing"),
+    "check what Claude is doing");
+  assert.equal(op.wakeCommandFrom("hey Atlas delegate this to Codex"),
+    "delegate this to Codex");
+  assert.equal(op.wakeCommandFrom("Atlas"), "");
+  assert.equal(op.wakeCommandFrom("Atlas."), "");
+  assert.equal(op.wakeCommandFrom("check Claude"), null);
+  assert.equal(op.wakeCommandFrom("atlasstack is great"), null);
+  assert.equal(op.stripWakePrefix("Atlas, check Claude"), "check Claude");
+  assert.equal(op.stripWakePrefix("check Claude"), "check Claude");
+});
+
+test("filler: slow turns only, never greetings/acks", () => {
+  assert.ok(op.FILLER_DELAY_MS >= 1200 && op.FILLER_DELAY_MS <= 1500);
+  for (const t of ["hello", "Hello.", "hi", "hey", "thanks", "okay",
+                   "good morning", "bro"])
+    assert.equal(op.isTrivialUtterance(t), true, t);
+  for (const t of ["check what Claude is doing", "hello, check Claude",
+                   "delegate this to Codex and report back"])
+    assert.equal(op.isTrivialUtterance(t), false, t);
+  const voice = read("src/pages/chat/atlas/useOperatorVoice.ts");
+  assert.match(voice, /FILLER_DELAY_MS/);
+  assert.match(voice, /isTrivialUtterance\(clean\)/);
 });

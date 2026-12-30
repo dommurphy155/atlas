@@ -497,6 +497,45 @@ export function wakePhraseHeard(transcript: string): boolean {
   return /\batlas\b/i.test(transcript || "");
 }
 
+/**
+ * Command carried by a wake utterance: null = no wake word,
+ * "" = wake word only (keep listening for the command),
+ * otherwise the words after "Atlas" ("Atlas, check Claude" ->
+ * "check Claude"). A leading "hey" is part of the wake, not the
+ * command. Wake never opens the menu — the command is captured
+ * in place (Dominic dogfood).
+ */
+export function wakeCommandFrom(transcript: string): string | null {
+  const m = /\batlas\b/i.exec(transcript || "");
+  if (!m) return null;
+  return transcript
+    .slice(m.index + m[0].length)
+    .replace(/^[\s,.:;!?-]+/, "")
+    .trim();
+}
+
+/** Strip a repeated wake word from a captured follow-up utterance. */
+export function stripWakePrefix(transcript: string): string {
+  return (transcript || "")
+    .replace(/^\s*(hey\s+)?atlas\b[\s,.:;!?-]*/i, "")
+    .trim();
+}
+
+/* Filler ("One moment.") is a backchannel for a SLOW turn only:
+ * it fires if the brain has produced no spoken reply within this
+ * window, and never for trivial utterances (greetings/acks) where
+ * the reply itself is the acknowledgement — "hello" -> "one
+ * second" -> "hello" reads as Atlas stalling (Dominic dogfood). */
+export const FILLER_DELAY_MS = 1400;
+
+const TRIVIAL_RE =
+  /^(hi|hiya|hello|hey|yo|morning|afternoon|evening|good (morning|afternoon|evening|night)|thanks|thank you|cheers|ok|okay|yes|yeah|yep|no|nope|bye|goodbye|nice one|sound|sound mate|bro|mate)[.! ]*$/i;
+
+export function isTrivialUtterance(text: string): boolean {
+  const t = (text || "").trim();
+  return t.length <= 24 && TRIVIAL_RE.test(t);
+}
+
 export function isIOSLike(ua: string, maxTouchPoints = 0): boolean {
   return (
     /iPad|iPhone|iPod/.test(ua) ||
@@ -509,7 +548,7 @@ export const MIC_IOS_NOTE =
   "On iPad/iPhone the mic permission lasts only for this launch of Atlas — iOS asks again next time you open the app. That is an iOS limit, not Atlas forgetting. Text always works.";
 
 export const WAKE_LIMITS =
-  "On by default, foreground only: say “Atlas” anywhere in the dashboard while it is open and on screen. Browsers will not open the mic before your first tap or keypress, so listening arms on load and starts after that first gesture (or immediately if mic permission is already granted). iOS grants mic permission per launch, so it asks again next time you open the app, and stops listening the moment you leave — there is no background wake word in a web app. Browser speech recognition may send audio to Apple/Google to transcribe. Turn it off any time with the toggle in the floating panel or here.";
+  "On by default, foreground only: say “Atlas” then your command anywhere in the dashboard while it is open and on screen — the logo pulses while it takes the command and while Atlas replies; it does not open the menu (click the logo for that). Browsers will not open the mic before your first tap or keypress, so listening arms on load and starts after that first gesture (or immediately if mic permission is already granted). iOS grants mic permission per launch, so it asks again next time you open the app, and stops listening the moment you leave — there is no background wake word in a web app. Browser speech recognition may send audio to Apple/Google to transcribe. Turn it off any time with the toggle in the floating panel or here.";
 
 /* ------------------------------------------------------------------ */
 /* Floating button geometry (pure, unit-tested). The FAB docks to a   */

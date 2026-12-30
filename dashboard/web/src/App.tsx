@@ -123,7 +123,22 @@ export default function App() {
       window.removeEventListener("atlas:operator-open-panel", onPanel);
     };
   }, []);
-  const wakeState = useWakeWord(wakeOn && phase === "app", () => setOverlayOpen(true));
+  /* Wake word: saying "Atlas" must NOT open the menu (clicking the
+     logo does that) — the logo pulses, the following command is
+     captured in place and sent to the Atlas session, reply spoken.
+     Chat handles it in its (possibly hidden) pane; only if Chat has
+     never mounted do we navigate there so the command can land. */
+  const wakeCommand = useCallback((text: string) => {
+    try {
+      sessionStorage.setItem("atlas.operator.pendingVoiceCommand", text);
+    } catch { /* noop */ }
+    if (!ws.visited.includes("chat")) ws.open("chat");
+    window.dispatchEvent(
+      new window.CustomEvent<string>("atlas:operator-voice-command", {
+        detail: text,
+      }));
+  }, [ws]);
+  const wakeState = useWakeWord(wakeOn && phase === "app", wakeCommand);
 
   useEffect(() => {
     const onMulti = (e: Event) =>

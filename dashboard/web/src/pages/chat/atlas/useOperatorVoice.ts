@@ -7,7 +7,9 @@ import {
   type SpeechRecognitionLike,
 } from "../attachments";
 import {
+  FILLER_DELAY_MS,
   correctAgentNames,
+  isTrivialUtterance,
   extensionForMime,
   isIOSLike,
   pickMimeType,
@@ -303,6 +305,7 @@ let speechRunning = false;
 let ttsUnavailable = false;
 let anonSpeechSeq = 0;
 let fillerSeq = 0;
+let voiceSourceSeq = 0;
 let pendingPlayback: ((o: PlaybackOutcome) => void) | null = null;
 
 type SpeechEvent =
@@ -633,9 +636,15 @@ export function useOperatorVoice({
   /* Wake-word guard: broadcast phase so the dashboard-wide wake
      recognizer pauses while Atlas speaks/records (its own TTS saying
      "Atlas" must never wake it) and resumes after. */
+  const voiceSource = useRef(0);
+  if (!voiceSource.current) voiceSource.current = ++voiceSourceSeq;
   useEffect(() => {
+    // Source-tagged: split panes each broadcast, and one pane's
+    // idle must not cancel another pane's speaking (wake pulse).
     window.dispatchEvent(
-      new window.CustomEvent<string>("atlas:voice-phase", { detail: phase }),
+      new window.CustomEvent("atlas:voice-phase", {
+        detail: { phase, source: voiceSource.current },
+      }),
     );
   }, [phase]);
   const onTranscriptRef = useRef(onTranscript);
@@ -724,11 +733,14 @@ export function useOperatorVoice({
     }
     setPhase(callRef.current ? "listening" : "idle");
     onTranscriptRef.current(clean);
-    // Backchannel: if the brain has not started speaking within
-    // ~1.1s, say so — perceived latency drops even though the
-    // answer is still cooking. Cancelled the moment real speech
-    // is enqueued (see enqueueSpeech).
-    if (callRef.current) {
+    // Backchannel for a SLOW turn only: if no spoken reply has
+    // started within FILLER_DELAY_MS (1.4s), say "One moment." —
+    // perceived latency drops while the answer cooks. Never for
+    // trivial utterances ("hello" -> filler -> "hello" is Atlas
+    // stalling, Dominic dogfood); cancelled the moment real
+    // speech is enqueued (see enqueueSpeech) and re-checked
+    // against the shared speech queue at fire time.
+    if (callRef.current && !isTrivialUtterance(clean)) {
       let fillerOn = true;
       try {
         const raw = localStorage.getItem("atlas.operator.settings.v1");
@@ -742,7 +754,7 @@ export function useOperatorVoice({
               phaseRef.current !== "dictating" &&
               !speechBusy())
             enqueueRef.current("One moment.");
-        }, 1100);
+        }, FILLER_DELAY_MS);
       }
     }
   }, [updateDebug]);
