@@ -25,7 +25,7 @@ export default function TabBar({
 }) {
   return (
     <div className="chat-tabbar">
-      <div className="chat-tabs-scroll" role="tablist" aria-label="Open chats and terminals"
+      <div className="chat-tabs-scroll" role="group" aria-label="Open chats and terminals. Arrow keys move, Delete closes."
         onKeyDown={(e) => {
           const mains = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(".chat-tab-main"));
           const active = document.activeElement as HTMLElement;
@@ -41,7 +41,7 @@ export default function TabBar({
               e.preventDefault();
               onClose(tabs[ti].id);
               requestAnimationFrame(() =>
-                document.querySelector<HTMLElement>('.chat-tab-main[aria-selected="true"]')?.focus());
+                document.querySelector<HTMLElement>('.chat-tab-main[aria-current="true"]')?.focus());
               return;
             }
             const nx = rovingIndex(e.key, ti, mains.length, "horizontal");
@@ -61,7 +61,7 @@ export default function TabBar({
             e.preventDefault();
             onClose(tabs[idx].id);
             requestAnimationFrame(() =>
-              document.querySelector<HTMLElement>('.chat-tab-main[aria-selected="true"]')?.focus());
+              document.querySelector<HTMLElement>('.chat-tab-main[aria-current="true"]')?.focus());
             return;
           }
           const next = rovingIndex(e.key, idx, mains.length, "horizontal");
@@ -77,8 +77,7 @@ export default function TabBar({
             >
               <button
                 type="button"
-                role="tab"
-                aria-selected={isActive}
+                aria-current={isActive ? "true" : undefined}
                 tabIndex={isActive ? 0 : -1}
                 className="chat-tab-main"
                 onClick={() => onActivate(t.id)}

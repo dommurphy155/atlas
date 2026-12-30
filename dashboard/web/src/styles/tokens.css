@@ -508,3 +508,42 @@ html[data-motion="off"] *::after {
     transition: none;
   }
 }
+
+/* Accessibility pass (desktop-first): screen-reader-only text and a
+   focus ring that survives inputs which suppress their own outline.
+   The composer/search boxes already signal focus with a border; this
+   makes that signal unmissable for keyboard users without changing
+   the resting look or recolouring any logo. */
+.sr-only {
+  position: absolute !important;
+  width: 1px; height: 1px;
+  padding: 0; margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+.chat-session-search:focus-visible,
+.folder-search input:focus-visible,
+.room-search input:focus-visible,
+.docs-search input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.chat-composer-box:focus-within,
+.room-composer-box:focus-within {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.approval-card:focus-visible,
+.room-approval:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

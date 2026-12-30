@@ -148,7 +148,7 @@ export default function Composer({
         <PastedTextChips blocks={pastedBlocks} onChange={onPastedBlocksChange} />
       )}
       {open && shown.length > 0 && (
-        <div className="slash-menu" ref={listRef} role="listbox" id="chat-slash-menu">
+        <div className="slash-menu" ref={listRef} role="listbox" id="chat-slash-menu" aria-label="Slash commands. Arrow keys move, Enter inserts, Escape closes.">
           {shown.map((it, i) => (
             <button
               key={`${it.kind}-${it.name}`}
@@ -174,12 +174,6 @@ export default function Composer({
       )}
       <textarea
         ref={inputRef}
-        role="combobox"
-        aria-expanded={open}
-        aria-controls="chat-slash-menu"
-        aria-activedescendant={
-          open && shown[sel] ? `slash-${sel}` : undefined
-        }
         aria-label="Message"
         className="chat-input"
         rows={1}

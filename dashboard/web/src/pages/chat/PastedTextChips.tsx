@@ -85,7 +85,7 @@ export default function PastedTextChips({
         })}
       </div>
       {open && (
-        <div className="pasted-text-panel">
+        <div className="pasted-text-panel" role="region" aria-label={`Pasted text preview, ${lineCount(open.text)} lines`}>
           <div className="pasted-text-panel-head">
             <span>
               Pasted text · {lineCount(open.text)} lines ·{" "}
@@ -135,7 +135,7 @@ export default function PastedTextChips({
               onChange={(e) => setEditText(e.target.value)}
             />
           ) : (
-            <pre className="pasted-text-full">{open.text}</pre>
+            <pre className="pasted-text-full" tabIndex={0} aria-label="Full pasted text">{open.text}</pre>
           )}
         </div>
       )}

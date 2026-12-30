@@ -57,8 +57,8 @@ export default function ApprovalRules() {
       sub="“Don't ask again” rules — exact action, one agent, one folder, 30-day expiry. Dangerous commands are never remembered."
       style={{ marginBottom: 12 }}
     >
-      {err && <div className="form-error">{err}</div>}
-      {rules === null && !err && <div className="hint">Loading rules…</div>}
+      {err && <div className="form-error" role="alert">{err}</div>}
+      {rules === null && !err && <div className="hint" role="status">Loading rules…</div>}
       {rules !== null && rules.length === 0 && (
         <Empty>
           No remembered rules. Tap “Don't ask again” on an approval card
@@ -74,7 +74,7 @@ export default function ApprovalRules() {
                 <th>Scope</th>
                 <th>Expires</th>
                 <th>Last used</th>
-                <th aria-label="Actions" />
+                <th><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody>
@@ -100,6 +100,7 @@ export default function ApprovalRules() {
                       type="button"
                       className="btn"
                       disabled={busy === r.id}
+                      aria-label={`Revoke rule allowing ${r.detail || r.pattern.join(" ")} for ${r.agent} in ${r.cwd || "any folder"}`}
                       onClick={() => void revoke(r.id)}
                     >
                       Revoke

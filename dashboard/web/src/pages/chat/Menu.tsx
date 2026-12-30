@@ -34,6 +34,7 @@ export default function Menu({
   useEffect(() => {
     if (!open) return;
     const prevFocus = document.activeElement as HTMLElement | null;
+    let tabbedAway = false;
     const itemEls = () =>
       Array.from(
         ref.current?.querySelectorAll<HTMLButtonElement>(
@@ -41,6 +42,7 @@ export default function Menu({
         ) ?? [],
       );
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Tab") { tabbedAway = true; closeRef.current(); return; }
       if (e.key === "Escape") {
         closeRef.current();
         return;
@@ -62,7 +64,7 @@ export default function Menu({
     itemEls()[0]?.focus();
     return () => {
       window.removeEventListener("keydown", onKey);
-      prevFocus?.focus?.();
+      if (!tabbedAway) prevFocus?.focus?.();
     };
   }, [open]);
 

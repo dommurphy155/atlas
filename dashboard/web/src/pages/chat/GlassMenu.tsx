@@ -73,6 +73,7 @@ export default function GlassMenu({
     };
   }, [open, mounted, placement, align]);
   const closeRef = useRef(onClose);
+  const focusDoneRef = useRef(false);
   useEffect(() => {
     closeRef.current = onClose;
   }, [onClose]);
@@ -93,8 +94,10 @@ export default function GlassMenu({
   }, [open, mounted]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) { focusDoneRef.current = false; return; }
+    if (!mounted) return;
     const prevFocus = document.activeElement as HTMLElement | null;
+    let tabbedAway = false;
     const itemEls = () =>
       Array.from(
         ref.current?.querySelectorAll<HTMLButtonElement>(
@@ -102,17 +105,20 @@ export default function GlassMenu({
         ) ?? [],
       );
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Tab") { tabbedAway = true; closeRef.current(); return; }
       if (e.key === "Escape") {
         closeRef.current();
         return;
       }
-      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      if (!["ArrowDown","ArrowUp","Home","End"].includes(e.key)) return;
       const items = itemEls();
       if (!items.length) return;
       e.preventDefault();
       const idx = items.indexOf(document.activeElement as HTMLButtonElement);
       const next =
-        e.key === "ArrowDown"
+        e.key === "Home" ? 0
+          : e.key === "End" ? items.length - 1
+          : e.key === "ArrowDown"
           ? idx < 0
             ? 0
             : (idx + 1) % items.length
@@ -123,15 +129,24 @@ export default function GlassMenu({
     };
     window.addEventListener("keydown", onKey);
     // Focus the selected item when there is one, else the first.
-    const selected = ref.current?.querySelector<HTMLButtonElement>(
-      'button[aria-checked="true"]:not(:disabled)',
-    );
-    (selected || itemEls()[0])?.focus();
+    let raf = 0;
+    if (!focusDoneRef.current) {
+      focusDoneRef.current = true;
+      // Next frame: the menu is visibility:hidden until positioned,
+      // and a hidden element silently refuses focus.
+      raf = requestAnimationFrame(() => {
+        const selected = ref.current?.querySelector<HTMLButtonElement>(
+          'button[aria-checked="true"]:not(:disabled)',
+        );
+        (selected || itemEls()[0])?.focus();
+      });
+    }
     return () => {
+      cancelAnimationFrame(raf);
       window.removeEventListener("keydown", onKey);
-      prevFocus?.focus?.();
+      if (!tabbedAway) prevFocus?.focus?.();
     };
-  }, [open]);
+  }, [open, mounted]);
 
   if (!mounted) return null;
   return (

@@ -266,7 +266,7 @@ export default function SessionSidebar({
             : `${shown.length} result${shown.length === 1 ? "" : "s"} for “${query.trim()}”`}
         </div>
       )}
-      <div className="chat-sessions-list" ref={listRef} role="listbox" aria-label="Chats. Arrow keys move, right arrow for rename and delete." onKeyDown={onListKey}>
+      <div className="chat-sessions-list" ref={listRef} role="group" aria-label="Chats. Arrow keys move, right arrow for rename and delete." onKeyDown={onListKey}>
         {loading && shown.length === 0 && (
           <div aria-label="Loading chats" role="status">
             <div className="chat-empty-sm" style={{ paddingBottom: 6 }}>
@@ -343,8 +343,7 @@ export default function SessionSidebar({
                 tabIndex={s.id === rovingId ? 0 : -1}
                 onFocus={() => setFocusId(s.id)}
                 aria-current={activeId === s.id ? "true" : undefined}
-                aria-label={`${s.title}, ${statusLabel(s.status)}`}
-                disabled={splitPicker && openPaneIds.includes(s.id)}
+                                disabled={splitPicker && openPaneIds.includes(s.id)}
                 onClick={() => (splitPicker ? onPickRight?.(s) : onSelect(s))}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
@@ -357,7 +356,7 @@ export default function SessionSidebar({
               <div className="chat-session-body">
                 <div className="chat-session-title">
                   <AgentIcon agent={s.agent} size={13} />
-                  <span>{s.title}</span>
+                  <span>{s.title}</span><span className="sr-only">, {statusLabel(s.status)}</span>
                 </div>
                 <div className="chat-session-meta">
                   {(() => {

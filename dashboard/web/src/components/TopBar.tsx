@@ -82,12 +82,11 @@ export default function TopBar({
           type="button"
           className="palette-trigger"
           onClick={onPalette}
-          aria-label="Search pages (Control K)"
           title="Search pages (Ctrl+K)"
         >
           <Search size={14} strokeWidth={1.75} aria-hidden="true" />
           <span className="palette-trigger-text">Search pages</span>
-          <kbd aria-hidden="true">Ctrl K</kbd>
+          <kbd>Ctrl K</kbd>
         </button>
         <button
           className="icon-btn"

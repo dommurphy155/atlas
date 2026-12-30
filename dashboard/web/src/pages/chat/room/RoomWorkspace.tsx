@@ -616,7 +616,7 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
   );
 
   const approvalCard = (a: RoomApproval, compact = false) => (
-    <div key={a.id} className={`room-approval ${compact ? "compact" : ""}`}>
+    <div key={a.id} className={`room-approval ${compact ? "compact" : ""}`} role="group" aria-live="assertive" aria-atomic="true" data-approval-pending="true" tabIndex={-1} aria-label={`Approval requested from ${a.agent ? identityOf(a.agent).name : "agent"}. Press Tab to reach Allow once or Deny.`}>
       <div className="room-approval-head">
         <ShieldAlert size={16} strokeWidth={1.75} />
         <strong>Needs you</strong>

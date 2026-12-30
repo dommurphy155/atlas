@@ -1005,6 +1005,11 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
         });
         return;
       }
+      if (mod && e.shiftKey && (e.key === "A" || e.key === "a")) {
+        const card = document.querySelector<HTMLElement>('[data-approval-pending="true"]');
+        if (card) { e.preventDefault(); card.focus(); card.scrollIntoView({ block: "nearest" }); }
+        return;
+      }
       if (mod && e.key === "`") {
         e.preventDefault();
         toggleTerminalRef.current();

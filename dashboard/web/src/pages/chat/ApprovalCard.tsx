@@ -201,8 +201,12 @@ export default function ApprovalCard({
   return (
     <div
       className={`approval-card ${shownDecision ? "resolved" : ""}`}
-      role="alertdialog"
-      aria-label={`Approval requested: ${approval.title}`}
+      role="group"
+      aria-live={shownDecision ? "polite" : "assertive"}
+      aria-atomic="true"
+      data-approval-pending={shownDecision ? undefined : "true"}
+      tabIndex={-1}
+      aria-label={`Approval requested: ${approval.title}. Press Tab to reach Allow once or Deny.`}
     >
       <div className="approval-head">
         <span className="approval-ic">
@@ -215,7 +219,7 @@ export default function ApprovalCard({
           )}
         </div>
         {!shownDecision && approval.expiresAt > 0 && (
-          <span className="approval-countdown" title="Auto-denies when this runs out">
+          <span className="approval-countdown" aria-hidden="true" title="Auto-denies when this runs out">
             {countdown}
           </span>
         )}
@@ -260,7 +264,7 @@ export default function ApprovalCard({
         </div>
         </>
       )}
-      {error && <div className="approval-error">{error}</div>}
+      {error && <div className="approval-error" role="alert">{error}</div>}
     </div>
   );
 }

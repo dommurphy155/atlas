@@ -16,6 +16,7 @@ const ROWS: [string, string][] = [
   ["Ctrl/Cmd + Shift + O", "New chat"],
   ["/  or  Ctrl/Cmd + Shift + F", "Focus session search"],
   ["Ctrl/Cmd + `", "Toggle terminal (opens in the chat folder)"],
+  ["Ctrl/Cmd + Shift + A", "Jump to pending approval card"],
   ["Enter", "Send message (in the composer)"],
   ["Shift + Enter", "New line (in the composer)"],
   ["Esc", "Close overlay / menus"],
