@@ -173,6 +173,8 @@ self.addEventListener("push", (event) => {
     self.registration.showNotification(title, {
       body: data.body || "",
       tag: data.tag || "atlas",
+      renotify: data.renotify !== false,
+      timestamp: data.timestamp || Date.now(),
       icon: "./icons/icon-192.png",
       badge: "./icons/icon-192.png",
       data: { url: data.url || "./#chat" },

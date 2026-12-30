@@ -44,3 +44,15 @@ test("registration syncs an existing grant without prompting", () => {
   const reg = read("src/pwa/register.ts");
   assert.match(reg, /ensurePushSubscription\(\)/);
 });
+
+test("wording names the agent, iOS supplies 'from Atlas'", () => {
+  const notify = read("src/pages/chat/notify.ts");
+  assert.match(notify, /Claude Code/);
+  assert.match(notify, /\$\{label\} finished/);
+  assert.match(notify, /\$\{label\} failed/);
+  assert.match(notify, /needs approval/);
+  assert.doesNotMatch(notify, /Session completed/);
+  const sw = read("public/sw.js");
+  assert.match(sw, /renotify/);
+  assert.match(sw, /timestamp/);
+});

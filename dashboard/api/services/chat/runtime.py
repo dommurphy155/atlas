@@ -32,6 +32,23 @@ from .events import hub
 
 log = logging.getLogger("atlas.chat")
 
+# Notification titles name the agent, not the app: iOS already renders
+# "from Atlas" under the title, so "Session completed / from Atlas"
+# read awkwardly. "Claude Code finished" + the reply snippet is the
+# whole story at a glance. Keep in sync with web notify.ts labels.
+AGENT_LABELS = {
+    "claude": "Claude Code",
+    "codex": "Codex",
+    "hermes": "Hermes",
+    "opencode": "OpenCode",
+    "pi": "Pi",
+    "room": "Multi-Chat",
+}
+
+
+def agent_label(agent: str) -> str:
+    return AGENT_LABELS.get((agent or "").lower(), "Atlas")
+
 # How long to wait for the first byte before deciding the CLI is wedged.
 FIRST_BYTE_TIMEOUT = 180.0
 # How long a turn may sit idle *after* it started producing output. A long tool
@@ -1106,9 +1123,11 @@ class Session:
         # them promptly — high urgency, same tag shape as the page-level
         # notification so the two collapse into one on the device.
         push.notify_async(
-            "Approval needed",
-            summary["title"] or "Atlas chat is waiting for approval",
-            tag=f"atlas-approval-{self.id}-{request_id}", urgency="high")
+            f"{agent_label(self._agent())} needs approval",
+            summary["title"] or summary["detail"]
+            or "Tap to review the request",
+            tag=f"atlas-approval-{self.id}-{request_id}",
+            urgency="high", ttl=max(30, int(timeout)))
 
     async def _approval_expiry(self, request_id: str,
                                timeout: float = APPROVAL_TIMEOUT) -> None:
@@ -1241,16 +1260,23 @@ class Session:
         except Exception:  # noqa: BLE001
             pass
         kind = "done" if status == "done" else "failed"
-        title = "Session completed" if status == "done" else "Session error"
-        body = text[:140] + "…" if len(text) > 140 else text
+        agent = self._agent()
+        label = agent_label(agent)
+        title = f"{label} finished" if status == "done" else f"{label} failed"
+        snippet = " ".join((text or "").split())
+        body = snippet[:140] + "…" if len(snippet) > 140 else snippet
+        if not body:
+            body = "Tap to view the result" if status == "done" \
+                else "Tap to see what went wrong"
         n = store.add_notification(kind=kind, title=title, body=body,
-                                   agent=self._agent(), session_id=self.id)
+                                   agent=agent, session_id=self.id)
         hub.publish_event({"t": "notification", **n})
         # Closed-app path: Web Push to subscribed PWAs. add_notification
         # dedupes identical rows inside 10 minutes and returns the old
         # row — only push for a genuinely new one.
         if n.get("ts", 0) >= int(time.time()) - 5:
-            push.notify_async(title, body, tag=f"atlas-turn-{self.id}")
+            push.notify_async(title, body, tag=f"atlas-turn-{self.id}",
+                              urgency="high", ttl=3600)
 
 
 def notify_sessions_changed(session_id: str = "") -> None:

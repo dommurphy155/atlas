@@ -279,12 +279,12 @@ export function useFrameApply(deps: FrameDeps) {
     const statusStr = optStr(f.status);
     if (f.t === "approval_request") {
       const row = sessionsRef.current.find((s) => s.id === sid);
-      approvalNeeded(sid, row?.title || str(f.title), str(f.approval_id));
+      approvalNeeded(sid, str(f.title) || row?.title || "", str(f.approval_id), row?.agent || "");
     }
     if (f.t === "status" && statusStr) {
       const row = sessionsRef.current.find((s) => s.id === sid);
       if (statusStr === "active") turnStarted(sid, row?.title || "");
-      else turnFinished(sid, row?.title || "", statusStr);
+      else turnFinished(sid, row?.title || "", statusStr, row?.agent || "");
       setSessions((prev) =>
         prev.map((s) => (s.id === sid ? { ...s, status: statusStr } : s)),
       );

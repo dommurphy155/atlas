@@ -175,7 +175,7 @@ def test_send_all_prunes_gone_and_counts(store_env, monkeypatch):
                              p256dh, auth)
     monkeypatch.setattr(
         push, "send_one",
-        lambda sub, payload, urgency="normal":
+        lambda sub, payload, **kwargs:
             410 if "gone" in sub["endpoint"] else 201)
     result = push.send_all("Turn finished", "body", tag="t")
     assert result == {"sent": 1, "pruned": 1, "failed": 0}
@@ -213,3 +213,72 @@ def test_push_routes(store_env):
     gone = client.post("/api/chat/push/unsubscribe",
                        json={"endpoint": "https://web.push.apple.com/QABC"})
     assert gone.status_code == 200 and gone.json()["subscriptions"] == 0
+
+
+def test_send_one_headers_high_urgency_topic_ttl(store_env, monkeypatch):
+    """Finished/approval pushes must not sit in Apple's low-priority
+    queue: high urgency, bounded TTL, and a Topic so a queued stale
+    push for the same session is replaced by the newest."""
+    import httpx
+
+    captured = {}
+
+    class Resp:
+        status_code = 201
+
+    def fake_post(endpoint, content=None, timeout=None,
+                  follow_redirects=None, headers=None):
+        captured.update(headers or {})
+        captured["endpoint_host"] = endpoint.split("/")[2]
+        return Resp()
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    p256dh, auth = _valid_keys()
+    sub = {"endpoint": "https://web.push.apple.com/QABC",
+           "p256dh": p256dh, "auth": auth}
+    status = push.send_one(
+        sub, {"title": "Claude Code finished", "body": "Anytime."},
+        ttl=3600, urgency="high", topic=push._topic("atlas-turn-abc"))
+    assert status == 201
+    assert captured["Urgency"] == "high"
+    assert captured["TTL"] == "3600"
+    assert captured["Topic"] == push._topic("atlas-turn-abc")
+    assert len(captured["Topic"]) <= 32
+    assert captured["Content-Encoding"] == "aes128gcm"
+
+
+def test_send_all_defaults_high_and_retries_transient(store_env, monkeypatch):
+    p256dh, auth = _valid_keys()
+    store_env.push_subscribe("https://web.push.apple.com/a", p256dh, auth)
+    calls = []
+
+    def flaky(sub, payload, **kwargs):
+        calls.append((payload, kwargs))
+        return 503 if len(calls) == 1 else 201
+
+    monkeypatch.setattr(push, "send_one", flaky)
+    monkeypatch.setattr(push.time, "sleep", lambda _s: None)
+    result = push.send_all("Claude Code finished", "Anytime.",
+                           tag="atlas-turn-abc")
+    assert result == {"sent": 1, "pruned": 0, "failed": 0}
+    assert len(calls) == 2  # one bounded retry, then success
+    payload, kwargs = calls[0]
+    assert kwargs["urgency"] == "high"
+    assert kwargs["ttl"] == 3600
+    assert kwargs["topic"] == push._topic("atlas-turn-abc")
+    assert payload["title"] == "Claude Code finished"
+    assert payload["renotify"] is True
+    assert isinstance(payload["timestamp"], int)
+
+
+def test_notification_wording_names_agent_not_app():
+    from dashboard.api.services.chat.runtime import agent_label
+
+    assert agent_label("claude") == "Claude Code"
+    assert agent_label("codex") == "Codex"
+    assert agent_label("opencode") == "OpenCode"
+    assert agent_label("pi") == "Pi"
+    assert agent_label("") == "Atlas"
+    # The awkward iOS rendering was "Session completed / from Atlas";
+    # titles are now "<Agent> finished|failed|needs approval".
+    assert f"{agent_label('claude')} finished" == "Claude Code finished"

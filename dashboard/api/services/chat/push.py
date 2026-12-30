@@ -25,6 +25,7 @@ Security notes:
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -36,6 +37,15 @@ from urllib.parse import urlparse
 from . import store
 
 log = logging.getLogger("atlas.chat.push")
+# The dashboard has no root logging config (uvicorn only configures its
+# own loggers), so give push timing its own stderr handler or the
+# info-level send records below would never reach the journal.
+if not log.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(levelname)s %(name)s %(message)s"))
+    log.addHandler(_handler)
+    log.setLevel(logging.INFO)
+    log.propagate = False
 
 # Browser push services. Exact hosts plus the Windows suffix (Edge
 # endpoints are per-region subdomains of notify.windows.com).
@@ -189,8 +199,17 @@ def encrypt_payload(plaintext: bytes, ua_public: bytes, auth_secret: bytes,
 # ---------------------------------------------------------------------------
 # Sending
 # ---------------------------------------------------------------------------
+def _topic(tag: str) -> str:
+    """RFC 8030 Topic: <=32 URL-safe chars. Hash the notification tag
+    so a still-queued older push for the same session/approval is
+    replaced by the newest one instead of arriving stale behind it."""
+    digest = hashlib.sha256((tag or "atlas").encode()).digest()
+    return _b64url_encode(digest)[:22]
+
+
 def send_one(subscription: dict[str, Any], payload: dict[str, Any],
-             ttl: int = 3600, urgency: str = "normal") -> int:
+             ttl: int = 3600, urgency: str = "high",
+             topic: str = "") -> int:
     """POST one encrypted push. Returns the push service status code."""
     import httpx
 
@@ -200,49 +219,89 @@ def send_one(subscription: dict[str, Any], payload: dict[str, Any],
         _b64url_decode(subscription["p256dh"]),
         _b64url_decode(subscription["auth"]))
     private, public_b64 = _vapid_keys()
+    headers = {
+        "Authorization": _vapid_authorization(endpoint, private, public_b64),
+        "Content-Encoding": "aes128gcm",
+        "Content-Type": "application/octet-stream",
+        "TTL": str(max(0, ttl)),
+        "Urgency": urgency,
+    }
+    if topic:
+        headers["Topic"] = topic
     response = httpx.post(
         endpoint, content=body, timeout=10.0, follow_redirects=False,
-        headers={
-            "Authorization": _vapid_authorization(endpoint, private, public_b64),
-            "Content-Encoding": "aes128gcm",
-            "Content-Type": "application/octet-stream",
-            "TTL": str(max(0, ttl)),
-            "Urgency": urgency,
-        })
+        headers=headers)
     return response.status_code
 
 
 def send_all(title: str, body: str = "", tag: str = "",
-             url: str = "./#chat", urgency: str = "normal") -> dict[str, int]:
+             url: str = "./#chat", urgency: str = "high",
+             ttl: int = 3600, event_started: float | None = None) -> dict[str, int]:
     """Push to every stored subscription; prune ones the push service
     reports gone (404/410). Never raises — a dead push service must not
-    take a chat turn down with it."""
+    take a chat turn down with it.
+
+    Timing is logged per subscription (queue + request ms, status,
+    urgency/ttl, host only — never the endpoint) so a delayed banner
+    can be attributed to us vs the push service vs the device.
+    Transient failures (429/5xx/network) get one bounded retry; the
+    Topic/tag pair means a retry that duplicates an accepted push
+    collapses into the same banner on the device."""
+    started = event_started if event_started is not None else time.monotonic()
     payload = {"title": (title or "Atlas")[:120], "body": (body or "")[:300],
-               "tag": tag or "atlas", "url": url}
+               "tag": tag or "atlas", "url": url,
+               "timestamp": int(time.time() * 1000), "renotify": True}
+    topic = _topic(payload["tag"])
     sent = pruned = failed = 0
     for sub in store.push_subscriptions():
-        try:
-            status = send_one(sub, payload, urgency=urgency)
-        except Exception:  # noqa: BLE001 - logged, counted, move on
-            log.exception("push send failed endpoint host=%s",
-                          urlparse(sub["endpoint"]).hostname)
-            failed += 1
-            continue
+        host = urlparse(sub["endpoint"]).hostname
+        status: int | None = None
+        attempts = 0
+        for attempt in (1, 2):
+            attempts = attempt
+            request_started = time.monotonic()
+            try:
+                status = send_one(sub, payload, ttl=ttl, urgency=urgency,
+                                  topic=topic)
+            except Exception:  # noqa: BLE001 - logged, counted, move on
+                status = None
+                log.exception(
+                    "push send failed host=%s attempt=%s urgency=%s ttl=%s "
+                    "queue_ms=%s request_ms=%s", host, attempt, urgency, ttl,
+                    int((request_started - started) * 1000),
+                    int((time.monotonic() - request_started) * 1000))
+            else:
+                log.info(
+                    "push sent host=%s status=%s attempt=%s urgency=%s "
+                    "ttl=%s queue_ms=%s request_ms=%s", host, status,
+                    attempt, urgency, ttl,
+                    int((request_started - started) * 1000),
+                    int((time.monotonic() - request_started) * 1000))
+            transient = status is None or status == 429 or status >= 500
+            if not transient or attempt == 2:
+                break
+            time.sleep(1.5)
         if status in (404, 410):
             store.push_unsubscribe(sub["endpoint"])
             pruned += 1
-        elif 200 <= status < 300:
+        elif status is not None and 200 <= status < 300:
             sent += 1
         else:
-            log.warning("push service returned %s host=%s", status,
-                        urlparse(sub["endpoint"]).hostname)
+            if status is not None:
+                log.warning("push service returned %s host=%s attempts=%s",
+                            status, host, attempts)
             failed += 1
     return {"sent": sent, "pruned": pruned, "failed": failed}
 
-
 def notify_async(title: str, body: str = "", tag: str = "",
-                 urgency: str = "normal") -> None:
-    """Fire-and-forget push honouring the notifications setting."""
+                 urgency: str = "high", ttl: int = 3600) -> None:
+    """Fire-and-forget push honouring the notifications setting.
+
+    Atlas notifications are all time-sensitive (a finished turn the
+    user is waiting on, a failure, an approval that expires), so the
+    default urgency is high: "normal" lets Apple/FCM defer delivery
+    to save battery, which reads as Atlas being slow."""
+    event_started = time.monotonic()
     try:
         if store.get_settings().get("notifications_enabled", "true") != "true":
             return
@@ -252,5 +311,6 @@ def notify_async(title: str, body: str = "", tag: str = "",
         return
     threading.Thread(
         target=send_all, args=(title, body, tag),
-        kwargs={"urgency": urgency}, daemon=True,
+        kwargs={"urgency": urgency, "ttl": ttl,
+                "event_started": event_started}, daemon=True,
         name="atlas-push").start()

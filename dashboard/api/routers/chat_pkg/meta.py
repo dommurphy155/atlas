@@ -111,8 +111,9 @@ def push_test(request: Request) -> dict:
     require_session(request)
     require_csrf(request)
     rate_limit(request, 10, window=60)
-    result = push.send_all("Atlas", "Push notifications are working.",
-                           tag="atlas-test")
+    result = push.send_all("Atlas test finished",
+                           "Notifications are working.",
+                           tag="atlas-test", urgency="high", ttl=300)
     return {"ok": result["sent"] > 0, **result}
 
 

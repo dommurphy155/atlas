@@ -18,6 +18,22 @@ import {
 } from "../../pwa/push";
 
 export const LONG_TURN_MS = 20_000;
+
+// Notification titles name the agent, not the app: iOS renders
+// "from Atlas" itself, so "Claude Code finished" + snippet reads
+// cleanly. Keep in sync with runtime.py AGENT_LABELS.
+const AGENT_LABELS: Record<string, string> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  hermes: "Hermes",
+  opencode: "OpenCode",
+  pi: "Pi",
+  room: "Multi-Chat",
+};
+
+export function agentLabel(agent: string): string {
+  return AGENT_LABELS[(agent || "").toLowerCase()] || "Atlas";
+}
 const KEY = "atlas.chat.notify.v1";
 const ASKED_KEY = "atlas.chat.notify.asked.v1";
 
@@ -79,9 +95,11 @@ function fire(title: string, body: string, tag: string): void {
         registration.showNotification(title, {
           body,
           tag,
+          renotify: true,
+          timestamp: Date.now(),
           icon: "icons/icon-192.png",
           data: { url: "./#chat" },
-        }))
+        } as NotificationOptions))
       .catch(() => fireViaConstructor(title, body, tag));
     return;
   }
@@ -90,7 +108,7 @@ function fire(title: string, body: string, tag: string): void {
 
 function fireViaConstructor(title: string, body: string, tag: string): void {
   try {
-    const n = new window.Notification(title, { body, tag });
+    const n = new window.Notification(title, { body, tag, renotify: true } as NotificationOptions);
     n.onclick = () => {
       window.focus();
       n.close();
@@ -124,7 +142,12 @@ export function turnStarted(sid: string, title: string): void {
   }, LONG_TURN_MS);
 }
 
-export function turnFinished(sid: string, title: string, status: string): void {
+export function turnFinished(
+  sid: string,
+  title: string,
+  status: string,
+  agent = "",
+): void {
   const started = turnStarts.get(sid);
   turnStarts.delete(sid);
   if (started === undefined) return;
@@ -138,14 +161,20 @@ export function turnFinished(sid: string, title: string, status: string): void {
     kind: "turn",
     durationMs,
   })) return;
+  const label = agentLabel(agent);
   fire(
-    status === "failed" ? "Turn failed" : "Turn finished",
-    title || "Atlas chat",
+    status === "failed" ? `${label} failed` : `${label} finished`,
+    title || (status === "failed" ? "Tap to see what went wrong" : "Tap to view the result"),
     `atlas-turn-${sid}`,
   );
 }
 
-export function approvalNeeded(sid: string, title: string, approvalId: string): void {
+export function approvalNeeded(
+  sid: string,
+  title: string,
+  approvalId: string,
+  agent = "",
+): void {
   if (!approvalId || notifiedApprovals.has(approvalId)) return;
   notifiedApprovals.add(approvalId);
   if (notifiedApprovals.size > 200) {
@@ -164,6 +193,7 @@ export function approvalNeeded(sid: string, title: string, approvalId: string): 
     hidden: document.hidden,
     kind: "approval",
   })) return;
-  fire("Approval needed", title || "Atlas chat is waiting for approval",
+  fire(`${agentLabel(agent)} needs approval`,
+       title || "Tap to review the request",
        `atlas-approval-${sid}-${approvalId}`);
 }
