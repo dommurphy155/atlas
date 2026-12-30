@@ -19,6 +19,7 @@ import {
 } from "../pastedText";
 import PermissionsButton from "../permissions";
 import { ApprovalDetail } from "../ApprovalCard";
+import { humanToolLabel, redactIds } from "../toolLabels";
 import type { PermissionMode } from "../types";
 import { absTime, relTime } from "../../../lib/dates";
 import {
@@ -27,6 +28,7 @@ import {
 } from "../../../lib/humanise";
 import {
   BOARD_COLUMNS, BoardColumnId, IDENTITIES, Room, RoomAgent, RoomApproval,
+  dedupeRoomApprovals,
   RoomCheckpoint, RoomDetail, RoomMember, RoomTask, TimelineItem,
   basename, fmtElapsed, fmtTokens, identityOf, isActiveStatus,
   isAttentionStatus, parseMentionsClient, statusLabel,
@@ -107,6 +109,9 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
   const [tasks, setTasks] = useState<RoomTask[]>([]);
   const [board, setBoard] = useState<Record<string, RoomTask[]>>({});
   const [approvals, setApprovals] = useState<RoomApproval[]>([]);
+  // Decided cards vanish on the tap, before the reload lands.
+  const [resolvedApprovalIds, setResolvedApprovalIds] =
+    useState<ReadonlySet<string>>(() => new Set());
   const [approvalsAvailable, setApprovalsAvailable] = useState(true);
   const [checkpoints, setCheckpoints] = useState<RoomCheckpoint[]>([]);
   const [digest, setDigest] = useState<{ content: string; version?: number } | null>(null);
@@ -426,10 +431,29 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
   const resolveApproval = (approval: RoomApproval,
                            decision: "allow_once" | "always" | "deny") => {
     if (!activeId) return;
-    void act(
-      () => api.roomResolveApproval(activeId, approval.id, decision),
-      decision === "deny" ? "Denied" : "Approved",
-    );
+    const roomId = activeId;
+    const ids = approval.ids?.length ? approval.ids : [approval.id];
+    // Vanish immediately (pinned, inspector, timeline, counts);
+    // restored only if delivery fails outright.
+    setResolvedApprovalIds((prev) => new Set([...prev, ...ids]));
+    void (async () => {
+      const results = await Promise.allSettled(ids.map(
+        (id) => api.roomResolveApproval(roomId, id, decision)));
+      if (results.every((r) => r.status === "rejected")) {
+        setResolvedApprovalIds((prev) => {
+          const next = new Set(prev);
+          ids.forEach((id) => next.delete(id));
+          return next;
+        });
+        toast(errorMessage(
+          (results[0] as PromiseRejectedResult).reason), "bad");
+      } else {
+        toast(decision === "deny" ? "Denied"
+          : decision === "always" ? "Approved — remembered" : "Approved");
+      }
+      await loadRoom(roomId);
+      await loadRooms();
+    })();
   };
 
   const toggleHandover = async (task: RoomTask) => {
@@ -493,8 +517,8 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
     % PUNCHLINES.length
   ];
   const listedRooms = searchResults ?? rooms;
-  const pendingApprovals = approvals.filter(
-    (a) => !a.status || a.status === "pending");
+  const pendingApprovals = dedupeRoomApprovals(approvals).filter(
+    (a) => !(a.ids || [a.id]).some((id) => resolvedApprovalIds.has(id)));
   const anyActive = activeAgents.length > 0;
   // Latest message per author carries that agent's live status pill;
   // older messages keep just their time (status is now, not then).
@@ -625,7 +649,7 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
         {a.risk && <span className="room-pill attention">{a.risk}</span>}
       </div>
       <ApprovalDetail
-        detail={a.action || a.command || a.detail || a.kind || "Approval requested"}
+        detail={redactIds(a.action || a.command || a.detail || a.kind || "Approval requested")}
       />
       {(a.scope || a.why) && (
         <div className="room-approval-meta">
@@ -884,8 +908,8 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
       return row(
         <article className="room-card room-bubble tool-group">
           <details>
-            <summary>{firstLine || "Tool activity"}</summary>
-            <pre>{item.body}</pre>
+            <summary>{firstLine ? humanToolLabel(firstLine) : "Tool activity"}</summary>
+            <pre>{redactIds(item.body)}</pre>
           </details>
         </article>,
       );
