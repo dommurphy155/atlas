@@ -20,6 +20,7 @@ import { useSessionOps } from "./useSessionOps";
 import { useFrameApply } from "./useFrameApply";
 import { useChatActions } from "./useChatActions";
 import PaneView from "./PaneView";
+import { parseChatState, isRestorableId, type ChatState } from "./chatState";
 /* Multi-Chat room loads on first switch to it. */
 const RoomWorkspace = lazy(() => import("./room/RoomWorkspace"));
 import Shortcuts from "./Shortcuts";
@@ -44,71 +45,20 @@ import {
    them: a refresh lands you back on the same conversation in the same pane,
    not on an empty page that reads as "it forgot where I was". Transcripts are
    re-fetched from the DB on mount, so only ids are kept — never message
-   bodies, which would go stale the moment the agent answers. */
-type ChatState = {
-  tabs: Tab[];
-  activeTab: string;
-  /* Extra pane session ids (panes b/c/d). Legacy split/splitId from
-     the two-pane build migrates into a one-entry list on read. */
-  panes: string[];
-  split?: boolean;
-  splitId?: string;
-  ratio: number;
-  focused: PaneKey;
-};
+   bodies, which would go stale the moment the agent answers.
+   Persisted state is untrusted (older builds, malformed tabs): chatState
+   normalises it so a poisoned entry can never crash Chat on refresh. */
 const CHAT_KEY = "atlas.chat.v1";
 
 function readChatState(): ChatState {
-  const fallback: ChatState = {
-    tabs: [],
-    activeTab: "",
-    panes: [],
-    ratio: 0.5,
-    focused: "a",
-  };
   try {
     // localStorage (not sessionStorage): layout survives browser restarts,
     // matching the app-level workspace persistence.
-    const raw = localStorage.getItem(CHAT_KEY) ?? sessionStorage.getItem(CHAT_KEY);
-    if (!raw) return fallback;
-    const s = JSON.parse(raw) as ChatState;
-    if (!Array.isArray(s.tabs)) return fallback;
-    const tabs = s.tabs.filter(
-      (t) =>
-        t &&
-        (t.kind === "agent" || t.kind === "terminal") &&
-        // Unsent drafts (and legacy pending placeholders) are never
-        // restored: they were not real chats, and their ids resolve to
-        // nothing after a reload. Auto-open starts a fresh draft.
-        !isDraftId(t.id) &&
-        !t.id.startsWith("pending-"),
+    return parseChatState(
+      localStorage.getItem(CHAT_KEY) ?? sessionStorage.getItem(CHAT_KEY),
     );
-    const ratio =
-      typeof s.ratio === "number" && s.ratio >= 0.15 && s.ratio <= 0.85
-        ? s.ratio
-        : 0.5;
-    const activeTab = tabs.some((t) => t.id === s.activeTab)
-      ? s.activeTab
-      : tabs[0]?.id || "";
-    const rawPanes = Array.isArray(s.panes)
-      ? s.panes
-      : s.split && s.splitId
-        ? [s.splitId]
-        : [];
-    const panes = [...new Set(rawPanes)]
-      .filter((id) => id && id !== activeTab && tabs.some((t) => t.id === id))
-      .slice(0, 3);
-    return {
-      tabs,
-      activeTab,
-      panes,
-      ratio,
-      focused: PANE_KEYS.includes(s.focused) && PANE_KEYS.indexOf(s.focused) <= panes.length
-        ? s.focused
-        : "a",
-    };
   } catch {
-    return fallback;
+    return parseChatState(null);
   }
 }
 
@@ -436,7 +386,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
           setTabs((prev) => {
             const have = new Set(prev.map((x) => x.id));
             const restored = mine
-              .filter((x) => x.alive !== false)
+              .filter((x) => x.alive !== false && isRestorableId(x.id))
               .filter((x) => !have.has(x.id))
               .map((x) => ({
                 kind: "terminal" as const,
@@ -553,7 +503,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
       // and a restored draft id would resolve to nothing. If the draft
       // was the active tab, persist the first real tab (or none, which
       // auto-opens a fresh draft on reload).
-      const realTabs = tabs.filter((t) => !isDraftId(t.id));
+      const realTabs = tabs.filter((t) => isRestorableId(t.id));
       const realActive = isDraftId(activeTab)
         ? realTabs[0]?.id || ""
         : activeTab;
@@ -562,7 +512,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
         JSON.stringify({
           tabs: realTabs,
           activeTab: realActive,
-          panes: extraPanes.filter((id) => !isDraftId(id)),
+          panes: extraPanes.filter((id) => isRestorableId(id)),
           ratio: splitRatio,
           focused: focusedPane,
         } satisfies ChatState),
@@ -997,7 +947,9 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
         .then((r) => {
           if (!live) return;
           setSearchResults(
-            (r.results || []).map((s) => ({ ...s, display: displayOf(s.agent) })),
+            (r.results || [])
+              .filter((s) => s && typeof s.id === "string" && s.id && typeof s.agent === "string" && s.agent)
+              .map((s) => ({ ...s, display: displayOf(s.agent) })),
           );
         })
         .catch(() => { if (live) setSearchResults([]); })

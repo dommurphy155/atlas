@@ -8,9 +8,43 @@ import { emptySlot, loading, transcriptCache, PANE_KEYS, type PaneKey, type Slot
    loadInto) must never blank a turn in flight: live tool events the
    DB copy has not caught up with, and optimistic bubbles, survive;
    fetched rows win for anything they already contain. */
+/* History payloads can carry rows without ids; give them a stable
+   synthetic id instead of letting render/merge code dereference
+   undefined (the 'i.id.startsWith' crash class). */
+export function normaliseMessages(raw: unknown): Message[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Message[] = [];
+  raw.forEach((m, i) => {
+    if (!m || typeof m !== "object") return;
+    const row = m as Message;
+    out.push({
+      ...row,
+      id: typeof row.id === "string" && row.id ? row.id : `hist-${i}-${row.ts ?? ""}`,
+      content: typeof row.content === "string" ? row.content : "",
+      role: typeof row.role === "string" ? row.role : "assistant",
+    });
+  });
+  return out;
+}
+export function normaliseEvents(raw: unknown): ChatEvent[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ChatEvent[] = [];
+  raw.forEach((e, i) => {
+    if (!e || typeof e !== "object") return;
+    const row = e as ChatEvent;
+    out.push({
+      ...row,
+      id: typeof row.id === "string" && row.id ? row.id : `ev-${i}-${row.ts ?? ""}`,
+      kind: typeof row.kind === "string" ? row.kind : "raw",
+    });
+  });
+  return out;
+}
+
 function mergeMessages(fetched: Message[], live: Message[]): Message[] {
   const optimistic = live.filter(
     (m) =>
+      typeof m?.id === "string" &&
       m.id.startsWith("u-") &&
       !fetched.some((f) => f.role === m.role && f.content === m.content),
   );
@@ -44,8 +78,8 @@ export function useSlotOps(d: SlotOpsDeps) {
       s.history || s.source === "history" ? s.agent : "",
     );
     const data = {
-      messages: (r.messages || []) as Message[],
-      events: (r.events || []) as ChatEvent[],
+      messages: normaliseMessages(r.messages),
+      events: normaliseEvents(r.events),
     };
     transcriptCache.set(s.id, data);
     loading.delete(s.id);
@@ -136,8 +170,8 @@ export function useSlotOps(d: SlotOpsDeps) {
         agent || (row && (row.history || row.source === "history") ? row.agent : ""),
       );
       transcriptCache.set(sid, {
-        messages: (r.messages || []) as Message[],
-        events: (r.events || []) as ChatEvent[],
+        messages: normaliseMessages(r.messages),
+        events: normaliseEvents(r.events),
       });
       const set = setSlot(key);
       set((prev) => {
@@ -146,7 +180,7 @@ export function useSlotOps(d: SlotOpsDeps) {
         // A frame newer than the status that triggered this refetch already
         // landed: keep its buffer rather than clobbering it with the DB view.
         if (atSeq !== undefined && cur.after > atSeq) return prev;
-        const fetched = (r.messages || []) as Message[];
+        const fetched = normaliseMessages(r.messages);
         // Only the status-triggered refetch (atSeq set) ends the
         // turn. A snapshot/resync/seq-gap refetch landing mid-turn
         // must not clear busy/streaming/thinking/activity or drop
@@ -161,7 +195,7 @@ export function useSlotOps(d: SlotOpsDeps) {
           // Truncation refetch replaces: merging would resurrect the
           // rewound messages/tool events it exists to remove.
           messages: replace ? fetched : mergeMessages(fetched, cur.messages),
-          events: replace ? ((r.events || []) as ChatEvent[]) : mergeEvents((r.events || []) as ChatEvent[], cur.events),
+          events: replace ? normaliseEvents(r.events) : mergeEvents(normaliseEvents(r.events), cur.events),
           streaming: terminal ? "" : cur.streaming,
           thinking: terminal ? "" : cur.thinking,
           busy: terminal ? false : cur.busy,

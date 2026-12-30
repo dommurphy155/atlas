@@ -69,8 +69,8 @@ export const loading = new Set<string>();
 let draftSeq = 0;
 const drafts = new Map<string, Session>();
 
-export function isDraftId(id: string): boolean {
-  return id.startsWith("draft-");
+export function isDraftId(id: unknown): id is string {
+  return typeof id === "string" && id.startsWith("draft-");
 }
 
 export function createDraft(agent: string, display: string, cwd = ""): Session {

@@ -43,6 +43,7 @@ export function useTabs(d: TabsDeps) {
   const paneCount = Math.max(1, paneIds.length);
 
   function ensureTab(s: Session) {
+    if (!s || typeof s.id !== "string" || !s.id) return;
     setTabs((prev) => {
       if (prev.find((t) => t.id === s.id)) return prev;
       return [

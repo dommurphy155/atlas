@@ -40,10 +40,15 @@ export function useSessionList(displayOf: (agent: string) => string) {
       try {
         const r = await api.chatSessions(agent, pageSize, 0);
         if (sessionsLoadGen.current !== gen) return; // superseded by a newer switch
-        const fresh: Session[] = (r.sessions || []).map((s: Session) => ({
-          ...s,
-          display: displayOf(s.agent),
-        }));
+        const fresh: Session[] = (r.sessions || [])
+          .filter(
+            (s: Session) =>
+              s && typeof s.id === "string" && s.id && typeof s.agent === "string" && s.agent,
+          )
+          .map((s: Session) => ({
+            ...s,
+            display: displayOf(s.agent),
+          }));
         if (isSwitch) {
           // Agent switch: replace wholesale with THIS agent's first page.
           setSessionsHasMore(!!r.has_more);
@@ -99,10 +104,15 @@ export function useSessionList(displayOf: (agent: string) => string) {
       try {
         const r = await api.chatSessions(activeAgent, pageSize, sessionsOffset.current);
         if (sessionsLoadGen.current !== gen) return;
-        const fresh: Session[] = (r.sessions || []).map((s: Session) => ({
-          ...s,
-          display: displayOf(s.agent),
-        }));
+        const fresh: Session[] = (r.sessions || [])
+          .filter(
+            (s: Session) =>
+              s && typeof s.id === "string" && s.id && typeof s.agent === "string" && s.agent,
+          )
+          .map((s: Session) => ({
+            ...s,
+            display: displayOf(s.agent),
+          }));
         sessionsOffset.current += fresh.length;
         setSessionsHasMore(!!r.has_more);
         setSessions((prev) => {

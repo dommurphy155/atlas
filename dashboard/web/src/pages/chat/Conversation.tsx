@@ -930,7 +930,7 @@ export default function Conversation({
               key={it.key}
               msg={it.msg}
               agent={session.agent}
-              canModify={canModifyBase && !it.msg.id.startsWith("u-")}
+              canModify={canModifyBase && typeof it.msg.id === "string" && !it.msg.id.startsWith("u-")}
               laterCount={Math.max(0, messages.length - idx - 1)}
               hasPrecedingUser={messages
                 .slice(0, idx).some((m) => m.role === "user")}
