@@ -116,6 +116,35 @@ export function unlockSpeech(): void {
   } catch { /* unlock is best-effort; speak() still tries later */ }
 }
 
+/* One persistent <audio> element for TTS playback, unlocked inside
+ * the call-start tap. iOS blocks play() on a fresh element created
+ * after an async TTS fetch (the silent-reply dogfood bug: transcript
+ * and text worked, audio never played, rejection swallowed). Reusing
+ * the gesture-unlocked element makes later play() calls allowed. */
+let sharedAudio: HTMLAudioElement | null = null;
+const SILENT_WAV =
+  "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
+export function unlockAudio(): HTMLAudioElement | null {
+  try {
+    if (!sharedAudio) {
+      sharedAudio = new Audio();
+      sharedAudio.preload = "auto";
+      // Inline playback, never fullscreen/native player on iOS.
+      sharedAudio.setAttribute("playsinline", "");
+    }
+    if (sharedAudio.paused && !sharedAudio.src) {
+      sharedAudio.src = SILENT_WAV;
+      void sharedAudio.play().then(() => {
+        sharedAudio?.pause();
+        if (sharedAudio) sharedAudio.removeAttribute("src");
+      }).catch(() => { /* still locked; playBlob surfaces it */ });
+    }
+    return sharedAudio;
+  } catch {
+    return null;
+  }
+}
+
 /** Human mic-failure message per DOMException / platform state. */
 export function micErrorMessage(name: string): string {
   switch (name) {
@@ -469,6 +498,7 @@ export function useOperatorVoice({
 
   const openMic = useCallback(async (): Promise<MediaStream | null> => {
     unlockSpeech();
+    unlockAudio();
     setError("");
     if (!window.isSecureContext) {
       setMicState("unavailable");
@@ -494,6 +524,10 @@ export function useOperatorVoice({
   }, []);
 
   const startCall = useCallback(async () => {
+    // Synchronous in the tap handler: unlock TTS audio + synth
+    // before any await, or iOS refuses the first spoken reply.
+    unlockSpeech();
+    unlockAudio();
     if (callRef.current) return;
     setNote("");
     setInterim("");
@@ -656,6 +690,7 @@ export function useOperatorVoice({
     if (el) {
       el.pause();
       el.removeAttribute("src");
+      el.load();
       audioEl.current = null;
     }
     if (phaseRef.current === "speaking")
@@ -665,33 +700,48 @@ export function useOperatorVoice({
   stopSpeakingRef.current = stopSpeaking;
 
   const playBlob = useCallback((blob: Blob, token: number) =>
-    new Promise<void>((resolve) => {
-      if (speakToken.current !== token) { resolve(); return; }
+    new Promise<boolean>((resolve) => {
+      if (speakToken.current !== token) { resolve(true); return; }
       const url = URL.createObjectURL(blob);
-      const el = new Audio(url);
+      // Reuse the gesture-unlocked element (see unlockAudio).
+      const el = unlockAudio() || new Audio();
       audioEl.current = el;
+      el.src = url;
       setPhase("speaking");
-      const done = () => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
         URL.revokeObjectURL(url);
         if (audioEl.current === el) audioEl.current = null;
-        resolve();
+        resolve(ok);
       };
-      el.onended = done;
-      el.onerror = done;
-      el.play().catch(done);
+      el.onended = () => done(true);
+      el.onerror = () => done(false);
+      el.play().catch(() => done(false));
     }), []);
 
   const speakSentenceSynth = useCallback((text: string, token: number) =>
-    new Promise<void>((resolve) => {
+    new Promise<boolean>((resolve) => {
       const synth = window.speechSynthesis;
-      if (!synth || speakToken.current !== token) { resolve(); return; }
+      if (!synth) { resolve(false); return; }
+      if (speakToken.current !== token) { resolve(true); return; }
       setPhase("speaking");
+      synth.resume();
       const u = new SpeechSynthesisUtterance(text);
       u.lang = navigator.language || "en-GB";
       u.rate = 1.02;
-      u.onend = () => resolve();
-      u.onerror = () => resolve();
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (!settled) { settled = true; resolve(ok); }
+      };
+      u.onend = () => done(true);
+      u.onerror = (e) => done(e.error === "canceled" || e.error === "interrupted");
       synth.speak(u);
+      // iOS sometimes accepts speak() and never starts it; don't
+      // hang the queue (or the call) forever on a dead utterance.
+      window.setTimeout(() => { if (!synth.speaking) done(false); },
+        Math.max(4000, text.length * 120));
     }), []);
 
   const fetchSentenceAudio = useCallback(async (text: string): Promise<Blob | null> => {
@@ -702,6 +752,8 @@ export function useOperatorVoice({
       throw new Error("empty TTS response");
     } catch (e) {
       if (isUnavailable(e)) ttsUnavailable.current = true;
+      else setNote(
+        `Server voice failed (${errorMessage(e)}) — using this device's voice instead.`);
       return null;
     }
   }, []);
@@ -721,8 +773,13 @@ export function useOperatorVoice({
         // Prefetch the next sentence while this one plays.
         if (speechQueue.current.length)
           nextFetch = fetchSentenceAudio(speechQueue.current[0]);
-        if (blob) await playBlob(blob, token);
-        else await speakSentenceSynth(sentence, token);
+        let spoke = false;
+        if (blob) spoke = await playBlob(blob, token);
+        if (!spoke && speakToken.current === token)
+          spoke = await speakSentenceSynth(sentence, token);
+        if (!spoke && speakToken.current === token)
+          setError(
+            "Atlas couldn't play its voice reply on this device — the text reply is above. Tap the orb, then ask again.");
       }
     } finally {
       speechRunning.current = false;

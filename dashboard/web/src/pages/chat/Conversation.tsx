@@ -722,7 +722,7 @@ export default function Conversation({
      rest), then flush the remainder when the turn lands. Server
      TTS first, speechSynthesis fallback — useOperatorVoice owns it. */
   useEffect(() => {
-    if (!isAtlas || voiceTurnAfter.current === null || !voiceReplies) return;
+    if (!isAtlas || voiceTurnAfter.current === null || (!voiceReplies && !callOpen)) return;
     if (streaming) {
       const { sentences, spokenUpTo: next } =
         unspokenSentences(streaming, spokenUpTo.current);
@@ -740,7 +740,7 @@ export default function Conversation({
     const remainder = lastAssistant.content.slice(spokenUpTo.current).trim();
     spokenUpTo.current = 0;
     if (remainder) voiceRef.current.enqueueSpeech(remainder);
-  }, [isAtlas, messages, session.status, streaming, voiceReplies]);
+  }, [isAtlas, messages, session.status, streaming, voiceReplies, callOpen]);
   /* Delegation watcher outcomes: speak them when a voice call is
      open (or voice replies are on), deduped per watch+state so a
      replayed frame never speaks twice. The message itself is already
@@ -1594,6 +1594,8 @@ export default function Conversation({
                 ? activity || "Atlas is working…"
                 : ""
           }
+          pin={session.model || ""}
+          onPinChange={onModelChange}
           onInterrupt={() => {
             voice.stopSpeaking();
             if (busy) onCancel();

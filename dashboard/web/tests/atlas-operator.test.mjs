@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -235,4 +235,27 @@ test("rmsLevel + unspokenSentences streaming split", () => {
   assert.deepEqual(second.sentences,
     ["Claude is still working.", "Anything else?"]);
   assert.deepEqual(vadMod.unspokenSentences("no end yet", 0).sentences, []);
+});
+
+const read = (p) => readFileSync(join(process.cwd(), p), "utf8");
+
+test("call screen: brain dropdown, unlocked TTS audio, in-call speaks", () => {
+  const call = read("src/pages/chat/atlas/VoiceCall.tsx");
+  assert.match(call, /<BrainPill lane="voice" pin=\{pin\} onPinChange=\{onPinChange\} \/>/);
+  assert.match(call, /unlockAudio\(\)/);
+  const conv = read("src/pages/chat/Conversation.tsx");
+  assert.match(conv, /pin=\{session\.model \|\| ""\}/);
+  // In-call replies speak even if voice_replies setting is off.
+  assert.match(conv, /!voiceReplies && !callOpen/);
+  const voice = read("src/pages/chat/atlas/useOperatorVoice.ts");
+  // Persistent gesture-unlocked element reused for TTS (iOS play()).
+  assert.match(voice, /sharedAudio/);
+  assert.match(voice, /const el = unlockAudio\(\) \|\| new Audio\(\)/);
+  assert.doesNotMatch(voice, /new Audio\(url\)/);
+  // Playback/TTS failure is visible, never silent text-only.
+  assert.match(voice, /couldn't play its voice reply/);
+  assert.match(voice, /Server voice failed/);
+  // Dropdown panel sits above the call overlay (z 95).
+  const css = read("src/styles/shell.css");
+  assert.match(css, /\.model-dropdown-panel \{\n  position:fixed; z-index:120;/);
 });

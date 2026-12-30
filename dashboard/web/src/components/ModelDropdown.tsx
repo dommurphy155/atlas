@@ -177,6 +177,8 @@ export default function ModelDropdown({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        // Close only the dropdown — not a surrounding dialog/call.
+        e.stopPropagation();
         setOpen(false);
         buttonRef.current?.focus();
       }

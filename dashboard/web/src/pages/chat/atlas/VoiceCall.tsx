@@ -5,7 +5,7 @@ import atlasLogo from "../../../assets/atlas-logo.png";
 import BrainPill from "./BrainPill";
 import PushToTalk from "./PushToTalk";
 import { MIC_IOS_NOTE } from "./operator";
-import { isIOS, type OperatorVoice } from "./useOperatorVoice";
+import { isIOS, unlockAudio, unlockSpeech, type OperatorVoice } from "./useOperatorVoice";
 
 /* Hands-free call screen: opening it starts the call (one mic
    permission tap), then just talk — silence ends your turn, Atlas
@@ -21,6 +21,8 @@ export default function VoiceCall({
   userCaption,
   assistantCaption,
   taskChip,
+  pin,
+  onPinChange,
   onInterrupt,
   onClose,
 }: {
@@ -30,6 +32,8 @@ export default function VoiceCall({
   userCaption: string;
   assistantCaption: string;
   taskChip: string;
+  pin: string;
+  onPinChange: (pin: string) => void;
   onInterrupt: () => void;
   onClose: () => void;
 }) {
@@ -82,7 +86,7 @@ export default function VoiceCall({
   return createPortal(
     <div className="atlas-call" role="dialog" aria-modal="true" aria-label="Atlas voice call">
       <div className="atlas-call-top">
-        <BrainPill lane="voice" />
+        <BrainPill lane="voice" pin={pin} onPinChange={onPinChange} />
       </div>
       <div className="atlas-call-state" role="status" aria-live="polite">
         {state}
@@ -100,6 +104,8 @@ export default function VoiceCall({
         }
         title={voice.phase === "speaking" || busy ? "Tap to interrupt" : undefined}
         onClick={() => {
+          unlockSpeech();
+          unlockAudio();
           if (voice.phase === "speaking" || busy) onInterrupt();
           else if (!voice.callActive) void voice.startCall();
         }}

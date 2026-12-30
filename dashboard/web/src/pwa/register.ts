@@ -33,6 +33,23 @@ export function registerServiceWorker(): void {
         document.addEventListener("visibilitychange", checkForUpdate);
         window.addEventListener("focus", checkForUpdate);
         window.setInterval(checkForUpdate, 60_000);
+        // Presence heartbeat: lets the worker suppress push banners
+        // while Dominic is looking at the app (foreground PWA gets
+        // the in-app result; iOS banner only when background/closed).
+        const presence = () => {
+          const target = navigator.serviceWorker.controller ||
+            registration.active;
+          target?.postMessage({
+            type: "atlas-presence",
+            visible: document.visibilityState === "visible",
+            focused: document.hasFocus(),
+          });
+        };
+        document.addEventListener("visibilitychange", presence);
+        window.addEventListener("focus", presence);
+        window.addEventListener("blur", presence);
+        window.setInterval(presence, 15_000);
+        presence();
         // New worker claimed this page: surface the reload offer even
         // if updatefound was missed (e.g. installed while backgrounded).
         let hadController = !!navigator.serviceWorker.controller;
