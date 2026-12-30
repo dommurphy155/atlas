@@ -152,7 +152,7 @@ class TestSttChain:
 
 
 class TestTtsChain:
-    def test_edge_first(self, atlas_db, monkeypatch):
+    def test_piper_first_edge_fallback(self, atlas_db, monkeypatch):
         from dashboard.api.services.atlas import voice
         monkeypatch.setattr(voice, "_has_module", lambda name: True)
 
@@ -160,31 +160,41 @@ class TestTtsChain:
             return f"mp3:{voice_name}:{text}".encode()
 
         monkeypatch.setattr(voice, "_tts_edge", fake_edge)
+        monkeypatch.setattr(voice, "_piper_voice_path",
+                            lambda settings=None: "/voices/en_GB.onnx")
+        monkeypatch.setattr(
+            voice, "_tts_piper_sync",
+            lambda text, path, speed=1.0: b"RIFF-piper")
         audio, content_type, provider, latency = asyncio.run(
             voice.tts("All idle."))
-        assert provider == "edge"
-        assert content_type == "audio/mpeg"
-        assert b"en-GB-RyanNeural" in audio
+        assert provider == "piper"
+        assert content_type == "audio/wav"
         assert latency >= 0
+        # Piper absent -> Edge fallback.
+        monkeypatch.setattr(voice, "_piper_voice_path",
+                            lambda settings=None: "")
+        audio, content_type, provider, _l = asyncio.run(
+            voice.tts("All idle."))
+        assert provider == "edge"
+        assert b"en-GB-RyanNeural" in audio
 
-    def test_edge_failure_falls_to_piper(self, atlas_db, monkeypatch):
+    def test_piper_failure_falls_to_edge(self, atlas_db, monkeypatch):
         from dashboard.api.services.atlas import voice
         monkeypatch.setattr(voice, "_has_module", lambda name: True)
         monkeypatch.setattr(voice, "_piper_voice_path",
                             lambda settings=None: "/voices/en_GB.onnx")
 
-        async def broken_edge(text, voice_name, speed=1.0):
-            raise RuntimeError("403 from unofficial endpoint")
+        async def fake_edge(text, voice_name, speed=1.0):
+            return b"mp3-edge"
 
-        monkeypatch.setattr(voice, "_tts_edge", broken_edge)
-        monkeypatch.setattr(
-            voice, "_tts_piper_sync",
-            lambda text, path, speed=1.0: b"RIFF-fake-wav")
+        monkeypatch.setattr(voice, "_tts_edge", fake_edge)
+        def broken_piper(text, path, speed=1.0):
+            raise RuntimeError("piper boom")
+        monkeypatch.setattr(voice, "_tts_piper_sync", broken_piper)
         audio, content_type, provider, _latency = asyncio.run(
             voice.tts("All idle."))
-        assert provider == "piper"
-        assert content_type == "audio/wav"
-        assert audio.startswith(b"RIFF")
+        assert provider == "edge"
+        assert content_type == "audio/mpeg"
 
     def test_no_legs_falls_back_to_browser(self, atlas_db, monkeypatch):
         from dashboard.api.services.atlas import voice
@@ -214,6 +224,8 @@ class TestTtsChain:
             return b"mp3-edge"
 
         monkeypatch.setattr(voice, "_tts_edge", fake_edge)
+        monkeypatch.setattr(voice, "_piper_voice_path",
+                            lambda settings=None: "")
         _a, _ct, provider, _l = asyncio.run(voice.tts("All idle."))
         assert provider == "edge"
         store.set_settings({"atlas_voice_provider": "kokoro"})
@@ -238,7 +250,7 @@ class TestTtsChain:
         assert status["configured"] is True
         assert status["stt"]["ready"] == "whisper"
         assert status["stt"]["local"] is True
-        assert status["tts"]["ready"] == "edge"
+        assert status["tts"]["ready"] == "piper"
 
 
 class TestVoiceRoutes:
@@ -249,6 +261,8 @@ class TestVoiceRoutes:
         from tests._chat_helpers import signed_in_client
         monkeypatch.setattr(voice, "_has_module", lambda name: True)
         monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "")
+        monkeypatch.setattr(voice, "_piper_voice_path",
+                            lambda settings=None: "")
         monkeypatch.setattr(voice, "_transcribe_local",
                             lambda audio, model, **kw: "what are my agents doing")
 
@@ -333,7 +347,7 @@ class TestNvidiaSpeechSlot:
         store.set_settings({"atlas_nvidia_stt_model": "",
                             "atlas_nvidia_tts_model": ""})
 
-    def test_stt_auto_nvidia_first_then_local(self, atlas_db, monkeypatch):
+    def test_stt_auto_keyless_local_nvidia_pin_only(self, atlas_db, monkeypatch):
         from dashboard.api.services.atlas import store, voice
         store.set_settings({"atlas_nvidia_stt_model": "nvidia/asr-x"})
         voice._nv_reset()
@@ -347,17 +361,14 @@ class TestNvidiaSpeechSlot:
                     "model": settings["atlas_nvidia_stt_model"]}
 
         monkeypatch.setattr(voice, "_transcribe_nvidia", fake_nvidia)
+        # Auto is keyless: local even with an NVIDIA key present.
+        result = asyncio.run(voice.transcribe(b"audio"))
+        assert result["provider"] == "whisper-local"
+        # Explicit pin still reaches NVIDIA.
+        store.set_settings({"atlas_stt_provider": "nvidia"})
         result = asyncio.run(voice.transcribe(b"audio"))
         assert result["provider"] == "nvidia"
         assert result["text"] == "nvidia text"
-        assert result["final"] is True
-
-        async def broken_nvidia(audio, filename, ctype, settings):
-            raise voice.VoiceUpstreamError("nvidia 500")
-
-        monkeypatch.setattr(voice, "_transcribe_nvidia", broken_nvidia)
-        result = asyncio.run(voice.transcribe(b"audio"))
-        assert result["provider"] == "whisper-local"
 
     def test_stt_auto_unconfigured_nvidia_and_groq_env_ignored(
             self, atlas_db, monkeypatch):
@@ -371,12 +382,11 @@ class TestNvidiaSpeechSlot:
                             lambda audio, model, **kw: "local text")
         result = asyncio.run(voice.transcribe(b"audio"))
         assert result["provider"] == "whisper-local"
-        assert voice._stt_chain("auto") == ["nvidia", "whisper", "openai"]
-        assert voice._tts_chain("auto") == [
-            "nvidia", "edge", "piper", "openai"]
+        assert voice._stt_chain("auto") == ["whisper"]
+        assert voice._tts_chain("auto") == ["piper", "edge"]
         assert "kokoro" not in voice._tts_chain("auto")
 
-    def test_tts_auto_nvidia_first_then_edge(self, atlas_db, monkeypatch):
+    def test_tts_auto_keyless_piper_nvidia_pin_only(self, atlas_db, monkeypatch):
         from dashboard.api.services.atlas import store, voice
         store.set_settings({"atlas_nvidia_tts_model": "nvidia/tts-x"})
         voice._nv_reset()
@@ -392,16 +402,16 @@ class TestNvidiaSpeechSlot:
             return b"mp3-nvidia"
 
         monkeypatch.setattr(voice, "_tts_nvidia", fake_nvidia)
+        monkeypatch.setattr(voice, "_piper_voice_path",
+                            lambda settings=None: "/voices/en_GB.onnx")
+        monkeypatch.setattr(
+            voice, "_tts_piper_sync",
+            lambda text, path, speed=1.0: b"RIFF-piper")
+        audio, _ct, provider, _l = asyncio.run(voice.tts("All idle."))
+        assert provider == "piper"
+        store.set_settings({"atlas_voice_provider": "nvidia"})
         _a, _ct, provider, _l = asyncio.run(voice.tts("All idle."))
         assert provider == "nvidia"
-
-        async def broken_nvidia(text, speed, settings):
-            raise voice.VoiceUpstreamError("nvidia 500")
-
-        monkeypatch.setattr(voice, "_tts_nvidia", broken_nvidia)
-        audio, _ct, provider, _l = asyncio.run(voice.tts("All idle."))
-        assert provider == "edge"
-        assert audio == b"mp3-edge"
 
     def test_kokoro_never_in_auto_even_when_edge_and_piper_fail(
             self, atlas_db, monkeypatch):
@@ -488,20 +498,19 @@ class TestNvidiaSpeechSlot:
         monkeypatch.setattr(voice, "_api_key", lambda: "")
         monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "")
         status = voice.status()
-        assert status["stt"]["chain"] == ["nvidia", "whisper", "openai"]
+        assert status["stt"]["chain"] == ["whisper"]
         assert status["stt"]["nvidia_configured"] is False
         assert status["stt"]["ready"] == "whisper"
-        assert status["tts"]["chain"] == [
-            "nvidia", "edge", "piper", "openai"]
+        assert status["tts"]["chain"] == ["piper", "edge"]
         assert status["tts"]["kokoro_auto"] is False
         store.set_settings({"atlas_nvidia_stt_model": "nvidia/asr-x",
                             "atlas_nvidia_tts_model": "nvidia/tts-x"})
         voice._nv_reset()
         monkeypatch.setattr(voice, "_nvidia_api_key", lambda: "nvapi-test")
         status = voice.status()
-        assert status["stt"]["ready"] == "nvidia"
-        assert status["stt"]["model"] == "nvidia/asr-x"
-        assert status["tts"]["ready"] == "nvidia"
+        # Keyless auto: NVIDIA key present changes nothing.
+        assert status["stt"]["ready"] == "whisper"
+        assert status["tts"]["ready"] == "piper"
 
 
 class TestLocalSttOptimisation:

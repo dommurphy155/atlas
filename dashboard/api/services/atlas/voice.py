@@ -80,10 +80,12 @@ class VoiceBusyError(Exception):
     instead of queueing behind (and delaying) the final pass."""
 
 
-# Auto chains, existing providers only. Kokoro deliberately absent
-# from TTS auto (pin only); no hosted STT leg beyond OpenAI-if-keyed.
-STT_AUTO_CHAIN = ["nvidia", "whisper", "openai"]
-TTS_AUTO_CHAIN = ["nvidia", "edge", "piper", "openai"]
+# Auto chains are KEYLESS (Dominic: everything free without
+# keys): local whisper STT, Piper-first TTS (Edge fallback).
+# NVIDIA/OpenAI legs
+# remain explicit pins only and never join auto.
+STT_AUTO_CHAIN = ["whisper"]
+TTS_AUTO_CHAIN = ["piper", "edge"]
 
 FILLER_PHRASES = (
     "One moment.",

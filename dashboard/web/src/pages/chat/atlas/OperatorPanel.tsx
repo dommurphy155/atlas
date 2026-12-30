@@ -765,11 +765,9 @@ function Settings() {
               value={settings.voice_provider}
               onChange={(e) => patch({ voice_provider: e.target.value })}
             >
-              <option value="auto">Auto — NVIDIA Magpie, then Edge, Piper, OpenAI</option>
-              <option value="nvidia">NVIDIA Magpie (existing NVIDIA key)</option>
+              <option value="auto">Auto — Piper, then Edge (free, no key)</option>
               <option value="edge">Edge neural (fast, Microsoft)</option>
               <option value="piper">Piper (local, offline)</option>
-              <option value="openai">OpenAI (needs key)</option>
               <option value="browser">Browser voice</option>
             </select>
           </label>
@@ -780,20 +778,10 @@ function Settings() {
               value={settings.stt_provider}
               onChange={(e) => patch({ stt_provider: e.target.value })}
             >
-              <option value="auto">Auto — NVIDIA Parakeet, then local Whisper</option>
-              <option value="nvidia">NVIDIA Parakeet (existing NVIDIA key)</option>
+              <option value="auto">Auto — local Whisper (free, no key)</option>
               <option value="whisper">Local Whisper (offline)</option>
-              <option value="openai">OpenAI (needs key)</option>
               <option value="browser">Browser dictation</option>
             </select>
-          </label>
-          <label>
-            NVIDIA voice
-            <input
-              aria-label="NVIDIA voice"
-              value={settings.nvidia_voice}
-              onChange={(e) => patch({ nvidia_voice: e.target.value })}
-            />
           </label>
           <label className="atlas-check">
             <input
@@ -834,11 +822,8 @@ function Settings() {
           </button>
         </div>
         <p className="atlas-limits">
-          Speech uses your existing NVIDIA key (Parakeet recognition,
-          Magpie voice) with local Whisper and Edge/Piper fallbacks.
-          The thinking brain still routes freely across your Atlas
-          providers. NVIDIA hosted speech is trial-grade and
-          credit/rate limited, so fallbacks stay armed.
+          Voice in/out is free with no keys: local Whisper
+          recognition and Piper speech (Edge fallback).
         </p>
       </fieldset>
 
