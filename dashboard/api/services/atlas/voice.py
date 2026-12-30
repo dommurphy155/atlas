@@ -440,6 +440,7 @@ def status() -> dict[str, Any]:
                     settings, "atlas_whisper_vad_min_silence_ms",
                     500, 100, 2000),
                 "nvidia_configured": nv_stt,
+                "nvidia_down": _nv_down("stt"),
                 "nvidia_model":
                     settings.get("atlas_nvidia_stt_model") or NV_STT_MODEL,
                 "fallback": "" if stt_ready else "browser",
@@ -453,6 +454,7 @@ def status() -> dict[str, Any]:
                 "voice": tts_voice,
                 "local": tts_ready in ("piper", "kokoro"),
                 "nvidia_configured": nv_tts,
+                "nvidia_down": _nv_down("tts"),
                 "nvidia_model":
                     settings.get("atlas_nvidia_tts_model") or NV_TTS_MODEL,
                 "kokoro_auto": False,
@@ -475,6 +477,7 @@ def configured() -> bool:
 # Warm state for the local STT model: cold | warming | ready | error.
 _warm_state = "cold"
 _warm_model = ""
+_nv_probe_at = 0.0
 
 
 def warmup(force: bool = False) -> dict[str, Any]:
@@ -482,8 +485,28 @@ def warmup(force: bool = False) -> dict[str, Any]:
     otherwise pays ~3s of model load mid-call). Idempotent; safe to
     call on call-open / status. ``force`` (explicit warm endpoint)
     may download the model; the passive path never does."""
-    global _warm_state, _warm_model
+    global _warm_state, _warm_model, _nv_probe_at
     settings = _settings()
+    # Background NVIDIA STT probe on call-open: if hosted speech is
+    # down, the circuit opens before the first utterance instead of
+    # adding its timeout to it. Throttled; silence WAV, no user audio.
+    if (settings.get("atlas_stt_provider") or "auto") == "auto" \
+            and _nvidia_stt_configured(settings) and not _nv_down("stt") \
+            and time.monotonic() - _nv_probe_at > 600:
+        _nv_probe_at = time.monotonic()
+        def _probe() -> None:
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as wav:
+                wav.setnchannels(1); wav.setsampwidth(2)
+                wav.setframerate(16000)
+                wav.writeframes(b"\x00\x00" * 8000)
+            try:
+                asyncio.run(_transcribe_nvidia(
+                    buf.getvalue(), "probe.wav", "audio/wav", settings))
+            except Exception:  # noqa: BLE001 — breaker already marked
+                pass
+        threading.Thread(target=_probe, name="atlas-nv-probe",
+                         daemon=True).start()
     model_name = settings.get("atlas_whisper_model") or "tiny.en"
     if (settings.get("atlas_stt_provider") or "auto") in (
             "browser", "openai", "nvidia"):
