@@ -21,10 +21,12 @@ export default function Palette({
   open,
   onClose,
   onGo,
+  onPrefetch,
 }: {
   open: boolean;
   onClose: () => void;
   onGo: (page: string) => void;
+  onPrefetch?: (page: string) => void;
 }) {
   const [q, setQ] = useState("");
   const [i, setI] = useState(0);
@@ -69,6 +71,11 @@ export default function Palette({
   }, [open, onClose]);
 
   useEffect(() => setI(0), [q]);
+
+  /* Highlighted row = intent: warm its chunk while the user reads. */
+  useEffect(() => {
+    if (open && items[i]) onPrefetch?.(items[i].id);
+  }, [open, items, i, onPrefetch]);
 
   if (!open) return null;
 
@@ -136,7 +143,7 @@ export default function Palette({
                 aria-selected={n === i}
                 tabIndex={-1}
                 className={`palette-row ${n === i ? "active" : ""}`}
-                onMouseEnter={() => setI(n)}
+                onMouseEnter={() => { setI(n); onPrefetch?.(it.id); }}
                 onClick={() => goTo(it)}
               >
                 {Icon && <Icon size={13} strokeWidth={1.75} aria-hidden="true" />}

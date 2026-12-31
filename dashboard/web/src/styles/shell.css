@@ -947,6 +947,13 @@ input[type="checkbox"] {
   padding: 0 2px;
   white-space: pre-wrap;
   word-break: break-word;
+  /* Virtualised rendering: 250 rows live in a 620px scroll box, so
+     offscreen rows skip layout/paint entirely. DOM, find-in-page,
+     selection and copy are untouched (unlike JS windowing); the
+     intrinsic-size estimate is near-exact for single-line rows and
+     `auto` remembers the real height of wrapped ones once seen. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 22px;
 }
 .logrow:hover {
   background: var(--surface-2);

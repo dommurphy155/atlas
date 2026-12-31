@@ -506,6 +506,11 @@
   align-items: center;
   gap: 9px;
   padding: 9px 9px;
+  /* Session list can run to hundreds of rows; offscreen rows skip
+     layout/paint (focus/find still reach them — the browser renders
+     content-visibility:auto subtrees when they become relevant). */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 54px;
   border-radius: var(--r-2);
   cursor: pointer;
   color: var(--text-2);
@@ -740,6 +745,18 @@
   display: block;
 }
 .chat-messages-inner > * + * { margin-top: 14px; }
+/* Long transcripts ("Show earlier" repeatedly, hundreds of rows):
+   offscreen rows skip layout/paint via content-visibility. Only
+   applied past 60 rendered rows (Conversation adds .virtualised) so
+   the normal trailing-window view renders exactly as before.
+   contain-intrinsic-size:auto remembers each row's real height once
+   rendered, keeping scroll position honest on the way back down. */
+.chat-messages-inner.virtualised > .chat-msg,
+.chat-messages-inner.virtualised > .chat-stack,
+.chat-messages-inner.virtualised > .chat-trail-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
 .chat-msg {
   display: flex;
   gap: 9px;

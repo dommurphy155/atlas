@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from .. import security
+from ..http_cache import cached_json
 from ..deps import (
     client_ip,
     rate_limit,
@@ -25,7 +26,7 @@ router = APIRouter(prefix="/api", tags=["system"])
 
 
 @router.get("/overview")
-def overview(request: Request) -> dict:
+def overview(request: Request):
     require_session(request)
     rate_limit(request, 120, window=60)
     log_service.poll()
@@ -47,7 +48,7 @@ def overview(request: Request) -> dict:
     tail = log_service.TAIL.summary()
 
     reachable = bool(live.get("reachable"))
-    return {
+    return cached_json(request, {
         "live": live,
         # Configured-on-disk counts: the truth when the proxy is down
         # (live keys are then all zero, which read as "no keys").
@@ -69,7 +70,7 @@ def overview(request: Request) -> dict:
         "errors": log_service.TAIL.recent_errors(5),
         "audit": security.recent_audit(8),
         "has_latency_history": bool(latencies),
-    }
+    }, max_age=2, swr=30)
 
 
 @router.get("/system/status")

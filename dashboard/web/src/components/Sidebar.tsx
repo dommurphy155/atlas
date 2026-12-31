@@ -153,11 +153,15 @@ export default function Sidebar({
   setPage,
   user,
   open,
+  onPrefetch,
 }: {
   page: string;
   setPage: (p: string) => void;
   user: string;
   open: boolean;
+  /* Hover/focus/touch intent: warm the route chunk + its mount data
+     before the click lands (App.prefetchRoute). */
+  onPrefetch?: (page: string) => void;
 }) {
   const current = destinationForPage(page);
   /* Clicking a grouped destination returns to the section you last used
@@ -327,11 +331,18 @@ export default function Sidebar({
                 }`}
                 aria-current={!grouped && active ? "page" : undefined}
                 tabIndex={(navFocus || current.id) === d.id ? 0 : -1}
-                onFocus={() => setNavFocus(d.id)}
+                onFocus={() => {
+                  setNavFocus(d.id);
+                  onPrefetch?.(lastSection.current[d.id] ?? d.sections[0].id);
+                }}
                 data-nav-group={grouped ? d.id : undefined}
                 aria-expanded={grouped ? isOpen : undefined}
                 title={grouped ? `${d.label} — expand to choose a page` : undefined}
                 aria-controls={grouped ? `nav-sub-${d.id}` : undefined}
+                onMouseEnter={() =>
+                  onPrefetch?.(lastSection.current[d.id] ?? d.sections[0].id)}
+                onTouchStart={() =>
+                  onPrefetch?.(lastSection.current[d.id] ?? d.sections[0].id)}
                 onClick={() =>
                   grouped
                     ? onGroupHeader(d)
@@ -370,6 +381,9 @@ export default function Sidebar({
                             subActive ? "active" : ""
                           }`}
                           aria-current={subActive ? "page" : undefined}
+                          onMouseEnter={() => onPrefetch?.(s.id)}
+                          onFocus={() => onPrefetch?.(s.id)}
+                          onTouchStart={() => onPrefetch?.(s.id)}
                           onClick={() => setPage(s.id)}
                         >
                           <SubIcon
