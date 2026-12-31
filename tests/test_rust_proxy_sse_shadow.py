@@ -264,9 +264,15 @@ def test_slow_binary_times_out_to_python(monkeypatch, tmp_path):
     assert result.output == stream
 
 
-def test_live_streaming_path_not_wired_yet():
+def test_live_streaming_path_is_shadow_tap_only():
+    # Wired live, but only as a tap: the loop feeds raw upstream
+    # chunks in and finishes the tap; it never calls the analyzer
+    # inline and nothing Rust-produced can reach a yield.
     streaming = (REPO / "proxy" / "streaming.py").read_text()
-    assert "rust_sse_shadow" not in streaming
+    assert "LiveShadowTap" in streaming
+    assert "shadow_tap.feed(raw)" in streaming
+    assert "shadow_tap.finish(" in streaming
+    assert "analyze_shadow" not in streaming
 
 
 def test_rust_crate_is_stdlib_only():

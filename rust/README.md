@@ -1,6 +1,6 @@
 # Rust in Atlas — selective sidecars, not a rewrite
 
-Status: **checkpoint 3 (voice conditioning + proxy SSE shadow + CLI helper), branch `feat/rust-reimplementation`.** All flags default off; live paths pure Python unless enabled. Python is reference + automatic fallback, and
+Status: **checkpoint 4 (voice conditioning + proxy SSE shadow, live-wired + CLI helper), branch `feat/rust-reimplementation`.** All flags default off; live paths pure Python unless enabled. Python is reference + automatic fallback, and
 rollback at every phase is "flag off".
 
 ## Why selective
@@ -99,7 +99,7 @@ next to STT latency. Flag off remains the live default either way.
    away. Auto-fallback stays forever, and rollback is still just
    flag off.
 
-## Phase 2 — proxy SSE shadow analyzer (this checkpoint)
+## Phase 2 — proxy SSE shadow analyzer (live shadow wired)
 
 Target: SSE chunk parse/route/token-count in the proxy hot loop
 (26x measured). This checkpoint is shadow-only by design:
@@ -122,10 +122,29 @@ Target: SSE chunk parse/route/token-count in the proxy hot loop
   returned only for parity comparison and are never served, even
   with the flag on and parity proven. Missing/dead/slow/garbage/
   mismatched Rust all fall back to the Python result.
-- `proxy/streaming.py` does **not** import the client yet (a test
-  guards this). Wiring shadow comparison into the live loop, then
-  recorded-provider-traffic parity, are the next checkpoints; Rust
+- `proxy/streaming.py` now taps the raw upstream chunks into
+  `LiveShadowTap` as they are read (including the probe-replayed
+  prefix, exactly once). Flag off the tap retains nothing and
+  schedules nothing — zero behaviour change. Flag on it buffers a
+  bounded copy (16 MiB cap; overflow frees the buffer and skips the
+  stream) and, when the stream ends for any reason (complete,
+  provider error, timeout, client cancel/disconnect), runs the
+  comparison in a worker thread from a background task, at most 2
+  pending at once (extras skipped, never queued). Served bytes are
+  always the Python loop's own; the result is only logged, as
+  metadata (parity ok/unavailable/mismatch/skipped, outcome, byte/
+  chunk/frame counts, first differing frame index and field names —
+  never frame content, provider/model strings or exception
+  messages). Streams the empty-stream probe discards before the
+  loop (empty 200 / prompt fault) are not tapped. Recorded-traffic
+  parity from dogfooding with the flag on is the next gate; Rust
   serving a byte needs its own flag and gate after that.
+- `tests/test_rust_proxy_live_shadow.py` — live-loop wiring:
+  flag-off served bytes identical with no subprocess/task, flag-on
+  parity/mismatch/missing/slow binary all serve identical Python
+  bytes, mismatch logs carry no stream content, overflow/busy
+  bounds skip, cancel/disconnect still schedules exactly once and
+  releases the pool/semaphore.
 - `tests/test_rust_proxy_sse_shadow.py` — byte-identical parity over
   OpenAI/Anthropic text+tool chunks, empty finish, errors (rate
   limit, content policy), content mentioning error words, CRLF,

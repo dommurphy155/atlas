@@ -25,6 +25,7 @@ from .config import (
     STREAM_IDLE_TIMEOUT,
     get_logger,
 )
+from .rust_sse_shadow import LiveShadowTap
 from .translation import split_sse_frames
 from .utils import is_openai_done_frame
 
@@ -163,6 +164,13 @@ class _StreamForwardMixin:
             """
 
             buf = b""
+            # Shadow-only Rust SSE comparison tap on the raw upstream
+            # chunks. Flag off (default) it retains nothing and
+            # schedules nothing; flag on it compares a bounded copy
+            # in the background after the stream ends. Either way the
+            # bytes yielded below are always the Python loop's own.
+            shadow_tap = LiveShadowTap(request_id)
+            upstream_eof = False
             saw_message_stop = False
             stream_error = False
             stream_error_reason = ""  # diagnostic: who caused the stream to fail
@@ -220,8 +228,10 @@ class _StreamForwardMixin:
                             yielded_any = True
                         continue
                     except StopAsyncIteration:
+                        upstream_eof = True
                         break
 
+                    shadow_tap.feed(raw)
                     if not raw:
                         continue
                     buf += raw
@@ -414,6 +424,19 @@ class _StreamForwardMixin:
                 # already ran; phase 2 covers every interrupted path.
                 # A stray double-run is harmless: pool.release clamps
                 # at 0 and _quiet_cleanup logs (never raises) failures.
+                # Schedule the shadow comparison (no-op flag off).
+                # Sync + never raises, so it is safe here even under
+                # GeneratorExit; the comparison itself runs later in
+                # a bounded background task and only logs metadata.
+                shadow_tap.finish(
+                    outcome=(
+                        "cancelled"
+                        if stream_error_reason == "client_cancelled"
+                        else "error" if stream_error
+                        else "complete" if upstream_eof
+                        else "interrupted"
+                    )
+                )
                 _tail_completed = False
                 _tail_exc: BaseException | None = None
                 try:

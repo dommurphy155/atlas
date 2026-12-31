@@ -17,12 +17,19 @@ than the voice sidecar's because this sits next to live client bytes:
 * Flag on but binary missing/dead/slow/malformed/mismatched: the Rust
   result is discarded (``parity`` False/None) and Python stands.
 
-This module is deliberately NOT imported by ``proxy/streaming.py``
-yet; wiring shadow comparison into the live loop is the next
-checkpoint after this one proves parity standalone.
+Live wiring: ``proxy/streaming.py`` taps the raw upstream chunks
+into :class:`LiveShadowTap` as they are read. The tap is inert when
+the flag is off (no buffering, no task, no subprocess); when on, it
+buffers a bounded copy and, once the stream ends, compares Rust
+against Python in a bounded background task off the event loop.
+The comparison result is only ever logged as metadata (counts,
+lengths, field names -- never frame content, model/provider strings
+or exception messages); it cannot alter, delay or replace a single
+served byte, which always come from the Python streaming loop.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import json as _json
@@ -32,6 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .classify import _KIND_TO_STATUS, _classify_sse_frame, _is_content_sse_frame
+from .logger import get_logger
 from .prettylog import extract_usage
 from .translation import split_sse_frames
 from .translation_pkg.trim import _estimate_tokens
@@ -41,6 +49,15 @@ FLAG_ENV = "ATLAS_RUST_PROXY_SSE_SHADOW"
 BIN_ENV = "ATLAS_RUST_PROXY_SSE_BIN"
 TIMEOUT_S = 2.0
 MAX_TOTAL_BYTES = 16 * 1024 * 1024
+# Live-tap bounds: a stream larger than the analyzer cap is skipped
+# (buffer freed, metadata logged) rather than retained, and at most
+# MAX_PENDING comparisons may be queued/running at once -- further
+# streams are skipped, never queued without bound.
+MAX_LIVE_BYTES = MAX_TOTAL_BYTES
+MAX_PENDING = 2
+_COALESCE_CHUNKS = 4096
+
+log = get_logger(__name__)
 _REPO = Path(__file__).resolve().parents[1]
 
 
@@ -397,3 +414,228 @@ def analyze_shadow(chunks) -> ShadowResult:
         rust=rust,
         parity=rust == reference,
     )
+
+
+# ---------------------------------------------------------------------------
+# Live shadow tap (wired into proxy/streaming.py)
+# ---------------------------------------------------------------------------
+
+_PENDING: set[asyncio.Task] = set()
+_OUTCOMES = frozenset({"complete", "error", "cancelled", "interrupted"})
+
+
+def pending_count() -> int:
+    """Comparisons queued/running right now (ops + tests)."""
+    return len(_PENDING)
+
+
+def _diff_summary(python: Analysis, rust: Analysis) -> str:
+    """Metadata-only description of a parity mismatch.
+
+    Field *names*, frame indexes and lengths only -- never frame
+    bytes, content, or provider/model/finish-reason strings.
+    """
+    fields: list[str] = []
+    first = -1
+    for index, (py_frame, rs_frame) in enumerate(
+        zip(python.frames, rust.frames, strict=False)
+    ):
+        if py_frame == rs_frame:
+            continue
+        first = index
+        for name in (
+            "route", "partial", "error_kind", "error_status", "content",
+            "done", "message_stop", "malformed", "estimated_tokens",
+            "usage", "provider", "model", "finish_reason",
+        ):
+            if getattr(py_frame, name) != getattr(rs_frame, name):
+                fields.append(name)
+        if py_frame.frame_bytes != rs_frame.frame_bytes:
+            fields.append(
+                f"frame_bytes(len_py={len(py_frame.frame_bytes)},"
+                f"len_rust={len(rs_frame.frame_bytes)})"
+            )
+        break
+    if first < 0 and len(python.frames) != len(rust.frames):
+        first = min(len(python.frames), len(rust.frames))
+        fields.append("frame_count")
+    if python.output != rust.output and not fields:
+        fields.append("output")
+    return (
+        f"frames_py={len(python.frames)} frames_rust={len(rust.frames)} "
+        f"bytes_py={len(python.output)} bytes_rust={len(rust.output)} "
+        f"first_diff_frame={first} fields={','.join(fields) or 'none'}"
+    )
+
+
+def _compare_and_log(
+    request_id: str, chunks: list[bytes], total_bytes: int,
+    chunk_count: int, outcome: str,
+) -> None:
+    """Run one comparison (worker thread) and log metadata only."""
+    try:
+        result = analyze_shadow(chunks)
+    except Exception as exc:  # noqa: BLE001 -- shadow must never raise
+        # Type name only: exception messages can embed frame content.
+        log.warning(
+            "req=%s rust_sse_shadow parity=error outcome=%s bytes=%d "
+            "chunks=%d error_type=%s",
+            request_id, outcome, total_bytes, chunk_count,
+            type(exc).__name__,
+        )
+        return
+    reference = result.python
+    if result.parity is None:
+        log.debug(
+            "req=%s rust_sse_shadow parity=skipped reason=flag_off "
+            "outcome=%s bytes=%d chunks=%d",
+            request_id, outcome, total_bytes, chunk_count,
+        )
+    elif result.parity:
+        log.info(
+            "req=%s rust_sse_shadow parity=ok outcome=%s bytes=%d "
+            "chunks=%d frames=%d content=%d errors=%d done=%d "
+            "estimated_tokens=%d",
+            request_id, outcome, total_bytes, chunk_count,
+            len(reference.frames), reference.content_frames,
+            reference.error_frames, reference.done_frames,
+            reference.estimated_tokens,
+        )
+    elif result.rust is None:
+        log.warning(
+            "req=%s rust_sse_shadow parity=unavailable outcome=%s "
+            "bytes=%d chunks=%d frames=%d",
+            request_id, outcome, total_bytes, chunk_count,
+            len(reference.frames),
+        )
+    else:
+        log.warning(
+            "req=%s rust_sse_shadow parity=mismatch outcome=%s "
+            "bytes=%d chunks=%d %s",
+            request_id, outcome, total_bytes, chunk_count,
+            _diff_summary(reference, result.rust),
+        )
+
+
+class LiveShadowTap:
+    """Bounded tap on one live upstream stream, shadow-only.
+
+    Flag off (the default, snapshotted at construction): ``feed`` is
+    a no-op that retains nothing and ``finish`` schedules nothing, so
+    the streaming loop behaves exactly as it did before the tap
+    existed. Flag on: raw upstream chunks are copied into a buffer
+    capped at ``MAX_LIVE_BYTES`` (overflow frees the buffer and the
+    stream is skipped); ``finish`` hands the buffer to a background
+    task -- at most ``MAX_PENDING`` at a time, extras skipped -- that
+    runs the comparison in a worker thread and logs metadata only.
+    Neither method ever raises into the streaming loop, and nothing
+    here can influence the bytes the loop serves.
+    """
+
+    __slots__ = (
+        "_request_id", "_enabled", "_chunks", "_total_bytes",
+        "_chunk_count", "_overflow", "_finished",
+    )
+
+    def __init__(self, request_id: str) -> None:
+        self._request_id = request_id
+        self._enabled = enabled()
+        self._chunks: list[bytes] = []
+        self._total_bytes = 0
+        self._chunk_count = 0
+        self._overflow = False
+        self._finished = False
+
+    @property
+    def active(self) -> bool:
+        return self._enabled and not self._finished
+
+    def feed(self, chunk: bytes) -> None:
+        if not self._enabled or self._finished or self._overflow:
+            return
+        try:
+            if not chunk:
+                return
+            self._total_bytes += len(chunk)
+            self._chunk_count += 1
+            if self._total_bytes > MAX_LIVE_BYTES:
+                self._overflow = True
+                self._chunks = []  # free the copy; stream is skipped
+                return
+            self._chunks.append(
+                chunk if type(chunk) is bytes else bytes(chunk)
+            )
+            if len(self._chunks) >= _COALESCE_CHUNKS:
+                # Bound list overhead on tiny-chunk streams. Chunk
+                # boundaries are proven parity-irrelevant, so
+                # coalescing loses nothing the comparison checks.
+                self._chunks = [b"".join(self._chunks)]
+        except Exception:  # noqa: BLE001 -- shadow must never raise
+            self._enabled = False
+            self._chunks = []
+
+    def finish(self, outcome: str = "complete") -> None:
+        """Schedule the comparison; safe from a generator finally."""
+        if self._finished:
+            return
+        self._finished = True
+        if not self._enabled:
+            return
+        if outcome not in _OUTCOMES:
+            outcome = "interrupted"
+        chunks, self._chunks = self._chunks, []
+        try:
+            if self._overflow:
+                log.warning(
+                    "req=%s rust_sse_shadow parity=skipped "
+                    "reason=overflow outcome=%s bytes=%d cap=%d",
+                    self._request_id, outcome, self._total_bytes,
+                    MAX_LIVE_BYTES,
+                )
+                return
+            if len(_PENDING) >= MAX_PENDING:
+                log.warning(
+                    "req=%s rust_sse_shadow parity=skipped "
+                    "reason=busy outcome=%s bytes=%d chunks=%d "
+                    "pending=%d",
+                    self._request_id, outcome, self._total_bytes,
+                    self._chunk_count, len(_PENDING),
+                )
+                return
+            loop = asyncio.get_running_loop()
+        except Exception as exc:  # noqa: BLE001 -- shadow never raises
+            log.debug(
+                "req=%s rust_sse_shadow parity=skipped "
+                "reason=schedule_failed error_type=%s",
+                self._request_id, type(exc).__name__,
+            )
+            return
+
+        async def _run() -> None:
+            await asyncio.to_thread(
+                _compare_and_log, self._request_id, chunks,
+                self._total_bytes, self._chunk_count, outcome,
+            )
+
+        try:
+            task = loop.create_task(_run())
+        except Exception as exc:  # noqa: BLE001 -- shadow never raises
+            log.debug(
+                "req=%s rust_sse_shadow parity=skipped "
+                "reason=schedule_failed error_type=%s",
+                self._request_id, type(exc).__name__,
+            )
+            return
+        _PENDING.add(task)
+
+        def _done(done: asyncio.Task) -> None:
+            _PENDING.discard(done)
+            if not done.cancelled() and done.exception() is not None:
+                log.debug(
+                    "req=%s rust_sse_shadow parity=error "
+                    "error_type=%s",
+                    self._request_id,
+                    type(done.exception()).__name__,
+                )
+
+        task.add_done_callback(_done)
