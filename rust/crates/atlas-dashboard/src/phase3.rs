@@ -1904,6 +1904,29 @@ fn display_name(agent: &str) -> &'static str {
 pub(crate) fn agent_label(agent: &str) -> &'static str {
     match agent { "room" => "Multi-Chat", other => display_name(other) }
 }
+fn opencode_supports_dir(exe: &str) -> bool {
+    // OpenCode v2 removed `run --dir` (v1 has it); passing it to v2
+    // fails the whole turn with "Unrecognized flag: --dir". Probe the
+    // help text once per binary+mtime, like hermes_acp_available.
+    // Without --dir the spawn cwd still applies to a new session and
+    // opencode_relocate_session moves a resumed one.
+    static CACHE: OnceLock<Mutex<HashMap<(String, i64), bool>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mtime = std::fs::metadata(exe).ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as i64).unwrap_or(0);
+    let key = (exe.to_string(), mtime);
+    if let Some(v) = cache.lock().unwrap().get(&key) { return *v; }
+    let ok = std::process::Command::new(exe).args(["run", "--help"])
+        .output().map(|o| {
+            let text = format!("{}{}", String::from_utf8_lossy(&o.stdout),
+                               String::from_utf8_lossy(&o.stderr));
+            text.contains("--dir")
+        }).unwrap_or(false);
+    cache.lock().unwrap().insert(key, ok);
+    ok
+}
 fn hermes_acp_available(exe: &str) -> bool {
     // Probe once per binary+mtime (`hermes acp --check`).
     static CACHE: OnceLock<Mutex<HashMap<(String, i64), bool>>> = OnceLock::new();
@@ -2056,8 +2079,11 @@ pub(crate) fn turn_argv(agent: &str, turn: &Turn, transport: &str) -> Option<Vec
             cmd
         }
         "opencode" => {
+            let supports_dir = opencode_supports_dir(&exe);
             let mut cmd = vec![exe, "run".into(), "--format".into(), "json".into(), "--thinking".into()];
-            if !turn.cwd.is_empty() { cmd.extend(["--dir".into(), turn.cwd.clone()]); }
+            if !turn.cwd.is_empty() && supports_dir {
+                cmd.extend(["--dir".into(), turn.cwd.clone()]);
+            }
             if mode == "approve_for_me" || mode == "full" { cmd.push("--auto".into()); }
             let model = turn.model.trim();
             if !model.is_empty() {
@@ -3855,6 +3881,16 @@ async fn hermes_begin(sid: &str, spawned: &mut Spawned, acp: &mut AcpCtx,
     }
     Ok(())
 }
+async fn reap_spawned(sid: &str, spawned: &mut Spawned) {
+    close_stdin(sid).await;
+    if let Some(pid) = spawned.child.id() { kill_group(pid, "TERM"); }
+    if tokio::time::timeout(std::time::Duration::from_secs(2),
+                            spawned.child.wait()).await.is_err() {
+        if let Some(pid) = spawned.child.id() { kill_group(pid, "KILL"); }
+        let _ = spawned.child.wait().await;
+    }
+    *live(sid).pid.lock().unwrap() = None;
+}
 async fn run_harness_turn(c: &Cfg, sid: &str, agent: &str, turn: &Turn,
                           ctx: &mut TurnCtx) -> Result<Outcome, String> {
     let mode = normalize_mode(&turn.mode, "approve_for_me");
@@ -3969,7 +4005,9 @@ async fn run_harness_turn(c: &Cfg, sid: &str, agent: &str, turn: &Turn,
     while !saw_done {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now()).as_secs_f64();
         if remaining <= 0.0 {
-            return Err(format!("{} turn exceeded 1800s deadline", display_name(agent)));
+            let e = format!("{} turn exceeded 1800s deadline", display_name(agent));
+            reap_spawned(sid, &mut spawned).await;
+            return Err(e);
         }
         let mut budget: f64 = (if got_any { 600.0_f64 } else { 180.0_f64 }).min(remaining);
         if let Some(l) = live_existing(sid) {
@@ -3982,13 +4020,15 @@ async fn run_harness_turn(c: &Cfg, sid: &str, agent: &str, turn: &Turn,
         let line = match recv_line(&mut spawned.lines, budget).await {
             Ok(v) => v,
             Err(()) => {
-                if std::time::Instant::now() >= deadline {
-                    return Err(format!("{} turn exceeded 1800s deadline", display_name(agent)));
-                }
-                if got_any {
-                    return Err(format!("{} turn did not complete", display_name(agent)));
-                }
-                return Err(format!("{} produced no output for 180s", display_name(agent)));
+                let e = if std::time::Instant::now() >= deadline {
+                    format!("{} turn exceeded 1800s deadline", display_name(agent))
+                } else if got_any {
+                    format!("{} turn did not complete", display_name(agent))
+                } else {
+                    format!("{} produced no output for 180s", display_name(agent))
+                };
+                reap_spawned(sid, &mut spawned).await;
+                return Err(e);
             }
         };
         let Some(line) = line else { break };
@@ -4260,14 +4300,18 @@ async fn drain_queue(c: &Cfg, sid: &str) {
     loop {
         let entry = {
             let l = live(sid);
-            if l.deleting.load(Ordering::SeqCst) || l.busy.load(Ordering::SeqCst) { return; }
+            if l.deleting.load(Ordering::SeqCst) { return; }
+            // Atomic claim: a check-then-pop race with try_begin could
+            // admit a fresh send and a queued turn at the same time.
+            if l.busy.compare_exchange(false, true, Ordering::SeqCst,
+                                       Ordering::SeqCst).is_err() { return; }
             let mut q = l.queue.lock().unwrap();
             match q.pop_front() {
-                Some(e) => {
-                    l.busy.store(true, Ordering::SeqCst);
-                    e
+                Some(e) => e,
+                None => {
+                    l.busy.store(false, Ordering::SeqCst);
+                    return;
                 }
-                None => return,
             }
         };
         publish_frame(sid, json!({"t": "queued", "sid": sid, "count": queued_count(sid)}));
