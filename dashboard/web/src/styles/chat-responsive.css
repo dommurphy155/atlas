@@ -861,6 +861,18 @@ html[data-awake="0"] *::after {
   color: var(--text-3);
   font-size: var(--t-sm);
 }
+.chat-sessions-loadmore {
+  display: block;
+  width: 100%;
+  padding: 10px 8px;
+  color: var(--text-3);
+  font-size: var(--t-sm);
+  background: none;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+}
+.chat-sessions-loadmore:hover { color: var(--text); }
 /* Collapsed rail at every width: conversation expands to full width.
    (Selecting a session NEVER auto-collapses - user's explicit requirement;
    only the toggle controls this.) */

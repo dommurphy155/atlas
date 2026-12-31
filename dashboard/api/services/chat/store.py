@@ -288,12 +288,21 @@ def default_permission_mode() -> str:
         return "approve_for_me"
 
 
-def session_permission_mode(sess: dict | None) -> str:
-    """Effective mode for a session row (''/legacy -> global default)."""
-    raw = (sess or {}).get("permission_mode") or ""
-    if raw.strip():
-        return normalize_permission_mode(raw, default_permission_mode())
-    return default_permission_mode()
+def session_permission_mode(sess: dict | None,
+                            default: str | None = None) -> str:
+    """Effective mode for a session row (''/legacy -> global default).
+
+    Lane B: the default used to be evaluated eagerly on EVERY call —
+    a settings DB read per row of the session list (measured ~3ms x
+    page size, the bulk of a warm list request). Now the default is
+    only resolved when the row actually needs it, and list callers
+    resolve it once and pass it in."""
+    raw = ((sess or {}).get("permission_mode") or "").strip().lower()
+    raw = _LEGACY_PERMISSION_MODES.get(raw, raw)
+    if raw in PERMISSION_MODES:
+        return raw
+    return default if default in PERMISSION_MODES \
+        else default_permission_mode()
 
 
 # ---------------------------------------------------------------------------
@@ -1152,6 +1161,16 @@ def replace_discovered(agent: str, rows: list[dict[str, Any]],
         )
 
 
+def count_discovered(agent: str) -> int:
+    """Indexed discovered rows for one agent (cheap COUNT; the list
+    endpoint only needs to know whether an index exists to serve)."""
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM chat_discovered WHERE agent=?",
+            (agent,)).fetchone()
+    return int(row["n"]) if row else 0
+
+
 def list_discovered(agent: str | None = None) -> list[dict[str, Any]]:
     """Indexed discovered sessions, newest activity first."""
     with db.connect() as conn:
@@ -1175,13 +1194,28 @@ def max_event_seq(session_id: str) -> int:
     return int(row["n"]) if row else 0
 
 
+# Settings are read on hot paths (permission default, caps) and
+# written rarely. Short cache keyed by DB path (tests swap DB_PATH);
+# set_settings invalidates immediately.
+_settings_cache: tuple[str, float, dict[str, str]] | None = None
+_SETTINGS_TTL = 5.0
+
+
 def get_settings() -> dict[str, str]:
+    global _settings_cache
+    import time as _time
+    key = str(db.DB_PATH)
+    cached = _settings_cache
+    if cached and cached[0] == key \
+            and _time.monotonic() - cached[1] < _SETTINGS_TTL:
+        return dict(cached[2])
     out = dict(_SETTING_DEFAULTS)
     with db.connect() as conn:
         for row in conn.execute("SELECT key,value FROM chat_setting").fetchall():
             if row["key"] == "terminal_require_reauth":
                 continue  # legacy: reauth removed, never surface it again
             out[row["key"]] = row["value"]
+    _settings_cache = (key, _time.monotonic(), dict(out))
     return out
 
 
@@ -1211,4 +1245,6 @@ def set_settings(updates: dict[str, str]) -> dict[str, str]:
             conn.execute(
                 "INSERT INTO chat_setting (key,value) VALUES (?,?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v))
+    global _settings_cache
+    _settings_cache = None
     return get_settings()

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from collections import deque
 from collections.abc import Iterable
 from pathlib import Path
@@ -298,6 +299,59 @@ def _newest_files(files: list[Path], budget: int) -> list[Path]:
         return files
     scored = sorted(files, key=lambda f: _mtime(f), reverse=True)
     return scored[:budget]
+
+
+# --------------------------------------------------------------------------
+# Incremental meta cache (lane B): a discovery refresh used to re-read
+# the head+tail (up to 2.5MB) of every one of the newest ~100
+# transcripts per agent — 400-960ms measured on the real store, Rust
+# helper included, because the bytes dominate. Transcript files are
+# append-only in practice, so (path, mtime_ns, size) identifies the
+# meta exactly: unchanged files are never re-read, a refresh only
+# parses files that actually changed. Bounded, oldest evicted first.
+# --------------------------------------------------------------------------
+_META_CACHE_MAX = 4096
+_meta_cache: dict[tuple, dict[str, Any]] = {}
+_meta_lock = threading.Lock()
+
+
+def _meta_key(agent: str, path: Path, extra: str = "") -> tuple | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (agent, str(path), extra, st.st_mtime_ns, st.st_size)
+
+
+def meta_cache_get(agent: str, path: Path,
+                   extra: str = "") -> dict[str, Any] | None:
+    """Cached meta for an unchanged file, else None (a miss)."""
+    key = _meta_key(agent, path, extra)
+    if key is None:
+        return None
+    with _meta_lock:
+        hit = _meta_cache.get(key)
+    return dict(hit) if hit is not None else None
+
+
+def meta_cache_put(agent: str, path: Path, meta: dict[str, Any] | None,
+                   extra: str = "") -> None:
+    """Remember a parsed meta. Failures (None) are never cached: a
+    transiently unreadable file must be retried next refresh."""
+    if not meta:
+        return
+    key = _meta_key(agent, path, extra)
+    if key is None:
+        return
+    with _meta_lock:
+        _meta_cache[key] = dict(meta)
+        while len(_meta_cache) > _META_CACHE_MAX:
+            _meta_cache.pop(next(iter(_meta_cache)), None)
+
+
+def meta_cache_clear() -> None:
+    with _meta_lock:
+        _meta_cache.clear()
 
 
 def _ranked(

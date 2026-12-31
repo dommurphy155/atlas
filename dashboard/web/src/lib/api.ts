@@ -268,6 +268,10 @@ function cacheRule(path: string): CacheRule | null {
   if (path === "/models/local/installed")
     return { ttl: 10_000, stale: 60_000 };
   if (path === "/models/local") return { ttl: 10_000, stale: 120_000 };
+  if (path === "/chat/agents")
+    return { ttl: 5_000, stale: 60_000 };
+  if (path === "/chat/commands")
+    return { ttl: 60_000, stale: 300_000 };
   if (/^\/chat\/sessions(\?|$)/.test(path))
     return { ttl: 2_500, stale: 2_500 };
   if (/^\/chat\/sessions\/[^/?]+(\?|$)/.test(path))
@@ -305,7 +309,7 @@ function invalidateForMutation(path: string): void {
     path.startsWith("/models/") || path.startsWith("/config") ||
     path.startsWith("/keys") || path.startsWith("/harness")
   ) {
-    invalidateApiCache(["/overview", "/models/", "/live"]);
+    invalidateApiCache(["/overview", "/models/", "/live", "/chat/agents"]);
   } else if (path.startsWith("/chat/") || path.startsWith("/room/")) {
     invalidateApiCache(["/chat/sessions"]);
   } else if (path.startsWith("/security/")) {
@@ -1007,7 +1011,7 @@ export const api = {
 
   // Chat workspace
   chatAgents: () => req<ChatAgentsResult>("/chat/agents"),
-  chatSessions: (agent = "", limit = 20, offset = 0) =>
+  chatSessions: (agent = "", limit = 15, offset = 0) =>
     req<ChatSessionList>(
       `/chat/sessions?agent=${encodeURIComponent(agent)}&limit=${limit}&offset=${offset}`,
     ),

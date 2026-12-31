@@ -11,8 +11,11 @@ from .common import (
     _open_readonly,
     _parse_ts,
     _roots,
+    _resolve_opener,
     _session,
     _text_of,
+    meta_cache_get,
+    meta_cache_put,
     _truncate,
 )
 
@@ -96,8 +99,10 @@ def _hermes_messages(data: dict[str, Any]) -> list[dict[str, Any]]:
     return [m for m in messages if isinstance(m, dict)]
 
 
-def _hermes_meta(path: Path) -> dict[str, Any] | None:
-    data = _hermes_load(path)
+def _hermes_meta(path: Path,
+                 data: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    if data is None:
+        data = _hermes_load(path)
     if data is None:
         return None
     sid = data.get("session_id")
@@ -122,10 +127,15 @@ def _hermes_meta(path: Path) -> dict[str, Any] | None:
 def _discover_hermes(budget: int = 0) -> list[dict[str, Any]]:
     newest: dict[str, dict[str, Any]] = {}
     for path in _newest_files(_hermes_files(), budget):
-        try:
-            meta = _hermes_meta(path)
-        except Exception:  # noqa: BLE001
-            continue
+        # Hermes meta parses the whole dump (up to 16MB); unchanged
+        # dumps are never re-parsed on a refresh.
+        meta = meta_cache_get("hermes", path)
+        if meta is None:
+            try:
+                meta = _hermes_meta(path)
+            except Exception:  # noqa: BLE001
+                continue
+            meta_cache_put("hermes", path, meta)
         if meta is None:
             continue
         sid = meta["id"]
@@ -146,25 +156,56 @@ def _discover_hermes(budget: int = 0) -> list[dict[str, Any]]:
     return list(newest.values())
 
 
+def _hermes_head_session_id(path: Path) -> str:
+    """Top-level ``session_id`` from the dump head, without parsing
+    the whole file. The key sits in the first bytes of every dump
+    shape Hermes writes; "" when it is not in the head window."""
+    import re as _re
+    try:
+        with _resolve_opener()(path) as fh:
+            head = fh.read(8192)
+    except (OSError, ValueError):
+        return ""
+    if isinstance(head, bytes):
+        head = head.decode("utf-8", "replace")
+    m = _re.search(r'"session_id"\s*:\s*"([^"]{1,256})"', head)
+    return m.group(1) if m else ""
+
+
 def _read_hermes(session_id: str) -> list[dict[str, Any]]:
     target: Path | None = None
     target_mtime = -1
     files = _hermes_files()
-    # Fast path by filename stem before loading every dump's meta.
-    named = [p for p in files if p.stem == session_id] or files
-    for path in named:
-        try:
-            meta = _hermes_meta(path)
-        except Exception:  # noqa: BLE001
-            continue
+    # Fast paths before loading every dump: filename stem, cached
+    # meta, then the head session_id (measured: full-meta matching
+    # over ~100 dumps was ~535ms; head matching is a few ms). Only
+    # when none of those find it do we pay the old full scan.
+    named = [p for p in files if p.stem == session_id]
+    candidates = named or [
+        p for p in files
+        if (meta_cache_get("hermes", p) or {}).get("id") == session_id
+        or _hermes_head_session_id(p) == session_id]
+    target_data: dict[str, Any] | None = None
+    for path in candidates or files:
+        meta = meta_cache_get("hermes", path)
+        data = None
+        if meta is None:
+            # Parse the dump once and keep it: the old path parsed
+            # the target again below (multi-MB JSON, twice).
+            data = _hermes_load(path)
+            try:
+                meta = _hermes_meta(path, data)
+            except Exception:  # noqa: BLE001
+                continue
+            meta_cache_put("hermes", path, meta)
         if meta is None or meta["id"] != session_id:
             continue
         stamp = _mtime(path)
         if stamp > target_mtime:
-            target, target_mtime = path, stamp
+            target, target_mtime, target_data = path, stamp, data
     if target is None:
         return []
-    data = _hermes_load(target)
+    data = target_data if target_data is not None else _hermes_load(target)
     if data is None:
         return []
     ts = _parse_ts(data.get("timestamp"))

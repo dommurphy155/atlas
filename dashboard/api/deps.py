@@ -7,6 +7,7 @@ import os
 import secrets
 import stat
 import tempfile
+import threading
 from pathlib import Path
 
 from fastapi import HTTPException, Request
@@ -267,6 +268,43 @@ def rate_bucket(request: Request, limit: int, window: int = 60,
     route = scope.get("route")
     rk = route_key or getattr(route, "path", None) or scope.get("path", "") or ""
     return f"rl:{ip}:{rk}:{limit}:{window}"
+
+
+# In-memory limiter for authenticated hot READ paths (lane B): the
+# DB-backed limiter takes the SQLite write lock on every request,
+# serialising agent switches behind chat/audit writers. These reads
+# are already session-authenticated and the dashboard is a single
+# process, so a per-process window counter is the right trade; the
+# DB limiter still guards login/mutations where persistence matters.
+_memory_buckets: dict[tuple[str, int], tuple[int, int]] = {}
+_memory_lock = threading.Lock()
+
+
+def rate_limit_memory(request: Request, limit: int,
+                      window: int = 60) -> None:
+    """rate_limit() semantics, in-memory. Raises 429 if exceeded."""
+    import time as _time
+    bucket = rate_bucket(request, limit, window) \
+        if request is not None else "none"
+    now = int(_time.time())
+    window_start = now - (now % window)
+    key = (bucket, window)
+    with _memory_lock:
+        start, count = _memory_buckets.get(key, (window_start, 0))
+        if start != window_start:
+            start, count = window_start, 0
+        count += 1
+        _memory_buckets[key] = (start, count)
+        if len(_memory_buckets) > 512:
+            for stale in [k for k, v in _memory_buckets.items()
+                          if v[0] < window_start - window]:
+                _memory_buckets.pop(stale, None)
+    if count > limit:
+        raise HTTPException(
+            status_code=429, detail="Rate limit exceeded. Try again later.",
+            headers={"Retry-After": str(window_start + window - now),
+                     "X-RateLimit-Limit": str(limit),
+                     "X-RateLimit-Remaining": "0"})
 
 
 def rate_limit(request: Request, limit: int, window: int = 60) -> None:

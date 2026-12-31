@@ -29,11 +29,14 @@ def test_cache_get_refresh_put_invalidate():
     c.put("claude", 20, rows, "")
     got = c.get("claude", 20)
     assert got is not None and got[0] == rows and got[2] is False  # fresh
-    # Limit slicing: a limit=2 view truncates, keyed by (agent, limit).
-    assert c.get("claude", 2) is None  # different key -> miss
+    # Lane B: keyed by agent only — a shallower view is a hit, not a
+    # synchronous rescan (that keying was the 700ms agent switch).
+    # An exhausted scan (5 rows < limit 20) satisfies any depth.
+    assert c.get("claude", 2)[0] == rows[:2]
+    assert c.get("claude", 100)[0] == rows
     # Stale after TTL.
-    ts, r, e = c._cache[("claude", 20)]
-    c._cache[("claude", 20)] = (ts - c.TTL_SECONDS - 1, r, e)
+    ts, r, e, scanned = c._cache["claude"]
+    c._cache["claude"] = (ts - c.TTL_SECONDS - 1, r, e, scanned)
     assert c.get("claude", 20)[2] is True
     # Refresh stores scan output; scan failure records the error string.
     c.refresh("codex", 10, lambda a, lim: ([{"id": "x"}], ""))

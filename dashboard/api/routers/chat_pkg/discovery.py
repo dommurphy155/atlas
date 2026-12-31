@@ -2,11 +2,16 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
 
 from fastapi import APIRouter, Request
 
+from ...http_cache import cached_json
+
 from ...deps import (
     rate_limit,
+    rate_limit_memory,
     require_session,
 )
 from ...services import harness_service, proxy_client, runtime_service
@@ -18,14 +23,45 @@ REVALIDATE_SECONDS = 30
 
 router = APIRouter(prefix="/api/chat", tags=["chat-discovery"])
 
+# /agents payload cache (lane B): the handler probes the proxy over
+# HTTP (measured 3-199ms) and runtime status (9-91ms) on every call,
+# and Chat mount waited on it before it could even pick an agent.
+# Agent installed/configured truth changes on human timescales; a
+# few seconds of cache + ETag turns remounts/polls into 304s.
+_AGENTS_TTL = 3.0
+_agents_cache: tuple[float, dict] | None = None
+_agents_lock = threading.Lock()
+
+
+def _agents_cache_clear() -> None:
+    global _agents_cache
+    with _agents_lock:
+        _agents_cache = None
+
 
 # ---------------------------------------------------------------------------
 # Agents
 # ---------------------------------------------------------------------------
 @router.get("/agents")
-def agents(request: Request) -> dict:
+def agents(request: Request):
     require_session(request)
-    rate_limit(request, 60, window=60)
+    rate_limit_memory(request, 60, window=60)
+    global _agents_cache
+    now = time.monotonic()
+    with _agents_lock:
+        cached = _agents_cache
+    if cached is not None and now - cached[0] < _AGENTS_TTL:
+        payload = cached[1]
+    else:
+        payload = _agents_payload()
+        with _agents_lock:
+            _agents_cache = (time.monotonic(), payload)
+    if request is None:  # direct unit-test callers get the dict
+        return payload
+    return cached_json(request, payload, max_age=3, swr=30)
+
+
+def _agents_payload() -> dict:
     # Fast path: do NOT call harness_service.overview() — that runs each
     # adapter's detect(), which shells out to `<agent> --version` and can block
     # the request for tens of seconds (Hermes loads plugins first). The picker
@@ -75,15 +111,29 @@ def agents(request: Request) -> dict:
         i for i in items if i.get("name") != "atlas"]
     # Proxy truth rides along: Chat shows a stopped-proxy banner with
     # Start/Restart and greys the agent dots instead of green dots
-    # over a dead proxy (swarm3). One short probe, never raises.
-    try:
-        proxy_up = proxy_client.reachable(timeout=1.0)
-    except Exception:  # noqa: BLE001
-        proxy_up = False
-    try:
-        proxy_running = bool(runtime_service.status().get("running"))
-    except Exception:  # noqa: BLE001
-        proxy_running = proxy_up
+    # over a dead proxy (swarm3). The two probes are independent and
+    # each can take 10-400ms under load, so they run in parallel —
+    # serially they were the cold /agents latency (lane B).
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _probe_up() -> bool:
+        try:
+            return bool(proxy_client.reachable(timeout=1.0))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _probe_running() -> bool | None:
+        try:
+            return bool(runtime_service.status().get("running"))
+        except Exception:  # noqa: BLE001
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        up_fut = pool.submit(_probe_up)
+        run_fut = pool.submit(_probe_running)
+        proxy_up = up_fut.result()
+        running = run_fut.result()
+    proxy_running = proxy_up if running is None else running
     return {"agents": items,
             "proxy": {"reachable": proxy_up, "running": proxy_running}}
 

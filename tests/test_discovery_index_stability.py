@@ -48,13 +48,20 @@ def test_failed_scan_does_not_displace_cached_good_list():
     cache.put("claude", 80, good, "")
     cache.put("claude", 80, [], "claude: boom")
     hit = cache.get("claude", 80)
-    assert hit is not None and hit[0] == good and hit[1] == ""
+    # Good rows survive; the error is surfaced (and the entry stays
+    # stale so the next read retries in the background).
+    assert hit is not None and hit[0] == good and "boom" in hit[1]
     cache.invalidate()
 
 
-def test_failed_scan_with_no_cache_is_not_cached():
+def test_failed_scan_with_no_cache_is_stale_error_not_rescan():
     cache.invalidate()
     rows, err = cache.scan_once("codex", 80, lambda a, lim: ([], "nope"))
     assert rows == [] and err == "nope"
-    assert cache.get("codex", 80) is None  # next read retries the scan
+    # Lane B: the failure is remembered as an immediately-stale error
+    # entry so the next read serves the index + background-retries
+    # instead of paying another synchronous scan on the switch path.
+    hit = cache.get("codex", 80)
+    assert hit is not None and hit[0] == [] and hit[1] == "nope"
+    assert hit[2] is True  # stale: retry behind, never block
     cache.invalidate()

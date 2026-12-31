@@ -19,6 +19,8 @@ from .common import (
     _is_real_prompt,
     _loads,
     _mtime,
+    meta_cache_get,
+    meta_cache_put,
     _newest_files,
     _parse_ts,
     _read_lines,
@@ -82,15 +84,23 @@ def _pi_meta(path: Path) -> dict[str, Any] | None:
 def _discover_pi(budget: int = 0) -> list[dict[str, Any]]:
     newest: dict[str, dict[str, Any]] = {}
     files = _newest_files(_pi_files(), budget)
-    metas = rust_cli.meta_batch("pi", [(p, "") for p in files])
+    metas: list[dict[str, Any] | None] = [
+        meta_cache_get("pi", p) for p in files]
+    misses = [i for i, m in enumerate(metas) if m is None]
+    if misses:
+        batch = rust_cli.meta_batch(
+            "pi", [(files[i], "") for i in misses])
+        for j, i in enumerate(misses):
+            if batch is not None:
+                metas[i] = batch[j]
+            else:
+                try:
+                    metas[i] = _pi_meta(files[i])
+                except Exception:  # noqa: BLE001
+                    metas[i] = None
+            meta_cache_put("pi", files[i], metas[i])
     for index, path in enumerate(files):
-        if metas is not None:
-            meta = metas[index]
-        else:
-            try:
-                meta = _pi_meta(path)
-            except Exception:  # noqa: BLE001
-                continue
+        meta = metas[index]
         if meta is None:
             continue
         sid = meta["id"]

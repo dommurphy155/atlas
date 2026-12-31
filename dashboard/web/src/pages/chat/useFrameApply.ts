@@ -16,6 +16,7 @@ type FrameDeps = {
   setSessions: (f: (prev: Session[]) => Session[]) => void;
   setTabs: (f: (prev: Tab[]) => Tab[]) => void;
   loadSessions: (agent: string, quiet?: boolean) => Promise<void>;
+  onSessionsChanged?: (sid: string) => void;
   activeAgentRef: { current: string };
   reload: (sid: string, key: PaneKey, atSeqOrAgent?: number | string, maybeAgent?: string, replace?: boolean) => Promise<void>;
   streamBufHasContent: (key: PaneKey) => boolean;
@@ -34,6 +35,7 @@ export function useFrameApply(deps: FrameDeps) {
     termSinks, seenNotifications, setNotifications, setUnread, sessionsRef,
     slotRef, setSlot, setSessions, setTabs, loadSessions,
     activeAgentRef, reload, streamBufHasContent, subscribe,
+    onSessionsChanged,
   } = deps;
 
   // Synchronous seq cursor: slotRef lags React batching, so burst
@@ -63,6 +65,7 @@ export function useFrameApply(deps: FrameDeps) {
       // The push means the SWR session-list copy is known-stale:
       // drop it so this reload revalidates instead of serving stale.
       invalidateApiCache(["/chat/sessions"]);
+      onSessionsChanged?.(str(f.sid));
       void loadSessions(activeAgentRef.current, true);
       return;
     }
@@ -378,7 +381,8 @@ export function useFrameApply(deps: FrameDeps) {
     // by the parent) while satisfying the exhaustive-deps gate for real.
   }, [termSinks, seenNotifications, setNotifications, setUnread, sessionsRef,
       slotRef, setSlot, setSessions, setTabs, loadSessions,
-      activeAgentRef, reload, streamBufHasContent, subscribe]);
+      activeAgentRef, reload, streamBufHasContent, subscribe,
+      onSessionsChanged]);
 
 
   return apply;

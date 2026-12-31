@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -12,6 +13,7 @@ from ...config import SESSION_COOKIE
 from ...http_cache import cached_json
 from ...deps import (
     rate_limit,
+    rate_limit_memory,
     require_csrf,
     require_session,
 )
@@ -30,6 +32,25 @@ router = APIRouter(prefix="/api/chat", tags=["chat-sessions"])
 # Consecutive empty discovery scans per agent (see _scan_and_index).
 _empty_scans: dict[str, int] = {}
 _empty_scan_lock = threading.Lock()
+# Empty-session pruning takes the DB write lock; doing it on every
+# list read serialised agent switches behind streaming writers.
+# The list already filters empties out, so pruning is housekeeping:
+# at most once a minute per process.
+_prune_lock = threading.Lock()
+_last_prune_at = 0.0
+
+
+def _prune_empty_throttled() -> None:
+    global _last_prune_at
+    now = time.monotonic()
+    with _prune_lock:
+        if now - _last_prune_at < 60.0:
+            return
+        _last_prune_at = now
+    try:
+        store.prune_empty_sessions()
+    except Exception:  # noqa: BLE001 - cleanup must not break listing
+        pass
 
 
 def _owner_of(request: Request) -> str:
@@ -182,16 +203,17 @@ def sessions(request: Request, agent: str = "", limit: int = 20,
     Adopted history rows carry an agent_ref and stay listed.
     """
     require_session(request)
-    rate_limit(request, 120, window=60)
-    try:
-        store.prune_empty_sessions()
-    except Exception:  # noqa: BLE001 - cleanup must not break listing
-        pass
+    rate_limit_memory(request, 120, window=60)
+    _prune_empty_throttled()
     if agent and agent not in RUNNABLE_AGENTS:
         raise HTTPException(400, f"unknown agent {agent!r}")
     limit = max(1, min(int(limit), 100))
     offset = max(0, int(offset))
-    disc_limit = min(1000, offset + limit + 60)
+    # Only scan as deep as the requested page (+ small slack for
+    # adopted rows shadowing discovered ones). This was +60, and the
+    # scan limit doubled as the cache key, so load-more rescanned
+    # synchronously at every step (lane B profile: 400-960ms).
+    disc_limit = min(1000, offset + limit + 10)
     from ...services.chat import cache as disc_cache
 
     def _scan(a: str, lim: int) -> tuple[list, str]:
@@ -222,7 +244,19 @@ def sessions(request: Request, agent: str = "", limit: int = 20,
         else:
             with _empty_scan_lock:
                 _empty_scans.pop(a, None)
+        before = {r["agent_ref"] for r in store.list_discovered(a)}
         store.replace_discovered(a, rows, limit=lim)
+        after = {r["agent_ref"] for r in store.list_discovered(a)}
+        if after != before:
+            # A background refresh landed new/removed past sessions:
+            # push so an open list updates without waiting for the
+            # 60s poll. Id-set only: title/activity touches would
+            # otherwise push a duplicate list fetch after most
+            # switches for no visible change.
+            try:
+                agent_svc.notify_sessions_changed()
+            except Exception:  # noqa: BLE001
+                pass
         return rows, err
 
     # Atlas sessions are owned rows only — never on-disk discovery.
@@ -234,21 +268,32 @@ def sessions(request: Request, agent: str = "", limit: int = 20,
     stale = False
     for a in agents:
         hit = disc_cache.get(a, disc_limit)
-        if hit is None:
-            # Single-flight: concurrent first-paints coalesce onto one
-            # transcript scan instead of each walking the store.
-            rows, err = disc_cache.scan_once(a, disc_limit, _scan_and_index)
-            if err:
-                discovery_error = err
+        if hit is not None and not hit[2]:
+            if hit[1]:
+                discovery_error = hit[1]
+            continue
+        # Stale, shallower than this page, or never scanned in this
+        # process. If the materialised index already has rows (the
+        # normal case after any previous run) serve it NOW and
+        # refresh behind — an agent switch must never wait on a
+        # transcript scan. A synchronous scan is only for the true
+        # first paint: no index and no prior scan to serve.
+        indexed = store.count_discovered(a)
+        if hit is not None or indexed or disc_cache.peek(a) is not None:
+            stale = True
+            if hit is not None and hit[1]:
+                discovery_error = hit[1]
+            # Delayed: the scan must not compete for CPU/GIL with
+            # the switch response it is refreshing behind.
+            timer = threading.Timer(0.3, disc_cache.refresh,
+                                    args=(a, disc_limit, _scan_and_index))
+            timer.daemon = True
+            timer.start()
         else:
-            _rows, err, is_stale = hit
-            stale = stale or is_stale
+            _rows, err = disc_cache.scan_once(a, disc_limit,
+                                              _scan_and_index)
             if err:
                 discovery_error = err
-            if is_stale:
-                threading.Thread(target=disc_cache.refresh,
-                                 args=(a, disc_limit, _scan_and_index),
-                                 daemon=True).start()
 
     owner = _owner_of(request)
     from ... import db as _db
@@ -269,8 +314,19 @@ def sessions(request: Request, agent: str = "", limit: int = 20,
         if agent:
             owned_sql += " AND s.agent = ?"
             params.append(agent)
-        owned_sql += " ORDER BY activity_at DESC LIMIT 1000"
-        owned_rows = [dict(r) for r in conn.execute(owned_sql, params)]
+        # Bounded page: the merged page needs at most offset+limit
+        # rows from each side; totals come from COUNTs, not from
+        # fetching 1000 rows to slice 15 in Python.
+        page_bound = offset + limit
+        owned_total = conn.execute(
+            f"SELECT COUNT(*) AS n FROM chat_session s WHERE {_owner_pred} "
+            "AND (s.agent_ref != '' OR EXISTS ("
+            "  SELECT 1 FROM chat_message m WHERE m.session_id = s.id))"
+            + (" AND s.agent = ?" if agent else ""),
+            params).fetchone()["n"]
+        owned_sql += " ORDER BY activity_at DESC LIMIT ?"
+        owned_rows = [dict(r) for r in
+                      conn.execute(owned_sql, [*params, page_bound])]
         disc_sql = (
             "SELECT agent, agent_ref AS id, title, cwd, project, resumable, "
             "updated_at, updated_at AS activity_at FROM chat_discovered "
@@ -281,8 +337,15 @@ def sessions(request: Request, agent: str = "", limit: int = 20,
         if agent:
             disc_sql += " AND agent = ?"
             disc_params.append(agent)
-        disc_sql += " ORDER BY updated_at DESC LIMIT 1000"
-        disc_rows = [dict(r) for r in conn.execute(disc_sql, disc_params)]
+        disc_total = conn.execute(
+            "SELECT COUNT(*) AS n FROM chat_discovered "
+            "WHERE agent_ref NOT IN (SELECT agent_ref FROM chat_session "
+            "                        WHERE agent_ref != '')"
+            + (" AND agent = ?" if agent else ""),
+            disc_params).fetchone()["n"]
+        disc_sql += " ORDER BY updated_at DESC LIMIT ?"
+        disc_rows = [dict(r) for r in
+                     conn.execute(disc_sql, [*disc_params, page_bound])]
     owned_ids = {(r["agent"], r["id"]) for r in owned_rows}
     merged = list(owned_rows)
     for r in disc_rows:
@@ -297,18 +360,23 @@ def sessions(request: Request, agent: str = "", limit: int = 20,
                            "resumable": bool(r.get("resumable")),
                            "updated_at": r.get("updated_at", 0),
                            "activity_at": r.get("activity_at", 0)})
+    _default_mode = store.default_permission_mode()
     for r in owned_rows:
         r.pop("owner", None)
         r.setdefault("source", "owned")
-        r["permission_mode"] = store.session_permission_mode(r)
+        r["permission_mode"] = store.session_permission_mode(
+            r, default=_default_mode)
     merged.sort(key=lambda s: (s.get("activity_at") or 0, s.get("id") or ""),
                 reverse=True)
-    total = len(merged)
+    total = owned_total + disc_total
     page = merged[offset:offset + limit]
     return cached_json(request, {"sessions": page,
-            "discovered": len(disc_rows),
-            "owned": len(owned_rows), "total": total,
-            "has_more": offset + limit < total,
+            "discovered": disc_total,
+            "owned": owned_total, "total": total,
+            # A full page while a deeper refresh is still landing may
+            # have more behind it than the index knows yet.
+            "has_more": offset + limit < total
+                        or (stale and len(page) == limit),
             "offset": offset, "limit": limit,
             "discovery_error": discovery_error,
             "stale": stale, "busy": agent_svc.busy_ids()},
@@ -369,7 +437,7 @@ def new_session(body: NewSession, request: Request) -> dict:
 @router.get("/sessions/{sid}")
 def get_session(sid: str, request: Request, agent: str = ""):
     require_session(request)
-    rate_limit(request, 120, window=60)
+    rate_limit_memory(request, 120, window=60)
     if agent and agent not in RUNNABLE_AGENTS:
         raise HTTPException(400, f"unknown agent {agent!r}")
     if len(sid) > 256:
