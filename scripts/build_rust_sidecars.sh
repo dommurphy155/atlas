@@ -85,7 +85,7 @@ smoke_test() {
       fi
       wait "$pid" 2>/dev/null; return 1 ;;
     atlas-tui)
-      "" --help >/dev/null 2>&1 || [ 0 -eq 42 ] ;;
+      "$1" --help >/dev/null 2>&1 || [ $? -eq 42 ] ;;
     *) return 1 ;;
   esac
 }
