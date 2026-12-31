@@ -1704,3 +1704,98 @@ body.kb-open .chat-composer { padding-bottom: 8px; }
   align-self: stretch;
   flex: none;
 }
+
+/* ===== Chrome/tab-bar crowding fix (2026-12-31 screenshot) =====
+   Brain pill sprawled the full meta row, the bell sat isolated in
+   its own tall corner, and Split View was a tall slab squeezing
+   the tabs. One compact rhythm everywhere: chrome controls share
+   a height, the pill caps and ellipsizes, tabs keep breathing
+   room and scroll instead of cramping. Specificity beats the
+   later phone.css layer where they overlap. */
+.chat-page .chat-chrome-row {
+  align-items: center; gap: 4px 8px; padding-top: 8px;
+}
+.chat-page .chat-pagehead-right { align-items: center; gap: 6px; }
+.chat-page .chat-bell {
+  width: 36px; height: 36px; min-width: 36px; min-height: 36px;
+  border-radius: var(--r-pill); flex: none;
+}
+.chat-page .chat-meta { align-items: center; gap: 10px; min-height: 30px; }
+.chat-page .chat-meta-left { flex: 1 1 auto; min-width: 0; }
+.chat-page .chat-meta-right {
+  flex: 0 1 auto; min-width: 0; max-width: min(440px, 58%);
+  display: flex; justify-content: flex-end;
+}
+.chat-page .chat-tabbar {
+  align-items: center; gap: 6px; min-height: 42px;
+  padding-block: 5px;
+}
+.chat-page .chat-tabs-scroll {
+  align-items: center; gap: 4px; min-height: 32px; min-width: 0;
+}
+.chat-page .chat-tab {
+  min-height: 32px; padding: 4px 6px 4px 11px; gap: 6px;
+  font-size: var(--t-sm); align-items: center;
+}
+.chat-page .chat-tab-main {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+}
+.chat-page .chat-tab-label { max-width: 168px; }
+.chat-page .chat-tab-x { min-width: 24px; min-height: 24px; flex: none; }
+.chat-page .chat-tab-new {
+  min-height: 32px; padding: 4px 9px; font-size: var(--t-sm);
+  align-items: center; gap: 4px;
+}
+.chat-page .chat-tabbar-ctl { padding-bottom: 0; flex: none; }
+.chat-page .chat-ctl {
+  min-height: 32px; height: 32px; padding: 0 12px; gap: 6px;
+  font-size: 12.5px; white-space: nowrap; align-items: center;
+  justify-content: center; line-height: 1;
+}
+@media (pointer: coarse) {
+  /* Touch: 40px shared height — tappable without the tall-slab
+     look the 44px+padding stack gave Split View/bell on iPad. */
+  .chat-page .chat-bell {
+    width: 40px; height: 40px; min-width: 40px; min-height: 40px;
+  }
+  .chat-page .chat-tabbar { min-height: 48px; }
+  .chat-page .chat-tab,
+  .chat-page .chat-tab-new { min-height: 40px; }
+  .chat-page .chat-ctl { min-height: 40px; height: 40px; width: auto; }
+  .chat-page .chat-tab-x { min-width: 32px; min-height: 32px; }
+}
+@media (max-width: 900px) {
+  .chat-page .chat-meta-right { max-width: 62%; }
+  .chat-page .chat-tab-label { max-width: 128px; }
+}
+@media (max-width: 640px) {
+  .chat-page .chat-chrome-row { padding-top: 4px; gap: 2px 6px; }
+  .chat-page .chat-tab-label { max-width: 104px; }
+  .chat-page .chat-tab { padding-inline: 8px 4px; }
+  .chat-page .chat-tab-new { padding-inline: 7px; }
+  /* Icon-only split on phone (label in aria/title already). */
+  .chat-page .chat-ctl { width: 40px; padding: 0; }
+  .chat-page .chat-ctl span { display: none; }
+}
+/* Bell must stay on the agent row: agents shrink/scroll (basis 0)
+   instead of pushing the bell onto its own isolated row at iPad
+   landscape widths; meta is the only full-width second row. */
+.chat-page .chat-chrome-row { flex-wrap: wrap; }
+.chat-page .chat-chrome-row .chat-agents {
+  flex: 1 1 0; min-width: 0; overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: none;
+}
+.chat-page .chat-chrome-row .chat-agents::-webkit-scrollbar { display: none; }
+.chat-page .chat-chrome-row .chat-pagehead-right { flex: none; }
+.chat-page .chat-chrome-row .chat-meta { flex: 1 1 100%; }
+@media (max-width: 640px) {
+  /* Phone: meta row squashed the agent pills into ellipses; the
+     tab + conversation head already carry the title, and the
+     brain pill lives in the call/panel. */
+  .chat-page .chat-chrome-row .chat-meta { display: none; }
+  .chat-page .chat-tabbar-ctl .chat-ctl { width: 40px; }
+}
+@media (min-width: 641px) and (max-width: 1280px) {
+  .chat-page .chat-agent-pill { padding: 6px 8px; gap: 5px; font-size: 12px; }
+  .chat-page .chat-agent-pills { gap: 5px; }
+}

@@ -674,3 +674,66 @@ test("filler: slow turns only, never greetings/acks", () => {
   assert.match(voice, /FILLER_DELAY_MS/);
   assert.match(voice, /isTrivialUtterance\(clean\)/);
 });
+
+// --- Wake lifecycle + call-join race (2026-12-31) ---
+test("wake: silence-end re-arms, every tap retries, no denied latch", () => {
+  const wake = read("src/pages/chat/atlas/wake.ts");
+  // not-allowed after listening = timer restart outside gesture:
+  // re-arm, never latch blocked.
+  assert.match(wake, /everListened/);
+  assert.match(wake, /err === "not-allowed" && everListened/);
+  // Every tap retries synchronously (no one-shot gesture).
+  assert.doesNotMatch(wake, /if \(gestured\) return;/);
+  assert.match(wake, /blocked = false;\s*\n\s*window\.clearTimeout\(restartTimer\);\s*\n\s*start\(\);/);
+  // permissions.query: only granted honoured (Safari denied
+  // pre-prompt must not latch).
+  assert.doesNotMatch(wake, /st\.state === "denied"/);
+  assert.match(wake, /st\.state === "granted"/);
+  // aborted reschedules (Safari may never fire onend).
+  assert.doesNotMatch(wake, /err === "aborted"\) return/);
+  // Stale phase sources pruned by timestamp watchdog.
+  assert.match(wake, /PHASE_STALE_MS = 45_000/);
+  assert.match(wake, /setInterval\(applyPhases, 5_000\)/);
+  // Call handoff events.
+  assert.match(wake, /atlas:wake-stop/);
+  assert.match(wake, /atlas:wake-resume/);
+  const overlay = read("src/pages/chat/atlas/FloatingOverlay.tsx");
+  assert.match(overlay, /not listening yet — tap anywhere/);
+  assert.match(overlay, /tap anywhere to retry/);
+  assert.doesNotMatch(overlay, /toggle wake off and on/);
+});
+
+test("call join: wake stops before mic, capture verified, end resumes", () => {
+  const voice = read("src/pages/chat/atlas/useOperatorVoice.ts");
+  // Synchronous wake-stop ahead of getUserMedia in openMic/startCall.
+  assert.match(voice, /stopWakeForCall\(\);\s*\n\s*unlockSpeech\(\);/);
+  assert.match(voice, /atlas:wake-stop/);
+  assert.match(voice, /atlas:wake-resume/);
+  // AudioContext resume awaited + running checked.
+  assert.match(voice, /await Promise\.race\(\[\s*\n\s*ctx\.resume\(\)/);
+  assert.match(voice, /ctx\.state !== "running"\) return false/);
+  // Analyser/track verification + one fresh-stream recreate +
+  // visible error when still silent.
+  assert.match(voice, /verifyCapture/);
+  assert.match(voice, /track\.readyState !== "live" \|\| !track\.enabled \|\| track\.muted/);
+  assert.match(voice, /openMic\(true\)/);
+  assert.match(voice, /isn't picking up sound/);
+  // endCall resumes wake synchronously (force).
+  assert.match(voice, /resumeWake\(true\)/);
+  // Phase heartbeat + unmount idle broadcast.
+  assert.match(voice, /15_000/);
+  assert.match(voice, /phase: "idle", source: voiceSource\.current/);
+  // Preview broadcasts idle on error/catch.
+  const panel = read("src/pages/chat/atlas/OperatorPanel.tsx");
+  assert.match(panel, /audio\.onerror = \(\) => phase\("idle"\)/);
+  assert.match(panel, /source: "voice-preview"/);
+});
+
+test("chrome: brain pill capped, split/bell share tab height", () => {
+  const opCss = read("src/styles/atlas-operator.css");
+  assert.match(opCss, /\.atlas-brain-pill \{[^}]*max-width: min\(440px, 100%\)/);
+  const css = read("src/styles/chat-responsive.css");
+  assert.match(css, /\.chat-page \.chat-ctl \{[^}]*height: 32px/);
+  assert.match(css, /\.chat-page \.chat-meta-right \{[^}]*max-width: min\(440px, 58%\)/);
+  assert.match(css, /\.chat-page \.chat-ctl span \{ display: none; \}/);
+});

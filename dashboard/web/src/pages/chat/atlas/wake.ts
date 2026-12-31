@@ -30,6 +30,10 @@ const SETTINGS_KEY = "atlas.operator.settings.v1";
 const CAPTURE_TIMEOUT_MS = 10_000;
 /** Interim command unchanged this long -> treat as finished. */
 const CAPTURE_SETTLE_MS = 1400;
+/** A voice-phase source silent this long is stale (unmounted pane
+ *  whose idle broadcast never landed) and stops holding wake. Live
+ *  sources heartbeat well inside this (useOperatorVoice, 15s). */
+const PHASE_STALE_MS = 45_000;
 
 /** Default ON: only an explicit stored "0" turns wake off. */
 export function wakeEnabled(): boolean {
@@ -92,8 +96,16 @@ export function useWakeWord(
     let backoff = 1200;
     let gestured = false;
     let blocked = false;
+    /* True once recognition has actually run this launch. Safari
+       ends SR on silence and a timer restart outside a gesture
+       then errors not-allowed — that is NOT a permission denial
+       (it listened a minute ago), so it must re-arm for the next
+       tap, never latch "blocked". Only a not-allowed before ever
+       listening is an honest denial. */
+    let everListened = false;
     let voiceBusy = false; // call / recording / speaking (phase event)
-    const phaseBySource = new Map<string, string>();
+    let wakeHold = false;  // call join took the mic (atlas:wake-stop)
+    const phaseBySource = new Map<string, { phase: string; at: number }>();
     let guardUntil = 0;    // TTS echo tail + post-command cooldown
     let capturing = false; // heard "Atlas", awaiting the command
     let pendingCommand = "";
@@ -157,11 +169,12 @@ export function useWakeWord(
         () => deliver(pendingCommand), CAPTURE_SETTLE_MS);
     };
 
-    const start = () => {
-      if (stopped || blocked || rec || document.hidden) return;
+    const start = (ignoreGuard = false) => {
+      if (stopped || rec || document.hidden) return;
+      if (blocked) { setState("blocked"); return; }
       if (!gestured) { setState("armed"); return; }
-      if (voiceBusy) { setState("paused"); return; }
-      const wait = guardUntil - Date.now();
+      if (voiceBusy || wakeHold) { setState("paused"); return; }
+      const wait = ignoreGuard ? 0 : guardUntil - Date.now();
       if (wait > 0) { schedule(wait + 50); return; }
       const r = new Ctor();
       rec = r;
@@ -169,6 +182,7 @@ export function useWakeWord(
       r.interimResults = true;
       r.continuous = true;
       r.onstart = () => {
+        everListened = true;
         backoff = 1200;
         if (!capturing) setState("listening");
       };
@@ -197,19 +211,32 @@ export function useWakeWord(
       r.onerror = (e) => {
         if (rec === r) rec = null;
         const err = (e as { error?: string })?.error || "";
+        if (err === "not-allowed" && everListened) {
+          /* Timer/visibility restart outside a gesture (Safari
+             silence-end): permission was fine, the restart just
+             needs a tap. Re-arm — the next tap retries
+             synchronously in its handler. Never latch blocked. */
+          endCapture();
+          if (!voiceBusy && !wakeHold) setState("armed");
+          return;
+        }
         if (BLOCKED_ERRORS.has(err)) {
           blocked = true;
           endCapture();
           setState("blocked");
           return;
         }
-        if (err === "aborted") return; // our own stop(); onend reschedules
-        schedule(backoff);
+        /* "aborted" included: Safari does not always follow it
+           with onend, so reschedule here rather than wedge with
+           no recognizer and no timer. If onend also fires it
+           just re-schedules the same restart. */
+        if (!voiceBusy && !wakeHold) schedule(backoff);
         backoff = Math.min(backoff * 2, 10000);
       };
       r.onend = () => {
         if (rec === r) rec = null;
-        if (!stopped && !blocked && gestured && !voiceBusy && !document.hidden)
+        if (!stopped && !blocked && gestured && !voiceBusy && !wakeHold &&
+            !document.hidden)
           schedule(400);
       };
       try {
@@ -221,27 +248,36 @@ export function useWakeWord(
       }
     };
 
+    /* EVERY tap retries, synchronously inside the gesture (Safari
+       only honours SR start from a user activation): first tap
+       arms, a tap after a silence-end re-arms, a tap after a real
+       denial asks again. One-shot gestured was the wedge — once
+       spent, nothing could ever restart recognition. */
     const onGesture = () => {
-      if (gestured) return;
       gestured = true;
+      if (rec || voiceBusy || wakeHold || document.hidden) return;
+      blocked = false;
+      window.clearTimeout(restartTimer);
       start();
     };
     window.addEventListener("pointerdown", onGesture, { passive: true });
     window.addEventListener("keydown", onGesture);
 
-    /* Already-granted permission (returning desktop user) may start
-       without waiting for a gesture; denied shows blocked honestly.
-       iOS Safari may not support the query — gesture path covers it. */
+    /* Only "granted" is honoured. Safari reports "denied" before
+       any prompt has ever been shown (per-launch permission), so
+       trusting denied/prompt latched blocked on a fresh launch
+       and wake never even asked. A real denial surfaces as the
+       SR not-allowed error on a tap-started attempt instead. */
     try {
       void navigator.permissions
         ?.query({ name: "microphone" } as Parameters<typeof navigator.permissions.query>[0])
         .then((st) => {
           if (stopped) return;
           if (st.state === "granted") { gestured = true; start(); }
-          else if (st.state === "denied") { blocked = true; setState("blocked"); }
           st.onchange = () => {
-            if (st.state === "granted") { blocked = false; gestured = true; start(); }
-            else if (st.state === "denied") { blocked = true; stopRec(); setState("blocked"); }
+            if (st.state === "granted") {
+              blocked = false; gestured = true; start();
+            }
           };
         })
         .catch(() => { /* gesture path */ });
@@ -260,18 +296,14 @@ export function useWakeWord(
        voice phase, hold the guard past the end of speech for the
        echo tail, and surface "speaking" so the logo pulses while
        the reply plays (output waves, Dominic dogfood). */
-    const onPhase = (e: Event) => {
-      const detail = (e as Event & {
-        detail?: string | { phase?: string; source?: number };
-      }).detail;
-      const phase = (typeof detail === "string" ? detail : detail?.phase) || "idle";
-      const source = String(
-        typeof detail === "object" && detail?.source ? detail.source : "legacy");
-      phaseBySource.set(source, phase);
-      const phases = [...phaseBySource.values()];
+    const applyPhases = () => {
+      const now = Date.now();
+      for (const [src, entry] of phaseBySource)
+        if (now - entry.at > PHASE_STALE_MS) phaseBySource.delete(src);
+      const phases = [...phaseBySource.values()].map((e) => e.phase);
       const speaking = phases.includes("speaking");
       const busy = phases.some((p) => p !== "idle");
-      if (speaking) guardUntil = Date.now() + 1500;
+      if (speaking) guardUntil = now + 1500;
       if (busy) {
         endCapture();
         stopRec();
@@ -279,18 +311,75 @@ export function useWakeWord(
       }
       if (busy === voiceBusy) return;
       voiceBusy = busy;
-      if (!busy) schedule(Math.max(0, guardUntil - Date.now()) + 50);
+      if (!busy && !wakeHold)
+        schedule(Math.max(0, guardUntil - Date.now()) + 50);
+    };
+    const onPhase = (e: Event) => {
+      const detail = (e as Event & {
+        detail?: string | { phase?: string; source?: number | string };
+      }).detail;
+      const phase = (typeof detail === "string" ? detail : detail?.phase) || "idle";
+      const source = String(
+        typeof detail === "object" && detail?.source ? detail.source : "legacy");
+      if (phase === "idle") phaseBySource.delete(source);
+      else phaseBySource.set(source, { phase, at: Date.now() });
+      applyPhases();
     };
     window.addEventListener("atlas:voice-phase", onPhase);
+    /* Watchdog: a pane that unmounted mid-speaking (or a preview
+       that errored) used to hold phaseBySource non-idle forever.
+       Live sources heartbeat; anything silent past the stale
+       window is pruned and wake resumes on its own. */
+    const watchdog = window.setInterval(applyPhases, 5_000);
+
+    /* Call join: the call takes the mic synchronously BEFORE
+       getUserMedia, so wake SR is not still holding it while the
+       capture context opens (silent-call race). Wake stays held
+       until endCall's synchronous atlas:wake-resume. */
+    const onWakeStop = () => {
+      wakeHold = true;
+      endCapture();
+      stopRec();
+      window.clearTimeout(restartTimer);
+      if (gestured) setState("paused");
+    };
+    const onWakeResume = (e: Event) => {
+      wakeHold = false;
+      const force = Boolean(
+        (e as Event & { detail?: { force?: boolean } }).detail?.force);
+      if (force) {
+        // endCall: the idle phase effect has not landed yet, so
+        // clear holds here or the synchronous start is refused.
+        phaseBySource.clear();
+        voiceBusy = false;
+      } else if (voiceBusy) {
+        return; // another pane still speaking/recording: phase
+                // going idle resumes wake via applyPhases
+      }
+      if (stopped || document.hidden) return;
+      if (!gestured) { setState("armed"); return; }
+      blocked = false;
+      window.clearTimeout(restartTimer);
+      /* Synchronous: endCall runs in the End tap, so this start
+         carries the user activation Safari wants. A short guard
+         keeps the call's last spoken words from self-waking. */
+      guardUntil = Math.max(guardUntil, Date.now() + 600);
+      start(true); // guard still blocks firing; start carries the tap
+    };
+    window.addEventListener("atlas:wake-stop", onWakeStop);
+    window.addEventListener("atlas:wake-resume", onWakeResume);
 
     return () => {
       stopped = true;
       window.clearTimeout(restartTimer);
+      window.clearInterval(watchdog);
       endCapture();
       window.removeEventListener("pointerdown", onGesture);
       window.removeEventListener("keydown", onGesture);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("atlas:voice-phase", onPhase);
+      window.removeEventListener("atlas:wake-stop", onWakeStop);
+      window.removeEventListener("atlas:wake-resume", onWakeResume);
       stopRec();
     };
   }, [enabled]);
