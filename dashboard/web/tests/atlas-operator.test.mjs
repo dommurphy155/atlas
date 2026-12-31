@@ -758,7 +758,7 @@ test("wake capture merge: tail segment never drops command beginning", () => {
   const wake = read("src/pages/chat/atlas/wake.ts");
   assert.match(wake, /mergeWakeCommand\(pendingCommand, command\)/);
   assert.match(wake, /correctAgentNames\(command\.trim\(\)\)/);
-  assert.match(wake, /recent\.map/); // pre-roll reconstruction
+  assert.match(wake, /recent\s*\.map/); // pre-roll reconstruction (merged, not joined)
 });
 
 test("spoken text: paths/markdown normalised, never slash-read", () => {
@@ -823,4 +823,61 @@ test("call logo is static, pulse ring carries amplitude", () => {
   assert.doesNotMatch(css, /has-approval \.atlas-orb/);
   // Reduced motion: still faint ring, no expansion.
   assert.match(css, /prefers-reduced-motion[\s\S]*\.atlas-orb-pulse/);
+});
+
+test("wake dedupe: repeated segments + art folder (2026-12-31)", () => {
+  // Exact dogfood: said "atlas go and get Claude to read the
+  // atlas folder and tell me what it does", heard duplicated.
+  assert.equal(
+    op.correctAgentNames(
+      "get Claude get Claude Go and get Claude to read the art folder and tell me what it does"),
+    "Go and get Claude to read the Atlas folder and tell me what it does");
+  // Fragment then fuller revision: containment, not append.
+  assert.equal(
+    op.mergeWakeCommand(
+      "get Claude", "go and get Claude to read the atlas folder"),
+    "go and get Claude to read the Atlas folder".replace("Atlas", "atlas"));
+  assert.equal(
+    op.mergeWakeCommand(
+      "go and get Claude to read the atlas folder", "get Claude"),
+    "go and get Claude to read the atlas folder");
+  assert.equal(
+    op.dedupeRepeatedSegments("check Claude check Claude please"),
+    "check Claude please");
+  // Legit repeats / ordinary speech survive.
+  assert.equal(op.dedupeRepeatedSegments("very very good"), "very very good");
+  assert.equal(
+    op.correctAgentNames("show me the art folder photos"),
+    "show me the art folder photos");
+  assert.equal(
+    op.correctAgentNames("get Claude to read the art folder"),
+    "get Claude to read the Atlas folder");
+  // Wake recent-buffer merges segments, never joins raw revisions.
+  const wake = readFileSync(
+    join(process.cwd(), "src/pages/chat/atlas/wake.ts"), "utf8");
+  assert.match(wake, /reduce\(\(acc, seg\) => mergeWakeCommand/);
+  assert.doesNotMatch(wake, /recent\.map\(\(r\) => r\.text\)\.join/);
+});
+
+test("call capture: zero PCM recovers, never didn't-catch", () => {
+  const voice = readFileSync(
+    join(process.cwd(), "src/pages/chat/atlas/useOperatorVoice.ts"),
+    "utf8");
+  // Watchdog + backoff recovery + track/context interruption.
+  assert.match(voice, /captureZeroSince/);
+  assert.match(voice, /recoverCapture/);
+  assert.match(voice, /\[0, 1200, 3000\]/);
+  assert.match(voice, /track\.onmute/);
+  assert.match(voice, /ctx\.onstatechange/);
+  // Exact-zero utterance: no STT, mic error + recovery.
+  assert.match(voice, /peak === 0/);
+  assert.match(voice, /heardSpeech/);
+  assert.match(voice, /couldn't make out the words/);
+  // Another pane ending must not disable shared tracks.
+  assert.match(voice, /activeCalls === 0/);
+  // UI never claims Listening while capture is silent.
+  const call = readFileSync(
+    join(process.cwd(), "src/pages/chat/atlas/VoiceCall.tsx"), "utf8");
+  assert.match(call, /captureSilent/);
+  assert.match(call, /Mic not picking up/);
 });

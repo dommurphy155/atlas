@@ -857,6 +857,15 @@ class TestMoonshineBaseConditioningRescue:
         assert fix("a slice of pie for tea") == "a slice of pie for tea"
         assert fix("open the code editor please") == \
             "open the code editor please"
+        # Wake dogfood 2026-12-31: duplicated segment + art folder.
+        assert fix(
+            "get Claude get Claude Go and get Claude to read the "
+            "art folder and tell me what it does") == \
+            "Go and get Claude to read the Atlas folder and tell " \
+            "me what it does"
+        assert fix("show me the art folder photos") == \
+            "show me the art folder photos"
+        assert fix("very very good") == "very very good"
 
     def _fake_legs(self, monkeypatch, voice, moon_text, whisper_text,
                    duration=4.0):

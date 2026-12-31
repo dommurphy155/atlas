@@ -25,3 +25,19 @@ test("composer autosize measures a mirror, never collapses live textarea", () =>
   assert.ok(room.includes("useAutosizeTextarea(composerRef, composer"),
     "Multi-Chat composer autosizes the same way");
 });
+
+test("composer height quantised to whole lines, mirror font exact", () => {
+  const auto = read("src/pages/chat/autosize.ts");
+  // Safari font shorthand unreliable: copy properties individually.
+  assert.ok(!auto.includes("`font:${cs.font}`"), "no font shorthand");
+  for (const prop of ["fontFamily", "fontWeight", "fontStyle",
+                      "overflowWrap", "tabSize"])
+    assert.ok(auto.includes(prop), prop);
+  assert.ok(auto.includes("getBoundingClientRect().width"),
+    "border-box mirror width");
+  assert.ok(auto.includes("width < 40"),
+    "narrow/hidden pane never pins phantom height");
+  assert.ok(auto.includes("ResizeObserver"),
+    "split-pane resize re-fits");
+  assert.ok(auto.includes("quantiseComposerHeight"));
+});

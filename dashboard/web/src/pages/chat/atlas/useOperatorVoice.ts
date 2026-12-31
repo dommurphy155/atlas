@@ -89,6 +89,10 @@ const MIC_CONSTRAINTS = {
 };
 
 let sharedStream: MediaStream | null = null;
+/* Panes share the stream: one pane ending its call must not
+   disable tracks under another pane's live call (that handed
+   the survivor exact-zero PCM). */
+let activeCalls = 0;
 
 /* Wake/call mic handoff, synchronous events (wake.ts listens):
    stop wake SR BEFORE getUserMedia/dictation opens capture —
@@ -304,6 +308,9 @@ export type OperatorVoice = {
   mode: VadMode;
   setMode: (mode: VadMode) => void;
   callActive: boolean;
+  /** Capture is digital-zero (mic open, no signal) — UI must not
+   *  claim "Listening" while this is true. */
+  captureSilent: boolean;
   muted: boolean;
   micState: MicState;
   startCall: () => Promise<void>;
@@ -648,6 +655,7 @@ export function useOperatorVoice({
     }
   });
   const [callActive, setCallActive] = useState(false);
+  const [captureSilent, setCaptureSilent] = useState(false);
   const [debug, setDebug] = useState<VoiceDebug>({
     phase: "idle", atlasState: "listening", level: 0, floor: 0,
     threshold: 0, lastEvent: "—", interim: "", finalTranscript: "",
@@ -738,6 +746,23 @@ export function useOperatorVoice({
   const rawLevelRef = useRef(0);
   const finalTranscriptRef = useRef("");
   const lastDebugAt = useRef(0);
+  /* Digital-zero capture watchdog (2026-12-31: server STT logged
+     rms=0.0 peak=0.0 for every 02:55/02:58 utterance while the UI
+     said LISTENING / "didn't catch that"). A real mic dithers;
+     exact-zero PCM means wake SR still holds the mic, the track
+     was disabled/muted under us, or the context was interrupted.
+     Track it, recover automatically, never send zeros to STT. */
+  const captureZeroSince = useRef(0);
+  const captureSilentRef = useRef(false);
+  const recovering = useRef(false);
+  const lastRecoveryAt = useRef(0);
+  const countedCall = useRef(false);
+  const recoverRef = useRef<() => Promise<boolean>>(
+    async () => false);
+  const markCaptureSilent = useCallback((silent: boolean) => {
+    captureSilentRef.current = silent;
+    setCaptureSilent(silent);
+  }, []);
 
   const updateDebug = useCallback((over: Partial<VoiceDebug> = {}) => {
     lastDebugAt.current = Date.now();
@@ -779,7 +804,9 @@ export function useOperatorVoice({
     setSeconds(0);
   }, []);
 
-  const deliver = useCallback((text: string) => {
+  const deliver = useCallback((
+    text: string, opts?: { heardSpeech?: boolean },
+  ) => {
     // Browser-dictation transcripts bypass the server STT name
     // correction; apply the same fix here so "Jonas Clor" reaches
     // the brain as "ask Claude" whichever lane transcribed it.
@@ -792,7 +819,11 @@ export function useOperatorVoice({
         setPhase("listening");
         return;
       }
-      setError("I didn't catch that — try again, or type it.");
+      /* "Didn't catch" is only for genuine silence. Sound reached
+         us but STT returned nothing: say that, not silence. */
+      setError(opts?.heardSpeech
+        ? "I heard sound but couldn't make out the words — try again a bit closer, or type it."
+        : "I didn't catch that — try again, or type it.");
       setPhase("idle");
       return;
     }
@@ -861,6 +892,7 @@ export function useOperatorVoice({
 
   const transcribeBlob = useCallback(async (
     blob: Blob, filename?: string, format?: string,
+    opts?: { heardSpeech?: boolean },
   ) => {
     setPhase("transcribing");
     updateDebug({ phase: "transcribing" });
@@ -870,7 +902,7 @@ export function useOperatorVoice({
       const r = await api.atlasTranscribe(
         b64, mime, filename || `utterance.${extensionForMime(mime)}`,
         format ? { format } : undefined);
-      deliver(transcriptOf(r));
+      deliver(transcriptOf(r), opts);
     } catch (e) {
       if (isUnavailable(e)) {
         rememberSttUnavailable();
@@ -964,12 +996,40 @@ export function useOperatorVoice({
       if (callRef.current) setPhase("listening");
       return;
     }
+    let peak = 0;
+    let sumSq = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const v = Math.abs(samples[i]);
+      if (v > peak) peak = v;
+      sumSq += samples[i] * samples[i];
+    }
+    const rms = Math.sqrt(sumSq / samples.length);
+    if (peak === 0) {
+      /* Exact-zero PCM is a broken capture, not silence and not
+         speech: do not waste an STT call or say "didn't catch".
+         Surface the mic problem and recover the capture. */
+      markCaptureSilent(true);
+      setError(
+        "The mic opened but isn't picking up sound, so Atlas can't " +
+        "hear you. Reconnecting the mic — try again in a moment, " +
+        "or type instead.");
+      updateDebug({ lastEvent: "capture-silent" });
+      if (callRef.current) setPhase("listening");
+      void recoverRef.current();
+      return;
+    }
+    if (rms < 0.0015 && peak < 0.01) {
+      // Genuine near-silence: the only honest "didn't catch".
+      deliver("");
+      return;
+    }
     const bytes = pcm16Bytes(samples);
     await transcribeBlob(
       new Blob([bytes.buffer as ArrayBuffer],
         { type: "audio/L16;rate=16000" }),
-      "utterance.pcm", "pcm16");
-  }, [discardUtterance, transcribeBlob, utteranceSamples]);
+      "utterance.pcm", "pcm16", { heardSpeech: rms >= 0.004 });
+  }, [deliver, discardUtterance, markCaptureSilent, transcribeBlob,
+      updateDebug, utteranceSamples]);
 
   /* ---- browser dictation fallback ---- */
   const startDictation = useCallback((handsFree: boolean) => {
@@ -1116,8 +1176,22 @@ export function useOperatorVoice({
         sink.gain.value = 0;
         proc.onaudioprocess = (e) => {
           if (!callRef.current || mutedRef.current) return;
-          const chunk = downsampleTo16k(
-            e.inputBuffer.getChannelData(0), ctx.sampleRate);
+          const raw = e.inputBuffer.getChannelData(0);
+          let peak = 0;
+          for (let i = 0; i < raw.length; i++) {
+            const v = Math.abs(raw[i]);
+            if (v > peak) peak = v;
+          }
+          if (peak > 0) {
+            captureZeroSince.current = 0;
+            if (captureSilentRef.current) {
+              markCaptureSilent(false);
+              setError("");
+            }
+          } else if (!captureZeroSince.current) {
+            captureZeroSince.current = Date.now();
+          }
+          const chunk = downsampleTo16k(raw, ctx.sampleRate);
           preRoll.current.push(chunk);
           if (utteranceActive.current)
             utteranceChunks.current.push(chunk);
@@ -1129,6 +1203,20 @@ export function useOperatorVoice({
       } catch {
         pcmAvailable.current = false;
       }
+      const track = stream.getAudioTracks()[0];
+      if (track) {
+        track.onmute = () => { void recoverRef.current(); };
+        track.onended = () => { void recoverRef.current(); };
+      }
+      ctx.onstatechange = () => {
+        if (analyserCtx.current !== ctx || !callRef.current) return;
+        if (ctx.state === "interrupted" || ctx.state === "suspended")
+          void ctx.resume().catch(() => {}).then(() => {
+            if (analyserCtx.current === ctx &&
+                ctx.state !== "running" && callRef.current)
+              void recoverRef.current();
+          });
+      };
       updateDebug();
       const data = new Uint8Array(analyser.fftSize);
       const tick = () => {
@@ -1187,6 +1275,16 @@ export function useOperatorVoice({
         }
         if (phaseRef.current === "recording")
           setSeconds(Math.floor((Date.now() - startedAt.current) / 1000));
+        /* Zero-PCM watchdog: capture died under a live call
+           (wake race, track disabled by another pane, iOS
+           interruption). Recover instead of claiming to listen
+           to digital silence forever. */
+        if (!mutedRef.current && pcmAvailable.current &&
+            captureZeroSince.current &&
+            Date.now() - captureZeroSince.current > 2500 &&
+            (phaseRef.current === "listening" ||
+             phaseRef.current === "recording"))
+          void recoverRef.current();
         levelRaf.current = requestAnimationFrame(tick);
       };
       levelRaf.current = requestAnimationFrame(tick);
@@ -1195,7 +1293,7 @@ export function useOperatorVoice({
       return false; // caller retries with a fresh stream/context
     }
   }, [beginRecording, beginUtterance, finishRecording, finishUtterance,
-      stopVadLoop, transcribeBlob, updateDebug]);
+      markCaptureSilent, stopVadLoop, transcribeBlob, updateDebug]);
 
   /* Is capture actually hearing? Track live+enabled+unmuted,
      context running, and the analyser not bit-flat (every byte
@@ -1265,6 +1363,54 @@ export function useOperatorVoice({
     }
   }, []);
 
+  /* Recreate capture until it actually hears, with backoff that
+     gives wake SR time to release the mic on iOS (the immediate
+     single recreate raced that release and latched silent).
+     Cooldown after exhausting attempts stops a recreate loop in
+     a genuinely dead-mic state; the next PTT press retries. */
+  const recoverCapture = useCallback(async (): Promise<boolean> => {
+    if (recovering.current || !callRef.current || mutedRef.current)
+      return false;
+    if (Date.now() - lastRecoveryAt.current < 8000 &&
+        captureSilentRef.current)
+      return false;
+    recovering.current = true;
+    try {
+      discardUtterance();
+      for (const wait of [0, 1200, 3000]) {
+        if (!callRef.current) return false;
+        if (wait) await new Promise((r) => window.setTimeout(r, wait));
+        if (!callRef.current) return false;
+        const fresh = await openMic(true);
+        if (!fresh || !callRef.current) continue;
+        captureZeroSince.current = 0;
+        const hearing = await startVadLoop(fresh) &&
+          await verifyCapture(fresh);
+        if (hearing) {
+          markCaptureSilent(false);
+          setError("");
+          lastRecoveryAt.current = 0;
+          if (phaseRef.current === "recording")
+            setPhase("listening");
+          updateDebug({ lastEvent: "capture-recovered" });
+          return true;
+        }
+      }
+      lastRecoveryAt.current = Date.now();
+      markCaptureSilent(true);
+      setError(
+        "The mic opened but isn't picking up sound, so Atlas can't " +
+        "hear you. Check nothing else is using the mic, then tap " +
+        "the mic to retry — or type instead.");
+      updateDebug({ lastEvent: "capture-silent" });
+      return false;
+    } finally {
+      recovering.current = false;
+    }
+  }, [discardUtterance, markCaptureSilent, openMic, startVadLoop,
+      updateDebug, verifyCapture]);
+  recoverRef.current = recoverCapture;
+
   const startCall = useCallback(async () => {
     // Synchronous in the tap handler: wake releases the mic and
     // TTS audio + synth unlock before any await, or iOS refuses
@@ -1293,6 +1439,10 @@ export function useOperatorVoice({
     let stream = await openMic();
     if (!stream) { resumeWake(); return; }
     callRef.current = true;
+    if (!countedCall.current) {
+      countedCall.current = true;
+      activeCalls += 1;
+    }
     setCallActive(true);
     // Warm local STT + filler cache while Dominic starts talking.
     void api.atlasVoiceWarm().catch(() => {});
@@ -1313,17 +1463,31 @@ export function useOperatorVoice({
       }
     }
     if (!hearing && callRef.current) {
+      /* Not a dead end and not "listening": flag silent, tell the
+         truth, and keep recreating with backoff until the mic
+         actually hears (wake release on iOS is asynchronous). */
+      markCaptureSilent(true);
       setError(
-        "The mic opened but isn't picking up sound, so Atlas can't " +
-        "hear you. Check nothing else is using the mic, then End " +
-        "and Start call again — or type instead.");
+        "The mic opened but isn't picking up sound yet — " +
+        "reconnecting it. If this stays, check nothing else is " +
+        "using the mic, or type instead.");
       updateDebug({ lastEvent: "capture-silent" });
+      void recoverCapture();
+    } else if (hearing) {
+      markCaptureSilent(false);
     }
-  }, [openMic, startDictation, startVadLoop, updateDebug, verifyCapture]);
+  }, [markCaptureSilent, openMic, recoverCapture, startDictation,
+      startVadLoop, updateDebug, verifyCapture]);
 
   const endCall = useCallback(() => {
     dictationLoop.current = false;
     callRef.current = false;
+    if (countedCall.current) {
+      countedCall.current = false;
+      activeCalls = Math.max(0, activeCalls - 1);
+    }
+    markCaptureSilent(false);
+    captureZeroSince.current = 0;
     setCallActive(false);
     discardUtterance();
     stopVadLoop();
@@ -1342,12 +1506,17 @@ export function useOperatorVoice({
     finalTranscriptRef.current = "";
     setPhase("idle");
     // Keep the stream itself for the launch (iOS permission), but
-    // silence the tracks so the OS mic indicator goes out.
-    sharedStream?.getAudioTracks().forEach((t) => { t.enabled = false; });
+    // silence the tracks so the OS mic indicator goes out — only
+    // when no other pane's call is still using them.
+    if (activeCalls === 0)
+      sharedStream?.getAudioTracks().forEach((t) => {
+        t.enabled = false;
+      });
     /* Synchronous in the End tap: wake restarts inside the user
        activation instead of whenever the idle phase effect lands. */
     resumeWake(true);
-  }, [discardUtterance, stopLevelMeter, stopVadLoop]);
+  }, [discardUtterance, markCaptureSilent, stopLevelMeter,
+      stopVadLoop]);
 
   const setMuted = useCallback((next: boolean) => {
     mutedRef.current = next;
@@ -1415,6 +1584,19 @@ export function useOperatorVoice({
     }
     const stream = await openMic();
     if (!stream) { if (!callRef.current) resumeWake(); return; }
+    if (callRef.current &&
+        (captureSilentRef.current ||
+         (captureZeroSince.current &&
+          Date.now() - captureZeroSince.current > 1200))) {
+      /* PTT press is the retry gesture: reconnect capture first,
+         never record/send digital silence as an utterance. */
+      lastRecoveryAt.current = 0;
+      const hearing = await recoverCapture();
+      if (!hearing) {
+        setPhase("listening");
+        return;
+      }
+    }
     if (callRef.current && pcmAvailable.current) {
       beginUtterance();
       setPhase("recording");
@@ -1431,7 +1613,8 @@ export function useOperatorVoice({
     } else {
       startDictation(false);
     }
-  }, [beginRecording, beginUtterance, openMic, startDictation, startLevelMeter]);
+  }, [beginRecording, beginUtterance, openMic, recoverCapture,
+      startDictation, startLevelMeter]);
 
   const stopAndSend = useCallback(async () => {
     if (phaseRef.current === "dictating") {
@@ -1592,6 +1775,7 @@ export function useOperatorVoice({
     mode,
     setMode,
     callActive,
+    captureSilent,
     muted,
     micState,
     startCall,

@@ -134,6 +134,8 @@ export default function VoiceCall({
       : "Tap Start call"
     : approvals.length
       ? "Waiting for approval — tap a choice"
+      : voice.captureSilent
+      ? "Mic not picking up — reconnecting…"
       : voice.muted
       ? "Muted"
       : voice.phase === "recording" || voice.phase === "dictating"

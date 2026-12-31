@@ -231,8 +231,15 @@ export function correctAgentNames(text: string): string {
   out = out.replace(/\bcodex\b/gi, "Codex");
   out = out.replace(/\bhermes\b/gi, "Hermes");
   out = out.replace(/\bopencode\b/gi, "OpenCode");
+  // "read the art folder" is the Atlas folder misheard (wake
+  // dogfood 2026-12-31) — only in folder context, so genuine
+  // "art folder" chat about pictures survives unless a read/check
+  // verb puts it in project-folder position.
+  out = out.replace(
+    /\b(read|check|open|look at|look in|review|scan|in|from)\s+(?:the\s+)?art\s+folder\b/gi,
+    "$1 the Atlas folder");
   out = out.replace(/\batlas\b/gi, "Atlas");
-  return out;
+  return dedupeRepeatedSegments(out);
 }
 
 /** Transcript text from a transcribe response of any plausible shape. */
@@ -570,6 +577,63 @@ export function stripWakePrefix(transcript: string): string {
 }
 
 /**
+ * Collapse repeated SR segments inside one command. Safari
+ * revisions overlap: "get Claude get Claude go and get Claude to
+ * read the art folder" (Dominic, 2026-12-31) is one command heard
+ * as a tail fragment, then the fuller revision. Rules, in order:
+ * immediate repeats of a >=2-word phrase collapse to one; a short
+ * leading fragment whose >=2-word phrase recurs a few words later
+ * inside a longer continuation is dropped in favour of the fuller
+ * revision (keeping its lead-in, e.g. "go and"). Single-word
+ * repeats ("very very") and distant repeats are left alone.
+ */
+export function dedupeRepeatedSegments(text: string): string {
+  let words = (text || "").replace(/\s+/g, " ").trim().split(" ")
+    .filter(Boolean);
+  const norm = (w: string) => w.toLowerCase().replace(/[^a-z0-9']/g, "");
+  const phraseAt = (i: number, n: number) =>
+    words.slice(i, i + n).map(norm).join(" ");
+  let changed = true;
+  while (changed) {
+    changed = false;
+    // Immediate repeat: [P][P] -> [P], longest phrase first.
+    outer: for (let n = Math.min(6, Math.floor(words.length / 2)); n >= 2; n--) {
+      for (let i = 0; i + 2 * n <= words.length; i++) {
+        if (phraseAt(i, n) && phraseAt(i, n) === phraseAt(i + n, n)) {
+          words = [...words.slice(0, i + n), ...words.slice(i + 2 * n)];
+          changed = true;
+          break outer;
+        }
+      }
+    }
+    if (changed) continue;
+    // Leading fragment superseded by a fuller revision: the first
+    // >=2 words recur within the next few words and the recurrence
+    // continues past them. Drop up to the revision's lead-in
+    // (words immediately before the recurrence that are not part
+    // of the fragment, e.g. "go and" in "... go and get Claude").
+    for (let n = Math.min(4, words.length); n >= 2 && !changed; n--) {
+      const head = phraseAt(0, n);
+      if (!head) continue;
+      for (let j = 1; j <= Math.min(8, words.length - n); j++) {
+        if (phraseAt(j, n) === head && words.length > j + n) {
+          // Keep up to 2 lead-in words before the recurrence when
+          // they read as a command lead-in, not fragment tail.
+          const lead = words.slice(Math.max(n, j - 2), j);
+          const leadNorm = lead.map(norm).join(" ");
+          const keepLead = /^(go and|go|and|please|now)$/.test(leadNorm)
+            ? lead : [];
+          words = [...keepLead, ...words.slice(j)];
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+  return words.join(" ");
+}
+
+/**
  * Merge wake-capture segments without dropping the beginning.
  * Safari SR splits one command into segments/interims: the first
  * carries "go and get Claude to review the atlas", a later final
@@ -577,25 +641,40 @@ export function stripWakePrefix(transcript: string): string {
  * latest segment delivered just the tail (Dominic dogfood), so:
  * growing interim replaces, tail segment appends, overlap dedupes,
  * and a shorter revision never shrinks what was already heard.
+ * Revisions also arrive as supersets containing the earlier
+ * fragment anywhere ("get Claude" then "go and get Claude to
+ * read...") — containment wins over appending, which is what
+ * produced "get Claude go and get Claude..." duplicates.
  */
 export function mergeWakeCommand(existing: string, incoming: string): string {
   const a = (existing || "").replace(/\s+/g, " ").trim();
   const b = (incoming || "").replace(/\s+/g, " ").trim();
-  if (!a) return b;
-  if (!b) return a;
-  const al = a.toLowerCase();
-  const bl = b.toLowerCase();
-  if (bl.startsWith(al)) return b;
-  if (al.startsWith(bl) || al.endsWith(bl)) return a;
+  if (!a) return dedupeRepeatedSegments(b);
+  if (!b) return dedupeRepeatedSegments(a);
+  const normWords = (t: string) =>
+    t.toLowerCase().split(" ").map((w) => w.replace(/[^a-z0-9']/g, ""));
   const aw = a.split(" ");
   const bw = b.split(" ");
+  const an = normWords(a);
+  const bn = normWords(b);
+  const contains = (hay: string[], needle: string[]) => {
+    if (!needle.length || needle.length > hay.length) return false;
+    for (let i = 0; i + needle.length <= hay.length; i++)
+      if (needle.every((w, k) => hay[i + k] === w)) return true;
+    return false;
+  };
+  if (contains(bn, an)) return dedupeRepeatedSegments(b);
+  if (contains(an, bn)) return dedupeRepeatedSegments(a);
   const maxOverlap = Math.min(aw.length, bw.length);
   for (let n = maxOverlap; n > 0; n--) {
-    if (aw.slice(-n).join(" ").toLowerCase() ===
-        bw.slice(0, n).join(" ").toLowerCase())
-      return [...aw, ...bw.slice(n)].join(" ");
+    if (an.slice(-n).join(" ") === bn.slice(0, n).join(" "))
+      return dedupeRepeatedSegments(
+        [...aw, ...bw.slice(n)].join(" "));
+    if (bn.slice(-n).join(" ") === an.slice(0, n).join(" "))
+      return dedupeRepeatedSegments(
+        [...bw, ...aw.slice(n)].join(" "));
   }
-  return `${a} ${b}`;
+  return dedupeRepeatedSegments(`${a} ${b}`);
 }
 
 /* Filler ("One moment.") is a backchannel for a SLOW turn only:

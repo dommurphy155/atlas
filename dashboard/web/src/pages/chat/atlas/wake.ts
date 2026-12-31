@@ -220,9 +220,16 @@ export function useWakeWord(
             /* Reconstruct from the pre-roll buffer too: if SR split
                "Atlas go and get Claude…" across segments, the joined
                transcript carries the whole command, not the tail. */
-            const joined = recent.map((r) => r.text).join(" ");
+            /* Merge segment commands, never join raw transcripts:
+               Safari interims are cumulative revisions, so joining
+               "Atlas get Claude" + "Atlas go and get Claude to
+               read..." duplicated the fragment (2026-12-31). */
+            const joined = recent
+              .map((r) => wakeCommandFrom(r.text) || "")
+              .filter(Boolean)
+              .reduce((acc, seg) => mergeWakeCommand(acc, seg), "");
             captureResult(
-              wakeCommandFrom(joined) || wakeCommandFrom(transcript) || "",
+              joined || wakeCommandFrom(transcript) || "",
               isFinal);
             if (!capturing) return; // delivered in one breath
           }
