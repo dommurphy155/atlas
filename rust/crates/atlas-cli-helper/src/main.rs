@@ -37,6 +37,19 @@
 //!            applies its own _wallclock + stable sort)
 //!            or {"__fallback__":true} (cannot guarantee identical
 //!            output; the client redoes the scan in Python)
+//!   atlas-cli-helper logtail
+//!       in : {"path": ".../atlas-proxy.log", "max_lines": N,
+//!             "max_bytes": N}  (LogTail.backfill's caps)
+//!       out: {"entries": [{"raw": {...}|null, "parsed": {...}|null}],
+//!             "count": N, "handover": N, "size": N}
+//!            raw/parsed mirror log_service._ingest/parse_line with
+//!            raw HH:MM:SS "secs" (client applies _wallclock), or
+//!            {"__fallback__":true}
+//!   atlas-cli-helper vaultsearch
+//!       in : binary length-prefixed query + (path, heading, chunk)
+//!            rows (see vault_search below)
+//!       out: {"hits": [[row_index, score], ...]} ranked as
+//!            atlas/vault.py::search, or {"__fallback__":true}
 //!
 //! Parity strategy: anything this binary cannot reproduce bit-for-bit
 //! (invalid UTF-8 where Python would insert U+FFFD, lone surrogates in
@@ -2195,6 +2208,1248 @@ fn render_tokens(out: &TokensOut) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Log-tail backfill parse — mirror of dashboard log_service.py
+// (_ingest's raw entry + parse_line) for one backfill batch.
+//
+// The Python reference re-runs five anchored regexes plus redact /
+// normalize_level / _collapse_key over up to 4,000 lines at dashboard
+// boot (~180 ms of regex work measured on the VPS, before _wallclock).
+// This subcommand replicates LogTail.backfill's byte-window selection
+// exactly (backward 64 KiB chunks, newline/byte caps, first-partial-line
+// drop, last-max_lines slice, handover offset) and returns per-line
+// entries with raw HH:MM:SS seconds; the client applies _wallclock and
+// the record assembly, so state handling cannot diverge.
+//
+// Parity strategy: a line containing a non-ASCII alphanumeric char
+// declines the whole batch (Python \w/\d/\b and upper()/lower() over
+// such chars are Unicode-category questions std cannot answer exactly);
+// non-ASCII symbols/whitespace (▶ ✓ ✗ ⚠ « », NBSP, ...) are exact via
+// is_python_ws. Invalid UTF-8 (Python errors="replace"), an over-long
+// line, or a digit run long enough to trip Python's int() digit limit
+// also decline. Every regex junction below is forced (maximal runs
+// whose shortening leaves a class char where the next literal/class
+// cannot start) except the ones enumerated explicitly: RE_WARNREQ's
+// \s+ (.+) trailing-whitespace backtrack, RE_DONE's optional status
+// group, and redact's bearer-group backtrack.
+// ---------------------------------------------------------------------------
+
+const LOGTAIL_MAX_LINE_CHARS: usize = 1_048_576;
+const LOGTAIL_MAX_DIGITS: usize = 4_000;
+
+struct RawEntry {
+    secs: i64,
+    level: String,
+    msg: String,
+    ck: String,
+}
+
+enum Parsed {
+    Start {
+        secs: i64,
+        rid: String,
+        provider: String,
+        format: String,
+        model: String,
+        stream: bool,
+    },
+    KeyReq {
+        secs: i64,
+        rid: String,
+        key_index: String,
+        status: String,
+    },
+    Error {
+        secs: i64,
+        rid: String,
+        status: String,
+        detail: String,
+    },
+    Warn {
+        secs: i64,
+        rid: String,
+        key_index: String,
+        status: Option<String>,
+        detail: String,
+    },
+    Done {
+        secs: i64,
+        rid: String,
+        ok: bool,
+        status: Option<String>,
+        tail: String,
+    },
+}
+
+struct LogEntry {
+    raw: Option<RawEntry>,
+    parsed: Option<Parsed>,
+}
+
+fn chars_str(chars: &[char]) -> String {
+    chars.iter().collect()
+}
+
+fn take_chars(text: &str, n: usize) -> String {
+    text.chars().take(n).collect()
+}
+
+/// ASCII \d+ as a normalised decimal string (Python int() value, raw
+/// JSON number on output so big values stay exact). Over-long runs
+/// decline: Python int() itself raises past its digit limit, and the
+/// fallback reproduces that exactly.
+fn ascii_digit_run(chars: &[char], pos: usize) -> FResult<Option<(String, usize)>> {
+    let mut end = pos;
+    while end < chars.len() && chars[end].is_ascii_digit() {
+        end += 1;
+    }
+    if end == pos {
+        return Ok(None);
+    }
+    if end - pos > LOGTAIL_MAX_DIGITS {
+        return Err(Fallback);
+    }
+    Ok(Some((normalise_number(&chars_str(&chars[pos..end]))?, end)))
+}
+
+/// ASCII \w+ (non-ASCII word chars declined the batch already).
+fn ascii_word_run(chars: &[char], pos: usize) -> Option<(String, usize)> {
+    let mut end = pos;
+    while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '_') {
+        end += 1;
+    }
+    if end > pos {
+        Some((chars_str(&chars[pos..end]), end))
+    } else {
+        None
+    }
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// `HH:MM:SS \s+` prefix shared by every log pattern.
+fn log_ts_ws(chars: &[char]) -> Option<(i64, usize)> {
+    let mut taint = false;
+    let (secs, p) = ts_at(chars, 0, &mut taint)?;
+    if taint {
+        return None; // unreachable: exotic digits declined per line
+    }
+    req_ws(chars, p).map(|p| (secs, p))
+}
+
+/// `\w+ \s+` level word; returns (level, end).
+fn log_level_ws(chars: &[char], pos: usize) -> Option<(String, usize)> {
+    let (level, p) = ascii_word_run(chars, pos)?;
+    req_ws(chars, p).map(|p| (level, p))
+}
+
+fn ci_lit_at(chars: &[char], pos: usize, lit: &str) -> Option<usize> {
+    let mut end = pos;
+    for want in lit.chars() {
+        match chars.get(end) {
+            Some(&c) if c.eq_ignore_ascii_case(&want) => end += 1,
+            _ => return None,
+        }
+    }
+    Some(end)
+}
+
+fn contains_ci(chars: &[char], lit: &str) -> bool {
+    (0..chars.len()).any(|i| ci_lit_at(chars, i, lit).is_some())
+}
+
+// -- redact(): the four _SECRET_PATTERNS subs, in order ---------------------
+
+fn redact_sub<F>(chars: &[char], matcher: F) -> Vec<char>
+where
+    F: Fn(&[char], usize) -> Option<usize>,
+{
+    let mut out: Vec<char> = Vec::with_capacity(chars.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if let Some(end) = matcher(chars, i) {
+            out.extend("«redacted»".chars());
+            i = end;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// `sk-[A-Za-z0-9_-]{8,}` / `nvapi-...` (literal is case-sensitive).
+fn secret_prefix_match(lit: &'static str) -> impl Fn(&[char], usize) -> Option<usize> {
+    move |chars, i| {
+        let p = lit_at(chars, i, lit)?;
+        let mut end = p;
+        while end < chars.len()
+            && (chars[end].is_ascii_alphanumeric() || chars[end] == '_' || chars[end] == '-')
+        {
+            end += 1;
+        }
+        if end - p >= 8 {
+            Some(end)
+        } else {
+            None
+        }
+    }
+}
+
+/// `(?i)(authorization|api[_-]?key)\s*["']?\s*[:=]\s*["']?(?:bearer\s+)?
+/// [^\s"',}]+` — every junction is forced (see header) except the bearer
+/// group, which backtracks when no token follows it ("...= bearer "
+/// redacts just "bearer" as the token).
+fn secret_assign_match(chars: &[char], i: usize) -> Option<usize> {
+    let name_end = if let Some(e) = ci_lit_at(chars, i, "authorization") {
+        e
+    } else {
+        let p = ci_lit_at(chars, i, "api")?;
+        // api[_-]?key: greedy separator first, then without.
+        if matches!(chars.get(p), Some('_' | '-')) {
+            if let Some(e) = ci_lit_at(chars, p + 1, "key") {
+                e
+            } else {
+                ci_lit_at(chars, p, "key")?
+            }
+        } else {
+            ci_lit_at(chars, p, "key")?
+        }
+    };
+    let mut p = ws_run(chars, name_end);
+    if matches!(chars.get(p), Some('"' | '\'')) {
+        p = ws_run(chars, p + 1);
+    }
+    if !matches!(chars.get(p), Some(':' | '=')) {
+        return None;
+    }
+    p = ws_run(chars, p + 1);
+    if matches!(chars.get(p), Some('"' | '\'')) {
+        p += 1;
+    }
+    let token_end = |start: usize| -> Option<usize> {
+        let mut end = start;
+        while end < chars.len()
+            && !is_python_ws(chars[end])
+            && !matches!(chars[end], '"' | '\'' | ',' | '}')
+        {
+            end += 1;
+        }
+        if end > start {
+            Some(end)
+        } else {
+            None
+        }
+    };
+    if let Some(b) = ci_lit_at(chars, p, "bearer") {
+        let w = ws_run(chars, b);
+        if w > b {
+            if let Some(end) = token_end(w) {
+                return Some(end);
+            }
+        }
+    }
+    token_end(p)
+}
+
+/// `(?i)\bbearer\s+[A-Za-z0-9._\-~+/=]{8,}`.
+fn bearer_match(chars: &[char], i: usize) -> Option<usize> {
+    if i > 0 && is_word_char(chars[i - 1]) {
+        return None; // \b: 'b' is a word char, previous must not be
+    }
+    let p = ci_lit_at(chars, i, "bearer")?;
+    let p = req_ws(chars, p)?;
+    let mut end = p;
+    while end < chars.len()
+        && (chars[end].is_ascii_alphanumeric()
+            || matches!(chars[end], '.' | '_' | '-' | '~' | '+' | '/' | '='))
+    {
+        end += 1;
+    }
+    if end - p >= 8 {
+        Some(end)
+    } else {
+        None
+    }
+}
+
+fn redact_chars(chars: &[char]) -> Vec<char> {
+    let stage = redact_sub(chars, secret_prefix_match("sk-"));
+    let stage = redact_sub(&stage, secret_prefix_match("nvapi-"));
+    let stage = redact_sub(&stage, secret_assign_match);
+    redact_sub(&stage, bearer_match)
+}
+
+fn redact_str(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    chars_str(&redact_chars(&chars))
+}
+
+/// summarize_error_body: keep only "type"/"message" string pairs.
+fn summarize_error_body(body: &[char]) -> String {
+    let mut kept: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < body.len() {
+        let matched = (|| -> Option<usize> {
+            let p = lit_at(body, i, "\"type\"")
+                .or_else(|| lit_at(body, i, "\"message\""))?;
+            let p = ws_run(body, p);
+            if body.get(p) != Some(&':') {
+                return None;
+            }
+            let p = ws_run(body, p + 1);
+            if body.get(p) != Some(&'"') {
+                return None;
+            }
+            let mut end = p + 1;
+            while end < body.len() && body[end] != '"' {
+                end += 1;
+            }
+            if end < body.len() {
+                Some(end + 1)
+            } else {
+                None
+            }
+        })();
+        match matched {
+            Some(end) => {
+                kept.push(chars_str(&body[i..end]));
+                i = end;
+            }
+            None => i += 1,
+        }
+    }
+    let joined = if kept.is_empty() {
+        "«body omitted»".to_string()
+    } else {
+        kept.join(" ")
+    };
+    take_chars(&redact_str(&joined), 300)
+}
+
+// -- normalize_level / _collapse_key ----------------------------------------
+
+/// RE_STATUS search: `status=(\d{3})`, leftmost; a 4th digit is allowed
+/// (capture is still the first three).
+fn status_search(chars: &[char]) -> Option<String> {
+    for i in 0..chars.len() {
+        if let Some(p) = lit_at(chars, i, "status=") {
+            if p + 3 <= chars.len() && chars[p..p + 3].iter().all(|c| c.is_ascii_digit()) {
+                let digits = chars_str(&chars[p..p + 3]);
+                return normalise_number(&digits).ok();
+            }
+        }
+    }
+    None
+}
+
+/// `[✗⚠]\s+(?:REQ\s+)?[0-9a-f]{4,12}\s+(\d{3})` search (the rid length
+/// is forced to the full hex run: a shorter rid leaves a hex char where
+/// \s+ must start, a run over 12 can never match).
+fn mark_status_search(chars: &[char]) -> Option<String> {
+    for i in 0..chars.len() {
+        if !matches!(chars[i], '✗' | '⚠') {
+            continue;
+        }
+        let Some(p) = req_ws(chars, i + 1) else {
+            continue;
+        };
+        let mut starts = vec![p];
+        if let Some(e) = lit_at(chars, p, "REQ") {
+            if let Some(w) = req_ws(chars, e) {
+                starts.insert(0, w); // regex tries the REQ group first
+            }
+        }
+        for start in starts {
+            let Some((_rid, p)) = hex_rid(chars, start) else {
+                continue;
+            };
+            let Some(p) = req_ws(chars, p) else {
+                continue;
+            };
+            if p + 3 <= chars.len() && chars[p..p + 3].iter().all(|c| c.is_ascii_digit()) {
+                let digits = chars_str(&chars[p..p + 3]);
+                return normalise_number(&digits).ok();
+            }
+        }
+    }
+    None
+}
+
+fn normalize_level(level: &str, msg: &str) -> String {
+    let upper: String = level.chars().map(|c| c.to_ascii_uppercase()).collect();
+    let lvl = match upper.as_str() {
+        "WARN" => "WARNING".to_string(),
+        "FATAL" | "CRITICAL" => "ERROR".to_string(),
+        _ => upper,
+    };
+    if lvl == "ERROR" || lvl == "SUCCESS" {
+        return lvl;
+    }
+    let msg_chars: Vec<char> = msg.chars().collect();
+    let status = status_search(&msg_chars).or_else(|| mark_status_search(&msg_chars));
+    if msg.contains("upstream_error_body") || msg.contains('✗') {
+        return "ERROR".to_string();
+    }
+    if let Some(status) = &status {
+        // status is a normalised 3-digit capture: compare as integer.
+        let value: i64 = status.parse().unwrap_or(0);
+        if value >= 400 {
+            if value == 408 || value == 429 || contains_ci(&msg_chars, "retry") {
+                return "WARNING".to_string();
+            }
+            return "ERROR".to_string();
+        }
+    }
+    if msg.contains("upstream rejected") || msg.contains("all keys unhealthy") {
+        return if lvl == "INFO" {
+            "WARNING".to_string()
+        } else {
+            lvl
+        };
+    }
+    if lvl.is_empty() {
+        "INFO".to_string()
+    } else {
+        lvl
+    }
+}
+
+fn collapse_key(msg: &str) -> String {
+    let chars: Vec<char> = msg.chars().collect();
+    // statuses = RE_COLLAPSE_STATUS.findall (non-overlapping, leftmost)
+    let mut statuses: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match lit_at(&chars, i, "status=") {
+            Some(p)
+                if p + 3 <= chars.len()
+                    && chars[p..p + 3].iter().all(|c| c.is_ascii_digit()) =>
+            {
+                statuses.push(chars_str(&chars[p..p + 3]));
+                i = p + 3;
+            }
+            _ => i += 1,
+        }
+    }
+    // sub req=[0-9a-f]{4,12} -> req=# (greedy: a 13+ hex run keeps its tail)
+    let mut stage: Vec<char> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let matched = lit_at(&chars, i, "req=").and_then(|p| {
+            let mut end = p;
+            while end < chars.len()
+                && (chars[end].is_ascii_digit() || ('a'..='f').contains(&chars[end]))
+            {
+                end += 1;
+            }
+            if end - p >= 4 {
+                Some(p + (end - p).min(12))
+            } else {
+                None
+            }
+        });
+        match matched {
+            Some(end) => {
+                stage.extend("req=#".chars());
+                i = end;
+            }
+            None => {
+                stage.push(chars[i]);
+                i += 1;
+            }
+        }
+    }
+    // sub \b[0-9a-f]{8,}\b -> # (maximal run, word-char neighbours)
+    let mut stage2: Vec<char> = Vec::new();
+    let mut i = 0;
+    while i < stage.len() {
+        let c = stage[i];
+        if c.is_ascii_digit() || ('a'..='f').contains(&c) {
+            let mut end = i;
+            while end < stage.len()
+                && (stage[end].is_ascii_digit() || ('a'..='f').contains(&stage[end]))
+            {
+                end += 1;
+            }
+            let left_ok = i == 0 || !is_word_char(stage[i - 1]);
+            let right_ok = end >= stage.len() || !is_word_char(stage[end]);
+            if end - i >= 8 && left_ok && right_ok {
+                stage2.push('#');
+            } else {
+                stage2.extend_from_slice(&stage[i..end]);
+            }
+            i = end;
+        } else {
+            stage2.push(c);
+            i += 1;
+        }
+    }
+    // sub \d+ -> #
+    let mut key = String::new();
+    let mut i = 0;
+    while i < stage2.len() {
+        if stage2[i].is_ascii_digit() {
+            key.push('#');
+            while i < stage2.len() && stage2[i].is_ascii_digit() {
+                i += 1;
+            }
+        } else {
+            key.push(stage2[i]);
+            i += 1;
+        }
+    }
+    format!("{}|{}", key, statuses.join(","))
+}
+
+// -- parse_line patterns ------------------------------------------------------
+
+fn match_log_start(chars: &[char]) -> Option<Parsed> {
+    let (secs, p) = log_ts_ws(chars)?;
+    let (_level, p) = log_level_ws(chars, p)?;
+    let p = lit_at(chars, p, "▶")?;
+    let p = req_ws(chars, p)?;
+    let (rid, p) = hex_rid(chars, p)?;
+    let p = req_ws(chars, p)?;
+    let (tag, p) = nonws_run(chars, p)?;
+    let p = req_ws(chars, p)?;
+    let (model, _p) = nonws_run(chars, p)?;
+    // RE_PROVIDER search over the whole line.
+    let mut provider: Option<String> = None;
+    for i in 0..chars.len() {
+        if i > 0 && is_word_char(chars[i - 1]) {
+            continue; // \b before 'p'
+        }
+        if let Some(p) = lit_at(chars, i, "provider=") {
+            let mut end = p;
+            while end < chars.len()
+                && (chars[end].is_ascii_alphanumeric()
+                    || matches!(chars[end], '_' | '.' | '-'))
+            {
+                end += 1;
+            }
+            if end > p {
+                provider = Some(chars_str(&chars[p..end]));
+                break;
+            }
+        }
+    }
+    let tag_upper: String = tag.chars().map(|c| c.to_ascii_uppercase()).collect();
+    let is_format = matches!(tag_upper.as_str(), "OPENAI" | "ANTHROPIC" | "KILO");
+    let provider = match provider {
+        Some(p) => p,
+        None if is_format => String::new(),
+        None => tag.chars().map(|c| c.to_ascii_lowercase()).collect(),
+    };
+    // "STREAM" in line.upper().split()
+    let stream = chars
+        .split(|c| is_python_ws(*c))
+        .any(|tok| tok.len() == 6 && ci_lit_at(tok, 0, "STREAM") == Some(6));
+    Some(Parsed::Start {
+        secs,
+        rid,
+        provider,
+        format: if is_format { tag_upper } else { String::new() },
+        model,
+        stream,
+    })
+}
+
+fn match_log_keyreq(chars: &[char]) -> FResult<Option<Parsed>> {
+    let Some((secs, p)) = log_ts_ws(chars) else {
+        return Ok(None);
+    };
+    let Some((_level, p)) = log_level_ws(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = lit_at(chars, p, "req=") else {
+        return Ok(None);
+    };
+    let Some((rid, p)) = hex_rid(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = lit_at(chars, p, "key_idx=") else {
+        return Ok(None);
+    };
+    let Some((key_index, p)) = ascii_digit_run(chars, p)? else {
+        return Ok(None);
+    };
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = lit_at(chars, p, "status=") else {
+        return Ok(None);
+    };
+    let Some((status, _p)) = ascii_digit_run(chars, p)? else {
+        return Ok(None);
+    };
+    Ok(Some(Parsed::KeyReq {
+        secs,
+        rid,
+        key_index,
+        status,
+    }))
+}
+
+/// RE_ERRBODY: returns (secs, rid, status-as-written, body chars).
+fn match_log_errbody(chars: &[char]) -> FResult<Option<(i64, String, String, usize)>> {
+    let Some((secs, p)) = log_ts_ws(chars) else {
+        return Ok(None);
+    };
+    let Some((_level, p)) = log_level_ws(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = lit_at(chars, p, "req=") else {
+        return Ok(None);
+    };
+    let Some((rid, p)) = hex_rid(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = lit_at(chars, p, "upstream_error_body") else {
+        return Ok(None);
+    };
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = lit_at(chars, p, "status=") else {
+        return Ok(None);
+    };
+    let digit_start = p;
+    let Some((_status, p)) = ascii_digit_run(chars, p)? else {
+        return Ok(None);
+    };
+    let status_written = chars_str(&chars[digit_start..p]);
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = lit_at(chars, p, "body=") else {
+        return Ok(None);
+    };
+    Ok(Some((secs, rid, status_written, p)))
+}
+
+fn match_log_warn(chars: &[char]) -> FResult<Option<Parsed>> {
+    let Some((secs, p)) = log_ts_ws(chars) else {
+        return Ok(None);
+    };
+    let Some((_level, p)) = log_level_ws(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = lit_at(chars, p, "req=") else {
+        return Ok(None);
+    };
+    let Some((rid, p)) = hex_rid(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = lit_at(chars, p, "key_idx=") else {
+        return Ok(None);
+    };
+    let Some((key_index, p)) = ascii_digit_run(chars, p)? else {
+        return Ok(None);
+    };
+    // \s+ (.+): maximal whitespace, but backtrack one char when the rest
+    // is all whitespace so (.+) still gets its single character.
+    let w = ws_run(chars, p);
+    if w == p {
+        return Ok(None);
+    }
+    let rest_start = if w < chars.len() {
+        w
+    } else if w - p >= 2 {
+        w - 1
+    } else {
+        return Ok(None);
+    };
+    let rest = &chars[rest_start..];
+    let status = status_search(rest);
+    let detail = take_chars(&chars_str(&redact_chars(rest)), 200);
+    Ok(Some(Parsed::Warn {
+        secs,
+        rid,
+        key_index,
+        status,
+        detail,
+    }))
+}
+
+fn match_log_done(chars: &[char]) -> FResult<Option<Parsed>> {
+    let Some((secs, p)) = log_ts_ws(chars) else {
+        return Ok(None);
+    };
+    let Some((level, p)) = log_level_ws(chars, p) else {
+        return Ok(None);
+    };
+    if !matches!(chars.get(p), Some('✓' | '✗' | '⚠')) {
+        return Ok(None);
+    }
+    let Some(p) = req_ws(chars, p + 1) else {
+        return Ok(None);
+    };
+    let mut starts = vec![p];
+    if let Some(e) = lit_at(chars, p, "REQ") {
+        if let Some(w) = req_ws(chars, e) {
+            starts.insert(0, w);
+        }
+    }
+    for start in starts {
+        let Some((rid, p)) = hex_rid(chars, start) else {
+            continue;
+        };
+        // (?:\s+(\d+))? \s* (\S*): try the status group first; without
+        // it the tail is the first non-whitespace run after the rid.
+        let mut status: Option<String> = None;
+        let mut tail_start = ws_run(chars, p);
+        let w = ws_run(chars, p);
+        if w > p {
+            if let Some((digits, after)) = ascii_digit_run(chars, w)? {
+                status = Some(digits);
+                tail_start = ws_run(chars, after);
+            }
+        }
+        let tail = match nonws_run(chars, tail_start) {
+            Some((tail, _)) => tail,
+            None => String::new(),
+        };
+        let status_ge_400 = status
+            .as_deref()
+            .map(|s| s.len() > 3 || s.parse::<i64>().unwrap_or(0) >= 400)
+            .unwrap_or(false);
+        let ok = (level == "SUCCESS" || level == "INFO") && !status_ge_400;
+        return Ok(Some(Parsed::Done {
+            secs,
+            rid,
+            ok,
+            status,
+            tail,
+        }));
+    }
+    Ok(None)
+}
+
+fn parse_log_line(chars: &[char]) -> FResult<Option<Parsed>> {
+    // if not line.strip(): return None
+    if chars.iter().all(|c| is_python_ws(*c)) {
+        return Ok(None);
+    }
+    if let Some(parsed) = match_log_start(chars) {
+        return Ok(Some(parsed));
+    }
+    if let Some(parsed) = match_log_keyreq(chars)? {
+        return Ok(Some(parsed));
+    }
+    if let Some((secs, rid, status_written, body_start)) = match_log_errbody(chars)? {
+        let status = normalise_number(&status_written)?;
+        return Ok(Some(Parsed::Error {
+            secs,
+            rid,
+            status,
+            detail: summarize_error_body(&chars[body_start..]),
+        }));
+    }
+    if let Some(parsed) = match_log_warn(chars)? {
+        return Ok(Some(parsed));
+    }
+    match_log_done(chars)
+}
+
+/// _ingest's raw-tail entry (RE_GENERIC + redact/errbody override +
+/// normalize_level + _collapse_key).
+fn raw_log_entry(chars: &[char]) -> FResult<Option<RawEntry>> {
+    let Some((secs, p)) = log_ts_ws(chars) else {
+        return Ok(None);
+    };
+    let Some((level_word, p)) = log_level_ws(chars, p) else {
+        return Ok(None);
+    };
+    let msg_chars = &chars[p..];
+    let mut msg = take_chars(&chars_str(&redact_chars(msg_chars)), 300);
+    if let Some((_s, rid, status_written, body_start)) = match_log_errbody(chars)? {
+        msg = format!(
+            "req={} upstream_error_body status={} {}",
+            rid,
+            status_written,
+            summarize_error_body(&chars[body_start..])
+        );
+    }
+    let level = normalize_level(&level_word, &msg);
+    let ck = collapse_key(&msg);
+    Ok(Some(RawEntry {
+        secs,
+        level,
+        msg,
+        ck,
+    }))
+}
+
+fn log_entry(line: &str) -> FResult<LogEntry> {
+    let chars: Vec<char> = line.chars().collect();
+    if chars.len() > LOGTAIL_MAX_LINE_CHARS {
+        return Err(Fallback);
+    }
+    if chars
+        .iter()
+        .any(|c| !c.is_ascii() && c.is_alphanumeric())
+    {
+        return Err(Fallback);
+    }
+    Ok(LogEntry {
+        raw: raw_log_entry(&chars)?,
+        parsed: parse_log_line(&chars)?,
+    })
+}
+
+struct LogTailOut {
+    entries: Vec<LogEntry>,
+    handover: u64,
+    size: u64,
+}
+
+/// LogTail.backfill's window selection, byte for byte.
+fn logtail_collect(path: &str, max_lines: i64, max_bytes: u64) -> FResult<LogTailOut> {
+    let mut file = File::open(path).map_err(|_| Fallback)?;
+    let meta = file.metadata().map_err(|_| Fallback)?;
+    if !meta.is_file() {
+        return Err(Fallback);
+    }
+    let size = meta.len();
+    if size == 0 {
+        return Ok(LogTailOut {
+            entries: Vec::new(),
+            handover: 0,
+            size,
+        });
+    }
+    let mut chunks: Vec<Vec<u8>> = Vec::new();
+    let mut data_len: u64 = 0;
+    let mut newlines: i64 = 0;
+    let mut pos = size;
+    while pos > 0 && newlines <= max_lines {
+        let step = 65536u64.min(pos).min(max_bytes.saturating_sub(data_len));
+        if step == 0 {
+            break;
+        }
+        pos -= step;
+        file.seek(SeekFrom::Start(pos)).map_err(|_| Fallback)?;
+        let mut chunk = vec![0u8; step as usize];
+        file.read_exact(&mut chunk).map_err(|_| Fallback)?;
+        newlines += chunk.iter().filter(|b| **b == b'\n').count() as i64;
+        data_len += step;
+        chunks.push(chunk);
+    }
+    let mut data: Vec<u8> = Vec::with_capacity(data_len as usize);
+    for chunk in chunks.iter().rev() {
+        data.extend_from_slice(chunk);
+    }
+    let last_nl = data.iter().rposition(|b| *b == b'\n');
+    let handover = match last_nl {
+        Some(idx) => pos + idx as u64 + 1,
+        None => pos,
+    };
+    let text = String::from_utf8(data).map_err(|_| Fallback)?;
+    let mut complete: Vec<&str> = text.split('\n').collect();
+    complete.pop(); // trailing partial / empty tail is poll()'s
+    if pos > 0 && !complete.is_empty() {
+        complete.remove(0); // first line may start mid-line
+    }
+    let complete: Vec<&str> = if max_lines > 0 {
+        let keep = (max_lines as usize).min(complete.len());
+        complete[complete.len() - keep..].to_vec()
+    } else {
+        Vec::new()
+    };
+    let mut entries = Vec::with_capacity(complete.len());
+    for line in complete {
+        entries.push(log_entry(line)?);
+    }
+    Ok(LogTailOut {
+        entries,
+        handover,
+        size,
+    })
+}
+
+fn render_logtail(out: &LogTailOut) -> String {
+    fn num(text: &mut String, value: &Option<String>) {
+        match value {
+            Some(v) => text.push_str(v),
+            None => text.push_str("null"),
+        }
+    }
+    fn field_str(text: &mut String, key: &str, value: &str) {
+        text.push_str(",\"");
+        text.push_str(key);
+        text.push_str("\":");
+        json_escape(text, value);
+    }
+    let mut text = String::from("{\"entries\":[");
+    for (i, entry) in out.entries.iter().enumerate() {
+        if i > 0 {
+            text.push(',');
+        }
+        text.push_str("{\"raw\":");
+        match &entry.raw {
+            None => text.push_str("null"),
+            Some(raw) => {
+                text.push_str("{\"secs\":");
+                text.push_str(&raw.secs.to_string());
+                field_str(&mut text, "level", &raw.level);
+                field_str(&mut text, "msg", &raw.msg);
+                field_str(&mut text, "ck", &raw.ck);
+                text.push('}');
+            }
+        }
+        text.push_str(",\"parsed\":");
+        match &entry.parsed {
+            None => text.push_str("null"),
+            Some(Parsed::Start {
+                secs,
+                rid,
+                provider,
+                format,
+                model,
+                stream,
+            }) => {
+                text.push_str("{\"kind\":\"start\",\"secs\":");
+                text.push_str(&secs.to_string());
+                field_str(&mut text, "id", rid);
+                field_str(&mut text, "provider", provider);
+                field_str(&mut text, "format", format);
+                field_str(&mut text, "model", model);
+                text.push_str(",\"stream\":");
+                text.push_str(if *stream { "true" } else { "false" });
+                text.push('}');
+            }
+            Some(Parsed::KeyReq {
+                secs,
+                rid,
+                key_index,
+                status,
+            }) => {
+                text.push_str("{\"kind\":\"keyreq\",\"secs\":");
+                text.push_str(&secs.to_string());
+                field_str(&mut text, "id", rid);
+                text.push_str(",\"key_index\":");
+                text.push_str(key_index);
+                text.push_str(",\"status\":");
+                text.push_str(status);
+                text.push('}');
+            }
+            Some(Parsed::Error {
+                secs,
+                rid,
+                status,
+                detail,
+            }) => {
+                text.push_str("{\"kind\":\"error\",\"secs\":");
+                text.push_str(&secs.to_string());
+                field_str(&mut text, "id", rid);
+                text.push_str(",\"status\":");
+                text.push_str(status);
+                field_str(&mut text, "detail", detail);
+                text.push('}');
+            }
+            Some(Parsed::Warn {
+                secs,
+                rid,
+                key_index,
+                status,
+                detail,
+            }) => {
+                text.push_str("{\"kind\":\"warn\",\"secs\":");
+                text.push_str(&secs.to_string());
+                field_str(&mut text, "id", rid);
+                text.push_str(",\"key_index\":");
+                text.push_str(key_index);
+                text.push_str(",\"status\":");
+                num(&mut text, status);
+                field_str(&mut text, "detail", detail);
+                text.push('}');
+            }
+            Some(Parsed::Done {
+                secs,
+                rid,
+                ok,
+                status,
+                tail,
+            }) => {
+                text.push_str("{\"kind\":\"done\",\"secs\":");
+                text.push_str(&secs.to_string());
+                field_str(&mut text, "id", rid);
+                text.push_str(",\"ok\":");
+                text.push_str(if *ok { "true" } else { "false" });
+                text.push_str(",\"status\":");
+                num(&mut text, status);
+                field_str(&mut text, "tail", tail);
+                text.push('}');
+            }
+        }
+        text.push('}');
+    }
+    text.push_str(&format!(
+        "],\"count\":{},\"handover\":{},\"size\":{}}}",
+        out.entries.len(),
+        out.handover,
+        out.size
+    ));
+    text
+}
+
+// ---------------------------------------------------------------------------
+// Vault search scoring — mirror of atlas/vault.py::search's token-overlap
+// ranking over indexed chunks (the operator-memory search in store.py is
+// the same shape but capped at 1,000 small rows / ~8 ms, so a spawn
+// cannot win there; the vault scan is up to 20,000 chunks and measured
+// ~1 s of Python regex tokenisation over 16 MB on the VPS).
+//
+// Protocol (stdin, binary): a header line
+//   vaultsearch <limit> <query_len> <n_rows>\n
+// then the query bytes, then per row a header line
+//   <path_len> <heading_len> <chunk_len>\n
+// followed by the three fields' raw UTF-8 bytes. Length-prefixing keeps
+// the client's payload build at memcpy speed (no JSON escaping of chunk
+// text). Output: {"hits":[[row_index,score],...]} in ranked order, or
+// {"__fallback__":true}. Snippet/citation building stays in Python.
+//
+// _tokens is [a-z0-9]{3,} over lower(): a non-ASCII char is a separator
+// exactly unless its lowercase contains an ASCII alphanumeric (İ -> i,
+// K -> k), which declines. Accented letters, emoji and punctuation are
+// separators in both implementations.
+// ---------------------------------------------------------------------------
+
+const VAULT_MAX_INPUT_BYTES: usize = 256 * 1024 * 1024;
+const VAULT_MAX_ROWS: usize = 20_000;
+const VAULT_MAX_FIELD_BYTES: usize = 4 * 1024 * 1024;
+
+fn vault_exotic(text: &str) -> bool {
+    // Fast path: pure ASCII can never lower into a different token.
+    !text.is_ascii()
+        && text
+            .chars()
+            .any(|c| !c.is_ascii() && c.to_lowercase().any(|l| l.is_ascii_alphanumeric()))
+}
+
+/// Query tokens ([a-z0-9]{3,} over lower(query)), deduplicated.
+fn vault_query_tokens(query: &str) -> Vec<Vec<u8>> {
+    let bytes = query.as_bytes();
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphanumeric() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_alphanumeric() {
+                i += 1;
+            }
+            if i - start >= 3 {
+                let tok: Vec<u8> = bytes[start..i]
+                    .iter()
+                    .map(|b| b.to_ascii_lowercase())
+                    .collect();
+                if !out.contains(&tok) {
+                    out.push(tok);
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Mark query tokens present in `field` ([a-z0-9]{3,} over lower(field);
+/// non-ASCII bytes are separators, exotic chars declined earlier).
+/// Byte scan + linear compare against the (small) query set: hashing
+/// every token of every chunk cost more than the scan itself.
+fn vault_mark_field(
+    field: &str,
+    query: &[Vec<u8>],
+    seen: &mut [bool],
+    marked: &mut Vec<usize>,
+) -> bool {
+    let bytes = field.as_bytes();
+    let mut any = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphanumeric() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_alphanumeric() {
+                i += 1;
+            }
+            let tok = &bytes[start..i];
+            if tok.len() >= 3 {
+                for (qi, qt) in query.iter().enumerate() {
+                    if qt.len() == tok.len()
+                        && qt
+                            .iter()
+                            .zip(tok.iter())
+                            .all(|(a, b)| *a == b.to_ascii_lowercase())
+                    {
+                        any = true;
+                        if !seen[qi] {
+                            seen[qi] = true;
+                            marked.push(qi);
+                        }
+                        break;
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    any
+}
+
+fn parse_header_usize(bytes: &[u8]) -> Option<usize> {
+    if bytes.is_empty() || bytes.len() > 10 {
+        return None;
+    }
+    let mut value: usize = 0;
+    for b in bytes {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        value = value.checked_mul(10)?.checked_add((b - b'0') as usize)?;
+    }
+    Some(value)
+}
+
+/// Ranked (row_index, score) hits, or None for malformed input.
+fn vault_search(input: &[u8]) -> FResult<Option<Vec<(usize, i64)>>> {
+    fn read_line<'a>(input: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
+        let start = *pos;
+        while *pos < input.len() && input[*pos] != b'\n' {
+            *pos += 1;
+            if *pos - start > 128 {
+                return None;
+            }
+        }
+        if *pos >= input.len() {
+            return None;
+        }
+        let line = &input[start..*pos];
+        *pos += 1;
+        Some(line)
+    }
+    let mut pos = 0usize;
+    let Some(header) = read_line(input, &mut pos) else {
+        return Ok(None);
+    };
+    let parts: Vec<&[u8]> = header.split(|b| *b == b' ').collect();
+    if parts.len() != 4 || parts[0] != b"vaultsearch" {
+        return Ok(None);
+    }
+    let (Some(limit), Some(query_len), Some(n_rows)) = (
+        parse_header_usize(parts[1]),
+        parse_header_usize(parts[2]),
+        parse_header_usize(parts[3]),
+    ) else {
+        return Ok(None);
+    };
+    if limit > 1000 || n_rows > VAULT_MAX_ROWS || query_len > VAULT_MAX_FIELD_BYTES {
+        return Ok(None);
+    }
+    fn take<'a>(input: &'a [u8], pos: &mut usize, len: usize) -> Option<&'a [u8]> {
+        if len > VAULT_MAX_FIELD_BYTES || *pos + len > input.len() {
+            return None;
+        }
+        let slice = &input[*pos..*pos + len];
+        *pos += len;
+        Some(slice)
+    }
+    let Some(query_bytes) = take(input, &mut pos, query_len) else {
+        return Ok(None);
+    };
+    let Ok(query) = std::str::from_utf8(query_bytes) else {
+        return Err(Fallback);
+    };
+    if vault_exotic(query) {
+        return Err(Fallback);
+    }
+    let query_tokens = vault_query_tokens(query);
+    let n_query = query_tokens.len();
+    let mut scored: Vec<(usize, i64)> = Vec::new();
+    let mut seen: Vec<bool> = vec![false; n_query];
+    let mut marked: Vec<usize> = Vec::new();
+    for row_idx in 0..n_rows {
+        let Some(line) = read_line(input, &mut pos) else {
+            return Ok(None);
+        };
+        let lens: Vec<&[u8]> = line.split(|b| *b == b' ').collect();
+        if lens.len() != 3 {
+            return Ok(None);
+        }
+        let (Some(path_len), Some(heading_len), Some(chunk_len)) = (
+            parse_header_usize(lens[0]),
+            parse_header_usize(lens[1]),
+            parse_header_usize(lens[2]),
+        ) else {
+            return Ok(None);
+        };
+        let (Some(path_b), Some(heading_b), Some(chunk_b)) = (
+            take(input, &mut pos, path_len),
+            take(input, &mut pos, heading_len),
+            take(input, &mut pos, chunk_len),
+        ) else {
+            return Ok(None);
+        };
+        let (Ok(path), Ok(heading), Ok(chunk)) = (
+            std::str::from_utf8(path_b),
+            std::str::from_utf8(heading_b),
+            std::str::from_utf8(chunk_b),
+        ) else {
+            return Err(Fallback);
+        };
+        if vault_exotic(path) || vault_exotic(heading) || vault_exotic(chunk) {
+            return Err(Fallback);
+        }
+        // overlap = |q & tokens(chunk + " " + heading + " " + path)|;
+        // the space joins make per-field tokenisation equivalent.
+        marked.clear();
+        vault_mark_field(chunk, &query_tokens, &mut seen, &mut marked);
+        vault_mark_field(heading, &query_tokens, &mut seen, &mut marked);
+        let title_hit = vault_mark_field(path, &query_tokens, &mut seen, &mut marked);
+        let overlap = marked.len() as i64;
+        for &qi in &marked {
+            seen[qi] = false;
+        }
+        if n_query > 0 && overlap == 0 {
+            continue;
+        }
+        let score = overlap + if title_hit { 3 } else { 0 };
+        scored.push((row_idx, score));
+    }
+    if pos != input.len() {
+        return Ok(None);
+    }
+    // Python sorted(..., reverse=True) is stable: ties keep row order.
+    scored.sort_by(|a, b| b.1.cmp(&a.1));
+    scored.truncate(limit);
+    Ok(Some(scored))
+}
+
+fn render_vault_hits(hits: &[(usize, i64)]) -> String {
+    let mut text = String::from("{\"hits\":[");
+    for (i, (idx, score)) in hits.iter().enumerate() {
+        if i > 0 {
+            text.push(',');
+        }
+        text.push_str(&format!("[{},{}]", idx, score));
+    }
+    text.push_str("]}");
+    text
+}
+
+// ---------------------------------------------------------------------------
 // JSON output + CLI
 // ---------------------------------------------------------------------------
 
@@ -2380,8 +3635,60 @@ fn main() {
                 }
             }
         }
+        Some("logtail") => {
+            let stdin = io::stdin();
+            let mut lines = stdin.lock().lines();
+            let Some(Ok(line)) = lines.next() else {
+                std::process::exit(2);
+            };
+            let Ok(Some(value)) = loads(&line) else {
+                std::process::exit(2);
+            };
+            let (Some(path), Some(max_lines), Some(max_bytes)) = (
+                value.get("path").and_then(Value::as_str),
+                value.get("max_lines"),
+                value.get("max_bytes"),
+            ) else {
+                std::process::exit(2);
+            };
+            let (Value::Num(Num::Int(max_lines)), Value::Num(Num::Int(max_bytes))) =
+                (max_lines, max_bytes)
+            else {
+                std::process::exit(2);
+            };
+            if !(0..=100_000).contains(max_lines) || !(1..=67_108_864).contains(max_bytes) {
+                std::process::exit(2);
+            }
+            match logtail_collect(path, *max_lines, *max_bytes as u64) {
+                Ok(out_data) => {
+                    let _ = writeln!(out, "{}", render_logtail(&out_data));
+                }
+                Err(Fallback) => {
+                    let _ = writeln!(out, "{FALLBACK_LINE}");
+                }
+            }
+        }
+        Some("vaultsearch") => {
+            let mut input = Vec::new();
+            let read = io::stdin()
+                .lock()
+                .take((VAULT_MAX_INPUT_BYTES + 1) as u64)
+                .read_to_end(&mut input);
+            if read.is_err() || input.len() > VAULT_MAX_INPUT_BYTES {
+                std::process::exit(2);
+            }
+            match vault_search(&input) {
+                Ok(Some(hits)) => {
+                    let _ = writeln!(out, "{}", render_vault_hits(&hits));
+                }
+                Ok(None) => std::process::exit(2),
+                Err(Fallback) => {
+                    let _ = writeln!(out, "{FALLBACK_LINE}");
+                }
+            }
+        }
         _ => {
-            eprintln!("usage: atlas-cli-helper health|meta <claude|codex|pi>|codex-index|tokens");
+            eprintln!("usage: atlas-cli-helper health|meta <claude|codex|pi>|codex-index|tokens|logtail|vaultsearch");
             std::process::exit(2);
         }
     }
@@ -2699,4 +4006,145 @@ mod tests {
         assert_eq!(universal_lines(""), Vec::<String>::new());
         assert_eq!(universal_lines("a\n"), vec!["a\n"]);
     }
+    #[test]
+    fn logtail_redact_and_collapse() {
+        assert_eq!(redact_str("key sk-abcdefgh1234 end"), "key «redacted» end");
+        assert_eq!(redact_str("sk-short"), "sk-short");
+        assert_eq!(
+            redact_str("Authorization: Bearer abcdefgh1234"),
+            "«redacted»"
+        );
+        assert_eq!(redact_str("api_key='xyz123'"), "«redacted»'");
+        // Bearer group backtracks when no token follows it.
+        assert_eq!(redact_str("authorization= bearer "), "«redacted» ");
+        assert_eq!(redact_str("bearer abcdefgh1234"), "«redacted»");
+        assert_eq!(redact_str("xbearer abcdefgh1234"), "xbearer abcdefgh1234");
+        assert_eq!(
+            collapse_key("req=abcdef1234567 status=500 attempt 12 deadbeefcafe"),
+            "req=## status=# attempt # #|500"
+        );
+        assert_eq!(normalize_level("WARN", "plain"), "WARNING");
+        assert_eq!(normalize_level("INFO", "status=429 retry"), "WARNING");
+        assert_eq!(normalize_level("INFO", "status=500"), "ERROR");
+        assert_eq!(normalize_level("SUCCESS", "status=500"), "SUCCESS");
+        assert_eq!(normalize_level("", "plain"), "INFO");
+    }
+
+    #[test]
+    fn logtail_entry_shapes() {
+        let e = log_entry(
+            "11:57:05  INFO    ▶ fb34f0 OPENAI baidu/ernie-5.5:free provider=openrouter STREAM",
+        )
+        .unwrap();
+        match e.parsed {
+            Some(Parsed::Start {
+                provider,
+                format,
+                model,
+                stream,
+                ..
+            }) => {
+                assert_eq!(provider, "openrouter");
+                assert_eq!(format, "OPENAI");
+                assert_eq!(model, "baidu/ernie-5.5:free");
+                assert!(stream);
+            }
+            _ => panic!("expected start"),
+        }
+        // Warn trailing-whitespace backtrack: (.+) keeps one space.
+        let e = log_entry("11:37:55  WARNING req=2b9ecc key_idx=23   ").unwrap();
+        match e.parsed {
+            Some(Parsed::Warn { detail, status, .. }) => {
+                assert_eq!(detail, " ");
+                assert_eq!(status, None);
+            }
+            _ => panic!("expected warn"),
+        }
+        // Done without status: tail is the first non-ws run.
+        let e = log_entry("11:57:07  SUCCESS ✓ fb34f0 OPENAI/model").unwrap();
+        match e.parsed {
+            Some(Parsed::Done {
+                ok, status, tail, ..
+            }) => {
+                assert!(ok);
+                assert_eq!(status, None);
+                assert_eq!(tail, "OPENAI/model");
+            }
+            _ => panic!("expected done"),
+        }
+        // Error body: raw msg is summarised, never the body.
+        let e = log_entry(
+            "11:38:31  ERROR   req=36edb7 upstream_error_body status=400 body={\"type\":\"bad\",\"message\":\"nope\",\"prompt\":\"secret text\"}",
+        )
+        .unwrap();
+        let raw = e.raw.expect("raw");
+        assert!(raw.msg.contains("\"type\":\"bad\""));
+        assert!(!raw.msg.contains("secret text"));
+        assert_eq!(raw.level, "ERROR");
+        // Non-ASCII alphanumeric declines; symbols do not.
+        assert!(log_entry("11:57:05  INFO    ▶ fb34f0 OPENAI modél STREAM").is_err());
+        assert!(log_entry("").unwrap().parsed.is_none());
+    }
+
+    #[test]
+    fn logtail_window_and_handover() {
+        let mut body = String::new();
+        for i in 0..10 {
+            body.push_str(&format!("11:57:0{}  INFO    req={:06x} key_idx=1 status=200\n", i, i));
+        }
+        body.push_str("11:57:09  INFO    partial-no-newline");
+        let path = write_temp("logtail.log", &body);
+        let out = logtail_collect(&path, 3, 16 * 1024 * 1024).unwrap();
+        assert_eq!(out.entries.len(), 3);
+        // Handover is just past the last complete line's newline.
+        assert_eq!(out.handover as usize, body.rfind('\n').unwrap() + 1);
+        assert_eq!(out.size as usize, body.len());
+        let out = logtail_collect(&path, 4000, 16 * 1024 * 1024).unwrap();
+        assert_eq!(out.entries.len(), 10);
+    }
+
+    #[test]
+    fn vault_search_ranking_and_decline() {
+        fn payload(query: &str, rows: &[(&str, &str, &str)], limit: usize) -> Vec<u8> {
+            let mut out = format!(
+                "vaultsearch {} {} {}\n",
+                limit,
+                query.len(),
+                rows.len()
+            )
+            .into_bytes();
+            out.extend(query.as_bytes());
+            for (path, heading, chunk) in rows {
+                out.extend(
+                    format!("{} {} {}\n", path.len(), heading.len(), chunk.len()).as_bytes(),
+                );
+                out.extend(path.as_bytes());
+                out.extend(heading.as_bytes());
+                out.extend(chunk.as_bytes());
+            }
+            out
+        }
+        let rows = [
+            ("notes/atlas.md", "Rust", "atlas rust proxy"),
+            ("notes/other.md", "Other", "atlas only here"),
+            ("notes/none.md", "None", "nothing relevant"),
+            ("notes/rust.md", "Rust", "rust rust rust"),
+        ];
+        let hits = vault_search(&payload("atlas rust", &rows, 8))
+            .unwrap()
+            .unwrap();
+        // Row0: overlap2+title3=5; row3: overlap1+title3=4; row1: 1.
+        assert_eq!(hits, vec![(0, 5), (3, 4), (1, 1)]);
+        // Empty query: every row scores 0, stable order, limit applied.
+        let hits = vault_search(&payload("", &rows, 2)).unwrap().unwrap();
+        assert_eq!(hits, vec![(0, 0), (1, 0)]);
+        // Accented letters are separators in both; İ declines.
+        let rows2 = [("n.md", "Café", "café atlas")];
+        assert!(vault_search(&payload("atlas", &rows2, 8)).unwrap().is_some());
+        let rows3 = [("n.md", "x", "İstanbul atlas")];
+        assert!(vault_search(&payload("atlas", &rows3, 8)).is_err());
+        // Malformed input is None (client falls back), never a guess.
+        assert!(vault_search(b"garbage").unwrap().is_none());
+    }
+
 }

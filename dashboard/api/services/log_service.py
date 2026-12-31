@@ -18,7 +18,10 @@ Line shapes it understands (from proxy/prettylog.py + routes.py):
 """
 from __future__ import annotations
 
+import json
+import os
 import re
+import subprocess
 import threading
 import time
 from collections import OrderedDict, deque
@@ -232,6 +235,244 @@ def parse_line(line: str) -> dict[str, Any] | None:
 
 
 # ---------------------------------------------------------------------------
+# Rust log-tail backfill (phase 5) — flag off by default, Python fallback
+#
+# ATLAS_RUST_LOG_TAIL=1 swaps the backfill batch parse above for one
+# spawn of the atlas-cli-helper `logtail` subcommand
+# (rust/crates/atlas-cli-helper), which replicates backfill's byte-window
+# selection plus _ingest's raw entry and parse_line exactly, or declines
+# with {"__fallback__": true} for input it cannot reproduce bit-for-bit
+# (invalid UTF-8, a non-ASCII alphanumeric char, an over-long line/digit
+# run). Anything else — flag off (no spawn, no stat), a small backfill
+# (spawn overhead would eat the win), binary missing, timeout, non-zero
+# exit, malformed/shape-mismatched output, or a raw/detail field that is
+# not already redacted — also falls back, so the dashboard is identical
+# either way and rollback is flag off. ATLAS_RUST_CLI_HELPER_BIN overrides
+# the binary (same helper as phases 3-4); default
+# <repo>/rust/bin/atlas-cli-helper. The helper returns raw HH:MM:SS
+# seconds; _wallclock (one snapshot for the batch) and record assembly
+# stay here. Poll() is unchanged: incremental lines are few, a spawn per
+# poll cannot win. Env is read on every call.
+# ---------------------------------------------------------------------------
+
+RUST_LOG_TAIL_FLAG_ENV = "ATLAS_RUST_LOG_TAIL"
+RUST_LOG_TAIL_BIN_ENV = "ATLAS_RUST_CLI_HELPER_BIN"
+_RUST_LOG_TAIL_TIMEOUT_S = 10.0
+_RUST_LOG_TAIL_MIN_LINES = 256
+_RID_RE = re.compile(r"[0-9a-f]{4,12}")
+_WS_RE = re.compile(r"\s")
+# One search for "would redact() change this?" — a correct helper's
+# fields never match; a match means fall back to Python (safe either way).
+_SECRET_ANY = re.compile(
+    r"sk-[A-Za-z0-9_\-]{8,}|nvapi-[A-Za-z0-9_\-]{8,}"
+    r"|(?i:authorization|api[_-]?key)\s*[\x22\x27]?\s*[:=]\s*[\x22\x27]?"
+    r"(?:(?i:bearer)\s+)?[^\s\x22\x27,}]+"
+    r"|(?i:\bbearer\s+[A-Za-z0-9._\-~+/=]{8,})"
+)
+_MAX_SECS = 99 * 3600 + 99 * 60 + 99
+_PARSED_SHAPES = {
+    "start": {"kind", "secs", "id", "provider", "format", "model", "stream"},
+    "keyreq": {"kind", "secs", "id", "key_index", "status"},
+    "error": {"kind", "secs", "id", "status", "detail"},
+    "warn": {"kind", "secs", "id", "key_index", "status", "detail"},
+    "done": {"kind", "secs", "id", "ok", "status", "tail"},
+}
+
+
+def _rust_log_tail_binary() -> Path:
+    override = os.environ.get(RUST_LOG_TAIL_BIN_ENV, "")
+    if override:
+        return Path(override)
+    repo = Path(__file__).resolve().parents[3]
+    name = "atlas-cli-helper.exe" if os.name == "nt" else "atlas-cli-helper"
+    return repo / "rust" / "bin" / name
+
+
+def _valid_secs(value: Any) -> bool:
+    return (isinstance(value, int) and not isinstance(value, bool)
+            and 0 <= value <= _MAX_SECS)
+
+
+def _valid_count(value: Any) -> bool:
+    return (isinstance(value, int) and not isinstance(value, bool)
+            and value >= 0)
+
+
+def _valid_field(value: Any, max_len: int) -> bool:
+    return (isinstance(value, str) and len(value) <= max_len
+            and _WS_RE.search(value) is None)
+
+
+def _backfill_rust(
+    path: Path, max_lines: int, max_bytes: int
+) -> tuple[list[tuple[dict[str, Any] | None, dict[str, Any] | None]], int] | None:
+    """(entries, handover) from the Rust helper, or None for Python.
+
+    Entries are (raw, parsed) dicts in exactly the shapes _ingest
+    builds, timestamps already applied."""
+    if os.environ.get(RUST_LOG_TAIL_FLAG_ENV, "0") != "1":
+        return None
+    if max_lines < _RUST_LOG_TAIL_MIN_LINES:
+        return None
+    payload = json.dumps({
+        "path": str(path), "max_lines": max_lines, "max_bytes": max_bytes,
+    }) + "\n"
+    try:
+        proc = subprocess.run(
+            [str(_rust_log_tail_binary()), "logtail"],
+            input=payload,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=_RUST_LOG_TAIL_TIMEOUT_S,
+        )
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    lines = [line for line in proc.stdout.splitlines() if line.strip()]
+    if len(lines) != 1:
+        return None
+    try:
+        row = json.loads(lines[0])
+    except ValueError:
+        return None
+    if not isinstance(row, dict) or set(row) != {
+        "entries", "count", "handover", "size",
+    }:
+        return None  # includes the helper's {"__fallback__": true}
+    entries_raw, handover, size = row["entries"], row["handover"], row["size"]
+    if (
+        not isinstance(entries_raw, list)
+        or row["count"] != len(entries_raw)
+        or len(entries_raw) > max_lines
+        or not _valid_count(handover)
+        or not _valid_count(size)
+        or handover > size
+    ):
+        return None
+    # One _wallclock snapshot for the batch (the per-line reference is
+    # itself timing-dependent across a midnight boundary).
+    now = time.localtime()
+    base = time.mktime((now.tm_year, now.tm_mon, now.tm_mday, 0, 0, 0, 0, 0, -1))
+    now_epoch = time.time()
+
+    def wallclock(secs: int) -> float:
+        ts = base + secs
+        return ts - 86400 if ts > now_epoch + 60 else ts
+
+    entries: list[tuple[dict[str, Any] | None, dict[str, Any] | None]] = []
+    for item in entries_raw:
+        if not isinstance(item, dict) or set(item) != {"raw", "parsed"}:
+            return None
+        raw_in, parsed_in = item["raw"], item["parsed"]
+        raw: dict[str, Any] | None = None
+        if raw_in is not None:
+            if not isinstance(raw_in, dict) or set(raw_in) != {
+                "secs", "level", "msg", "ck",
+            }:
+                return None
+            level, msg, ck = raw_in["level"], raw_in["msg"], raw_in["ck"]
+            if (
+                not _valid_secs(raw_in["secs"])
+                or not _valid_field(level, 1024) or not level
+                or not isinstance(msg, str) or len(msg) > 8192
+                or not isinstance(ck, str) or len(ck) > 16384
+                or _SECRET_ANY.search(msg)  # never trust an unredacted field
+            ):
+                return None
+            raw = {
+                "ts": wallclock(raw_in["secs"]),
+                "level": level,
+                "msg": msg,
+                "_ck": (level, ck),
+            }
+        parsed: dict[str, Any] | None = None
+        if parsed_in is not None:
+            if not isinstance(parsed_in, dict):
+                return None
+            kind = parsed_in.get("kind")
+            if kind not in _PARSED_SHAPES or set(parsed_in) != _PARSED_SHAPES[kind]:
+                return None
+            if (
+                not _valid_secs(parsed_in["secs"])
+                or not isinstance(parsed_in["id"], str)
+                or _RID_RE.fullmatch(parsed_in["id"]) is None
+                or (raw_in is not None and raw_in["secs"] != parsed_in["secs"])
+            ):
+                return None
+            ts = wallclock(parsed_in["secs"])
+            rid = parsed_in["id"]
+            if kind == "start":
+                if (
+                    not _valid_field(parsed_in["provider"], 4096)
+                    or parsed_in["format"] not in ("", "OPENAI", "ANTHROPIC", "KILO")
+                    or not _valid_field(parsed_in["model"], 8192)
+                    or not parsed_in["model"]
+                    or not isinstance(parsed_in["stream"], bool)
+                ):
+                    return None
+                parsed = {
+                    "kind": kind, "ts": ts, "id": rid,
+                    "provider": parsed_in["provider"],
+                    "format": parsed_in["format"],
+                    "model": parsed_in["model"],
+                    "stream": parsed_in["stream"],
+                }
+            elif kind == "keyreq":
+                if not _valid_count(parsed_in["key_index"]) or not _valid_count(
+                    parsed_in["status"]
+                ):
+                    return None
+                parsed = {
+                    "kind": kind, "ts": ts, "id": rid,
+                    "key_index": parsed_in["key_index"],
+                    "status": parsed_in["status"],
+                }
+            elif kind in ("error", "warn"):
+                detail = parsed_in["detail"]
+                if (
+                    not isinstance(detail, str) or len(detail) > 300
+                    or _SECRET_ANY.search(detail)
+                ):
+                    return None
+                if kind == "error":
+                    if not _valid_count(parsed_in["status"]):
+                        return None
+                    parsed = {
+                        "kind": kind, "ts": ts, "id": rid,
+                        "status": parsed_in["status"], "detail": detail,
+                    }
+                else:
+                    if not _valid_count(parsed_in["key_index"]) or not (
+                        parsed_in["status"] is None
+                        or _valid_count(parsed_in["status"])
+                    ):
+                        return None
+                    parsed = {
+                        "kind": kind, "ts": ts, "id": rid,
+                        "key_index": parsed_in["key_index"],
+                        "status": parsed_in["status"], "detail": detail,
+                    }
+            else:  # done
+                if (
+                    not isinstance(parsed_in["ok"], bool)
+                    or not (parsed_in["status"] is None
+                            or _valid_count(parsed_in["status"]))
+                    or not _valid_field(parsed_in["tail"], 8192)
+                ):
+                    return None
+                parsed = {
+                    "kind": kind, "ts": ts, "id": rid,
+                    "ok": parsed_in["ok"],
+                    "status": parsed_in["status"],
+                    "tail": parsed_in["tail"],
+                }
+        entries.append((raw, parsed))
+    return entries, handover
+
+
+# ---------------------------------------------------------------------------
 # In-memory tail: a rolling window assembled from the file
 # ---------------------------------------------------------------------------
 class LogTail:
@@ -303,6 +544,7 @@ class LogTail:
         # parsed request lines is why ERROR filtering showed 0 — the
         # failures were exactly the lines parse_line claimed. Level is
         # normalised/upgraded here so filters mean what they say.
+        raw = None
         m = RE_GENERIC.match(line.rstrip("\n"))
         if m:
             msg = redact(m.group(5))[:300]
@@ -313,15 +555,27 @@ class LogTail:
                 msg = (f"req={eb.group(4)} upstream_error_body "
                        f"status={eb.group(5)} {summarize_error_body(eb.group(6))}")
             level = normalize_level(m.group(4), msg)
-            self._raw.append({
+            raw = {
                 "ts": _wallclock(_secs(m.group(1), m.group(2), m.group(3))),
                 "level": level,
                 "msg": msg,
                 # Collapse key computed ONCE on ingest, not for all
                 # 5,000 raw lines on every raw_lines() call/tick.
                 "_ck": (level, _collapse_key(msg)),
-            })
-        parsed = parse_line(line)
+            }
+        self._ingest_entry(raw, parse_line(line))
+
+    def _ingest_entry(
+        self,
+        raw: dict[str, Any] | None,
+        parsed: dict[str, Any] | None,
+    ) -> None:
+        """Assemble one line's (raw, parsed) entry into the tail state.
+
+        Shared by the Python _ingest above and the Rust backfill batch
+        (phase 5), so record assembly cannot diverge between them."""
+        if raw is not None:
+            self._raw.append(raw)
         if parsed is None:
             return
 
@@ -438,6 +692,13 @@ class LogTail:
             if size == 0:
                 self._open(offset=0)
                 return 0
+            rust = _backfill_rust(self.path, max_lines, self.MAX_BACKFILL_BYTES)
+            if rust is not None:
+                entries, handover = rust
+                for raw, parsed in entries:
+                    self._ingest_entry(raw, parsed)
+                self._open(offset=handover)
+                return len(entries)
             chunks: list[bytes] = []
             newlines = 0
             pos = size

@@ -1,6 +1,6 @@
 # Rust in Atlas — selective sidecars, not a rewrite
 
-Status: **checkpoint 5 (voice FFT + proxy live shadow + CLI helper + tokens), branch `feat/rust-reimplementation`.** All flags default off; live paths pure Python unless enabled. Python is reference + automatic fallback, and
+Status: **checkpoint 6 (voice FFT + proxy live shadow + CLI helper + tokens + log-tail/vault), branch `feat/rust-reimplementation`.** All flags default off; live paths pure Python unless enabled. Python is reference + automatic fallback, and
 rollback at every phase is "flag off".
 
 ## Why selective
@@ -308,6 +308,74 @@ stays off until dogfooded.
 
 1. Dogfood with `ATLAS_RUST_TOKENS=1`; zero fallbacks that weren't
    deliberate exotic input.
+2. Default-on only after that; auto-fallback stays forever.
+
+## Phase 5 — log-tail backfill + vault search scoring (this checkpoint)
+
+Inventory of the remaining named hot paths, measured on the VPS
+(loaded machine; medians, outputs verified identical where a Rust path
+exists), ranked by whether a sidecar spawn can actually win:
+
+| Area | Python cost measured | Verdict |
+|---|---|---|
+| Operator vault search (`atlas/vault.py::search`, ≤20k chunks) | ~0.95–1.4 s tokenising ~16 MB per query | **Done** — `vaultsearch` below (~2.9× end-to-end incl. payload build + spawn) |
+| Dashboard log tail (`log_service.LogTail.backfill`, 4,000 lines) | ~225–485 ms of regex/redact/collapse at boot | **Done** — `logtail` below (~1.3–2.2× end-to-end incl. spawn + JSON + validation) |
+| Dashboard session scan | phase 3 | Done; Hermes/OpenCode discovery is JSON/SQLite-shaped and small |
+| Operator memory search (`store.memory_search`, ≤1,000 rows) | ~8.5 ms | Not worth it: spawn + JSON of the rows costs more than the scan; stays Python |
+| Proxy routing/translation (`translation_pkg`, trim) | ~3 ms token-estimating/trimming 2,000 messages (`len()` is O(1); work is per-block, not per-char) | Not a sidecar: serialising a huge body to a helper loses. The win is raw-bytes serving, which is the phase-2 shadow's future gate, not a batch helper |
+| Voice VAD/resample | VAD is client-side + faster-whisper; resample/decode is ffmpeg; conditioning + AUDIO summary are phase 1 | Nothing left server-side worth a spawn (`_pcm16_samples`/`_audio_stats` are NumPy) |
+| Config/catalogue (`models.rank`/`filter_relevant`, provider config) | ~11 ms filter+rank of 500 models, cached, occasional | Not worth it: spawn + JSON of the catalogue eats the win |
+
+What shipped (both new subcommands of the existing stdlib-only
+`atlas-cli-helper`; no new crate/binary, build script unchanged):
+
+- `atlas-cli-helper logtail` — replicates `LogTail.backfill`'s
+  byte-window selection exactly (backward 64 KiB chunks,
+  newline/byte caps, first-partial-line drop, last-`max_lines` slice,
+  handover offset) plus `_ingest`'s raw entry (RE_GENERIC, redact,
+  error-body summarising, `normalize_level`, `_collapse_key`) and
+  `parse_line` (start/keyreq/error/warn/done, provider/stream rules).
+  Entries carry raw HH:MM:SS seconds; the client applies one
+  `_wallclock` snapshot for the batch and the shared record assembly
+  (`_ingest_entry`), so state handling cannot diverge. The regex
+  junctions are forced except the enumerated backtracks (warn's
+  `\s+ (.+)`, done's optional status, redact's bearer group). A line
+  with a non-ASCII alphanumeric char (Python `\w`/`\d`/`\b`/case
+  questions std cannot answer exactly), invalid UTF-8, or an over-long
+  line/digit run declines the whole batch with `{"__fallback__":true}`.
+- `dashboard/api/services/log_service.py` — client inside `backfill`.
+  `ATLAS_RUST_LOG_TAIL=1` enables it (default **off**: no spawn, no
+  stat); backfills under 256 lines stay Python (spawn overhead);
+  `ATLAS_RUST_CLI_HELPER_BIN` overrides the binary. Missing/garbage/
+  slow/shape-mismatched helper — including a raw/detail field that
+  still matches a secret pattern — falls back to the Python backfill.
+  `poll()` is unchanged: incremental lines are few.
+- `atlas-cli-helper vaultsearch` — token-overlap scoring for
+  `atlas/vault.py::search` over the indexed chunks: `_tokens`
+  (`[a-z0-9]{3,}` over `lower()`), overlap, +3 title boost, stable
+  ranking. Rows travel length-prefixed raw UTF-8 so the client's
+  payload build is memcpy-speed (no JSON escaping of chunk text);
+  snippet/citation building stays in Python. A char whose lowercase
+  contains an ASCII alphanumeric (İ, K) declines; accented letters and
+  emoji are separators in both implementations.
+- `dashboard/api/services/atlas/vault.py` — client inside `search`.
+  `ATLAS_RUST_VAULT_SEARCH=1` enables it (default **off**); chunk sets
+  under 64K chars stay Python; same binary override. Bad/missing/
+  declining helper or shape-mismatched hits fall back to the Python
+  scoring. Indexing and the DB fetch are unchanged.
+- `tests/test_rust_logtail_vault.py` — flag-off/small-input spawns
+  nothing, bad/missing/unredacted helpers fall back, decline markers
+  for exotic input, and (when cargo or a prebuilt binary is present)
+  real-helper parity: log corpus + window slicing + CRLF/partial tail
+  + generated 4,000-line backfill compared on raw/records/errors/
+  requests/raw_lines/summary, vault ranking over query shapes plus an
+  end-to-end `vault.search` over a >64K-char indexed vault. Parity
+  tests assert the Rust path actually ran.
+
+### Phase 5 exit criteria (before default-on)
+
+1. Dogfood with `ATLAS_RUST_LOG_TAIL=1` and `ATLAS_RUST_VAULT_SEARCH=1`;
+   zero fallbacks that weren't deliberate exotic input.
 2. Default-on only after that; auto-fallback stays forever.
 
 ## Non-goals
