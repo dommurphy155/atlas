@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["crates/atlas-voice-sidecar", "crates/atlas-proxy-sse", "crates/atlas-cli-helper", "crates/atlas-tui", "crates/atlas-dashboard"]
+members = ["crates/atlas-voice-sidecar", "crates/atlas-proxy-sse", "crates/atlas-cli-helper", "crates/atlas-tui", "crates/atlas-dashboard", "crates/atlas-proxy"]
 
-# Selective sidecars only, on by default (no enable flags). No
-# big-bang rewrite: Python stays the reference implementation and
-# the automatic fallback for every Rust component (rust/README.md).
+# Selective sidecars on by default (no enable flags), plus the
+# atlas-proxy daemon (big-bang Rust proxy, lane/rust-proxy-a): Python
+# proxy/ stays the reference until coordinator cutover.
 [profile.release]
 opt-level = 3
 strip = true

@@ -1,0 +1,20 @@
+[package]
+name = "atlas-proxy"
+version = "0.6.0"
+edition = "2021"
+description = "Atlas translation proxy daemon (Rust, Python proxy/ parity)"
+license = "MIT"
+
+[[bin]]
+name = "atlas-proxy"
+path = "src/main.rs"
+
+# axum/tokio/serde are already locked for atlas-dashboard; reqwest 0.12
+# (rustls) is in the local cargo registry cache, so this builds offline
+# after the one-time lockfile update.
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
