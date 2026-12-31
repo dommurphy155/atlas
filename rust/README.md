@@ -378,6 +378,40 @@ What shipped (both new subcommands of the existing stdlib-only
    zero fallbacks that weren't deliberate exotic input.
 2. Default-on only after that; auto-fallback stays forever.
 
+## Proxy serving daemon — measured, skipped
+
+A long-lived raw-byte Rust daemon serving the proxy SSE loop
+(Python keeps HTTP/upstream/headers/accounting, daemon transforms
+raw chunks into served bytes + ordered mark/observe/log actions,
+default-on with exact Python fallback on failure/decline) was built
+and parity-tested on a lane, then measured end-to-end through
+`_stream_forward` on the VPS (release binary, warm daemon, bodies
+asserted byte-identical; machine under parallel load, load avg
+~6.8, so absolute ms are inflated for both sides):
+
+| Scenario | Python median ms/stream | Daemon median ms/stream | Python CPU ms/stream | Daemon-path CPU ms/stream (Python + daemon) |
+|---|---|---|---|---|
+| Small: 20 frames, 3.4 KiB, 16 KiB chunks | 1.880 | 11.784 | 5.474 | 10.960 + 5.550 |
+| Large: 2,000 frames, 327 KiB, 16 KiB chunks | 248.620 | 290.369 | 236.346 | 151.804 + 111.333 |
+| Large: 2,000 frames, frame-per-chunk | 395.099 | 3,201.379 | 384.297 | 1,915.127 + 448.000 |
+
+Daemon spawn + first small stream measured 108.96 ms under the same
+load; daemon RSS 2.5 MiB (peak 2.7 MiB). The daemon was slower in
+every scenario and total CPU was higher in every scenario: IPC
+copies of every raw chunk and served byte, plus a sequential
+round-trip per upstream chunk, eat the Rust parse win — worst when
+a provider flushes per token (frame-per-chunk). The parse loop was
+never the user-visible bottleneck (provider network is), so a
+serving daemon that does not own the upstream/client sockets is
+low-value and high-risk for the live byte path.
+
+**Decision: skip.** The checkpoint that stands is phase 2 above:
+shadow analyzer + live tap, flag off by default, Python always
+serves. Revisit only if a daemon can own the sockets end-to-end
+(full proxy, TLS included) or recorded traffic proves large-chunk
+streams dominate enough for the parse win to survive IPC — and
+re-measure ms/stream before any default-on.
+
 ## Non-goals
 
 - No rewrite of dashboard, proxy routing, providers or onboarding.
