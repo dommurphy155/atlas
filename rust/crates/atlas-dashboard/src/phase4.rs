@@ -117,7 +117,7 @@ fn body_json(b: &Bytes) -> Result<Value, Response> {
 const SETTING_DEFAULTS: &[(&str, &str)] = &[
     ("atlas_brain_policy", "auto_free"), ("atlas_paid_allowlist", ""),
     ("atlas_paid_per_turn_cap_usd", "0.50"), ("atlas_paid_daily_cap_usd", "2.00"),
-    ("atlas_daily_token_cap", "0"), ("atlas_max_steps", "8"),
+    ("atlas_daily_token_cap", "0"), ("atlas_max_steps", "100"),
     ("atlas_delegate_wait_seconds", "75"),
     ("atlas_delegation_watch_timeout_seconds", "7200"),
     ("atlas_probe_enabled", "true"), ("atlas_kill_switch", "false"),
@@ -217,7 +217,7 @@ fn validate_settings(values: &Map<String, Value>) -> Result<Map<String, Value>, 
             | "atlas_whisper_vad_min_silence_ms" | "atlas_voice_pitch_hz" => {
                 let n: i64 = v.parse().map_err(|_| format!("{} must be an integer", key))?;
                 let (hi, lo) = match key.as_str() {
-                    "atlas_max_steps" => (20, 1),
+                    "atlas_max_steps" => (100, 1),
                     "atlas_delegate_wait_seconds" => (300, 0),
                     "atlas_delegation_watch_timeout_seconds" => (86400, 60),
                     "atlas_kokoro_blend_weight" => (100, 0),
@@ -1471,8 +1471,9 @@ fn voice_speed(settings: &Map<String, Value>) -> f64 {
         .unwrap_or(1.0).clamp(0.5, 2.0)
 }
 fn voice_pitch_hz(settings: &Map<String, Value>) -> i64 {
-    sget(settings, "atlas_voice_pitch_hz").parse::<i64>()
-        .unwrap_or(0).clamp(-50, 50)
+    // voice.py _pitch_hz: int(float(...)) truncates, then clamps.
+    sget(settings, "atlas_voice_pitch_hz").parse::<f64>()
+        .map(|f| f as i64).unwrap_or(0).clamp(-50, 50)
 }
 fn openai_voice_key(c: &Cfg) -> String {
     let env = envs("OPENAI_API_KEY", "");
@@ -1503,6 +1504,142 @@ fn venv_bin(c: &Cfg, name: &str) -> Option<String> {
     }
     crate::native::which(name).map(|p| p.to_string_lossy().into_owned())
 }
+/// voice.py _sentences: split on sentence-final punctuation,
+/// keeping the terminator (and any closing quote/bracket) attached.
+fn piper_sentences(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        cur.push(ch);
+        i += 1;
+        if matches!(ch, '.' | '!' | '?') {
+            while i < chars.len()
+                && (matches!(chars[i], '.' | '!' | '?')
+                    || matches!(chars[i], '"' | '\'' | ')' | ']'))
+            {
+                cur.push(chars[i]);
+                i += 1;
+            }
+            if !cur.trim().is_empty() {
+                parts.push(cur.trim().to_string());
+            }
+            cur = String::new();
+        }
+    }
+    if !cur.trim().is_empty() {
+        parts.push(cur.trim().to_string());
+    }
+    if parts.is_empty() {
+        vec![text.to_string()]
+    } else {
+        parts
+    }
+}
+
+/// voice.py _trim_piper_pcm: trim excess edge silence (threshold
+/// 260, keep 25ms lead / 45ms tail) and fade 5ms at both ends so
+/// sentence joins do not click.
+fn trim_piper_pcm(pcm: &[u8], sample_rate: i64) -> Vec<u8> {
+    let mut samples: Vec<i16> = pcm
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    if samples.is_empty() {
+        return Vec::new();
+    }
+    let threshold: i32 = 260;
+    let first = samples
+        .iter()
+        .position(|v| (*v as i32).abs() > threshold)
+        .unwrap_or(0);
+    let last = samples
+        .iter()
+        .rposition(|v| (*v as i32).abs() > threshold)
+        .unwrap_or(samples.len() - 1);
+    let lead = (sample_rate as f64 * 0.025) as usize;
+    let tail = (sample_rate as f64 * 0.045) as usize;
+    let start = first.saturating_sub(lead);
+    let end = (last + tail + 1).min(samples.len());
+    samples = samples[start..end].to_vec();
+    let fade = (samples.len() / 2).min((sample_rate as f64 * 0.005) as usize);
+    let n = samples.len();
+    for i in 0..fade {
+        let gain = i as f64 / fade.max(1) as f64;
+        samples[i] = (samples[i] as f64 * gain) as i16;
+        samples[n - 1 - i] = (samples[n - 1 - i] as f64 * gain) as i16;
+    }
+    samples.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// Split a Piper CLI WAV into (sample_rate, mono int16 PCM).
+fn wav_pcm(wav: &[u8]) -> Option<(i64, Vec<u8>)> {
+    if wav.len() < 44 || &wav[0..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut rate: i64 = 0;
+    let mut pos = 12usize;
+    while pos + 8 <= wav.len() {
+        let id = &wav[pos..pos + 4];
+        let size = u32::from_le_bytes(
+            wav[pos + 4..pos + 8].try_into().ok()?) as usize;
+        let body = pos + 8;
+        if id == b"fmt " && body + 16 <= wav.len() {
+            rate = u32::from_le_bytes(
+                wav[body + 4..body + 8].try_into().ok()?) as i64;
+        } else if id == b"data" {
+            let end = (body + size).min(wav.len());
+            if rate > 0 {
+                return Some((rate, wav[body..end].to_vec()));
+            }
+        }
+        pos = body + size + (size % 2);
+    }
+    None
+}
+
+fn build_wav(sample_rate: i64, pcm: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(44 + pcm.len());
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&(sample_rate as u32).to_le_bytes());
+    out.extend_from_slice(&((sample_rate * 2) as u32).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+    out.extend_from_slice(pcm);
+    out
+}
+
+// voice.py _piper_cache: 48-entry FIFO (hits do not reorder),
+// keyed by (stripped text, voice path, speed rounded to 3dp).
+// The synthesis lock mirrors _piper_lock serialising Piper work.
+type PiperCacheKey = (String, String, i64);
+fn piper_cache() -> &'static std::sync::Mutex<(
+    std::collections::HashMap<PiperCacheKey, Vec<u8>>,
+    Vec<PiperCacheKey>,
+)> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<(
+        std::collections::HashMap<PiperCacheKey, Vec<u8>>,
+        Vec<PiperCacheKey>,
+    )>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        std::sync::Mutex::new((std::collections::HashMap::new(), Vec::new()))
+    })
+}
+fn piper_synth_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> =
+        std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
 fn tts_piper_native(c: &Cfg, settings: &Map<String, Value>, text: &str,
                     speed: f64) -> Result<Vec<u8>, String> {
     let voice_path = piper_voice_path(c, settings);
@@ -1510,16 +1647,68 @@ fn tts_piper_native(c: &Cfg, settings: &Map<String, Value>, text: &str,
         return Err("piper voice not installed".into());
     }
     let bin = venv_bin(c, "piper").ok_or("piper not installed")?;
-    let argv = vec![bin, "-m".into(), voice_path,
-        "--length-scale".into(), format!("{}", 1.0 / speed)];
-    let out = crate::native::run_cmd(&argv, None, 60, 32 * 1024 * 1024,
-        &[], Some(text.as_bytes()))?;
-    if out.rc != 0 || out.out.is_empty() {
-        return Err(format!("piper exit {}: {}", out.rc,
-            String::from_utf8_lossy(&out.err).trim()
-                .chars().take(200).collect::<String>()));
+    let cache_key: PiperCacheKey = (
+        text.trim().to_string(),
+        voice_path.clone(),
+        (speed * 1000.0).round() as i64,
+    );
+    let _guard = piper_synth_lock().lock().unwrap();
+    if let Ok(cache) = piper_cache().lock() {
+        if let Some(audio) = cache.0.get(&cache_key) {
+            return Ok(audio.clone());
+        }
     }
-    Ok(out.out)
+    // Conversational prosody (voice.py SynthesisConfig): slightly
+    // brisker than stock, less pitch/duration noise, headroom
+    // below clipping. Sentence by sentence with trimmed edges and
+    // a 90ms breath between, exactly as _tts_piper_sync joins them.
+    // ONNX thread bounding is library-only in Python; the CLI leg
+    // caps OpenMP threads to the same 2 as the closest equivalent.
+    let length_scale = 0.94 / speed.max(0.5);
+    let sentences = piper_sentences(text);
+    let mut sample_rate: i64 = 0;
+    let mut pcm: Vec<u8> = Vec::new();
+    for (index, sentence) in sentences.iter().enumerate() {
+        // -f - is load-bearing: without it this piper CLI plays
+        // the audio / writes ./output.wav and stdout stays empty.
+        let argv = vec![bin.clone(), "-m".into(), voice_path.clone(),
+            "-f".into(), "-".into(),
+            "--length-scale".into(), format!("{length_scale}"),
+            "--noise-scale".into(), "0.58".into(),
+            "--noise-w-scale".into(), "0.72".into(),
+            "--volume".into(), "0.92".into(),
+            "--sentence-silence".into(), "0".into()];
+        let out = crate::native::run_cmd(&argv, None, 60,
+            32 * 1024 * 1024,
+            &[("OMP_NUM_THREADS", "2")],
+            Some(sentence.as_bytes()))?;
+        if out.rc != 0 || out.out.is_empty() {
+            return Err(format!("piper exit {}: {}", out.rc,
+                String::from_utf8_lossy(&out.err).trim()
+                    .chars().take(200).collect::<String>()));
+        }
+        let (rate, raw) = wav_pcm(&out.out)
+            .ok_or("piper returned no WAV audio")?;
+        sample_rate = rate;
+        pcm.extend_from_slice(&trim_piper_pcm(&raw, rate));
+        if index + 1 < sentences.len() {
+            pcm.extend(std::iter::repeat(0u8)
+                .take((rate as f64 * 0.09) as usize * 2));
+        }
+    }
+    if sample_rate <= 0 || pcm.is_empty() {
+        return Err("piper returned no audio".into());
+    }
+    let audio = build_wav(sample_rate, &pcm);
+    if let Ok(mut cache) = piper_cache().lock() {
+        cache.0.insert(cache_key.clone(), audio.clone());
+        cache.1.push(cache_key);
+        while cache.1.len() > 48 {
+            let evicted = cache.1.remove(0);
+            cache.0.remove(&evicted);
+        }
+    }
+    Ok(audio)
 }
 fn tts_edge_native(c: &Cfg, settings: &Map<String, Value>, text: &str,
                    speed: f64) -> Result<Vec<u8>, String> {
@@ -1540,9 +1729,12 @@ fn tts_edge_native(c: &Cfg, settings: &Map<String, Value>, text: &str,
     let tmp = std::env::temp_dir().join(format!(
         "atlas-edge-{}-{}.txt", std::process::id(), now()));
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    // Equals form is load-bearing: argparse reads a space-separated
+    // negative value ("--pitch -8Hz", every British preset) as a
+    // new option and exits 2. Same for a negative rate.
     let argv = vec![bin, "-f".into(), tmp.to_string_lossy().into_owned(),
-        "-v".into(), voice, "--rate".into(), rate,
-        "--pitch".into(), pitch];
+        "-v".into(), voice, format!("--rate={rate}"),
+        format!("--pitch={pitch}")];
     let res = crate::native::run_cmd(&argv, None, 30, 32 * 1024 * 1024,
         &[], None);
     let _ = std::fs::remove_file(&tmp);
@@ -2519,4 +2711,114 @@ pub(crate) fn routes() -> Router<App> {
         .route("/api/chat/atlas/voice/fillers", get(voice_fillers_h))
         .route("/api/chat/atlas/voice/filler/{index}", get(voice_filler_h))
         .route("/api/chat/atlas/voice/tts", post(voice_tts_h))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(pairs: &[(&str, &str)]) -> Map<String, Value> {
+        let mut m = Map::new();
+        for (k, v) in SETTING_DEFAULTS {
+            m.insert(k.to_string(), json!(v));
+        }
+        for (k, v) in pairs {
+            m.insert(k.to_string(), json!(v));
+        }
+        m
+    }
+
+    #[test]
+    fn trim_piper_pcm_removes_excess_silence() {
+        // Mirrors tests/test_atlas_voice.py TestPiperNaturalness.
+        let mut samples: Vec<i16> = vec![0; 22050];
+        samples.extend(vec![4000; 2205]);
+        samples.extend(vec![0; 22050]);
+        let pcm: Vec<u8> =
+            samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let trimmed = trim_piper_pcm(&pcm, 22050);
+        assert!(trimmed.len() > 2205 * 2 && trimmed.len() < 5000 * 2,
+            "{}", trimmed.len());
+        assert!(trim_piper_pcm(&[], 22050).is_empty());
+        // All silence: Python first=0/last=end, so untrimmed.
+        let silent = trim_piper_pcm(&vec![0u8; 44100], 22050);
+        assert_eq!(silent.len(), 44100);
+    }
+
+    #[test]
+    fn piper_sentences_split_like_python() {
+        assert_eq!(piper_sentences("One. Two! Three?"),
+                   vec!["One.", "Two!", "Three?"]);
+        assert_eq!(piper_sentences("No terminator"),
+                   vec!["No terminator"]);
+        assert_eq!(piper_sentences("Wait... really?! Yes."),
+                   vec!["Wait...", "really?!", "Yes."]);
+        assert_eq!(piper_sentences(""), vec![""]);
+    }
+
+    #[test]
+    fn wav_round_trip() {
+        let pcm: Vec<u8> = (0..100i16)
+            .flat_map(|v| v.to_le_bytes()).collect();
+        let wav = build_wav(22050, &pcm);
+        let (rate, back) = wav_pcm(&wav).unwrap();
+        assert_eq!(rate, 22050);
+        assert_eq!(back, pcm);
+        assert!(wav_pcm(b"not a wav").is_none());
+    }
+
+    #[test]
+    fn filler_key_tracks_chain_order_and_pitch() {
+        // Golden vector: voice.py _filler_key over the same
+        // default-filled settings with pitch -8 (Ryan butler preset).
+        let s = settings(&[("atlas_voice_pitch_hz", "-8")]);
+        assert_eq!(filler_key("One moment.", &s),
+                   "6828bc9a1b8200be19e4528238956506");
+        let s0 = settings(&[]);
+        assert_ne!(filler_key("One moment.", &s),
+                   filler_key("One moment.", &s0));
+        let pinned = settings(&[("atlas_voice_provider", "piper"),
+                                 ("atlas_voice_pitch_hz", "-8")]);
+        assert_ne!(filler_key("One moment.", &pinned),
+                   filler_key("One moment.", &s));
+    }
+
+    #[test]
+    fn edge_pitch_and_presets_validate() {
+        // Ryan -8Hz preset + 24-voice picker ids persist.
+        let clean = validate_settings(&settings(&[
+            ("atlas_edge_voice", "en-GB-RyanNeural"),
+            ("atlas_voice_pitch_hz", "-8"),
+            ("atlas_voice_speed", "1"),
+        ])).unwrap();
+        assert_eq!(clean["atlas_voice_pitch_hz"], json!("-8"));
+        for voice in ["en-GB-HollieNeural", "en-GB-OliverNeural",
+                      "en-US-AvaMultilingualNeural",
+                      "en-US-AndrewMultilingualNeural",
+                      "en-US-EmmaMultilingualNeural",
+                      "en-US-BrianMultilingualNeural"] {
+            let mut m = Map::new();
+            m.insert("atlas_edge_voice".into(), json!(voice));
+            assert!(validate_settings(&m).is_ok(), "{voice}");
+        }
+        let mut m = Map::new();
+        m.insert("atlas_voice_pitch_hz".into(), json!("-51"));
+        assert!(validate_settings(&m).is_err());
+        assert_eq!(voice_pitch_hz(&settings(
+            &[("atlas_voice_pitch_hz", "-8.9")])), -8);
+        assert_eq!(voice_pitch_hz(&settings(
+            &[("atlas_voice_pitch_hz", "99")])), 50);
+    }
+
+    #[test]
+    fn max_steps_default_and_validation_are_100() {
+        let s = settings(&[]);
+        assert_eq!(sget(&s, "atlas_max_steps"), "100");
+        let mut m = Map::new();
+        m.insert("atlas_max_steps".into(), json!("100"));
+        assert!(validate_settings(&m).is_ok());
+        m.insert("atlas_max_steps".into(), json!("101"));
+        assert!(validate_settings(&m).is_err());
+    }
 }

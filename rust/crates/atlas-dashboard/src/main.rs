@@ -59,6 +59,163 @@ async fn auth_status(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr
 async fn login(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>,Json(b):Json<Login>)->Response{let ip=client_ip(&h,&peer(ci));let wait=lockout(&app.cfg,&ip);if wait>0{let mut r=err(429,"Too many attempts. Try again later.");r.headers_mut().insert(header::RETRY_AFTER,wait.to_string().parse().unwrap());return r;}let Some((user,hash,email))=admin(&app.cfg)else{return err(409,"Not configured")};let ident=if !b.identifier.is_empty(){b.identifier}else if !b.username.is_empty(){b.username}else{b.email}.trim().to_lowercase();let ident_ok=!ident.is_empty()&&(ident==user.to_lowercase()||ident==email.to_lowercase());let ok=ident_ok&&PasswordHash::new(&hash).map(|ph|Argon2::default().verify_password(b.password.as_bytes(),&ph).is_ok()).unwrap_or(false);let x=conn(&app.cfg);let _=x.execute("INSERT INTO login_attempt(ts,ip,username,ok) VALUES(?,?,?,?)",params![now(),ip,&ident[..ident.len().min(120)],ok as i64]);let _=x.execute("DELETE FROM login_attempt WHERE ts<?",params![now()-86400]);if !ok{audit(&app.cfg,"login_failed","",&ip,"");return err(401,"Invalid credentials");}if let Some(old)=cookies(&h).get("atlas_session"){let _=x.execute("UPDATE sessions SET revoked=1 WHERE id=?",params![hash_token(old)]);}let ua=h.get(header::USER_AGENT).and_then(|v|v.to_str().ok()).unwrap_or("");let(sid,csrf)=create_session(&app.cfg,&ip,ua);audit(&app.cfg,"login_success",&user,&ip,"");let mut r=Json(json!({"ok":true,"csrf_token":csrf})).into_response();set_cookies(&mut r,&sid,&csrf,app.cfg.tls);r}
 async fn setup()->Response{err(410,"Atlas is not configured yet. Run the setup wizard on this machine (`atlas install` or `./install.sh`) to create the administrator, then reload this page.")}
 async fn logout(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>)->Response{let ip=client_ip(&h,&peer(ci));if let Some(sid)=cookies(&h).get("atlas_session"){let x=conn(&app.cfg);if x.execute("UPDATE sessions SET revoked=1 WHERE id=? AND revoked=0",params![hash_token(sid)]).unwrap_or(0)>0{audit(&app.cfg,"logout","",&ip,"");}}let mut r=Json(json!({"ok":true})).into_response();let s=if app.cfg.tls{"; Secure"}else{""};r.headers_mut().append(header::SET_COOKIE,format!("atlas_session=; expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Max-Age=0; Path=/; SameSite=strict{s}").parse().unwrap());r.headers_mut().append(header::SET_COOKIE,format!("atlas_csrf=; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; SameSite=strict{s}").parse().unwrap());r}
+// ---------------------------------------------------------------------------
+// Local-session token (TUI bootstrap) — deps.py + routers/auth.py parity.
+//
+// Loopback alone is not a credential: nginx and the Atlas tunnel also
+// peer from 127.0.0.1, and any local process could reach this port.
+// The caller must be direct loopback with NO tunnel/forwarding
+// markers AND present X-Atlas-Local-Token matching the 0600 token
+// file in the dashboard data dir (or the operator opted into
+// loopback-only trust via ATLAS_ALLOW_LOCAL_SESSION=1). Tunnel /
+// forwarding markers deny unconditionally, token or not.
+pub(crate) fn local_token_path(c:&Cfg)->PathBuf{
+    let explicit=envs("DASHBOARD_LOCAL_TOKEN_FILE","");
+    if !explicit.is_empty(){PathBuf::from(explicit)}else{c.data.join("local_token")}
+}
+/// Return the local-session token, generating it 0600 if absent.
+/// An existing token (>=32 chars) is kept and re-tightened to 0600;
+/// a missing/empty/short one is replaced atomically. A symlinked
+/// token path is refused outright (fail closed) rather than followed.
+pub(crate) fn ensure_local_token_at(path:&FsPath)->Result<String,String>{
+    use std::os::unix::fs::PermissionsExt as _;
+    if let Some(parent)=path.parent(){
+        if !parent.as_os_str().is_empty(){
+            std::fs::create_dir_all(parent).map_err(|e|e.to_string())?;
+            let _=std::fs::set_permissions(parent,std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    match std::fs::symlink_metadata(path){
+        Ok(md)=>{
+            if md.file_type().is_symlink()||!md.is_file(){
+                return Err(format!("local token path is not a regular file: {}",path.display()));
+            }
+            let existing=std::fs::read_to_string(path).map_err(|e|e.to_string())?;
+            let existing=existing.trim().to_string();
+            if existing.len()>=32{
+                let _=std::fs::set_permissions(path,std::fs::Permissions::from_mode(0o600));
+                return Ok(existing);
+            }
+        }
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{}
+        Err(e)=>return Err(e.to_string()),
+    }
+    let fresh=token();
+    let parent=path.parent().map(|p|p.to_path_buf()).unwrap_or_else(||PathBuf::from("."));
+    let tmp=parent.join(format!(".local_token.{}.{}.tmp",std::process::id(),uid()));
+    let write_tmp=||->Result<(),String>{
+        use std::io::Write as _;
+        let mut f=std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)
+            .map_err(|e|e.to_string())?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e|e.to_string())?;
+        f.write_all(fresh.as_bytes()).map_err(|e|e.to_string())?;
+        f.write_all(b"\n").map_err(|e|e.to_string())?;
+        f.sync_all().map_err(|e|e.to_string())?;
+        Ok(())
+    };
+    if let Err(e)=write_tmp(){
+        let _=std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e)=std::fs::rename(&tmp,path){
+        let _=std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    let _=std::fs::set_permissions(path,std::fs::Permissions::from_mode(0o600));
+    Ok(fresh)
+}
+pub(crate) fn ensure_local_token(c:&Cfg)->Result<String,String>{
+    ensure_local_token_at(&local_token_path(c))
+}
+fn ct_eq(a:&[u8],b:&[u8])->bool{
+    // hmac.compare_digest equivalent for our purposes.
+    let mut diff=(a.len()^b.len()) as u8;
+    for i in 0..a.len().max(b.len()){
+        diff|=a.get(i).copied().unwrap_or(0)^b.get(i).copied().unwrap_or(0);
+    }
+    diff==0
+}
+const PROXY_HEADERS:&[&str]=&[
+    "x-forwarded-for","x-real-ip","forwarded","via",
+    "x-forwarded-host","x-forwarded-proto","x-forwarded-port",
+    "x-forwarded-server","x-original-forwarded-for","x-client-ip",
+    "true-client-ip","cf-connecting-ip","x-cluster-client-ip",
+    // Atlas tunnel markers: the tunnel peers from loopback like
+    // nginx, so its stamps deny local trust exactly like
+    // forwarding headers.
+    "x-atlas-tunnel","x-atlas-client-ip",
+];
+pub(crate) fn has_proxy_header(h:&HeaderMap)->bool{
+    h.keys().any(|k|{
+        let n=k.as_str();
+        PROXY_HEADERS.contains(&n)||n.starts_with("x-forwarded-")
+    })
+}
+pub(crate) fn is_direct_loopback(peer_ip:&str,h:&HeaderMap)->bool{
+    peer_ip.parse::<std::net::IpAddr>().map(|ip|ip.is_loopback()).unwrap_or(false)
+        &&!has_proxy_header(h)
+}
+pub(crate) fn local_token_valid(c:&Cfg,h:&HeaderMap)->bool{
+    let supplied=h.get("x-atlas-local-token").and_then(|v|v.to_str().ok())
+        .unwrap_or("").trim();
+    if supplied.is_empty(){return false;}
+    // Unreadable token file: fail closed.
+    match ensure_local_token(c){
+        Ok(expected)=>ct_eq(supplied.as_bytes(),expected.as_bytes()),
+        Err(_)=>false,
+    }
+}
+pub(crate) fn local_session_allowed(c:&Cfg,peer_ip:&str,h:&HeaderMap)->bool{
+    if !is_direct_loopback(peer_ip,h){return false;}
+    if local_token_valid(c,h){return true;}
+    matches!(envs("ATLAS_ALLOW_LOCAL_SESSION","").trim().to_lowercase().as_str(),
+             "1"|"true"|"yes"|"on")
+}
+/// DB-backed fixed-window rate limit (deps.rate_limit /
+/// security.rate_limit_check): bucket rl:{ip}:{route}:{limit}:{window}.
+pub(crate) fn rate_limit_db(c:&Cfg,ip:&str,route:&str,limit:i64,window:i64)->Option<Response>{
+    let ts=now();
+    let ws=ts-ts.rem_euclid(window);
+    let key=format!("rl:{ip}:{route}:{limit}:{window}");
+    let x=conn(c);
+    let _=x.execute_batch("CREATE TABLE IF NOT EXISTS rate_limit(key TEXT NOT NULL,window_start INTEGER NOT NULL,count INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(key,window_start));");
+    let _=x.execute("INSERT INTO rate_limit(key,window_start,count) VALUES(?,?,1) ON CONFLICT(key,window_start) DO UPDATE SET count=count+1",params![key,ws]);
+    let _=x.execute("DELETE FROM rate_limit WHERE window_start<?",params![ts-3600]);
+    let count:i64=x.query_row("SELECT count FROM rate_limit WHERE key=? AND window_start=?",params![key,ws],|r|r.get(0)).unwrap_or(1);
+    if count>limit{
+        let mut r=err(429,"Rate limit exceeded. Try again later.");
+        r.headers_mut().insert(header::RETRY_AFTER,(ws+window-ts).max(1).to_string().parse().unwrap());
+        r.headers_mut().insert("x-ratelimit-limit",limit.to_string().parse().unwrap());
+        r.headers_mut().insert("x-ratelimit-remaining","0".parse().unwrap());
+        return Some(r);
+    }
+    None
+}
+/// Passwordless session for local clients holding the token (the
+/// TUI). Like every session, it needs no password reauth for any
+/// action. Cookies are never Secure: this session is minted over
+/// plain-HTTP loopback and a Secure cookie would never be sent
+/// back over http://127.0.0.1.
+async fn local_session(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>)->Response{
+    let peer_ip=peer(ci);
+    if !local_session_allowed(&app.cfg,&peer_ip,&h){
+        audit(&app.cfg,"local_session_denied","",&client_ip(&h,&peer_ip),"");
+        return err(403,"Local session denied");
+    }
+    if let Some(r)=rate_limit_db(&app.cfg,&client_ip(&h,&peer_ip),"/api/auth/local-session",10,60){
+        return r;
+    }
+    let Some((user,_,_))=admin(&app.cfg)else{return err(409,"Not configured")};
+    if let Some(old)=cookies(&h).get("atlas_session"){
+        let _=conn(&app.cfg).execute("UPDATE sessions SET revoked=1 WHERE id=?",params![hash_token(old)]);
+    }
+    let ua=h.get(header::USER_AGENT).and_then(|v|v.to_str().ok()).unwrap_or("");
+    let (sid,csrf)=create_session(&app.cfg,&peer_ip,ua);
+    audit(&app.cfg,"local_session",&user,&peer_ip,"");
+    let mut r=Json(json!({"ok":true,"csrf_token":csrf,"local":true,"username":user})).into_response();
+    set_cookies(&mut r,&sid,&csrf,false);
+    r
+}
 async fn me(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>)->Response{let ip=client_ip(&h,&peer(ci));let sess=match require(&app,&h,&ip){Ok(s)=>s,Err(r)=>return r};let(user,_,email)=admin(&app.cfg).unwrap_or(("admin".into(),"".into(),"".into()));let mut csrf=sess.csrf.clone();if csrf.is_empty(){csrf=token();let sid=cookies(&h).get("atlas_session").cloned().unwrap_or_default();let _=conn(&app.cfg).execute("UPDATE sessions SET csrf_token=? WHERE id=? AND revoked=0",params![csrf,hash_token(&sid)]);}let s=if app.cfg.tls{"; Secure"}else{""};cached(&h,json!({"username":user,"email":email,"session":{"created_at":sess.created,"expires_at":sess.expires,"ip":sess.ip},"csrf_token":csrf}),0,vec![("set-cookie".into(),format!("atlas_csrf={}; Max-Age={}; Path=/; SameSite=strict{s}",csrf,envi("DASHBOARD_SESSION_ABS",43200)))])}
 fn appearance_defaults()->Map<String,Value>{serde_json::from_value(json!({"theme":"atlas","accent":null,"font":"geist","textSize":1,"cursor":"default","glow":0.6,"density":"comfortable","background":null,"surface":null,"text":null,"border":null,"diffAdd":null,"diffDel":null,"diffAddBg":null,"diffDelBg":null,"bubble":null,"codeBg":null,"success":null,"warning":null,"error":null,"info":null,"radius":1,"sidebarWidth":248,"motion":"full"})).unwrap()}
 pub(crate) fn appearance_read(c:&Cfg)->Value{let x=conn(c);let _=x.execute_batch("CREATE TABLE IF NOT EXISTS appearance_state(id INTEGER PRIMARY KEY CHECK(id=1),appearance TEXT NOT NULL DEFAULT '{}',updated_at INTEGER NOT NULL DEFAULT 0);");let mut out=appearance_defaults();if let Ok(Some(raw))=x.query_row("SELECT appearance FROM appearance_state WHERE id=1",[],|r|r.get::<_,String>(0)).optional(){if let Ok(Value::Object(stored))=serde_json::from_str::<Value>(&raw){for(k,v)in stored{if out.contains_key(&k){out.insert(k,v);}}}}Value::Object(out)}
@@ -70,7 +227,7 @@ async fn asset(State(app):State<App>,Path(p):Path<String>,h:HeaderMap)->Response
 async fn spa(State(app):State<App>,uri:Uri,h:HeaderMap)->Response{let p=uri.path().trim_start_matches('/');if p=="api"||p=="atlas/api"||p.starts_with("api/")||p.starts_with("atlas/api/"){return err(404,"");}let target=app.cfg.dist.join(p);if !p.is_empty()&&target.is_file(){if let Ok(tb)=target.canonicalize(){if tb.starts_with(app.cfg.dist.canonicalize().unwrap_or(app.cfg.dist.clone())){let cache=if matches!(p,"sw.js"|"manifest.webmanifest"|"index.html"|"offline.html"){Some("no-cache, must-revalidate")}else{None};let mut r=static_file(&h,&tb,cache,p!="sw.js");if p=="sw.js"{r.headers_mut().insert("service-worker-allowed","/".parse().unwrap());}return r;}}}static_file(&h,&app.cfg.dist.join("index.html"),Some("no-cache, must-revalidate"),true)}
 
 pub(crate) fn rows_json(c:&Cfg,sql:&str)->Vec<Value>{let x=conn(c);let Ok(mut st)=x.prepare(sql)else{return vec![]};let cols:Vec<String>=st.column_names().iter().map(|s|s.to_string()).collect();let Ok(rs)=st.query_map([],|r|{let mut m=Map::new();for(i,k)in cols.iter().enumerate(){let v:Value=match r.get_ref(i).unwrap(){rusqlite::types::ValueRef::Null=>Value::Null,rusqlite::types::ValueRef::Integer(n)=>json!(n),rusqlite::types::ValueRef::Real(n)=>json!(n),rusqlite::types::ValueRef::Text(t)=>json!(String::from_utf8_lossy(t)),rusqlite::types::ValueRef::Blob(b)=>json!(b.len())};m.insert(k.clone(),v);}Ok(Value::Object(m))})else{return vec![]};rs.filter_map(|r|r.ok()).collect()}
-async fn sessions_list(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>,uri:Uri)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}let q=uri.query().unwrap_or("");let agent=q.split('&').find_map(|kv|kv.strip_prefix("agent=")).unwrap_or("").to_string();let limit:i64=q.split('&').find_map(|kv|kv.strip_prefix("limit=")).and_then(|v|v.parse().ok()).unwrap_or(20);let mut sessions=rows_json(&app.cfg,"SELECT id,agent,title,model,cwd,status,agent_ref,turn_id,permission_mode,effort,created_at,updated_at,owner,folder,archived FROM chat_session ORDER BY updated_at DESC LIMIT 200");if !agent.is_empty(){sessions.retain(|s|s["agent"].as_str()==Some(agent.as_str()));}let busy=phase3::busy_ids();for s in sessions.iter_mut(){if let Some(o)=s.as_object_mut(){let id=o["id"].as_str().unwrap_or("").to_string();o.insert("queued".into(),json!(phase3::queued_count(&id)));if busy.contains(&id){o.insert("status".into(),json!("busy"));}}}let mut discovered=if agent.is_empty(){phase3::discover_all(limit)}else{phase3::discover(&agent,limit)};let known:Vec<String>=sessions.iter().filter_map(|s|s["agent_ref"].as_str().map(|x|x.to_string())).collect();discovered.retain(|d|!known.contains(&d["id"].as_str().unwrap_or("").to_string()));sessions.extend(discovered);let busy_list=phase3::busy_ids();let total=sessions.len();let mut r=cached(&h,json!({"sessions":sessions,"busy":busy_list,"discovered":0,"discovery_error":"","has_more":false,"limit":limit,"offset":0,"owned":total,"stale":false,"total":total}),2,vec![]);r.headers_mut().insert(header::CACHE_CONTROL,"private, max-age=2, stale-while-revalidate=30".parse().unwrap());r}
+async fn sessions_list(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>,uri:Uri)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}let q=uri.query().unwrap_or("");let agent=q.split('&').find_map(|kv|kv.strip_prefix("agent=")).unwrap_or("").to_string();let limit:i64=q.split('&').find_map(|kv|kv.strip_prefix("limit=")).and_then(|v|v.parse().ok()).unwrap_or(20);let mut sessions=rows_json(&app.cfg,"SELECT id,agent,title,model,cwd,status,agent_ref,turn_id,permission_mode,effort,created_at,updated_at,owner,folder,archived FROM chat_session ORDER BY updated_at DESC LIMIT 200");if !agent.is_empty(){sessions.retain(|s|s["agent"].as_str()==Some(agent.as_str()));}let busy=phase3::busy_ids();for s in sessions.iter_mut(){if let Some(o)=s.as_object_mut(){let id=o["id"].as_str().unwrap_or("").to_string();o.insert("queued".into(),json!(phase3::queued_count(&id)));if busy.contains(&id){o.insert("status".into(),json!("active"));}}}let mut discovered=if agent.is_empty(){phase3::discover_all(limit)}else{phase3::discover(&agent,limit)};let known:Vec<String>=sessions.iter().filter_map(|s|s["agent_ref"].as_str().map(|x|x.to_string())).collect();discovered.retain(|d|!known.contains(&d["id"].as_str().unwrap_or("").to_string()));sessions.extend(discovered);let busy_list=phase3::busy_ids();let total=sessions.len();let mut r=cached(&h,json!({"sessions":sessions,"busy":busy_list,"discovered":0,"discovery_error":"","has_more":false,"limit":limit,"offset":0,"owned":total,"stale":false,"total":total}),2,vec![]);r.headers_mut().insert(header::CACHE_CONTROL,"private, max-age=2, stale-while-revalidate=30".parse().unwrap());r}
 async fn settings_get(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}Json(json!({"settings":phase3::merged_settings(&app.cfg)})).into_response()}
 async fn notifications_get(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}let notes=rows_json(&app.cfg,"SELECT * FROM chat_notification ORDER BY ts DESC LIMIT 200");let unread=notes.iter().filter(|n|n["read"].as_i64().unwrap_or(0)==0).count();Json(json!({"notifications":notes,"unread":unread})).into_response()}
 async fn folders_get(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}let home=envs("HOME","/root");let owner=phase3::owner_of(&app,&h);let mut recents:Vec<Value>=rows_json(&app.cfg,&format!("SELECT path FROM chat_recent_folder WHERE owner='{}' ORDER BY used_at DESC LIMIT 20",owner.replace('\'',""))).iter().map(|r|json!({"path":r["path"],"name":r["path"].as_str().unwrap_or("").rsplit('/').next().unwrap_or(""),"display":r["path"].as_str().unwrap_or("").replacen(&home,"~",1)})).collect();if recents.is_empty(){recents=rows_json(&app.cfg,"SELECT path FROM chat_recent_folder ORDER BY ts DESC LIMIT 20").iter().map(|r|json!({"path":r["path"],"name":r["path"].as_str().unwrap_or("").rsplit('/').next().unwrap_or(""),"display":r["path"].as_str().unwrap_or("").replacen(&home,"~",1)})).collect();}let project=format!("{}/project",home);let default=recents.first().and_then(|r|r["path"].as_str().map(|x|x.to_string())).unwrap_or_else(||if FsPath::new(&project).is_dir(){project}else{home.clone()});Json(json!({"username":envs("USER","root"),"home":home,"default":default,"recents":recents})).into_response()}
@@ -79,13 +236,86 @@ async fn agents_get(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>
 
 pub(crate) fn uid()->String{let mut b=[0u8;8];OsRng.fill_bytes(&mut b);hex(&b)}
 async fn session_create(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>,Json(b):Json<Value>)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}if let Err(r)=require_csrf(&app,&h){return r;}let agent=b["agent"].as_str().unwrap_or("");if !["atlas","claude","codex","hermes","opencode","pi"].contains(&agent){return err(400,&format!("unknown agent {:?} (expected one of: atlas, claude, codex, hermes, opencode, pi)",agent));}let id=uid();let ts=now();let owner=phase3::owner_of(&app,&h);let home=envs("HOME","/root");let cwd_in=b["cwd"].as_str().unwrap_or("");let cwd=if cwd_in.trim().is_empty(){let project=format!("{}/project",home);if FsPath::new(&project).is_dir(){project}else{home}}else{cwd_in.to_string()};let title_in=b["title"].as_str().unwrap_or("");let title=if title_in.is_empty(){format!("{} session",agent)}else{title_in.to_string()};let mode_in=b["permission_mode"].as_str().unwrap_or("");let mode=if mode_in.is_empty(){"approve_for_me"}else{mode_in};let model=b["model"].as_str().unwrap_or("");let effort=b["effort"].as_str().unwrap_or("");let x=conn(&app.cfg);phase3::ensure_schema(&app.cfg);let _=x.execute("INSERT INTO chat_session(id,agent,title,model,cwd,status,created_at,updated_at,permission_mode,effort,owner) VALUES(?,?,?,?,?,'idle',?,?,?,?,?)",params![id,agent,title,model,cwd,ts,ts,mode,effort,owner]);let _=x.execute("INSERT INTO chat_recent_folder(owner,path,ts,used_at) VALUES(?,?,?,?) ON CONFLICT(owner,path) DO UPDATE SET ts=excluded.ts,used_at=excluded.used_at",params![owner,cwd,ts,ts]);Json(json!({"session":{"id":id,"agent":agent,"title":title,"model":model,"cwd":cwd,"status":"idle","agent_ref":"","turn_id":"","permission_mode":mode,"effort":effort,"created_at":ts,"updated_at":ts}})).into_response()}
-async fn session_detail(State(app):State<App>,Path(sid):Path<String>,h:HeaderMap,ci:ConnectInfo<SocketAddr>)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}let safe=sid.replace('\'',"");let rows=rows_json(&app.cfg,&format!("SELECT * FROM chat_session WHERE id='{}'",safe));let Some(mut sess)=rows.into_iter().next()else{return err(404,"unknown session")};let msgs=rows_json(&app.cfg,&format!("SELECT * FROM chat_message WHERE session_id='{}' ORDER BY ts LIMIT 400",safe));let events=rows_json(&app.cfg,&format!("SELECT * FROM chat_event WHERE session_id='{}' ORDER BY seq LIMIT 1000",safe));if let Some(o)=sess.as_object_mut(){o.remove("owner");o.remove("archived");}if phase3::is_busy(&sid){if let Some(o)=sess.as_object_mut(){o.insert("status".into(),json!("busy"));}}cached(&h,json!({"session":sess,"messages":msgs,"events":events,"queued":phase3::queued_count(&sid)}),0,vec![])}
+async fn session_detail(State(app):State<App>,Path(sid):Path<String>,h:HeaderMap,ci:ConnectInfo<SocketAddr>)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}let safe=sid.replace('\'',"");let rows=rows_json(&app.cfg,&format!("SELECT * FROM chat_session WHERE id='{}'",safe));let Some(mut sess)=rows.into_iter().next()else{return err(404,"unknown session")};let msgs=rows_json(&app.cfg,&format!("SELECT * FROM chat_message WHERE session_id='{}' ORDER BY ts LIMIT 400",safe));let events=rows_json(&app.cfg,&format!("SELECT * FROM chat_event WHERE session_id='{}' ORDER BY seq LIMIT 1000",safe));if let Some(o)=sess.as_object_mut(){o.remove("owner");o.remove("archived");}if phase3::is_busy(&sid){if let Some(o)=sess.as_object_mut(){o.insert("status".into(),json!("active"));}}cached(&h,json!({"session":sess,"messages":msgs,"events":events,"queued":phase3::queued_count(&sid)}),0,vec![])}
 async fn session_message(State(app):State<App>,Path(sid):Path<String>,h:HeaderMap,ci:ConnectInfo<SocketAddr>,Json(b):Json<Value>)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}if let Err(r)=require_csrf(&app,&h){return r;}let owner=phase3::owner_of(&app,&h);match phase3::dispatch_message(&app.cfg,&sid,&b,&owner){Ok(v)=>Json(v).into_response(),Err((code,msg))=>err(code,&msg)}}
 async fn session_cancel(State(app):State<App>,Path(sid):Path<String>,h:HeaderMap,ci:ConnectInfo<SocketAddr>)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}if let Err(r)=require_csrf(&app,&h){return r;}let _=phase3::cancel_turn(&app.cfg,&sid).await;let _=conn(&app.cfg).execute("UPDATE chat_session SET status='done',updated_at=? WHERE id=?",params![now(),sid]);Json(json!({"ok":true})).into_response()}
 async fn session_delete(State(app):State<App>,Path(sid):Path<String>,h:HeaderMap,ci:ConnectInfo<SocketAddr>)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}if let Err(r)=require_csrf(&app,&h){return r;}let _=phase3::cancel_and_wait(&app.cfg,&sid,5).await;phase3::forget_session(&app.cfg,&sid).await;let x=conn(&app.cfg);let _=x.execute("DELETE FROM chat_message WHERE session_id=?",params![sid]);let _=x.execute("DELETE FROM chat_event WHERE session_id=?",params![sid]);let _=x.execute("DELETE FROM chat_session WHERE id=?",params![sid]);Json(json!({"ok":true})).into_response()}
 async fn chat_ws(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>,ws:WebSocketUpgrade)->Response{let ip=client_ip(&h,&peer(ci));let authed=require(&app,&h,&ip).is_ok();ws.on_upgrade(move|mut socket:WebSocket|async move{if !authed{let _=socket.send(Message::Close(Some(axum::extract::ws::CloseFrame{code:1008,reason:"".into()}))).await;return;}let mut rx=phase3::subscribe_frames();let mut subs:Vec<String>=vec![];loop{tokio::select!{msg=socket.recv()=>{match msg{Some(Ok(Message::Text(t)))=>{let v:Value=serde_json::from_str(&t).unwrap_or(json!({}));match v["t"].as_str().unwrap_or(""){"ping"=>{let _=socket.send(Message::Text(json!({"t":"pong"}).to_string().into())).await;}"subscribe"=>{let sid=v["sid"].as_str().unwrap_or("").to_string();let after=v["after"].as_i64().unwrap_or(0);if !subs.contains(&sid){subs.push(sid.clone());}for f in phase3::frames_since(&sid,after){let _=socket.send(Message::Text(f.to_string().into())).await;}let _=socket.send(Message::Text(json!({"t":"snapshot","sid":sid,"after":after}).to_string().into())).await;}"unsubscribe"=>{let sid=v["sid"].as_str().unwrap_or("");subs.retain(|x|x!=sid);}"terminal_input"=>{let tid=v["tid"].as_str().unwrap_or("");if let Some(d)=v["data"].as_str(){phase5::terminal_write(tid,d.as_bytes());}} _=>{}}}Some(Ok(Message::Ping(b)))=>{let _=socket.send(Message::Pong(b)).await;}Some(Ok(Message::Close(_)))|None=>break,_=>{}}}frame=rx.recv()=>{if let Ok(f)=frame{let sid=f["sid"].as_str().unwrap_or("").to_string();if sid.is_empty()||subs.contains(&sid)||subs.iter().any(|x|x=="__topics__"){if socket.send(Message::Text(f.to_string().into())).await.is_err(){break;}}}}}}})}
 pub(crate) fn host_only(v:&str)->String{let v=v.trim().to_lowercase();if v.starts_with('['){v[1..].split(']').next().unwrap_or("").into()}else{v.split(':').next().unwrap_or("").trim_end_matches('.').into()}}
 async fn guard(State(app):State<App>,req:Request<Body>,next:Next)->Response{let host=host_only(req.headers().get(header::HOST).and_then(|v|v.to_str().ok()).unwrap_or(""));if !host.is_empty()&&host!="testserver"&&!app.cfg.hosts.iter().any(|h|host_only(h)==host){return err(400,"Host not allowed");}if matches!(*req.method(),Method::POST|Method::PUT|Method::PATCH|Method::DELETE){if req.headers().get("sec-fetch-site").and_then(|v|v.to_str().ok())==Some("cross-site"){return err(403,"Cross-origin request blocked");}if let Some(origin)=req.headers().get(header::ORIGIN).and_then(|v|v.to_str().ok()){let oh=origin.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("");let oh=host_only(oh);if oh!=host&&host!="testserver"{return err(403,"Cross-origin request blocked");}}let path=req.uri().path().to_string();if path.starts_with("/api/"){let ct=req.headers().get(header::CONTENT_TYPE).and_then(|v|v.to_str().ok()).unwrap_or("").split(';').next().unwrap_or("").trim();let has=req.headers().get(header::CONTENT_LENGTH).and_then(|v|v.to_str().ok()).map(|v|v!="0").unwrap_or(false);if has&&ct!="application/json"&&!(path.ends_with("/voice/transcribe")||path.ends_with("/voice/transcribe/partial")){return err(415,"Content-Type must be application/json");}}}let req_method=req.method().clone();let req_path=req.uri().path().to_string();let rid=req.headers().get("x-request-id").and_then(|v|v.to_str().ok()).map(|s|s.to_string()).unwrap_or_else(||hex(&Sha256::digest(token().as_bytes()))[..16].into());let mut r=next.run(req).await;if r.status()==StatusCode::METHOD_NOT_ALLOWED{let mut e=err(405,"Method Not Allowed");e.headers_mut().insert(header::ALLOW,"GET".parse().unwrap());r=e;}else if r.status()==StatusCode::BAD_REQUEST&&req_path.starts_with("/api/")&&r.headers().get(header::CONTENT_TYPE).and_then(|v|v.to_str().ok()).map(|v|v.starts_with("text/plain")).unwrap_or(false){r=err(400,"The request data is invalid.");}let resp_status=r.status();let hh=r.headers_mut();hh.insert("x-request-id",rid.parse().unwrap());hh.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; script-src-attr 'none'; upgrade-insecure-requests;".parse().unwrap());hh.insert("x-content-type-options","nosniff".parse().unwrap());hh.insert("x-frame-options","DENY".parse().unwrap());hh.insert(header::REFERRER_POLICY,"no-referrer".parse().unwrap());hh.insert("cross-origin-opener-policy","same-origin".parse().unwrap());hh.insert("cross-origin-resource-policy","same-origin".parse().unwrap());hh.insert("cross-origin-embedder-policy","require-corp".parse().unwrap());hh.insert("permissions-policy","geolocation=(), microphone=(self), camera=(), payment=(), usb=(), magnetometer=(), gyroscope=(), accelerometer=(), autoplay=(), encrypted-media=(), fullscreen=(), gamepad=(), midi=(), picture-in-picture=(), publickey-credentials-get=(), screen-wake-lock=(), sync-xhr=(), xr-spatial-tracking=()".parse().unwrap());hh.insert("x-permitted-cross-domain-policies","none".parse().unwrap());hh.insert("x-dns-prefetch-control","off".parse().unwrap());hh.insert("x-download-options","noopen".parse().unwrap());hh.insert("x-xss-protection","0".parse().unwrap());if req_method!=Method::HEAD&&resp_status!=StatusCode::NOT_MODIFIED{let v=hh.get(header::VARY).and_then(|x|x.to_str().ok()).unwrap_or("").to_string();let nv=if v.is_empty(){"Accept-Encoding".to_string()}else{format!("{}, Accept-Encoding",v)};hh.insert(header::VARY,nv.parse().unwrap());}hh.insert(header::SERVER,"atlas".parse().unwrap());if app.cfg.tls{hh.insert(header::STRICT_TRANSPORT_SECURITY,"max-age=31536000; includeSubDomains; preload".parse().unwrap());}r}
-#[tokio::main] async fn main(){let c=cfg();init(&c);let app=App{cfg:c.clone(),rates:Arc::new(Mutex::new(HashMap::new()))};phase2::start_sampler(app.clone());let router=Router::new().route("/api/health",get(health)).route("/.well-known/security.txt",get(security_txt)).route("/api/auth/status",get(auth_status)).route("/api/setup/complete",post(setup)).route("/api/auth/login",post(login)).route("/api/auth/logout",post(logout)).route("/api/auth/me",get(me)).route("/api/appearance",get(appearance_get).post(appearance_post)).route("/api/chat/sessions",get(sessions_list).post(session_create)).route("/api/chat/settings",get(settings_get)).route("/api/chat/notifications",get(notifications_get)).route("/api/chat/folders",get(folders_get)).route("/api/chat/approval-rules",get(approval_rules_get)).route("/api/chat/agents",get(agents_get)).route("/api/chat/sessions/{sid}",get(session_detail).delete(session_delete)).route("/api/chat/sessions/{sid}/message",post(session_message)).route("/api/chat/sessions/{sid}/cancel",post(session_cancel)).route("/api/chat/ws",get(chat_ws)).merge(phase2::routes()).merge(phase3::routes()).merge(phase4::routes()).merge(phase5::routes()).merge(phase6::routes()).route("/assets/{*path}",get(asset)).fallback(spa).layer(middleware::from_fn_with_state(app.clone(),guard)).with_state(app);operator::ensure_watcher_service(&c);let listener=tokio::net::TcpListener::bind(("127.0.0.1",c.port)).await.unwrap();println!("atlas-dashboard rust listening on 127.0.0.1:{}",c.port);axum::serve(listener,router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();}
-#[cfg(test)] mod tests{use super::*;#[test]fn etag_and_host(){assert_eq!(host_only("Example.COM:8080"),"example.com");assert_eq!(hash_token("x").len(),64);}}
+#[tokio::main] async fn main(){let c=cfg();init(&c);if let Err(e)=ensure_local_token(&c){eprintln!("local-session token unavailable; TUI local login disabled until the data dir is writable: {e}");}let app=App{cfg:c.clone(),rates:Arc::new(Mutex::new(HashMap::new()))};phase2::start_sampler(app.clone());let router=Router::new().route("/api/health",get(health)).route("/.well-known/security.txt",get(security_txt)).route("/api/auth/status",get(auth_status)).route("/api/setup/complete",post(setup)).route("/api/auth/login",post(login)).route("/api/auth/local-session",post(local_session)).route("/api/auth/logout",post(logout)).route("/api/auth/me",get(me)).route("/api/appearance",get(appearance_get).post(appearance_post)).route("/api/chat/sessions",get(sessions_list).post(session_create)).route("/api/chat/settings",get(settings_get)).route("/api/chat/notifications",get(notifications_get)).route("/api/chat/folders",get(folders_get)).route("/api/chat/approval-rules",get(approval_rules_get)).route("/api/chat/agents",get(agents_get)).route("/api/chat/sessions/{sid}",get(session_detail).delete(session_delete)).route("/api/chat/sessions/{sid}/message",post(session_message)).route("/api/chat/sessions/{sid}/cancel",post(session_cancel)).route("/api/chat/ws",get(chat_ws)).merge(phase2::routes()).merge(phase3::routes()).merge(phase4::routes()).merge(phase5::routes()).merge(phase6::routes()).route("/assets/{*path}",get(asset)).fallback(spa).layer(middleware::from_fn_with_state(app.clone(),guard)).with_state(app);operator::ensure_watcher_service(&c);let listener=tokio::net::TcpListener::bind(("127.0.0.1",c.port)).await.unwrap();println!("atlas-dashboard rust listening on 127.0.0.1:{}",c.port);axum::serve(listener,router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn etag_and_host() {
+        assert_eq!(host_only("Example.COM:8080"), "example.com");
+        assert_eq!(hash_token("x").len(), 64);
+    }
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(
+                axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                v.parse().unwrap(),
+            );
+        }
+        h
+    }
+    #[test]
+    fn direct_loopback_only() {
+        // tests/test_local_session.py parity.
+        let empty = HeaderMap::new();
+        assert!(is_direct_loopback("127.0.0.1", &empty));
+        assert!(is_direct_loopback("::1", &empty));
+        assert!(is_direct_loopback("127.0.0.53", &empty));
+        assert!(!is_direct_loopback("203.0.113.9", &empty));
+        assert!(!is_direct_loopback("192.168.1.5", &empty));
+        assert!(!is_direct_loopback("unknown", &empty));
+        for header in [
+            "x-forwarded-for", "x-real-ip", "forwarded", "via",
+            "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port",
+            "x-atlas-tunnel", "x-atlas-client-ip", "cf-connecting-ip",
+            "true-client-ip", "x-forwarded-server",
+            "x-original-forwarded-for", "x-client-ip",
+            "x-cluster-client-ip", "x-forwarded-anything",
+        ] {
+            assert!(
+                !is_direct_loopback(
+                    "127.0.0.1", &headers(&[(header, "203.0.113.9")])),
+                "{header}");
+        }
+        // Spoofed loopback XFF still denied.
+        assert!(!is_direct_loopback(
+            "127.0.0.1", &headers(&[("x-forwarded-for", "127.0.0.1")])));
+    }
+    #[test]
+    fn local_token_generated_0600_and_stable() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir()
+            .join(format!("atlas-local-token-test-{}", uid()));
+        let path = dir.join("data/local_token");
+        let token = ensure_local_token_at(&path).unwrap();
+        assert!(token.len() >= 32);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600);
+        assert_eq!(ensure_local_token_at(&path).unwrap(), token);
+        // Short token is replaced; symlinked path is refused.
+        std::fs::write(&path, "short\n").unwrap();
+        let replaced = ensure_local_token_at(&path).unwrap();
+        assert!(replaced.len() >= 32 && replaced != "short");
+        let link = dir.join("link_token");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(ensure_local_token_at(&link).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+    #[test]
+    fn ct_eq_semantics() {
+        assert!(ct_eq(b"abc", b"abc"));
+        assert!(!ct_eq(b"abc", b"abd"));
+        assert!(!ct_eq(b"abc", b"abcd"));
+        assert!(!ct_eq(b"", b"x"));
+    }
+}
 // Phase 2 read APIs appended in module scope via include pattern below.

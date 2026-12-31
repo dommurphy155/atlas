@@ -2920,16 +2920,44 @@ async fn probe_brain(c: &Cfg, cand: &phase4::Cand) -> bool {
         _ => false,
     }
 }
+/// loop.py loop detection: the same tool call (name + args, key
+/// order irrelevant) five times in a row stops the turn before the
+/// fifth repeat executes. Distinct calls reset the count, so a
+/// long legitimate chain is bounded only by the 100-step ceiling.
+#[derive(Default)]
+struct LoopDetector {
+    last_signature: String,
+    repeated: i64,
+}
+impl LoopDetector {
+    /// True when this call is the fifth identical repeat and the
+    /// turn must stop instead of executing it.
+    fn observe(&mut self, fn_name: &str, args: &Value) -> bool {
+        // serde_json::Map is key-sorted without preserve_order, so
+        // this is the sort_keys=True canonical form loop.py hashes.
+        let signature = hash_token(&json!([fn_name, args]).to_string());
+        self.repeated = if signature == self.last_signature {
+            self.repeated + 1
+        } else {
+            1
+        };
+        self.last_signature = signature;
+        self.repeated >= 5
+    }
+}
+
 pub(crate) async fn run_operator_turn(
     c: &Cfg, turn: &OperatorTurn, ctx: &mut phase3::TurnCtx,
 ) -> (String, String) {
     let settings = phase4::get_settings(c);
-    let mut max_steps: i64 = phase4::sget(&settings, "atlas_max_steps")
-        .parse().unwrap_or(8).clamp(1, 20);
+    // No small arbitrary step cap (the old voice cap was four): a
+    // turn may chain as many distinct tools as the job needs. The
+    // guards are loop detection below plus a high runaway ceiling
+    // (loop.py run_turn: max_steps = 100, setting not consulted).
+    let max_steps: i64 = 100;
     let lane = if matches!(turn.lane.as_str(), "voice" | "planner") {
         turn.lane.clone()
     } else { "planner".into() };
-    if lane == "voice" { max_steps = max_steps.min(4); }
     let fake = fake_brain_enabled();
     let (mut chain, boundary, public) = if fake {
         let cand = phase4::Cand {
@@ -3020,7 +3048,7 @@ pub(crate) async fn run_operator_turn(
         brain_model: candidate.model.clone(),
     };
     let lane_note = if lane == "voice" {
-        "Voice lane — this reply will be SPOKEN aloud on a call. Answer in at most two or three short, plain sentences (about 40 words). No markdown, lists, headings, code, URLs or emoji. Lead with the answer. Prefer one simple tool over a chain; if work will take a while, say what you have started in one sentence and stop."
+        "Voice lane — this reply will be SPOKEN aloud on a call. Answer like a person on a call: one or two short, natural sentences, contractions where they fit, about 35 words. No markdown, lists, headings, code, URLs or emoji. Lead with the answer. Prefer one simple tool over a chain; if work will take a while, say what you have started in one sentence and stop."
     } else {
         "Planner lane: you may chain tools for multi-step work."
     };
@@ -3072,6 +3100,8 @@ pub(crate) async fn run_operator_turn(
     let mut chain_idx = 0usize;
     let mut tool_parse_failures = 0i64;
     let mut probed: HashSet<String> = HashSet::new();
+    let mut loop_detector = LoopDetector::default();
+    let mut loop_stopped = false;
     let mut final_text = String::new();
     let mut step_no = 0i64;
     let mut exhausted = true;
@@ -3240,6 +3270,13 @@ pub(crate) async fn run_operator_turn(
                 }
             };
             tool_parse_failures = 0;
+            if loop_detector.observe(&fn_name, &args) {
+                loop_stopped = true;
+                ctx.handle(phase3::Ev { kind: "notice".into(),
+                    text: "Atlas stopped because it repeated the same tool call five times.".into(),
+                    ..Default::default() });
+                break;
+            }
             ctx.handle(phase3::Ev { kind: "tool_use".into(),
                 text: s(&call["id"]), name: display_name.clone(),
                 meta: clip(&json!({"args": args}).to_string(), 4000),
@@ -3256,13 +3293,17 @@ pub(crate) async fn run_operator_turn(
                 "content": format!("<untrusted_tool_result>\n{}\n</untrusted_tool_result>",
                     clip(&result.to_string(), 12000))}));
         }
+        if loop_stopped {
+            exhausted = false;
+            break;
+        }
         if replay {
             continue;
         }
     }
     if exhausted {
         ctx.handle(phase3::Ev { kind: "notice".into(),
-            text: format!("Atlas stopped after {max_steps} steps (step limit)."),
+            text: "Atlas stopped at the 100-step safety ceiling. Ask it to continue if the job needs more.".into(),
             ..Default::default() });
     }
     let candidate = chain[chain_idx].clone();
@@ -3427,6 +3468,33 @@ mod tests {
             [], |r| r.get(0)).unwrap();
         assert!(audits >= 2, "audits={audits}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn loop_detector_stops_fifth_identical_call() {
+        let mut d = LoopDetector::default();
+        // Four identical calls execute; the fifth repeat stops.
+        for _ in 0..4 {
+            assert!(!d.observe("atlas_agents_status", &json!({})));
+        }
+        assert!(d.observe("atlas_agents_status", &json!({})));
+        // Distinct args reset the count (voice chaining >4 tools).
+        let mut d = LoopDetector::default();
+        for i in 0..6 {
+            assert!(!d.observe("atlas_agents_status", &json!({"probe": i})));
+        }
+        // Arg key order does not defeat the signature.
+        let mut d = LoopDetector::default();
+        assert!(!d.observe("t", &json!({"a": 1, "b": 2})));
+        assert!(!d.observe("t", &json!({"b": 2, "a": 1})));
+        assert!(!d.observe("t", &json!({"a": 1, "b": 2})));
+        assert!(!d.observe("t", &json!({"b": 2, "a": 1})));
+        assert!(d.observe("t", &json!({"a": 1, "b": 2})));
+        // A different tool in between resets the run.
+        let mut d = LoopDetector::default();
+        for _ in 0..4 { assert!(!d.observe("t", &json!({}))); }
+        assert!(!d.observe("other", &json!({})));
+        assert!(!d.observe("t", &json!({})));
     }
 
     #[test]

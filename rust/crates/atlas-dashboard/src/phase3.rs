@@ -334,7 +334,7 @@ fn chat_setting_defaults() -> Vec<(&'static str, &'static str)> {
 fn atlas_setting_defaults() -> Vec<(&'static str, &'static str)> {
     vec![("atlas_brain_policy", "auto_free"), ("atlas_paid_allowlist", ""),
          ("atlas_paid_per_turn_cap_usd", "0.50"), ("atlas_paid_daily_cap_usd", "2.00"),
-         ("atlas_daily_token_cap", "0"), ("atlas_max_steps", "8"),
+         ("atlas_daily_token_cap", "0"), ("atlas_max_steps", "100"),
          ("atlas_delegate_wait_seconds", "75"), ("atlas_delegation_watch_timeout_seconds", "7200"),
          ("atlas_probe_enabled", "true"), ("atlas_kill_switch", "false"),
          ("atlas_vault_path", ""), ("atlas_vault_inbox", "Atlas Inbox.md"),
@@ -417,7 +417,7 @@ fn validate_atlas_setting(key: &str, raw: &str) -> Result<String, String> {
         | "atlas_voice_pitch_hz" => {
             let n: i64 = v.parse().map_err(|_| format!("{key} must be an integer"))?;
             let (lo, hi) = match key {
-                "atlas_max_steps" => (1, 20),
+                "atlas_max_steps" => (1, 100),
                 "atlas_delegate_wait_seconds" => (0, 300),
                 "atlas_delegation_watch_timeout_seconds" => (60, 86400),
                 "atlas_kokoro_blend_weight" => (0, 100),
