@@ -737,3 +737,47 @@ test("chrome: brain pill capped, split/bell share tab height", () => {
   assert.match(css, /\.chat-page \.chat-meta-right \{[^}]*max-width: min\(440px, 58%\)/);
   assert.match(css, /\.chat-page \.chat-ctl span \{ display: none; \}/);
 });
+
+test("wake capture merge: tail segment never drops command beginning", () => {
+  // Dominic dogfood: interim heard the beginning, final only tail.
+  assert.equal(
+    op.mergeWakeCommand(
+      "go and get Claude to review the atlas", "folder please"),
+    "go and get Claude to review the atlas folder please");
+  // Growing interim replaces; shorter revision never shrinks.
+  assert.equal(op.mergeWakeCommand("go and get", "go and get Claude"),
+    "go and get Claude");
+  assert.equal(op.mergeWakeCommand("go and get Claude", "go and get"),
+    "go and get Claude");
+  // Overlap dedupes.
+  assert.equal(
+    op.mergeWakeCommand("review the atlas", "the atlas folder please"),
+    "review the atlas folder please");
+  assert.equal(op.mergeWakeCommand("", "check Claude"), "check Claude");
+  assert.equal(op.mergeWakeCommand("check Claude", ""), "check Claude");
+  const wake = read("src/pages/chat/atlas/wake.ts");
+  assert.match(wake, /mergeWakeCommand\(pendingCommand, command\)/);
+  assert.match(wake, /correctAgentNames\(command\.trim\(\)\)/);
+  assert.match(wake, /recent\.map/); // pre-roll reconstruction
+});
+
+test("spoken text: paths/markdown normalised, never slash-read", () => {
+  const spoken = op.spokenText(
+    "Here are your folders:\n" +
+    "- `~` \u2192 `/root`\n" +
+    "- `~/agent-workspace` (default/current) \u2192 `/root/agent-workspace`\n" +
+    "- `~/atlas` \u2192 `/root/atlas`\n" +
+    "- `/tmp` \u2192 `/tmp`\n" +
+    "Which one do you want to work in?");
+  assert.match(spoken, /home folder/);
+  assert.match(spoken, /the agent workspace folder/);
+  assert.match(spoken, /the atlas folder/);
+  assert.match(spoken, /temp folder/);
+  assert.doesNotMatch(spoken, /\/|~|\u2192|`/);
+  assert.doesNotMatch(spoken, /slash/i);
+  const chunks = op.sentenceChunks(
+    "See `~/atlas` and `/tmp` for **details**.");
+  assert.match(chunks.join(" "), /the atlas folder/);
+  assert.match(chunks.join(" "), /temp folder/);
+  assert.doesNotMatch(chunks.join(" "), /\/|~|\*/);
+});

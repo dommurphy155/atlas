@@ -762,6 +762,7 @@ button.room-participant:focus-visible {
 .room-greeting-marks { gap: 0; }
 
 /* --- typing / working, per agent (live member status only) --- */
+.room-ambient { margin: 4px 0 0; max-width: 560px; }
 .room-typing-bubble {
   display: inline-flex; align-items: center; gap: 10px;
   background: var(--surface-2); border: 1px solid var(--border-soft);

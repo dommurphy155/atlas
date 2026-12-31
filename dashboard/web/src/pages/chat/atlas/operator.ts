@@ -251,20 +251,68 @@ export function transcriptOf(raw: unknown): string {
 }
 
 /**
+ * Natural spoken form of a reply. Chat UI keeps exact paths/code;
+ * TTS must not read them literally ("slash atlas slash tmp" —
+ * Dominic dogfood). Paths become folder names, markdown/bullets/
+ * arrows/symbols are flattened to pauses or plain words.
+ */
+export function spokenText(text: string): string {
+  const folderName = (raw: string): string => {
+    const clean = raw.replace(/\/+$/, "");
+    if (clean === "~" || clean === "/root") return clean === "~" ? "home folder" : "root folder";
+    if (clean === "/tmp") return "temp folder";
+    const parts = clean.replace(/^~\//, "").replace(/^\/root\//, "")
+      .replace(/^\//, "").split("/").filter(Boolean);
+    const last = (parts[parts.length - 1] || clean)
+      .replace(/[-_]+/g, " ").trim();
+    if (!last) return "folder";
+    return /^(the\s)/i.test(last) ? `${last} folder` : `the ${last} folder`;
+  };
+  let out = text
+    .replace(/```[\s\S]*?```/g, " code block omitted. ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]*)\]\(([^)]*)\)/g, "$1")
+    .replace(/https?:\/\/\S+/g, " link ")
+    // Path -> path (folder lists): speak the left side once, drop
+    // the duplicated resolved path on the right of the arrow.
+    .replace(/`?(~(?:\/[\w.-]+)*|\/[\w.-]+(?:\/[\w.-]+)*)`?\s*(?:\([^)]*\))?\s*(?:→|->|=>)\s*`?(?:~(?:\/[\w.-]+)*|\/[\w.-]+(?:\/[\w.-]+)*)`?/g,
+      (_m, path: string) => ` ${folderName(path)}, `)
+    .replace(/`(~(?:\/[\w.-]+)*|\/[\w.-]+(?:\/[\w.-]+)*)`/g,
+      (_m, path: string) => ` ${folderName(path)} `)
+    .replace(/(?<![\w/])(~(?:\/[\w.-]+)+|\/(?:root|tmp|home|etc|var|usr|opt)(?:\/[\w.-]+)*)(?![\w/])/g,
+      (_m, path: string) => ` ${folderName(path)} `)
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^\s*[-*•]\s+/gm, ", ")
+    .replace(/\s*(?:→|->|=>)\s*/g, " to ")
+    .replace(/\b([\w-]+)\.(ts|tsx|js|jsx|mjs|py|json|md|css|html|sh|toml|ya?ml)\b/g,
+      "$1 dot $2")
+    .replace(/\s*\/\s*/g, ", ")
+    .replace(/[*_>#|]/g, " ")
+    .replace(/[\[\]{}<>]/g, " ")
+    .replace(/\s*=\s*/g, " equals ")
+    .replace(/\s*\+\s*/g, " plus ")
+    .replace(/\s*&\s*/g, " and ")
+    .replace(/@/g, " at ")
+    .replace(/\s+/g, " ")
+    .replace(/\s+([,.;!?])/g, "$1")
+    .replace(/,\s*,+/g, ",")
+    .replace(/:\s*,/g, ":")
+    .replace(/^[,\s]+/, "")
+    .trim();
+  // Folder-list dedupe: "the atlas folder, the atlas folder" once.
+  out = out.replace(/\b(the [\w ]+? folder)(?:,\s*\1\b)+/gi, "$1");
+  return out;
+}
+
+/**
  * Split reply text into speakable sentence chunks for speechSynthesis /
- * TTS. Markdown is flattened; very long sentences are cut at clause
- * boundaries so captions and audio stay roughly in step.
+ * TTS. Markdown/paths are normalised to natural speech (spokenText);
+ * very long sentences are cut at clause boundaries so captions and
+ * audio stay roughly in step.
  */
 export function sentenceChunks(text: string, maxLen = 220): string[] {
-  const flat = text
-    .replace(/```[\s\S]*?```/g, " code block omitted. ")
-    .replace(/`([^`]*)`/g, "$1")
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/^#{1,6}\s+/gm, "")
-    .replace(/[*_>]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const flat = spokenText(text);
   if (!flat) return [];
   const sentences = flat.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [flat];
   // First-audio latency: split a long first sentence at its first
@@ -519,6 +567,35 @@ export function stripWakePrefix(transcript: string): string {
   return (transcript || "")
     .replace(/^\s*(hey\s+)?atlas\b[\s,.:;!?-]*/i, "")
     .trim();
+}
+
+/**
+ * Merge wake-capture segments without dropping the beginning.
+ * Safari SR splits one command into segments/interims: the first
+ * carries "go and get Claude to review the atlas", a later final
+ * may carry only "folder please". Overwriting pending with the
+ * latest segment delivered just the tail (Dominic dogfood), so:
+ * growing interim replaces, tail segment appends, overlap dedupes,
+ * and a shorter revision never shrinks what was already heard.
+ */
+export function mergeWakeCommand(existing: string, incoming: string): string {
+  const a = (existing || "").replace(/\s+/g, " ").trim();
+  const b = (incoming || "").replace(/\s+/g, " ").trim();
+  if (!a) return b;
+  if (!b) return a;
+  const al = a.toLowerCase();
+  const bl = b.toLowerCase();
+  if (bl.startsWith(al)) return b;
+  if (al.startsWith(bl) || al.endsWith(bl)) return a;
+  const aw = a.split(" ");
+  const bw = b.split(" ");
+  const maxOverlap = Math.min(aw.length, bw.length);
+  for (let n = maxOverlap; n > 0; n--) {
+    if (aw.slice(-n).join(" ").toLowerCase() ===
+        bw.slice(0, n).join(" ").toLowerCase())
+      return [...aw, ...bw.slice(n)].join(" ");
+  }
+  return `${a} ${b}`;
 }
 
 /* Filler ("One moment.") is a backchannel for a SLOW turn only:

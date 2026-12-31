@@ -11,6 +11,7 @@ import { useToast } from "../../../components/Toast";
 import AgentIcon, { AGENT_BRAND } from "../AgentIcon";
 import FolderPicker from "../FolderPicker";
 import Markdown from "../Markdown";
+import AmbientThinking from "../AmbientThinking";
 import PastedTextChips, { LongUserMessage } from "../PastedTextChips";
 import { useAutosizeTextarea } from "../autosize";
 import {
@@ -1407,9 +1408,11 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
                     </span>
                     <span className="room-typing-label">
                       {identity.name} {doing}
-                      {verb ? ` — ${verb}` : ""}
                       {elapsed !== undefined ? ` · ${fmtElapsed(elapsed)}` : ""}
                     </span>
+                    {verb && (
+                      <AmbientThinking text={verb} className="room-ambient" />
+                    )}
                   </div>
                 </div>
               </div>
