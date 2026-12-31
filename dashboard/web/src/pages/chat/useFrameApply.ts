@@ -93,6 +93,29 @@ export function useFrameApply(deps: FrameDeps) {
       setUnread((n) => n + 1);
       return;
     }
+    if (f.t === "atlas_delegation") {
+      // Background delegation outcome appended to the operator
+      // session by the watcher. Refetch that pane's transcript and
+      // hand the speakable text to the voice call (Conversation
+      // listens; it speaks only while a call/voice replies are on).
+      const targetSid = f.sid;
+      if (targetSid) {
+        const sessRow = sessionsRef.current.find((x) => x.id === targetSid);
+        PANE_KEYS.forEach((k) => {
+          const cur = slotRef.current[k];
+          if (cur.sid === targetSid) void reload(cur.sid, k, sessRow?.agent);
+        });
+      }
+      window.dispatchEvent(new window.CustomEvent("atlas:delegation", {
+        detail: {
+          sid: str(f.sid),
+          watchId: str(f.watch_id),
+          state: str(f.state),
+          speakText: str(f.speak_text),
+        },
+      }));
+      return;
+    }
     if (f.t === "snapshot") {
       // Session snapshot: refetch that session's transcript. Terminal
       // snapshots carry raw bytes via terminal_output instead (no REST

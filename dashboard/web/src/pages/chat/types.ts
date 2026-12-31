@@ -11,6 +11,18 @@ export type Agent = {
 
 export type PermissionMode = "ask" | "approve_for_me" | "full";
 
+/* Agent union + pill order. Atlas Operator first (Dominic's Jarvis),
+   then the coding harnesses, Multi-Chat last (its own pill). Session
+   rows keep agent: string (backend-owned), this union is for UI code
+   that switches on known agents. */
+export type AgentName =
+  | "atlas" | "claude" | "codex" | "hermes" | "opencode" | "pi";
+export const AGENT_ORDER: AgentName[] = [
+  "atlas", "claude", "codex", "hermes", "opencode", "pi",
+];
+export const isAtlasAgent = (agent: string): boolean =>
+  (agent || "").toLowerCase() === "atlas";
+
 export type Session = {
   id: string;
   agent: string;

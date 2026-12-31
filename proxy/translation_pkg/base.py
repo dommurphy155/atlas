@@ -13,9 +13,9 @@ from typing import Any, Optional
 
 from ..config import (
     NVIDIA_SUPPORTED_PARAMS,
-    PROVIDER,
     REASONING_MODE,
     get_logger,
+    get_provider,
     provider_strict_param_compat,
 )
 from ..system_prompt import (
@@ -393,12 +393,13 @@ def _apply_nvidia_compat(body: dict[str, Any]) -> dict[str, Any]:
     return body
 
 
-def _is_nvidia() -> bool:
+def _is_nvidia(provider: str | None = None) -> bool:
     # Retained name for existing callers/tests. Semantics is now the
     # registry's strict_param_compat flag: True only for NVIDIA. Kilo is
     # OpenAI-compatible (needs translation) but tolerant — it must NOT
-    # receive NVIDIA's strict param-stripping pass.
-    return provider_strict_param_compat()
+    # receive NVIDIA's strict param-stripping pass. *provider* is the
+    # request's effective (possibly routed) provider; None = active.
+    return provider_strict_param_compat(provider)
 
 
 # ---------------------------------------------------------------------------
@@ -418,14 +419,15 @@ _REASONING_MODE_CACHE_MAX = 256
 
 
 def _resolve_reasoning_mode(
-    model: str, override: str | None = None
+    model: str, override: str | None = None, provider: str | None = None
 ) -> str:
     """Resolve the reasoning normalization mode.
 
     Precedence: per-(provider,model) cache > explicit override > env default
-    (ATLAS_REASONING_MODE, default "dedupe").
+    (ATLAS_REASONING_MODE, default "dedupe"). *provider* is the
+    request's effective (possibly routed) provider; None = active.
     """
-    cache_key = (PROVIDER, model)
+    cache_key = (provider or get_provider(), model)
     if cache_key in _REASONING_MODE_CACHE:
         return _REASONING_MODE_CACHE[cache_key]
     if override:
@@ -433,14 +435,15 @@ def _resolve_reasoning_mode(
     return REASONING_MODE
 
 
-def _cache_reasoning_mode(model: str, mode: str) -> None:
+def _cache_reasoning_mode(model: str, mode: str,
+                          provider: str | None = None) -> None:
     """Remember that (provider, model) works with *mode*."""
     if len(_REASONING_MODE_CACHE) >= _REASONING_MODE_CACHE_MAX:
         _REASONING_MODE_CACHE.clear()
-    _REASONING_MODE_CACHE[(PROVIDER, model)] = mode
+    _REASONING_MODE_CACHE[(provider or get_provider(), model)] = mode
 
 
-def note_reasoning_rejected(model: str) -> None:
+def note_reasoning_rejected(model: str, provider: str | None = None) -> None:
     """Public entry point for routes: upstream rejected duplicate
     reasoning fields for *model*, so strip them from now on.
 
@@ -448,13 +451,13 @@ def note_reasoning_rejected(model: str) -> None:
     attacker-influenced model names) and logged on first learn — the old
     private mutation was silent and permanent until restart.
     """
-    key = (PROVIDER, model)
+    key = (provider or get_provider(), model)
     if _REASONING_MODE_CACHE.get(key) != "strip":
         log.warning(
             "reasoning_content rejected for model %s — switching to strip mode for this model",
             model,
         )
-    _cache_reasoning_mode(model, "strip")
+    _cache_reasoning_mode(model, "strip", provider=provider)
 
 
 def _normalize_message_reasoning(

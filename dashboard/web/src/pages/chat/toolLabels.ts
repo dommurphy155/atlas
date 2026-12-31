@@ -1,0 +1,311 @@
+// Human labels for tool-call rows + redaction for debug details.
+//
+// Tool rows are conversation, not a debug console: the collapsed AND
+// expanded default view show a plain-English label ("Checking agents",
+// "Delegating to Claude", "Reading Claude session") and, at most, a
+// safe one-line summary (a file path, a command, a search query).
+// Raw argument JSON and session/approval ids never render by default;
+// they live behind the explicit Details toggle, redacted/truncated.
+//
+// Why this exists: Atlas Operator tool_use events carry
+// meta={"args":{...}}, and the row used to print that verbatim
+// (`agents status {"args":{}}`). Other agents already send a human
+// arg summary (path/command/query) from the backend, but generic
+// JSON args/outputs (MCP, Codex dynamic tools) had the same leak.
+
+const AGENT_NAMES: Record<string, string> = {
+  atlas: "Atlas",
+  claude: "Claude",
+  codex: "Codex",
+  hermes: "Hermes",
+  opencode: "OpenCode",
+  pi: "Pi",
+};
+
+export function agentPretty(agent: unknown): string {
+  const a = String(agent || "").trim().toLowerCase();
+  if (!a) return "";
+  return AGENT_NAMES[a] || a.charAt(0).toUpperCase() + a.slice(1);
+}
+
+/** Parse a tool arg that is JSON: operator {"args":{...}}, a bare
+ *  args object, or {"args":"<json string>"}. Null for plain text
+ *  summaries and for the diff payload (rendered as a diff instead). */
+export function parseToolArgs(
+  arg?: string,
+): Record<string, unknown> | null {
+  if (!arg || !arg.trimStart().startsWith("{")) return null;
+  try {
+    const p = JSON.parse(arg) as Record<string, unknown>;
+    if (!p || typeof p !== "object" || Array.isArray(p)) return null;
+    if (p.diff === 1 && Array.isArray(p.edits)) return null;
+    if ("args" in p) {
+      const inner = p.args;
+      if (inner && typeof inner === "object" && !Array.isArray(inner))
+        return inner as Record<string, unknown>;
+      if (typeof inner === "string") {
+        try {
+          const q = JSON.parse(inner) as unknown;
+          if (q && typeof q === "object" && !Array.isArray(q))
+            return q as Record<string, unknown>;
+        } catch {
+          /* mangled args: no fields to show */
+        }
+      }
+      return {};
+    }
+    return p;
+  } catch {
+    return null;
+  }
+}
+
+export function isJsonLike(text?: string): boolean {
+  if (!text) return false;
+  const t = text.trimStart();
+  if (!t.startsWith("{") && !t.startsWith("[")) return false;
+  try {
+    JSON.parse(t);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const UUID_RE =
+  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+const ID_FIELD_RE =
+  /("(?:session_id|approval_id|memory_id|undo_id|room_id|task_id|id|tool_call_id|call_id)"\s*:\s*")([^"]+)(")/g;
+const SECRET_FIELD_RE =
+  /("(?:[^"]*(?:key|token|secret|password|passwd|auth)[^"]*)"\s*:\s*")([^"]+)(")/gi;
+const LONG_TOKEN_RE = /\b[0-9a-f]{32,}\b/gi;
+
+/** Truncate ids, blank secret-looking values. Applied to anything
+ *  shown in the default view and to the debug Details view alike. */
+export function redactIds(text: string): string {
+  if (!text) return text;
+  return text
+    .replace(UUID_RE, (m) => `${m.slice(0, 8)}…`)
+    .replace(ID_FIELD_RE, (_m, pre: string, v: string, post: string) =>
+      `${pre}${v.length > 12 ? `${v.slice(0, 8)}…` : v}${post}`)
+    .replace(SECRET_FIELD_RE, "$1•••$3")
+    .replace(LONG_TOKEN_RE, (m) => `${m.slice(0, 8)}…`);
+}
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v.trim() : "";
+}
+
+/** Agent named inside a tool result (operator sessions.read returns
+ *  {session:{agent,title}}), so a finished row can say whose session
+ *  it read. Best-effort only; "" while running / unknown. */
+function agentFromOutput(output?: string): string {
+  if (!output || !isJsonLike(output)) return "";
+  try {
+    const p = JSON.parse(output) as Record<string, unknown>;
+    const sess = p.session as Record<string, unknown> | undefined;
+    return agentPretty(sess?.agent || p.agent);
+  } catch {
+    return "";
+  }
+}
+
+/** Every Atlas Operator tool (dashboard/api/services/atlas/tools.py
+ *  registry) as a plain-English verb phrase. {agent}/{harness}/
+ *  {provider}/{model}/{mode}/{lane}/{source} fill from safe args. */
+const OPERATOR_LABELS: Record<string, string> = {
+  "agents.status": "Checking agents",
+  "agents.delegate": "Delegating to {agent}",
+  "sessions.list": "Listing sessions",
+  "sessions.read": "Reading {agent}session",
+  "sessions.search": "Searching sessions",
+  "sessions.summarise": "Summarising {agent}session",
+  "sessions.create": "Creating {agent}session",
+  "sessions.rename": "Renaming session",
+  "sessions.set_folder": "Moving session folder",
+  "sessions.set_mode": "Setting session mode",
+  "sessions.send": "Sending to {agent}session",
+  "sessions.cancel": "Cancelling {agent}session",
+  "sessions.delete": "Deleting {agent}session",
+  "health.overview": "Checking health",
+  "providers.status": "Checking providers",
+  "models.catalogue": "Checking models",
+  "models.switch_global": "Switching global model",
+  "folders.list": "Listing folders",
+  "approvals.pending": "Checking approvals",
+  "approvals.decide": "Relaying approval decision",
+  "config.read": "Reading config",
+  "config.set": "Updating config",
+  "appearance.read": "Checking appearance",
+  "appearance.set": "Updating appearance",
+  "logs.tail": "Reading logs",
+  "memory.search": "Searching memory",
+  "memory.list": "Listing memory",
+  "memory.remember": "Remembering that",
+  "memory.forget": "Forgetting memory",
+  "memory.edit": "Editing memory",
+  "vault.search": "Searching vault",
+  "vault.read": "Reading vault note",
+  "vault.write_inbox": "Adding to vault inbox",
+  "vault.index": "Indexing vault",
+  "brain.status": "Checking brain",
+  "brain.pin": "Pinning brain",
+  "brain.paid": "Using paid brain",
+  "rooms.list": "Listing rooms",
+  "room.post": "Posting to room",
+  "harness.status": "Checking harness",
+  "harness.apply": "Setting up {harness}",
+  "kill_switch.status": "Checking kill switch",
+  "kill_switch.enable": "Enabling kill switch",
+  "undo.list": "Checking undo stack",
+  "undo.apply": "Undoing last action",
+  "audit.list": "Checking audit log",
+  "service.restart": "Restarting proxy",
+};
+
+function fillLabel(
+  template: string,
+  args: Record<string, unknown> | null,
+  output?: string,
+): string {
+  const agent =
+    agentPretty(args?.agent) || agentFromOutput(output);
+  const harness = agentPretty(args?.harness);
+  return template
+    .replace("{agent}", agent ? `${agent} ` : "")
+    .replace("{harness}", harness || "harness")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function humaniseName(name: string): string {
+  // mcp__server__do_thing / some_tool_name / CamelCase -> sentence.
+  const tail = name.split("__").filter(Boolean).pop() || name;
+  const words = tail
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[._-]+/g, " ")
+    .trim()
+    .toLowerCase();
+  if (!words) return "Tool call";
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** Plain-English label for one tool call. Never returns raw JSON,
+ *  dotted operator names, or ids. */
+export function humanToolLabel(
+  name: string,
+  arg?: string,
+  output?: string,
+): string {
+  const raw = (name || "tool").trim();
+  const n = raw.toLowerCase();
+  const args = parseToolArgs(arg);
+
+  if (n.startsWith("atlas.") || n.startsWith("operator.")) {
+    const key = n.replace(/^(atlas|operator)\./, "");
+    const template = OPERATOR_LABELS[key];
+    if (template) return fillLabel(template, args, output);
+    return humaniseName(key);
+  }
+
+  if (n === "read" || n === "read_file" || n === "view") return "Reading file";
+  if (n === "glob" || n === "grep" || n === "search" || n.includes("search_code"))
+    return "Searching code";
+  if (n === "bash" || n === "command_execution" || n === "terminal" ||
+      n === "execute" || n === "execute_code" || n === "shell")
+    return "Executing command";
+  if (n.includes("multiedit") || n === "edit" || n === "patch" ||
+      n === "apply_patch" || n === "file_change")
+    return "Editing file";
+  if (n === "write" || n === "write_file" || n === "create_file")
+    return "Writing file";
+  if (n === "web_search" || n === "websearch") return "Searching the web";
+  if (n === "web_fetch" || n === "fetch" || n === "webfetch")
+    return "Fetching page";
+  if (n === "todowrite" || n === "todo_write" || n === "task")
+    return "Updating tasks";
+  if (n.includes("delegate")) {
+    const agent = agentPretty(args?.agent);
+    return agent ? `Delegating to ${agent}` : "Delegating";
+  }
+  return humaniseName(raw);
+}
+
+const SAFE_ARG_FIELDS = [
+  "file_path", "path", "command", "pattern", "query", "url",
+] as const;
+
+/** Safe one-line secondary text for the collapsed row: a path,
+ *  command, or query the user recognises — never prompt/content
+ *  bodies, never ids, never raw JSON. "" when nothing safe. */
+export function humanArgSummary(name: string, arg?: string): string {
+  if (!arg) return "";
+  const n = (name || "").toLowerCase();
+  const args = parseToolArgs(arg);
+  if (args) {
+    // Operator tools: only a search query / vault path / model is
+    // recognisable without leaking prompt or session ids.
+    if (n.startsWith("atlas.") || n.startsWith("operator.")) {
+      const q = str(args.query);
+      if (q) return clip(redactIds(q));
+      const p = str(args.path);
+      if (p) return clip(redactIds(p));
+      const provider = str(args.provider);
+      const model = str(args.model);
+      if (provider && model) return clip(`${provider}/${model}`);
+      if (model) return clip(model);
+      const title = str(args.title);
+      if (title && n.includes("sessions.create")) return clip(redactIds(title));
+      return "";
+    }
+    for (const key of SAFE_ARG_FIELDS) {
+      const v = str(args[key]);
+      if (v) return clip(redactIds(v));
+    }
+    return "";
+  }
+  if (isJsonLike(arg)) return ""; // diff payloads render as diffs
+  return clip(redactIds(arg.trim()));
+}
+
+function clip(s: string, max = 160): string {
+  const one = s.replace(/\s*\n\s*/g, " ").trim();
+  return one.length > max ? `${one.slice(0, max - 1)}…` : one;
+}
+
+/** Redacted debug text for the explicit Details toggle. */
+export function debugDetails(arg?: string, output?: string): string {
+  const parts: string[] = [];
+  if (arg) parts.push(`arguments\n${pretty(arg)}`);
+  if (output) parts.push(`output\n${pretty(output)}`);
+  return redactIds(parts.join("\n\n"));
+}
+
+function pretty(text: string): string {
+  if (isJsonLike(text)) {
+    try {
+      return JSON.stringify(JSON.parse(text), null, 2);
+    } catch {
+      /* fall through */
+    }
+  }
+  return text;
+}
+
+/** Approval-card title: operator asks arrive as
+ *  "atlas.agents.delegate: Tier 2 operator action" — show the human
+ *  label instead. Other agents' titles pass through (redacted). */
+export function humanApprovalTitle(
+  tool: string,
+  title: string,
+  detail: string,
+): string {
+  const t = (tool || "").toLowerCase();
+  if (t.startsWith("atlas.") || t.startsWith("operator.")) {
+    // Detail summary names the delegate target ("Delegate to claude: …").
+    const m = detail.match(/^Delegate to ([a-z]+)\b/i);
+    const arg = m ? JSON.stringify({ args: { agent: m[1] } }) : undefined;
+    return humanToolLabel(tool, arg);
+  }
+  return redactIds(title || tool || "Approval requested");
+}

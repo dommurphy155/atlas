@@ -10,7 +10,7 @@
 // --accent-override / --text-scale / --glow custom properties. All
 // visual meaning lives in styles/tokens.css.
 
-import { BASE, csrfToken } from "./api";
+import { BASE, csrfToken, refreshCsrf } from "./api";
 
 export type ThemeId = "atlas" | "classic" | "mono" | "terminal";
 
@@ -325,10 +325,10 @@ export function applyAppearance(input: Appearance): Appearance {
 
 const BACKEND_TIMEOUT_MS = 5_000;
 
-async function backendFetch(
+async function backendFetchOnce(
   method: "GET" | "POST",
   body?: Appearance,
-): Promise<unknown> {
+): Promise<{ ok: boolean; status: number; data: unknown }> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), BACKEND_TIMEOUT_MS);
   try {
@@ -345,14 +345,31 @@ async function backendFetch(
           : undefined,
       body: body ? JSON.stringify({ appearance: body }) : undefined,
     });
-    if (!res.ok) return null;
+    if (!res.ok) return { ok: false, status: res.status, data: null };
     const raw = await res.text();
-    return raw ? (JSON.parse(raw) as unknown) : null;
+    return { ok: true, status: res.status,
+             data: raw ? (JSON.parse(raw) as unknown) : null };
   } catch {
-    return null;
+    return { ok: false, status: 0, data: null };
   } finally {
     clearTimeout(timeout);
   }
+}
+
+async function backendFetch(
+  method: "GET" | "POST",
+  body?: Appearance,
+): Promise<unknown> {
+  const first = await backendFetchOnce(method, body);
+  if (first.ok) return first.data;
+  // Stale CSRF cookie: refresh from the live session, retry once
+  // (best-effort like everything here — local copy already applied).
+  if (method === "POST" && first.status === 403
+      && await refreshCsrf()) {
+    const second = await backendFetchOnce(method, body);
+    if (second.ok) return second.data;
+  }
+  return null;
 }
 
 /** Unwrap `{appearance: {...}}` envelopes; plain objects pass through. */

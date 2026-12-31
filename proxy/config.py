@@ -336,24 +336,30 @@ def provider_strict_param_compat(name: str | None = None) -> bool:
     return get_provider_config(name).strict_param_compat
 
 
-def get_chat_url() -> str:
-    """Upstream chat/completions URL for the active provider."""
-    return get_provider_config().chat_url
+def get_chat_url(name: str | None = None) -> str:
+    """Upstream chat/completions URL for *name* (default: active provider).
 
-
-def get_messages_url() -> str:
-    """Upstream messages URL for the active provider.
-
-    Only OpenRouter exposes a native /messages endpoint; OpenAI-compatible
-    providers reuse the chat/completions URL (see get_chat_url).
+    The optional name is the per-request routing seam: a routed request
+    resolves its own provider's URL without touching the global active
+    provider (see proxy/routing.py).
     """
-    cfg = get_provider_config()
+    return get_provider_config(name).chat_url
+
+
+def get_messages_url(name: str | None = None) -> str:
+    """Upstream messages URL for *name* (default: active provider).
+
+    Only native-messages providers expose a /messages endpoint;
+    OpenAI-compatible providers reuse the chat/completions URL
+    (see get_chat_url).
+    """
+    cfg = get_provider_config(name)
     return cfg.messages_url if cfg.native_messages else cfg.chat_url
 
 
-def get_models_url() -> str:
-    """Upstream models URL for the active provider."""
-    return get_provider_config().models_url
+def get_models_url(name: str | None = None) -> str:
+    """Upstream models URL for *name* (default: active provider)."""
+    return get_provider_config(name).models_url
 
 
 _RESOLVED_MODELS: dict[str, str] = {
@@ -449,9 +455,9 @@ def get_dead_keys_file(name: str | None = None) -> str:
     return DEAD_KEYS_FILES.get(slug, DEAD_KEYS_FILES["openrouter"])
 
 
-def get_key_file() -> str:
-    """Key file path for the active provider."""
-    return get_provider_config().key_file
+def get_key_file(name: str | None = None) -> str:
+    """Key file path for *name* (default: active provider)."""
+    return get_provider_config(name).key_file
 
 
 def get_fallback_key_file() -> str:
@@ -459,9 +465,9 @@ def get_fallback_key_file() -> str:
     return FALLBACK_KEY_FILE
 
 
-def get_key_prefix() -> str:
-    """Key prefix for the active provider ('' for keyless providers)."""
-    return get_provider_config().key_prefix
+def get_key_prefix(name: str | None = None) -> str:
+    """Key prefix for *name* (default: active; '' for keyless providers)."""
+    return get_provider_config(name).key_prefix
 
 
 # ---------------------------------------------------------------------------

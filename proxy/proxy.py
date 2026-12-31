@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import json as _json
+import threading
 import time
 from collections.abc import AsyncIterator
 from typing import Any
@@ -36,6 +37,7 @@ from .classify import (  # noqa: F401 — re-exported surface (tests/callers)
 from .config import (
     CONNECT_TIMEOUT,
     EMPTY_RESPONSE_MAX_RETRIES,
+    FALLBACK_KEY_FILE,
     FREE_MODEL_MAX_CONCURRENT,
     KEEPALIVE_EXPIRY,
     MAX_CONNECTIONS,
@@ -59,7 +61,7 @@ from .config import (
     get_provider_config,
     provider_is_openai_compatible,
 )
-from .keypool import KeyPool
+from .keypool import KeyPool, load_keys
 from .streaming import _StreamForwardMixin
 from .utils import dumps, is_openai_done_frame, loads
 
@@ -370,13 +372,94 @@ def _empty_stream_terminal_summary(buffered: list[bytes]) -> str:
 
 
 class ProxyCore(_StreamForwardMixin):
-    def __init__(self, pool: KeyPool, provider: str = "openrouter") -> None:
+    def __init__(self, pool: KeyPool, provider: str = "openrouter",
+                 routed_model: str | None = None) -> None:
         self.pool = pool
         self.provider = provider
+        # Per-request routing (proxy/routing.py): when set, this core is
+        # a one-request clone serving exactly this model on *provider*,
+        # bypassing force-default. None on the global core.
+        self.routed_model = routed_model
         self.client: httpx.AsyncClient | None = None
         self._prewarm_task: asyncio.Task | None = None
         # Cap concurrent streams so we stay under Nvidia free-worker limit (~32)
         self._free_sem = asyncio.Semaphore(FREE_MODEL_MAX_CONCURRENT)
+        # Lazily-built per-provider pools for routed requests, cached on
+        # the global core and shared by its clones: provider ->
+        # (key-file fingerprint, pool). The global pool/provider are
+        # never touched by routing.
+        self._route_pools: dict[str, tuple[tuple, KeyPool]] = {}
+        self._route_pools_lock = threading.Lock()
+
+    def _pool_for_route(self, provider: str) -> KeyPool:
+        """Cached KeyPool for *provider*'s own key file (lazy build).
+
+        Keyless providers (Kilo/local) get a keyless pool — local's
+        optional single key rides on the provider config, not a pool.
+        Keyed providers load ONLY their own key file (OpenRouter keeps
+        its historical fallback file); another provider's keys must
+        never be paired with this upstream. The cache is keyed by a
+        (path, mtime, size) fingerprint so keys added/removed on disk
+        are picked up on the next routed request without a restart.
+        """
+        # Bare cores built via __new__ in tests may lack the cache.
+        cache = getattr(self, "_route_pools", None)
+        if cache is None:
+            cache = self._route_pools = {}
+            self._route_pools_lock = threading.Lock()
+        cfg = get_provider_config(provider)
+        if not cfg.requires_key:
+            fingerprint: tuple = ("keyless",)
+            files: tuple[str, ...] = ()
+        else:
+            files = (cfg.key_file,) + (
+                (FALLBACK_KEY_FILE,) if provider == "openrouter" else ()
+            )
+            stats = []
+            for path in files:
+                try:
+                    st = os.stat(path)
+                    stats.append((path, st.st_mtime_ns, st.st_size))
+                except OSError:
+                    stats.append((path, None, None))
+            fingerprint = tuple(stats)
+        with self._route_pools_lock:
+            cached = cache.get(provider)
+            if cached is not None and cached[0] == fingerprint:
+                return cached[1]
+            if not cfg.requires_key:
+                pool = KeyPool.keyless()
+            else:
+                keys = load_keys(cfg.key_file, provider)
+                if not keys and provider == "openrouter":
+                    keys = load_keys(FALLBACK_KEY_FILE)
+                pool = KeyPool(keys, mode="partial_sticky")
+                log.info(
+                    "routed pool built for %s (%d keys from its own key file)",
+                    provider, pool.stats()["total"],
+                )
+            cache[provider] = (fingerprint, pool)
+            return pool
+
+    def for_route(self, provider: str, model: str) -> ProxyCore:
+        """One-request clone serving *provider*/*model* exactly.
+
+        Shares the httpx client (connection pool) and the free-tier
+        semaphore (an upstream-wide cap) with the global core; carries
+        its own provider, routed model and per-provider KeyPool, so
+        concurrent routed/global requests cannot cross-contaminate and
+        the global provider/pool/runtime file stay untouched.
+        """
+        clone = ProxyCore(
+            self._pool_for_route(provider),
+            provider=provider,
+            routed_model=model,
+        )
+        clone.client = self.client
+        clone._free_sem = self._free_sem
+        clone._route_pools = self._route_pools
+        clone._route_pools_lock = self._route_pools_lock
+        return clone
 
     async def start(self) -> None:
         limits = httpx.Limits(
@@ -441,7 +524,7 @@ class ProxyCore(_StreamForwardMixin):
             _k, _, _ = self.pool.next_key()
             headers = auth_headers(get_provider_config(self.provider), _k)
         assert self.client is not None
-        models_url = get_models_url()
+        models_url = get_models_url(self.provider)
         try:
             resp = await self.client.get(
                 models_url,
@@ -739,10 +822,12 @@ class ProxyCore(_StreamForwardMixin):
         (never resend an identical payload). Behaviour identical to the
         two hand-rolled loops this replaces.
         """
-        repair_fields_all = _repair_fields_for_status(body, error_body)
+        # Repair shape follows this core's (possibly routed) provider.
+        repair_fields_all = _repair_fields_for_status(
+            body, error_body, provider=self.provider)
         max_attempts = (
             max(1, int(NVIDIA_MAX_REPAIR_ATTEMPTS))
-            if provider_is_openai_compatible()
+            if provider_is_openai_compatible(self.provider)
             else _400_REPAIR_MAX_ATTEMPTS
         )
         steps: list[tuple[int, tuple[str, ...], bytes | None]] = []
@@ -759,7 +844,7 @@ class ProxyCore(_StreamForwardMixin):
     def _repair_max(self) -> int:
         return (
             max(1, int(NVIDIA_MAX_REPAIR_ATTEMPTS))
-            if provider_is_openai_compatible()
+            if provider_is_openai_compatible(self.provider)
             else _400_REPAIR_MAX_ATTEMPTS
         )
 
@@ -1276,8 +1361,12 @@ class ProxyCore(_StreamForwardMixin):
         last_status = 502
 
         # Single authoritative point that overrides any client-supplied model
-        # with the active provider's hardcoded default.
-        body = _enforce_default_model(body, self.provider)
+        # with the active provider's hardcoded default — unless this core
+        # is a routed clone, where the authorised routed model is exact.
+        body = _enforce_default_model(
+            body, self.provider,
+            routed_model=getattr(self, "routed_model", None),
+        )
 
         # Loop far enough to spend the empty-response budget too; the
         # per-path guards (attempt < MAX_RETRIES for status/transport
@@ -1295,9 +1384,11 @@ class ProxyCore(_StreamForwardMixin):
                 # next_key never raises); the message stays truthful either
                 # way because keyless mode is checked first below.
                 if self.pool.keyless_mode:
-                    msg = "Kilo is temporarily cooling down (rate limit). Try again shortly."
+                    msg = (f"{self.provider} is temporarily cooling down "
+                           "(rate limit). Try again shortly.")
                 else:
-                    msg = "No upstream API keys are configured. Add a key and retry."
+                    msg = (f"No upstream API keys are configured for "
+                           f"provider '{self.provider}'. Add a key and retry.")
                 log.warning("req=%s no keys available in pool — fast-failing with 503", request_id)
                 return JSONResponse(
                     status_code=503,
@@ -1365,8 +1456,11 @@ class ProxyCore(_StreamForwardMixin):
                 # on the next untried one instead of crashing the
                 # harness turn with a 429 after potentially minutes of
                 # thinking/tool work. Bounded by Dahl's three models.
+                # A routed model is exact: never silently swap it for a
+                # Dahl sibling — the operator router owns fallback.
                 if (
                     self.provider == "dahl"
+                    and not getattr(self, "routed_model", None)
                     and getattr(_out, "status_code", None) == 429
                     and _is_capacity_429(429, bytes(getattr(_out, "body", b"") or b""))
                 ):
@@ -1530,7 +1624,10 @@ class ProxyCore(_StreamForwardMixin):
         """
         assert self.client is not None
         t0 = time.perf_counter()
-        body = _enforce_default_model(body, self.provider)
+        body = _enforce_default_model(
+            body, self.provider,
+            routed_model=getattr(self, "routed_model", None),
+        )
         _free_acquired = _is_free_tier_model(body, self.provider)
         if _free_acquired:
             await self._free_sem.acquire()

@@ -1,8 +1,9 @@
-import { lazy, Suspense } from "react";
+import { Suspense } from "react";
+import { safeLazy } from "../../lib/chunkReload";
 import { MessageSquare } from "lucide-react";
 import Conversation from "./Conversation";
 /* xterm only loads when a terminal tab is actually opened. */
-const TerminalPane = lazy(() => import("./TerminalPane"));
+const TerminalPane = safeLazy(() => import("./TerminalPane"));
 import type { Agent, PermissionMode, Session, Tab } from "./types";
 import type { PaneKey, Slot } from "./slotState";
 
@@ -21,7 +22,8 @@ export type PaneViewProps = {
   onRetry: () => void;
   onShowMore: () => void;
   onSend: (text: string,
-           attachments: import("./attachments").Attachment[]) => void;
+           attachments: import("./attachments").Attachment[],
+           lane?: "" | "voice" | "planner") => void;
   onCancel: () => void;
   onRename: () => void;
   onDelete: () => void;
@@ -43,6 +45,7 @@ export type PaneViewProps = {
   agentsError?: string;
   onRetryAgents?: () => void;
   onShortcuts?: () => void;
+  onSelectSession?: (s: Session) => void;
 };
 
 export default function PaneView(p: PaneViewProps) {
@@ -187,6 +190,7 @@ export default function PaneView(p: PaneViewProps) {
       user={p.user}
       proxyDown={p.proxyDown}
       onShortcuts={p.onShortcuts}
+      onSelectSession={p.onSelectSession}
     />
   );
 }

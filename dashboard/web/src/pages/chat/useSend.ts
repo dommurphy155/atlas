@@ -53,7 +53,8 @@ export function useSend(deps: SendDeps) {
   } = deps;
 
   const sendInto = useCallback(async (text: string, slot: PaneKey,
-                                      attachments: Attachment[] = []) => {
+                                      attachments: Attachment[] = [],
+                                      lane: "" | "voice" | "planner" = "") => {
       const cur = slotRef.current[slot];
       const sid = cur.sid;
       if (!sid) return;
@@ -161,7 +162,7 @@ export function useSend(deps: SendDeps) {
           targetSid, text, localMode, localCwd,
           attachments.map((a) => a.id),
           localStorage.getItem(`atlas-effort-${sid}`) || sessions.find((x) => x.id === sid)?.effort || "",
-          sessions.find((x) => x.id === sid)?.model || "");
+          sessions.find((x) => x.id === sid)?.model || "", lane);
 
         // First successful send unlocks the PWA install offer (it used
         // to ambush people on login / over the composer).

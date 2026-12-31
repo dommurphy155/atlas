@@ -29,6 +29,7 @@ from .config import (
     provider_is_openai_compatible,
 )
 from .proxy import ProxyCore
+from .routing import AtlasRoute, RouteError, extract_route
 from .system_prompt import detect_harness
 from .translation import (
     note_reasoning_rejected,
@@ -113,6 +114,61 @@ def get_proxy(request: Request) -> ProxyCore:
         from fastapi import HTTPException
         raise HTTPException(503, "proxy core is not ready (starting up)")
     return core
+
+
+def _extract_route(
+    request: Request, body: dict, rid: str
+) -> tuple[AtlasRoute | None, JSONResponse | None]:
+    """Pop/validate ``_atlas_route``; (route, None) or (None, error).
+
+    The field is stripped from *body* in every case (see routing.py).
+    """
+    try:
+        return extract_route(request, body), None
+    except RouteError as exc:
+        return None, JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "error": {
+                    "message": exc.message,
+                    "type": (
+                        "auth_error" if exc.status_code == 403
+                        else "invalid_request_error"
+                    ),
+                    "code": exc.status_code,
+                }
+            },
+            headers={"x-request-id": rid},
+        )
+
+
+def _core_for_route(proxy: ProxyCore, route: AtlasRoute | None) -> ProxyCore:
+    """The global core, or a one-request routed clone (global untouched)."""
+    if route is None:
+        return proxy
+    return proxy.for_route(route.provider, route.model)
+
+
+def _route_headers(resp: Response, route: AtlasRoute | None) -> Response:
+    """Route telemetry: which brain actually served this request."""
+    if route is not None:
+        resp.headers["x-atlas-provider"] = route.provider
+        resp.headers["x-atlas-model"] = route.model
+    return resp
+
+
+def _attribution_headers(
+    request: Request, route: AtlasRoute | None, model: str = ""
+) -> dict[str, str]:
+    """OpenRouter attribution only when OpenRouter is the upstream.
+
+    Unrouted requests keep the historical behaviour; a routed request
+    to another provider must not present the OpenRouter harness
+    referer to that upstream.
+    """
+    if route is not None and route.provider != "openrouter":
+        return {}
+    return _openrouter_attribution_headers(request, model)
 
 
 @router.get("/")
@@ -278,10 +334,23 @@ async def chat_completions(request: Request) -> Response:
             headers={"x-request-id": rid},
         )
 
+    # Per-request routing: pop/validate _atlas_route (loopback/token
+    # only) before anything else touches the body. The global
+    # provider/pool/runtime file are never mutated by a routed request.
+    route, route_error = _extract_route(request, body, rid)
+    if route_error is not None:
+        return route_error
+    core = _core_for_route(proxy, route)
+    _provider = route.provider if route else None
+    _routed_model = route.model if route else None
+    _chat_url = get_chat_url(route.provider) if route else get_chat_url()
+
     # Keep a deep copy for the self-healing retry path below
     _original_body = loads(dumps(body))
     _harness = detect_harness(dict(request.headers))
-    body = prepare_chat_body(body, harness=_harness)
+    body = prepare_chat_body(
+        body, harness=_harness, provider=_provider, routed_model=_routed_model
+    )
     stream = bool(body.get("stream", False))
     payload = dumps(body)
 
@@ -290,11 +359,11 @@ async def chat_completions(request: Request) -> Response:
     tr = pl.trace(rid)  # logging-only lifecycle trace
     tr.start("openai", body.get("model"), "chat/completions", stream)
 
-    resp = await proxy.forward(
+    resp = await core.forward(
         "POST",
-        get_chat_url(),
+        _chat_url,
         body=payload,
-        extra_headers=_openrouter_attribution_headers(request, body.get("model", "")),
+        extra_headers=_attribution_headers(request, route, body.get("model", "")),
         stream=stream,
         request_id=rid,
     )
@@ -307,19 +376,22 @@ async def chat_completions(request: Request) -> Response:
         and resp.status_code == 400
         and _is_duplicate_reasoning_error(resp)
     ):
-        _model = body.get("model", "") or get_default_model()
-        note_reasoning_rejected(_model)
-        body = prepare_chat_body(_original_body, reasoning_mode="strip", harness=_harness)
+        _model = body.get("model", "") or _routed_model or get_default_model()
+        note_reasoning_rejected(_model, provider=_provider)
+        body = prepare_chat_body(
+            _original_body, reasoning_mode="strip", harness=_harness,
+            provider=_provider, routed_model=_routed_model,
+        )
         payload = dumps(body)
-        resp = await proxy.forward(
+        resp = await core.forward(
             "POST",
-            get_chat_url(),
+            _chat_url,
             body=payload,
-            extra_headers=_openrouter_attribution_headers(request, body.get("model", "")),
+            extra_headers=_attribution_headers(request, route, body.get("model", "")),
             stream=stream,
             request_id=rid,
         )
-    return resp
+    return _route_headers(resp, route)
 
 @router.post("/v1/messages")
 @router.post("/messages")
@@ -352,11 +424,33 @@ async def messages(request: Request) -> Response:
             headers={"x-request-id": rid},
         )
 
+    # Per-request routing (see chat_completions): translation shape,
+    # URL and headers all follow the routed provider when present.
+    route, route_error = _extract_route(request, body, rid)
+    if route_error is not None:
+        return route_error
+    core = _core_for_route(proxy, route)
+    _provider = route.provider if route else None
+    _routed_model = route.model if route else None
+    _openai_compat = (
+        provider_is_openai_compatible(route.provider)
+        if route else provider_is_openai_compatible()
+    )
+
     # Keep a deep copy for the self-healing retry path below
     _original_body = loads(dumps(body))
     _harness = detect_harness(dict(request.headers))
-    body = prepare_messages_body(body, harness=_harness) if not provider_is_openai_compatible() else prepare_chat_body(body, harness=_harness)
-    _is_messages_endpoint = not provider_is_openai_compatible()
+    if _openai_compat:
+        body = prepare_chat_body(
+            body, harness=_harness, provider=_provider,
+            routed_model=_routed_model,
+        )
+    else:
+        body = prepare_messages_body(
+            body, harness=_harness, provider=_provider,
+            routed_model=_routed_model,
+        )
+    _is_messages_endpoint = not _openai_compat
     stream = bool(body.get("stream", False))
     payload = dumps(body)
 
@@ -365,16 +459,25 @@ async def messages(request: Request) -> Response:
     tr = pl.trace(rid)  # logging-only lifecycle trace
     tr.start("anthropic", body.get("model"), "messages", stream)
 
-    extra: dict[str, str] = _openrouter_attribution_headers(request, body.get("model", ""))
-    if "anthropic-version" in request.headers:
-        extra["anthropic-version"] = request.headers["anthropic-version"]
-    else:
-        extra["anthropic-version"] = "2023-06-01"
-    if "anthropic-beta" in request.headers:
-        extra["anthropic-beta"] = request.headers["anthropic-beta"]
+    extra: dict[str, str] = _attribution_headers(
+        request, route, body.get("model", ""))
+    if _is_messages_endpoint:
+        # Anthropic headers only for a native /messages upstream.
+        if "anthropic-version" in request.headers:
+            extra["anthropic-version"] = request.headers["anthropic-version"]
+        else:
+            extra["anthropic-version"] = "2023-06-01"
+        if "anthropic-beta" in request.headers:
+            extra["anthropic-beta"] = request.headers["anthropic-beta"]
 
-    upstream_url = get_chat_url() if provider_is_openai_compatible() else get_messages_url()
-    resp = await proxy.forward(
+    if route:
+        upstream_url = (
+            get_chat_url(route.provider) if _openai_compat
+            else get_messages_url(route.provider)
+        )
+    else:
+        upstream_url = get_chat_url() if _openai_compat else get_messages_url()
+    resp = await core.forward(
         "POST",
         upstream_url,
         body=payload,
@@ -391,14 +494,20 @@ async def messages(request: Request) -> Response:
         and resp.status_code == 400
         and _is_duplicate_reasoning_error(resp)
     ):
-        _model = body.get("model", "") or get_default_model()
-        note_reasoning_rejected(_model)
+        _model = body.get("model", "") or _routed_model or get_default_model()
+        note_reasoning_rejected(_model, provider=_provider)
         if _is_messages_endpoint:
-            body = prepare_messages_body(_original_body, reasoning_mode="strip", harness=_harness)
+            body = prepare_messages_body(
+                _original_body, reasoning_mode="strip", harness=_harness,
+                provider=_provider, routed_model=_routed_model,
+            )
         else:
-            body = prepare_chat_body(_original_body, reasoning_mode="strip", harness=_harness)
+            body = prepare_chat_body(
+                _original_body, reasoning_mode="strip", harness=_harness,
+                provider=_provider, routed_model=_routed_model,
+            )
         payload = dumps(body)
-        resp = await proxy.forward(
+        resp = await core.forward(
             "POST",
             upstream_url,
             body=payload,
@@ -409,7 +518,7 @@ async def messages(request: Request) -> Response:
 
     # OpenAI-compatible provider (e.g. NVIDIA): convert the OpenAI
     # response → Anthropic /messages shape.
-    if provider_is_openai_compatible():
+    if _openai_compat:
         if (
             not stream
             and isinstance(resp, Response)
@@ -439,7 +548,7 @@ async def messages(request: Request) -> Response:
                     "req=%s anthropic empty-content response — returning 502",
                     rid,
                 )
-                return JSONResponse(
+                return _route_headers(JSONResponse(
                     status_code=502,
                     content={
                         "error": {
@@ -449,28 +558,32 @@ async def messages(request: Request) -> Response:
                         }
                     },
                     headers={"x-request-id": rid},
-                )
+                ), route)
             new_body = dumps(anthropic_data)
-            return Response(
+            return _route_headers(Response(
                 content=new_body,
                 status_code=resp.status_code,
                 media_type="application/json",
                 headers={k: v for k, v in resp.headers.items() if k.lower() != "content-length"},
-            )
+            ), route)
         # Streaming: convert OpenAI SSE → Anthropic SSE
         if stream:
             # A pre-stream upstream failure is a normal Response, not an SSE stream.
             if not hasattr(resp, "body_iterator"):
-                return resp
-            return await _stream_openai_to_anthropic(
-                rid, upstream_url, payload, resp
+                return _route_headers(resp, route)
+            return _route_headers(
+                await _stream_openai_to_anthropic(
+                    rid, upstream_url, payload, resp,
+                    model=_routed_model or body.get("model") or None,
+                ),
+                route,
             )
 
-    return resp
+    return _route_headers(resp, route)
 
 
 
-async def _stream_openai_to_anthropic(rid: str, upstream_url: str, payload: bytes, resp: Response) -> StreamingResponse:
+async def _stream_openai_to_anthropic(rid: str, upstream_url: str, payload: bytes, resp: Response, model: str | None = None) -> StreamingResponse:
     """Stream an OpenAI SSE response upstream and re-emit as Anthropic SSE."""
     async def translate_stream():
         # Yield message_start + content_block_start scaffolding
@@ -480,7 +593,7 @@ async def _stream_openai_to_anthropic(rid: str, upstream_url: str, payload: byte
                 "id": rid,
                 "type": "message",
                 "role": "assistant",
-                "model": get_default_model(),
+                "model": model or get_default_model(),
                 "content": [],
                 "stop_reason": None,
                 "stop_sequence": None,

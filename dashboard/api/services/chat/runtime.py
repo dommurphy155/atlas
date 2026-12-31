@@ -38,6 +38,7 @@ log = logging.getLogger("atlas.chat")
 # read awkwardly. "Claude Code finished" + the reply snippet is the
 # whole story at a glance. Keep in sync with web notify.ts labels.
 AGENT_LABELS = {
+    "atlas": "Atlas",
     "claude": "Claude Code",
     "codex": "Codex",
     "hermes": "Hermes",
@@ -122,6 +123,21 @@ def _approval_summary(payload: dict[str, Any]) -> dict[str, str]:
             "reason": str(payload.get("decision_reason") or "")[:300]}
 
 
+
+class _AtlasTransport:
+    """Descriptor for the in-process Atlas Operator transport.
+
+    Deliberately not a providers.Adapter and not in the adapter
+    registry: Atlas has no CLI to spawn, no binary to install, and no
+    on-disk history to discover. send() only reads name/display/
+    one_shot from it; the turn runs in services/atlas/loop.py.
+    """
+
+    name = "atlas"
+    display = "Atlas"
+    one_shot = False
+
+
 class Session:
     """A live agent conversation bound to one chat session row."""
 
@@ -167,6 +183,10 @@ class Session:
         # send() before the read loop so ordering is preserved.
         self._queued_events: list[providers.Event] = []
         self._last_active = time.monotonic()
+        # In-process Atlas transport: the running turn task (cancel
+        # target instead of a process tree) and its brain lane.
+        self._turn_task: asyncio.Task | None = None
+        self._turn_lane = "planner"
 
     # -- process lifecycle -------------------------------------------------
     async def _spawn(self, turn: providers.Turn,
@@ -282,6 +302,10 @@ class Session:
         # every pending ask as deny (writes the control_response while
         # stdin is still open, then the close proceeds).
         await self._deny_all_pending("session closed")
+        task = self._turn_task
+        if task is not None and not task.done() \
+                and task is not asyncio.current_task():
+            task.cancel()
         if self._stderr_task is not None:
             self._stderr_task.cancel()
             self._stderr_task = None
@@ -340,6 +364,7 @@ class Session:
                    *, display_content: str | None = None,
                    harness_prompt: str | None = None,
                    reuse_message_id: str = "",
+                   lane: str = "planner",
                    ) -> dict[str, Any]:
         """Run one turn to completion, streaming events as they arrive.
         ``attachments`` are server-resolved delivery records (see
@@ -364,10 +389,21 @@ class Session:
             return {"ok": False, "error": "message too long"}
         self._cancel_requested = False
         self._text_len = 0
+        self._turn_lane = lane if lane in ("voice", "planner") else "planner"
+        try:
+            self._turn_task = asyncio.current_task()
+        except RuntimeError:
+            self._turn_task = None
         sess = store.get_session(self.id)
         if sess is None:
             return {"ok": False, "error": "unknown session"}
         adapter = providers.get(sess["agent"])
+        if adapter is None and sess["agent"] == "atlas":
+            # In-process operator transport — NOT a registered harness
+            # adapter (no fake CLI, no setup/discovery entry). This
+            # descriptor only carries the fields send() bookkeeping
+            # reads; the turn itself runs in services/atlas/loop.py.
+            adapter = _AtlasTransport()
         if adapter is None:
             return {"ok": False, "error": f"unknown agent {sess['agent']}"}
 
@@ -470,190 +506,29 @@ class Session:
         self._last_raw = ""
 
         try:
-            argv = await self._spawn(turn)
-            if argv is None:
-                raise RuntimeError(f"{adapter.display} binary not found — install it in Agent setup (or run `atlas setup {adapter.name}`), then retry")
-            assert self.proc is not None and self.proc.stdout is not None
-            reused = argv == []
-            if adapter.name == "codex" and self._transport == "app-server":
-                try:
-                    await self._codex_begin_turn(turn)
-                except Exception as exc:  # noqa: BLE001 — fallback below
-                    # App-server failed BEFORE turn/start was sent, so
-                    # no prompt/tool ran: safe to fall back to exec
-                    # for this turn, surfaced honestly in the
-                    # transcript (exec cannot prompt mid-turn).
-                    log.warning("codex app-server start failed sid=%s: %s",
-                                self.id, exc)
-                    self._handle(providers.Event(
-                        "error",
-                        text=(f"Codex app-server unavailable ({exc}); "
-                              "fell back to codex exec for this turn — "
-                              "no mid-turn approval prompts.")),
-                        turn_id, text_parts)
-                    got_any = True
-                    await self.close()
-                    argv = await self._spawn(turn, force_exec=True)
-                    if argv is None:
-                        raise RuntimeError(
-                            f"{adapter.display} binary not found — install it in Agent setup (or run `atlas setup {adapter.name}`), then retry")
-                    reused = False
-                    if self.proc is not None and self.proc.stdin is not None:
-                        try:
-                            self.proc.stdin.close()
-                        except Exception:  # noqa: BLE001
-                            pass
-            elif adapter.name == "hermes" and self._transport == "acp":
-                try:
-                    await self._hermes_begin_turn(turn, reused)
-                except Exception as exc:  # noqa: BLE001 — fallback below
-                    # ACP failed BEFORE session/prompt was sent, so no
-                    # prompt/tool ran: safe to fall back to one-shot
-                    # for this turn, surfaced honestly (one-shot
-                    # cannot prompt mid-turn).
-                    log.warning("hermes acp start failed sid=%s: %s",
-                                self.id, exc)
-                    self._handle(providers.Event(
-                        "error",
-                        text=(f"Hermes ACP unavailable ({exc}); fell "
-                              "back to one-shot for this turn — no "
-                              "mid-turn approval prompts.")),
-                        turn_id, text_parts)
-                    got_any = True
-                    await self.close()
-                    argv = await self._spawn(turn, force_exec=True)
-                    if argv is None:
-                        raise RuntimeError(
-                            f"{adapter.display} binary not found — install it in Agent setup (or run `atlas setup {adapter.name}`), then retry")
-                    reused = False
-                    if self.proc is not None and self.proc.stdin is not None:
-                        try:
-                            self.proc.stdin.close()
-                        except Exception:  # noqa: BLE001
-                            pass
-            elif reused:
-                # Reused the live process: just write the next user record.
-                await self._write_user(turn.prompt, turn.attachments)
-            if adapter.name != "codex" and not reused and (
-                    adapter.one_shot
-                    or self._transport == "hermes-oneshot"):
-                if getattr(adapter, "stdin_prompt", False) \
-                        and self.proc.stdin is not None:
-                    # Prompt on stdin, then EOF: one-shot run mode reads
-                    # stdin when it is not a TTY (OpenCode).
-                    try:
-                        self.proc.stdin.write(turn.prompt.encode())
-                        await self.proc.stdin.drain()
-                    except Exception:  # noqa: BLE001
-                        pass
-                # One-shot CLIs treat an open stdin pipe as "more input is
-                # coming" and block. Close it so they run the prompt and exit.
-                if self.proc.stdin is not None:
-                    try:
-                        self.proc.stdin.close()
-                    except Exception:  # noqa: BLE001
-                        pass
-            elif adapter.name not in ("codex", "hermes") and not reused:
-                await self._write_user(turn.prompt, turn.attachments)
-            # NOTE: busy stays True for the whole turn. It means "a turn is in
-            # flight", not "a process is alive" — the process outliving the turn
-            # is normal for a persistent provider. Clearing it here let a second
-            # send claim the session and interleave into the same stdin.
-            # Events that arrived during the Codex handshake, in order.
-            while self._queued_events:
-                ev = self._queued_events.pop(0)
-                got_any = True
-                if ev.ref:
-                    ref_seen = ev.ref
-                self._handle(ev, turn_id, text_parts)
-                if ev.kind == "done":
-                    saw_done = True
-                    status = ev.status or status
-                    if ev.text:
-                        error_text = ev.text
-            deadline = started + TURN_DEADLINE
-            while not saw_done:
-                remaining = deadline - time.time()
-                if remaining <= 0:
-                    raise RuntimeError(
-                        f"{adapter.display} turn exceeded "
-                        f"{int(TURN_DEADLINE)}s deadline")
-                budget = min(
-                    FIRST_BYTE_TIMEOUT if not got_any else IDLE_TIMEOUT,
-                    remaining)
-                if self.pending_approvals:
-                    # The agent is blocked on the USER, not wedged:
-                    # the idle clock must not kill the turn while an
-                    # approval card is up. Approval expiry (which
-                    # denies) bounds this, plus grace for the agent
-                    # to react to the decision.
-                    latest = max(e["expires_at"]
-                                 for e in self.pending_approvals.values())
-                    budget = max(budget, min(
-                        latest - time.time() + 60.0, remaining))
-                try:
-                    raw = await asyncio.wait_for(self._readline(), budget)
-                except asyncio.TimeoutError:
-                    if time.time() >= deadline:
-                        raise RuntimeError(
-                            f"{adapter.display} turn exceeded "
-                            f"{int(TURN_DEADLINE)}s deadline") from None
-                    if got_any:
-                        raise RuntimeError(
-                            f"{adapter.display} turn did not complete") from None
-                    raise RuntimeError(
-                        f"{adapter.display} produced no output for "
-                        f"{int(FIRST_BYTE_TIMEOUT)}s") from None
-                if not raw:
-                    break
-                got_any = True
-                if first_byte is None:
-                    first_byte = time.time()
-                line = raw.decode("utf-8", "replace")
-                events = (adapter.parse(line, self._hermes_ctx)  # type: ignore[attr-defined]
-                          if self._transport == "acp"
-                          and self._hermes_ctx is not None
-                          else adapter.parse(line))
-                for ev in events:
-                    if ev.ref:
-                        ref_seen = ev.ref
-                    self._handle(ev, turn_id, text_parts)
-                    if ev.kind == "done":
-                        saw_done = True
-                        status = ev.status or status
-                        if ev.text:
-                            error_text = ev.text
-                # ACP replies queued while parsing (e.g. refusing an
-                # unadvertised client method) go back immediately.
-                if self._hermes_ctx is not None and \
-                        self._hermes_ctx.get("outbox"):
-                    for record in self._hermes_ctx["outbox"]:
-                        await self._write_line(record)
-                    self._hermes_ctx["outbox"] = []
-                if saw_done:
-                    break
-            if not saw_done:
-                # One-shot providers exit on their own; if the pipe closed
-                # without a terminal event, the exit code decides the status.
-                # A process that neither exits nor reports done is reaped, so a
-                # turn cannot hang forever.
-                try:
-                    rc = await asyncio.wait_for(self.proc.wait(), EXIT_GRACE)
-                except asyncio.TimeoutError:
-                    status = "failed"
-                    error_text = (
-                        f"{adapter.display} exited without a terminal event")
-                    _kill_tree(self.proc, signal.SIGTERM)
-                    try:
-                        rc = await asyncio.wait_for(self.proc.wait(), 2.0)
-                    except Exception:  # noqa: BLE001
-                        _kill_tree(self.proc,
-                                   getattr(signal, "SIGKILL", signal.SIGTERM))
-                        rc = await self.proc.wait()
-                    except Exception:  # noqa: BLE001
-                        rc = -1
+            if adapter.name == "atlas":
+                outcome = await self._run_atlas_turn(
+                    turn, turn_id, text_parts)
             else:
-                rc = self.proc.returncode
+                outcome = await self._run_harness_turn(
+                    adapter, turn, turn_id, text_parts, started)
+            status = outcome["status"]
+            error_text = outcome["error_text"]
+            first_byte = outcome["first_byte"]
+            rc = outcome["rc"]
+            saw_done = outcome["saw_done"]
+        except asyncio.CancelledError:
+            # Atlas in-process turn cancelled (stop button / delete):
+            # mark failed honestly and swallow — cleanup in finally
+            # must complete and busy must clear for cancel_and_wait.
+            status = "failed"
+            error_text = "cancelled"
+            store.add_event(self.id, "error", text=error_text,
+                            turn_id=turn_id)
+            hub.publish_stream_event(self.id,
+                                     {"t": "error", "sid": self.id,
+                                      "turn": turn_id,
+                                      "message": error_text})
         except Exception as exc:  # noqa: BLE001 — surfaced, never swallowed
             status = "failed"
             error_text = str(exc) or type(exc).__name__
@@ -716,6 +591,273 @@ class Session:
                 if first_byte else None,
                 "total_ms": int((time.time() - started) * 1000),
                 "ref": ref_seen, "error": error_text}
+
+    async def _atlas_approve(self, payload: dict[str, Any],
+                             turn_id: str,
+                             text_parts: list[str]) -> str:
+        """Approval callback for the Atlas loop: register the card
+        through the exact same path harness approvals take (persist,
+        publish, remembered rules, push, expiry), then await the
+        Future resolve_approval() completes. Returns the decision."""
+        import uuid as _uuid
+        request_id = "atlas-" + _uuid.uuid4().hex[:16]
+        payload = {**payload, "request_id": request_id,
+                   "provider": "atlas"}
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._handle(providers.Event(
+            "approval_request", text=request_id,
+            meta=json.dumps(payload)), turn_id, text_parts)
+        entry = self.pending_approvals.get(request_id)
+        if entry is None:
+            return "deny"
+        entry["future"] = fut
+        return await fut
+
+    async def _run_atlas_turn(self, turn: providers.Turn, turn_id: str,
+                              text_parts: list[str]) -> dict[str, Any]:
+        """In-process transport: run the Atlas operator loop, feeding
+        every event through _handle (persist + publish) exactly like
+        harness stdout events. Approvals resolve via Future; cancel
+        cancels this task (see cancel())."""
+        from ..atlas import loop as atlas_loop
+        # Approval-rule scope + folder context for operator tools.
+        self._proc_cwd = turn.cwd or ""
+        self._transport = "atlas"
+        first_byte: float | None = None
+        saw_done = False
+        status = "done"
+        error_text = ""
+
+        def emit(ev: providers.Event) -> None:
+            nonlocal first_byte, saw_done, status, error_text
+            if first_byte is None and ev.kind in ("text_delta", "tool_use"):
+                first_byte = time.time()
+            self._handle(ev, turn_id, text_parts)
+            if ev.kind == "done":
+                saw_done = True
+                status = ev.status or status
+                if ev.text:
+                    error_text = ev.text
+
+        async def approve(payload: dict[str, Any]) -> str:
+            return await self._atlas_approve(payload, turn_id, text_parts)
+
+        result = await atlas_loop.run_turn(
+            session_id=self.id, turn_id=turn_id, prompt=turn.prompt,
+            cwd=turn.cwd,
+            permission_mode=providers._mode(turn),
+            model_pin=turn.model or "", lane=self._turn_lane,
+            owner=store.owner_key(), attachments=turn.attachments,
+            approve=approve, emit=emit)
+        if not saw_done:
+            status = result.get("status") or "failed"
+            error_text = result.get("error") or error_text
+            saw_done = True
+        return {"status": status, "error_text": error_text,
+                "first_byte": first_byte, "rc": None,
+                "saw_done": saw_done, "got_any": True}
+
+    async def _run_harness_turn(self, adapter, turn, turn_id: str,
+                                text_parts: list[str],
+                                started: float) -> dict[str, Any]:
+        """Subprocess transport: spawn/reuse the harness CLI and read
+        its stdout to a terminal event. Extracted verbatim from send()
+        so the in-process Atlas transport shares send()'s bookkeeping
+        (persistence, approvals, push, folders, modes) without a fake
+        harness process."""
+        status = "done"
+        error_text = ""
+        first_byte: float | None = None
+        rc: int | None = None
+        saw_done = False
+        got_any = False
+        argv = await self._spawn(turn)
+        if argv is None:
+            raise RuntimeError(f"{adapter.display} binary not found — install it in Agent setup (or run `atlas setup {adapter.name}`), then retry")
+        assert self.proc is not None and self.proc.stdout is not None
+        reused = argv == []
+        if adapter.name == "codex" and self._transport == "app-server":
+            try:
+                await self._codex_begin_turn(turn)
+            except Exception as exc:  # noqa: BLE001 — fallback below
+                # App-server failed BEFORE turn/start was sent, so
+                # no prompt/tool ran: safe to fall back to exec
+                # for this turn, surfaced honestly in the
+                # transcript (exec cannot prompt mid-turn).
+                log.warning("codex app-server start failed sid=%s: %s",
+                            self.id, exc)
+                self._handle(providers.Event(
+                    "error",
+                    text=(f"Codex app-server unavailable ({exc}); "
+                          "fell back to codex exec for this turn — "
+                          "no mid-turn approval prompts.")),
+                    turn_id, text_parts)
+                got_any = True
+                await self.close()
+                argv = await self._spawn(turn, force_exec=True)
+                if argv is None:
+                    raise RuntimeError(
+                        f"{adapter.display} binary not found — install it in Agent setup (or run `atlas setup {adapter.name}`), then retry")
+                reused = False
+                if self.proc is not None and self.proc.stdin is not None:
+                    try:
+                        self.proc.stdin.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+        elif adapter.name == "hermes" and self._transport == "acp":
+            try:
+                await self._hermes_begin_turn(turn, reused)
+            except Exception as exc:  # noqa: BLE001 — fallback below
+                # ACP failed BEFORE session/prompt was sent, so no
+                # prompt/tool ran: safe to fall back to one-shot
+                # for this turn, surfaced honestly (one-shot
+                # cannot prompt mid-turn).
+                log.warning("hermes acp start failed sid=%s: %s",
+                            self.id, exc)
+                self._handle(providers.Event(
+                    "error",
+                    text=(f"Hermes ACP unavailable ({exc}); fell "
+                          "back to one-shot for this turn — no "
+                          "mid-turn approval prompts.")),
+                    turn_id, text_parts)
+                got_any = True
+                await self.close()
+                argv = await self._spawn(turn, force_exec=True)
+                if argv is None:
+                    raise RuntimeError(
+                        f"{adapter.display} binary not found — install it in Agent setup (or run `atlas setup {adapter.name}`), then retry")
+                reused = False
+                if self.proc is not None and self.proc.stdin is not None:
+                    try:
+                        self.proc.stdin.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+        elif reused:
+            # Reused the live process: just write the next user record.
+            await self._write_user(turn.prompt, turn.attachments)
+        if adapter.name != "codex" and not reused and (
+                adapter.one_shot
+                or self._transport == "hermes-oneshot"):
+            if getattr(adapter, "stdin_prompt", False) \
+                    and self.proc.stdin is not None:
+                # Prompt on stdin, then EOF: one-shot run mode reads
+                # stdin when it is not a TTY (OpenCode).
+                try:
+                    self.proc.stdin.write(turn.prompt.encode())
+                    await self.proc.stdin.drain()
+                except Exception:  # noqa: BLE001
+                    pass
+            # One-shot CLIs treat an open stdin pipe as "more input is
+            # coming" and block. Close it so they run the prompt and exit.
+            if self.proc.stdin is not None:
+                try:
+                    self.proc.stdin.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        elif adapter.name not in ("codex", "hermes") and not reused:
+            await self._write_user(turn.prompt, turn.attachments)
+        # NOTE: busy stays True for the whole turn. It means "a turn is in
+        # flight", not "a process is alive" — the process outliving the turn
+        # is normal for a persistent provider. Clearing it here let a second
+        # send claim the session and interleave into the same stdin.
+        # Events that arrived during the Codex handshake, in order.
+        while self._queued_events:
+            ev = self._queued_events.pop(0)
+            got_any = True
+            if ev.ref:
+                ref_seen = ev.ref
+            self._handle(ev, turn_id, text_parts)
+            if ev.kind == "done":
+                saw_done = True
+                status = ev.status or status
+                if ev.text:
+                    error_text = ev.text
+        deadline = started + TURN_DEADLINE
+        while not saw_done:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise RuntimeError(
+                    f"{adapter.display} turn exceeded "
+                    f"{int(TURN_DEADLINE)}s deadline")
+            budget = min(
+                FIRST_BYTE_TIMEOUT if not got_any else IDLE_TIMEOUT,
+                remaining)
+            if self.pending_approvals:
+                # The agent is blocked on the USER, not wedged:
+                # the idle clock must not kill the turn while an
+                # approval card is up. Approval expiry (which
+                # denies) bounds this, plus grace for the agent
+                # to react to the decision.
+                latest = max(e["expires_at"]
+                             for e in self.pending_approvals.values())
+                budget = max(budget, min(
+                    latest - time.time() + 60.0, remaining))
+            try:
+                raw = await asyncio.wait_for(self._readline(), budget)
+            except asyncio.TimeoutError:
+                if time.time() >= deadline:
+                    raise RuntimeError(
+                        f"{adapter.display} turn exceeded "
+                        f"{int(TURN_DEADLINE)}s deadline") from None
+                if got_any:
+                    raise RuntimeError(
+                        f"{adapter.display} turn did not complete") from None
+                raise RuntimeError(
+                    f"{adapter.display} produced no output for "
+                    f"{int(FIRST_BYTE_TIMEOUT)}s") from None
+            if not raw:
+                break
+            got_any = True
+            if first_byte is None:
+                first_byte = time.time()
+            line = raw.decode("utf-8", "replace")
+            events = (adapter.parse(line, self._hermes_ctx)  # type: ignore[attr-defined]
+                      if self._transport == "acp"
+                      and self._hermes_ctx is not None
+                      else adapter.parse(line))
+            for ev in events:
+                if ev.ref:
+                    ref_seen = ev.ref
+                self._handle(ev, turn_id, text_parts)
+                if ev.kind == "done":
+                    saw_done = True
+                    status = ev.status or status
+                    if ev.text:
+                        error_text = ev.text
+            # ACP replies queued while parsing (e.g. refusing an
+            # unadvertised client method) go back immediately.
+            if self._hermes_ctx is not None and \
+                    self._hermes_ctx.get("outbox"):
+                for record in self._hermes_ctx["outbox"]:
+                    await self._write_line(record)
+                self._hermes_ctx["outbox"] = []
+            if saw_done:
+                break
+        if not saw_done:
+            # One-shot providers exit on their own; if the pipe closed
+            # without a terminal event, the exit code decides the status.
+            # A process that neither exits nor reports done is reaped, so a
+            # turn cannot hang forever.
+            try:
+                rc = await asyncio.wait_for(self.proc.wait(), EXIT_GRACE)
+            except asyncio.TimeoutError:
+                status = "failed"
+                error_text = (
+                    f"{adapter.display} exited without a terminal event")
+                _kill_tree(self.proc, signal.SIGTERM)
+                try:
+                    rc = await asyncio.wait_for(self.proc.wait(), 2.0)
+                except Exception:  # noqa: BLE001
+                    _kill_tree(self.proc,
+                               getattr(signal, "SIGKILL", signal.SIGTERM))
+                    rc = await self.proc.wait()
+                except Exception:  # noqa: BLE001
+                    rc = -1
+        else:
+            rc = self.proc.returncode
+        return {"status": status, "error_text": error_text,
+                "first_byte": first_byte, "rc": rc,
+                "saw_done": saw_done, "got_any": got_any}
 
     async def _write_user(self, prompt: str,
                           attachments: list[dict[str, Any]] | None = None,
@@ -1129,9 +1271,11 @@ class Session:
         # actions are never rememberable and never rule-allowed.
         dangerous = approval_rules.is_dangerous(payload)
         can_always = not dangerous
+        if payload.get("can_always") is False:
+            can_always = False
         scope = approval_rules.scope_text(agent, summary["tool"], cwd)
         matched = None
-        if not dangerous:
+        if not dangerous and not payload.get("no_remembered"):
             try:
                 matched = approval_rules.match_rule(
                     agent=agent, tool=summary["tool"], payload=payload,
@@ -1178,6 +1322,14 @@ class Session:
         # Approvals expire (auto-deny), so a closed PWA must hear about
         # them promptly — high urgency, same tag shape as the page-level
         # notification so the two collapse into one on the device.
+        # A delegation watcher owns this notification (operator
+        # message + push); the card itself is already published above.
+        try:
+            from ..atlas import watcher as _watcher
+            if _watcher.has_active_watch(self.id):
+                return
+        except Exception:  # noqa: BLE001
+            pass
         push.notify_async(
             f"{agent_label(self._agent())} needs approval",
             summary["title"] or summary["detail"]
@@ -1223,6 +1375,24 @@ class Session:
                 log.exception("approval rule create failed sid=%s", self.id)
         harness_decision = ("allow" if decision in ("always", "remembered")
                             else decision)
+        if payload.get("provider") == "atlas":
+            # In-process operator: the loop is awaiting a Future, not
+            # reading stdin. Decision vocabulary is unchanged.
+            if harness_decision != "allow":
+                decision = "timeout" if decision == "timeout" else "deny"
+            frame = self._emit("approval_decision", entry["turn_id"],
+                               approval_id=request_id, decision=decision)
+            store.add_event(self.id, "approval_decision",
+                            name=str(payload.get("tool_name") or ""),
+                            text=request_id, status=decision,
+                            meta=json.dumps({"approval_id": request_id,
+                                             "decision": decision,
+                                             "rule_id": rule_id}),
+                            turn_id=entry["turn_id"], seq=frame.get("seq"))
+            fut = entry.get("future")
+            if fut is not None and not fut.done():
+                fut.set_result(decision)
+            return True
         if payload.get("provider") == "hermes":
             if harness_decision not in ("allow", "always"):
                 decision = "timeout" if decision == "timeout" else "deny"
@@ -1326,6 +1496,14 @@ class Session:
         return stored
 
     def _notify(self, status: str, text: str) -> None:
+        # Delegated turn: the watcher delivers one operator-session
+        # message + push; a second "finished" here would duplicate it.
+        try:
+            from ..atlas import watcher as _watcher
+            if _watcher.has_active_watch(self.id):
+                return
+        except Exception:  # noqa: BLE001
+            pass
         try:
             if store.get_settings().get("notifications_enabled", "true") != "true":
                 return
@@ -1429,6 +1607,11 @@ async def forget(session_id: str) -> None:
     _sessions/_admit registries grew one entry per session ever messaged
     (including attacker-chosen ids materialised by try_begin).
     """
+    try:
+        from ..atlas import watcher as _watcher
+        _watcher.cancel_for_session(session_id, "session deleted")
+    except Exception:  # noqa: BLE001
+        pass
     async with _admit_lock(session_id):
         s = _sessions.pop(session_id, None)
         _admit.pop(session_id, None)
@@ -1606,12 +1789,25 @@ def pending_approvals(session_id: str) -> list[str]:
 
 async def cancel(session_id: str) -> bool:
     """Cancel the in-flight turn's process TREE. True if one was running."""
+    # User/operator cancel ends any delegation watch on this session:
+    # no background "failed" report for a turn they stopped themselves.
+    try:
+        from ..atlas import watcher as _watcher
+        _watcher.cancel_for_target(session_id, "turn cancelled")
+    except Exception:  # noqa: BLE001
+        pass
     s = _sessions.get(session_id)
     if s is None:
         return False
     # A pending approval must not outlive the cancel: deny first so
     # the card resolves and the provider is not left blocked.
     await s._deny_all_pending("cancelled")
+    task = s._turn_task
+    if s.busy and task is not None and not task.done() \
+            and s._agent() == "atlas":
+        s._cancel_requested = True
+        task.cancel()
+        return True
     proc = s.proc
     if proc is not None and proc.returncode is None:
         s._cancel_requested = True

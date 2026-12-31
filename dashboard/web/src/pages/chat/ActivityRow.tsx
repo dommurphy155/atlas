@@ -12,6 +12,11 @@ import {
 import { ChatEvent } from "./types";
 import { parseDiff } from "./diff";
 import DiffView from "./DiffView";
+import StatusCard from "./atlas/StatusCard";
+import {
+  debugDetails, humanArgSummary, humanToolLabel, isJsonLike, redactIds,
+} from "./toolLabels";
+import type { StatusCard as StatusCardData } from "./atlas/operator";
 
 /* One activity row. A tool call and its result are one thing, not two: the
    caller merges them (see ./trail.ts) and hands over a single Call. A call that
@@ -23,15 +28,42 @@ export type Call = {
   arg?: string;
   status: "running" | "ok" | "failed";
   output?: string;
+  /** Operator status card parsed from tool_result meta {card:{…}}. */
+  card?: StatusCardData;
 };
 
 export default function ActivityRow({ call }: { call: Call }) {
   const [open, setOpen] = useState(false);
+  const [debug, setDebug] = useState(false);
   const running = call.status === "running";
   const failed = call.status === "failed";
   const diff = parseDiff(call);
+  // Operator status card: the card IS the result presentation.
+  if (call.card) {
+    return (
+      <div className={`chat-act-card ${failed ? "bad" : ""}`}>
+        <StatusCard card={call.card} />
+        {failed && (
+          <div className="chat-act-body" role="alert">
+            <span className="chat-act-v" style={{ color: "var(--bad)" }}>
+              {humanToolLabel(call.name, call.arg, call.output)} failed
+            </span>
+          </div>
+        )}
+      </div>
+    );
+  }
+  // Human label + safe one-line summary only. Raw argument JSON and
+  // session ids never render in the collapsed or expanded default
+  // view; they sit behind the explicit Details toggle, redacted.
   // A diff payload arg is JSON; the header shows the file path instead.
-  const headArg = diff ? diff.path : call.arg;
+  const label = humanToolLabel(call.name, call.arg, call.output);
+  const headArg = diff ? diff.path : humanArgSummary(call.name, call.arg);
+  // Plain-text output (command/file/search results) is the point of
+  // expanding; JSON output is debug material, not conversation.
+  const plainOutput =
+    call.output && !isJsonLike(call.output) ? redactIds(call.output) : "";
+  const hasDebug = Boolean(call.arg || call.output);
 
   return (
     <div className={`chat-act ${open ? "open" : ""} ${failed ? "bad" : ""} ${running ? "run" : ""}`}>
@@ -44,7 +76,7 @@ export default function ActivityRow({ call }: { call: Call }) {
         <span className="chat-act-ic">
           {running ? iconFor(call.name) : failed ? <X size={13} strokeWidth={1.75} /> : <Check size={13} strokeWidth={1.75} />}
         </span>
-        <span className="chat-act-label">{toolLabel(call.name)}</span>
+        <span className="chat-act-label">{label}</span>
         {headArg && <span className="chat-act-arg mono">{headArg}</span>}
         <span
           className="chat-dot"
@@ -58,14 +90,8 @@ export default function ActivityRow({ call }: { call: Call }) {
         />
       </button>
       {diff && <DiffView diff={diff} />}
-      {open && (headArg || call.output) && (
+      {open && (
         <div className="chat-act-body">
-          {headArg && !diff && (
-            <div className="chat-act-row">
-              <span className="chat-act-k">argument</span>
-              <pre className="chat-act-v mono">{headArg}</pre>
-            </div>
-          )}
           <div className="chat-act-row">
             <span className="chat-act-k">status</span>
             <span
@@ -75,10 +101,35 @@ export default function ActivityRow({ call }: { call: Call }) {
               {running ? "running…" : failed ? "failed" : "completed"}
             </span>
           </div>
-          {call.output && (
+          {headArg && !diff && (
+            <div className="chat-act-row">
+              <span className="chat-act-k">detail</span>
+              <pre className="chat-act-v mono">{headArg}</pre>
+            </div>
+          )}
+          {plainOutput && (
             <div className="chat-act-row">
               <span className="chat-act-k">output</span>
-              <pre className="chat-act-v mono">{call.output}</pre>
+              <pre className="chat-act-v mono">{plainOutput}</pre>
+            </div>
+          )}
+          {hasDebug && (
+            <div className="chat-act-row">
+              <button
+                type="button"
+                className="chat-act-debug-btn"
+                aria-expanded={debug}
+                onClick={() => setDebug((v) => !v)}
+              >
+                {debug ? "Hide details" : "Details"}
+              </button>
+            </div>
+          )}
+          {debug && hasDebug && (
+            <div className="chat-act-row">
+              <pre className="chat-act-v mono">
+                {debugDetails(call.arg, call.output)}
+              </pre>
             </div>
           )}
         </div>
@@ -135,16 +186,3 @@ function iconFor(name: string) {
   return <Info size={12} strokeWidth={1.75} />;
 }
 
-function toolLabel(name: string): string {
-  const n = name.toLowerCase();
-  if (n === "read") return "Reading file";
-  if (n === "glob" || n === "grep" || n.includes("search")) return "Searching code";
-  if (n === "bash") return "Executing command";
-  if (n.includes("edit")) return "Editing file";
-  if (n.includes("write")) return "Writing file";
-  if (n === "command_execution") return "Executing command";
-  if (n === "terminal") return "Running command";
-  if (n === "web_search") return "Searching the web";
-  if (n.includes("mcp")) return "Calling tool";
-  return name;
-}

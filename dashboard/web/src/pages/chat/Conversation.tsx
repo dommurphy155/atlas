@@ -17,6 +17,10 @@ import {
   ArrowLeftRight,
   Keyboard,
   X,
+  Phone,
+  KanbanSquare,
+  BrainCircuit,
+  Settings2,
 } from "lucide-react";
 import { Agent, Message, Session, ChatEvent, PermissionMode, statusColor, statusLabel, absTime, isoTime } from "./types";
 import { toEpochSeconds } from "../../lib/dates";
@@ -34,7 +38,10 @@ import Markdown from "./Markdown";
 import Menu from "./Menu";
 import PermissionsButton, { normalizeMode } from "./permissions";
 import FolderPicker from "./FolderPicker";
-import ApprovalCard, { approvalsFromEvents } from "./ApprovalCard";
+import ApprovalCard, {
+  approvalsFromEvents, pendingApprovals, APPROVAL_DECISION_NOTE,
+  type Approval,
+} from "./ApprovalCard";
 import { buildTrail } from "./trail";
 import { api, errorMessage, BASE, type SessionUsage } from "../../lib/api";
 import { useScrollFade } from "../../lib/useScrollFade";
@@ -43,6 +50,22 @@ import {
   voiceUnavailableReason, type Attachment,
   type SpeechRecognitionLike,
 } from "./attachments";
+import BrainPill from "./atlas/BrainPill";
+import PushToTalk from "./atlas/PushToTalk";
+import OperatorPanel, {
+  loadLocalSettings,
+  type OperatorView,
+} from "./atlas/OperatorPanel";
+import VoiceCall from "./atlas/VoiceCall";
+import {
+  isIOS,
+  markMicNoteSeen,
+  micNoteSeen,
+  useOperatorVoice,
+} from "./atlas/useOperatorVoice";
+import { MIC_IOS_NOTE } from "./atlas/operator";
+import { callCaptions, remainderToSpeak } from "./atlas/speech";
+import { unspokenSentences } from "./atlas/vad";
 
 function fmtTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
@@ -589,6 +612,7 @@ export default function Conversation({
   user,
   proxyDown = false,
   onShortcuts,
+  onSelectSession,
 }: {
   session: Session;
   agents: Agent[];
@@ -599,7 +623,7 @@ export default function Conversation({
   activity: string;
   shown: number;
   onShowMore: () => void;
-  onSend: (text: string, attachments: Attachment[]) => void;
+  onSend: (text: string, attachments: Attachment[], lane?: "" | "voice" | "planner") => void;
   onCancel: () => void;
   onRename: () => void;
   onDelete: () => void;
@@ -615,6 +639,8 @@ export default function Conversation({
   proxyDown?: boolean;
   /** Keyboard-shortcuts overlay, relocated into the composer bar. */
   onShortcuts?: () => void;
+  /** Open a session from the delegation board. */
+  onSelectSession?: (s: Session) => void;
 }) {
   // Keyed by session id from the parent, so a draft typed for one conversation
   // cannot be delivered to another when the pane is reused.
@@ -645,6 +671,189 @@ export default function Conversation({
   const recog = useRef<SpeechRecognitionLike | null>(null);
   const voiceBase = useRef("");
   const [usage, setUsage] = useState<SessionUsage | null>(null);
+  /* Atlas Operator: panel (board/memory/settings), voice call screen,
+     push-to-talk capture and spoken replies. Voice transcripts send as
+     normal messages through the same onSend path as typed text. */
+  const isAtlas = session.agent === "atlas";
+  const [operatorView, setOperatorView] = useState<OperatorView | null>(null);
+  const [callOpen, setCallOpen] = useState(false);
+  /* Clean slate per call: captions only from messages after this
+     floor (last message at entry) — never seeded from history. */
+  const [callFloor, setCallFloor] = useState<
+    { floorId: string; streamingAtEntry: boolean } | null>(null);
+  const [voiceReplies, setVoiceReplies] = useState(
+    () => loadLocalSettings().voice_replies);
+  const [showMicNote, setShowMicNote] = useState(
+    () => isAtlas && isIOS() && !micNoteSeen());
+  const voiceTurnAfter = useRef<string | null>(null);
+  /* Wake-word turn: reply is spoken even if voice-replies is off —
+     he talked to Atlas, Atlas talks back (in place, no menu). */
+  const wakeTurn = useRef(false);
+  const spokenUpTo = useRef(0);
+  /* Stable spoken-reply identity: every voice turn gets a sequence
+     number so sentence ids (turn + offset) dedupe across panes and
+     paths, and the whole reply shares one TTS provider lock. */
+  const voiceTurnSeq = useRef(0);
+  // Seen sentence ids outlive a pane remount; nonce keeps a fresh
+  // mount's turn 1 from colliding with the previous mount's.
+  const voiceMountNonce = useRef(Date.now().toString(36));
+  const streamedText = useRef("");
+  const sessionActiveRef = useRef(false);
+  sessionActiveRef.current = session.status === "active";
+  const sendRef = useRef(onSend);
+  sendRef.current = onSend;
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
+  const handleVoiceText = (text: string, wake = false) => {
+    // Deterministic local "stop": never model-mediated (kill-switch
+    // rule). Interrupts speech and any running turn instead of
+    // sending the word as a message.
+    if (/^(atlas[, ]+)?stop[.!]?$/i.test(text.trim())) {
+      voiceTurnAfter.current = null;
+      spokenUpTo.current = 0;
+      voiceRef.current.stopSpeaking();
+      onCancelRef.current();
+      return;
+    }
+    if (proxyDownRef.current) {
+      setAttachError(
+        "The Atlas proxy is stopped, so that voice message cannot be sent yet. Start it from the banner above.");
+      return;
+    }
+    const lastAssistant = [...messagesRef.current]
+      .reverse().find((m) => m.role !== "user");
+    voiceTurnAfter.current = lastAssistant?.id ?? "";
+    wakeTurn.current = wake;
+    spokenUpTo.current = 0;
+    voiceTurnSeq.current += 1;
+    streamedText.current = "";
+    // Voice turns MUST carry lane=voice: without it the backend
+    // planner lane answered calls (GLM dogfood bug).
+    sendRef.current(text, [], "voice");
+  };
+  const voice = useOperatorVoice({
+    busy: session.status === "active",
+    // Barge-in (talking over Atlas speaking/thinking): cancel the
+    // busy turn and drop its pending spoken reply, so the old
+    // answer never speaks over the redirect that follows.
+    onBargeIn: () => {
+      voiceTurnAfter.current = null;
+      spokenUpTo.current = 0;
+      if (sessionActiveRef.current) onCancelRef.current();
+    },
+    onTranscript: (text) => handleVoiceText(text),
+  });
+  const voiceRef = useRef(voice);
+  voiceRef.current = voice;
+  const proxyDownRef = useRef(proxyDown);
+  proxyDownRef.current = proxyDown;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  /* Wake-word command routed by Chat (App captured it in place):
+     same voice-turn path as a call transcript, reply spoken. */
+  const handleVoiceTextRef = useRef(handleVoiceText);
+  handleVoiceTextRef.current = handleVoiceText;
+  useEffect(() => {
+    if (!isAtlas) return;
+    const onVoiceSend = (e: Event) => {
+      const detail = (e as Event & {
+        detail?: { text?: string; sid?: string };
+      }).detail;
+      if (!detail?.text) return;
+      if (detail.sid && detail.sid !== session.id) return;
+      handleVoiceTextRef.current(detail.text, true);
+    };
+    window.addEventListener("atlas:operator-voice-send", onVoiceSend);
+    return () =>
+      window.removeEventListener("atlas:operator-voice-send", onVoiceSend);
+  }, [isAtlas, session.id]);
+  /* Speak the reply to a voice turn sentence-by-sentence AS IT
+     STREAMS (first sentence is audible while the brain writes the
+     rest), then flush the remainder when the turn lands. Server
+     TTS first, speechSynthesis fallback — useOperatorVoice owns it. */
+  useEffect(() => {
+    if (!isAtlas || voiceTurnAfter.current === null ||
+        (!voiceReplies && !callOpen && !wakeTurn.current)) return;
+    const group =
+      `${session.id}:turn${voiceTurnSeq.current}:${voiceMountNonce.current}`;
+    if (streaming) {
+      streamedText.current = streaming;
+      const { sentences, spokenUpTo: next } =
+        unspokenSentences(streaming, spokenUpTo.current);
+      if (sentences.length) {
+        const offset = spokenUpTo.current;
+        spokenUpTo.current = next;
+        voiceRef.current.enqueueSpeech(sentences.join(" "), {
+          dedupeKey: `${group}@${offset}`,
+          group,
+        });
+      }
+      return;
+    }
+    if (session.status === "active") return;
+    const lastAssistant = [...messages]
+      .reverse().find((m) => m.role !== "user" && m.content.trim());
+    if (!lastAssistant || lastAssistant.id === voiceTurnAfter.current) return;
+    voiceTurnAfter.current = null;
+    wakeTurn.current = false;
+    // Offset is into the streamed text; if the final message
+    // diverged from it, never re-speak sentences already heard.
+    const remainder = remainderToSpeak(
+      lastAssistant.content, streamedText.current, spokenUpTo.current);
+    const offset = spokenUpTo.current;
+    spokenUpTo.current = 0;
+    streamedText.current = "";
+    if (remainder)
+      voiceRef.current.enqueueSpeech(remainder, {
+        dedupeKey: `${group}@final${offset}`,
+        group,
+      });
+  }, [isAtlas, messages, session.id, session.status, streaming, voiceReplies, callOpen]);
+  /* Delegation watcher outcomes: speak them when a voice call is
+     open (or voice replies are on), deduped per watch+state so a
+     replayed frame never speaks twice. The message itself is already
+     in the transcript via the watcher's append + pane reload. */
+  /* "Talk to Atlas" from the dashboard-wide floating panel: App sets
+     a pending flag + Chat switches to Atlas; this pane opens the
+     call when it is (or becomes) the Atlas conversation. */
+  useEffect(() => {
+    if (!isAtlas) return;
+    const open = () => {
+      try { sessionStorage.removeItem("atlas.operator.pendingCall"); }
+      catch { /* noop */ }
+      setCallOpen(true);
+    };
+    try {
+      if (sessionStorage.getItem("atlas.operator.pendingCall") === "1") open();
+    } catch { /* noop */ }
+    window.addEventListener("atlas:operator-open-call", open);
+    return () => window.removeEventListener("atlas:operator-open-call", open);
+  }, [isAtlas]);
+  const callOpenRef = useRef(false);
+  useEffect(() => { callOpenRef.current = callOpen; }, [callOpen]);
+  const voiceRepliesRef = useRef(voiceReplies);
+  useEffect(() => { voiceRepliesRef.current = voiceReplies; }, [voiceReplies]);
+  const spokenDelegations = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!isAtlas) return;
+    const onDelegation = (e: Event) => {
+      const detail = (e as Event & {
+        detail?: { sid?: string; watchId?: string; state?: string;
+                   speakText?: string };
+      }).detail;
+      if (!detail || detail.sid !== session.id || !detail.speakText) return;
+      if (!callOpenRef.current && !voiceRepliesRef.current) return;
+      const key = `${detail.watchId || ""}:${detail.state || ""}`;
+      if (spokenDelegations.current.has(key)) return;
+      spokenDelegations.current.add(key);
+      void voiceRef.current.speak(detail.speakText, {
+        dedupeKey: `watch:${key}`,
+        group: `watch:${key}`,
+      });
+    };
+    window.addEventListener("atlas:delegation", onDelegation);
+    return () => window.removeEventListener("atlas:delegation", onDelegation);
+  }, [isAtlas, session.id]);
   const [sessionMenu, setSessionMenu] = useState(false);
   const [moreMenu, setMoreMenu] = useState(false);
   const quickFade = useScrollFade<HTMLDivElement>([session.agent]);
@@ -669,11 +878,18 @@ export default function Conversation({
     const t = setTimeout(focusComposer, 60);
     const on = () => focusComposer();
     window.addEventListener("atlas:focus-composer", on);
+    const onFill = (e: Event) => {
+      if (!isAtlas) return;
+      const text = (e as Event & { detail?: string }).detail;
+      if (typeof text === "string" && text) setDraft(text);
+    };
+    window.addEventListener("atlas:fill-composer", onFill);
     return () => {
       clearTimeout(t);
       window.removeEventListener("atlas:focus-composer", on);
+      window.removeEventListener("atlas:fill-composer", onFill);
     };
-  }, [session.id, focusComposer]);
+  }, [session.id, focusComposer, isAtlas]);
 
   // Bottom anchoring, done deliberately:
   // - On mount / session change: jump to the LATEST message after paint
@@ -713,13 +929,38 @@ export default function Conversation({
     if (stick.current) scheduleBottom();
   }, [messages, streaming, thinking, events, scheduleBottom]);
 
-  // Approval cards: pending ones pin above the composer; resolved
-  // ones stay visible briefly in place (they are part of the turn's
-  // story) — the full audit trail is in chat_event either way.
+  // Approval cards: pending only, pinned above the composer. The
+  // instant the user decides (allow/deny/remember) or a card
+  // expires it vanishes — no lingering stacked resolved cards —
+  // leaving a brief note. locallyResolved hides it before the
+  // server decision frame lands, so the call-screen count and
+  // every other surface update on the tap, not on the round-trip.
   const approvals = useMemo(() => approvalsFromEvents(events), [events]);
-  const visibleApprovals = approvals.filter(
-    (a) => !a.decision || session.status === "active",
-  );
+  const [locallyResolved, setLocallyResolved] = useState<ReadonlySet<string>>(
+    () => new Set());
+  const [approvalNote, setApprovalNote] = useState("");
+  const approvalNoteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const visibleApprovals = pendingApprovals(approvals, locallyResolved);
+  const showApprovalNote = useCallback((text: string) => {
+    setApprovalNote(text);
+    if (approvalNoteTimer.current) clearTimeout(approvalNoteTimer.current);
+    approvalNoteTimer.current = setTimeout(() => setApprovalNote(""), 4000);
+  }, []);
+  const onApprovalResolved = useCallback(
+    (approval: Approval, decision: string) => {
+      setLocallyResolved((prev) => new Set([...prev, ...approval.ids]));
+      showApprovalNote(
+        `${APPROVAL_DECISION_NOTE[decision] || decision} — ${approval.title}`);
+    }, [showApprovalNote]);
+  const onApprovalResolveFailed = useCallback(
+    (approval: Approval, error: string) => {
+      setLocallyResolved((prev) => {
+        const next = new Set(prev);
+        approval.ids.forEach((id) => next.delete(id));
+        return next;
+      });
+      showApprovalNote(`Could not send that decision: ${error}`);
+    }, [showApprovalNote]);
 
   // Resize (mobile rotate, sidebar toggle, split drag): re-anchor if stuck.
   useEffect(() => {
@@ -1016,6 +1257,37 @@ export default function Conversation({
         {session.history && <span className="chat-conv-tag">from history</span>}
         {session.draft && <span className="chat-conv-tag">new chat</span>}
         <div className="chat-conv-actions">
+          {isAtlas && (
+            <span className="atlas-conv-actions" role="group" aria-label="Atlas Operator">
+              <button type="button" className="chat-hbtn chat-hbtn-ic"
+                aria-label="Voice call with Atlas" title="Voice call"
+                onClick={() => {
+                  setCallFloor({
+                    floorId: messages[messages.length - 1]?.id ?? "",
+                    streamingAtEntry: Boolean(streaming),
+                  });
+                  setCallOpen(true);
+                }}>
+                <Phone size={15} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+              <button type="button" className="chat-hbtn chat-hbtn-ic"
+                aria-label="Delegation board" title="Delegation board"
+                onClick={() => setOperatorView("board")}>
+                <KanbanSquare size={15} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+              <button type="button" className="chat-hbtn chat-hbtn-ic"
+                aria-label="Atlas memory" title="Memory"
+                onClick={() => setOperatorView("memory")}>
+                <BrainCircuit size={15} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+              <button type="button" className="chat-hbtn chat-hbtn-ic"
+                aria-label="Operator settings: brain, caps, kill switch"
+                title="Brain, caps, kill switch"
+                onClick={() => setOperatorView("settings")}>
+                <Settings2 size={15} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </span>
+          )}
           <div className="chat-menu-wrap">
             <button
               className="chat-hbtn chat-hbtn-ic"
@@ -1122,9 +1394,18 @@ export default function Conversation({
       {visibleApprovals.length > 0 && (
         <div className="approval-stack">
           {visibleApprovals.map((a) => (
-            <ApprovalCard key={a.id} sessionId={session.id} approval={a} />
+            <ApprovalCard
+              key={a.id}
+              sessionId={session.id}
+              approval={a}
+              onResolved={onApprovalResolved}
+              onResolveFailed={onApprovalResolveFailed}
+            />
           ))}
         </div>
+      )}
+      {approvalNote && (
+        <div className="approval-note" role="status">{approvalNote}</div>
       )}
 
       <div className="chat-composer">
@@ -1176,6 +1457,41 @@ export default function Conversation({
               )}
             </div>
           )}
+          {isAtlas && (voice.phase !== "idle" || voice.error || voice.note || showMicNote) && (
+            <div className="chat-composer-note atlas-voice-note" role="status" aria-live="polite">
+              <span>
+                {voice.phase === "recording" &&
+                  `Listening… ${voice.seconds}s — release to send.`}
+                {voice.phase === "dictating" &&
+                  `Dictating (browser speech)… ${voice.seconds}s${voice.interim ? ` — “${voice.interim}”` : ""}`}
+                {voice.phase === "transcribing" && "Transcribing…"}
+                {voice.phase === "speaking" && "Atlas is speaking."}
+                {voice.phase === "idle" && (voice.error || voice.note ||
+                  (showMicNote ? MIC_IOS_NOTE : ""))}
+              </span>
+              {voice.phase === "speaking" && (
+                <button type="button" className="chat-link" onClick={voice.stopSpeaking}>
+                  Stop speaking
+                </button>
+              )}
+              {(voice.phase === "recording" || voice.phase === "dictating") && (
+                <button type="button" className="chat-link" onClick={voice.cancelCapture}>
+                  Cancel
+                </button>
+              )}
+              {showMicNote && voice.phase === "idle" && !voice.error && (
+                <button type="button" className="chat-link"
+                  onClick={() => { markMicNoteSeen(); setShowMicNote(false); }}>
+                  Got it
+                </button>
+              )}
+              {(voice.error || voice.note) && voice.phase === "idle" && (
+                <button type="button" className="chat-link" onClick={voice.clearError}>
+                  Dismiss
+                </button>
+              )}
+            </div>
+          )}
           {(attachError || voiceError || listening) && (
             <div
               className={`chat-composer-note ${listening ? "listening" : ""}`}
@@ -1198,7 +1514,9 @@ export default function Conversation({
             placeholder={
               readOnly
                 ? "This transcript is read-only"
-                : `Message ${session.display || session.agent}…`
+                : isAtlas
+                  ? "Ask Atlas, or tell it what to delegate…"
+                  : `Message ${session.display || session.agent}…`
             }
             title="Type / for agents, skills and plugins"
           />
@@ -1209,7 +1527,7 @@ export default function Conversation({
                 onChange={onFolderChange}
                 disabled={readOnly}
               />
-              <EffortSelect session={session} disabled={readOnly} />
+              {!isAtlas && <EffortSelect session={session} disabled={readOnly} />}
               <button
                 type="button"
                 className="chat-overflow-btn"
@@ -1257,8 +1575,12 @@ export default function Conversation({
                   if (files.length) void addFiles(files);
                 }}
               />
-              <ModelPicker agent={session.agent} sessionModel={session.model}
-                onModelChange={onModelChange} />
+              {isAtlas ? (
+                <BrainPill lane="voice" pin={session.model || ""} onPinChange={onModelChange} />
+              ) : (
+                <ModelPicker agent={session.agent} sessionModel={session.model}
+                  onModelChange={onModelChange} />
+              )}
               <PermissionsButton
                 agent={session.agent}
                 mode={normalizeMode(session.permission_mode)}
@@ -1288,6 +1610,9 @@ export default function Conversation({
               </button>
             </div>
             <div className="chat-composer-right">
+              {isAtlas ? (
+                <PushToTalk voice={voice} disabled={readOnly} size={16} />
+              ) : (
               <button
                 type="button"
                 onClick={toggleVoice}
@@ -1306,6 +1631,7 @@ export default function Conversation({
                   ? <Square size={15} strokeWidth={1.75} aria-hidden="true" />
                   : <Mic size={16} strokeWidth={1.75} aria-hidden="true" />}
               </button>
+              )}
               {busy ? (
                 <button
                   className="chat-send stop"
@@ -1330,6 +1656,46 @@ export default function Conversation({
           </div>
         </div>
       </div>
+      {operatorView && (
+        <OperatorPanel
+          view={operatorView}
+          onView={setOperatorView}
+          onClose={() => {
+            setOperatorView(null);
+            setVoiceReplies(loadLocalSettings().voice_replies);
+          }}
+          onSelectSession={onSelectSession}
+        />
+      )}
+      {callOpen && isAtlas && (
+        <VoiceCall
+          voice={voice}
+          busy={busy}
+          activity={activity}
+          userCaption={callCaptions(
+            messages, callFloor?.floorId ?? null, streaming,
+            callFloor?.streamingAtEntry ?? false).userCaption}
+          assistantCaption={callCaptions(
+            messages, callFloor?.floorId ?? null, streaming,
+            callFloor?.streamingAtEntry ?? false).assistantCaption}
+          taskChip={
+            visibleApprovals.length
+              ? `${visibleApprovals.length} approval${visibleApprovals.length === 1 ? "" : "s"} waiting for your tap`
+              : busy
+                ? activity || "Atlas is working…"
+                : ""
+          }
+          pin={session.model || ""}
+          onPinChange={onModelChange}
+          onInterrupt={() => {
+            voiceTurnAfter.current = null;
+            spokenUpTo.current = 0;
+            voice.stopSpeaking();
+            if (busy) onCancel();
+          }}
+          onClose={() => setCallOpen(false)}
+        />
+      )}
     </div>
   );
 }

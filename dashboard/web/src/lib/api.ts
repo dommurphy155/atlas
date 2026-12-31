@@ -30,6 +30,52 @@ function csrfToken(): string {
   return m ? decodeURIComponent(m[1]) : "";
 }
 
+/* CSRF self-healing: the cookie can go stale mid-session (deploy /
+   reboot / tunnel change flipping the Secure flag, iOS PWA storage
+   eviction, a pre-migration session row, another Atlas origin on
+   the same host overwriting the path=/ cookie). Every mutation then
+   403s "Invalid CSRF token" — including voice STT/TTS mid-call,
+   which dropped the call to device-voice fallback. Recovery: GET
+   /auth/me re-issues the token bound to the live session and
+   re-sets the cookie; callers retry the failed mutation ONCE.
+   Deduped so a burst of concurrent 403s shares one refresh. */
+let csrfRefresh: Promise<boolean> | null = null;
+export function refreshCsrf(): Promise<boolean> {
+  if (!csrfRefresh) {
+    csrfRefresh = (async () => {
+      try {
+        const res = await fetch(`${BASE}/api/auth/me`, {
+          credentials: "include",
+        });
+        if (!res.ok) return false;
+        const j = await res.json().catch(() => null);
+        const token = j && typeof j.csrf_token === "string"
+          ? j.csrf_token : "";
+        if (token && csrfToken() !== token) {
+          // Cookie was not updated by the response (e.g. Secure-flag
+          // mismatch): set it ourselves so the retry header matches.
+          document.cookie =
+            `atlas_csrf=${encodeURIComponent(token)}; path=/; samesite=strict`;
+        }
+        return Boolean(token);
+      } catch {
+        return false;
+      } finally {
+        csrfRefresh = null;
+      }
+    })();
+  }
+  return csrfRefresh;
+}
+
+function isCsrfError(status: number, detail: string): boolean {
+  return status === 403 && /csrf/i.test(detail);
+}
+
+const CSRF_FINAL_MESSAGE =
+  "Your session security token went stale and could not be refreshed. " +
+  "Reload the page, or sign in again if it keeps happening.";
+
 export class ApiError extends Error {
   status?: number;
   /** Seconds from a 429 Retry-After header, when the server sent one. */
@@ -64,6 +110,31 @@ function toApiError(e: unknown): ApiError {
 }
 
 async function req<T>(path: string, opts: RequestInit = {},
+                      timeoutMs = REQUEST_TIMEOUT): Promise<T> {
+  try {
+    return await reqOnce<T>(path, opts, timeoutMs);
+  } catch (e) {
+    const err = asApiError(e);
+    const method = (opts.method || "GET").toUpperCase();
+    if (method === "GET" || path.startsWith("/auth/")
+        || !isCsrfError(err.status || 0, err.message)) throw e;
+    // Stale CSRF cookie: refresh from the live session, retry once.
+    if (!(await refreshCsrf())) {
+      throw new ApiError(CSRF_FINAL_MESSAGE, err.status);
+    }
+    try {
+      return await reqOnce<T>(path, opts, timeoutMs);
+    } catch (e2) {
+      const err2 = asApiError(e2);
+      if (isCsrfError(err2.status || 0, err2.message)) {
+        throw new ApiError(CSRF_FINAL_MESSAGE, err2.status);
+      }
+      throw e2;
+    }
+  }
+}
+
+async function reqOnce<T>(path: string, opts: RequestInit = {},
                       timeoutMs = REQUEST_TIMEOUT): Promise<T> {
   const method = (opts.method || "GET").toUpperCase();
   const headers: Record<string, string> = {};
@@ -143,6 +214,100 @@ async function req<T>(path: string, opts: RequestInit = {},
   }
 }
 
+
+/* Binary variant (Atlas TTS audio). Same auth/CSRF/timeout discipline;
+   non-2xx throws ApiError with status so callers can fall back on
+   404/501 (endpoint not built yet) instead of breaking voice. */
+async function reqBlob(path: string, body: unknown,
+                       timeoutMs = 60_000): Promise<{ blob: Blob; contentType: string }> {
+  try {
+    return await reqBlobOnce(path, body, timeoutMs);
+  } catch (e) {
+    const err = asApiError(e);
+    if (!isCsrfError(err.status || 0, err.message)) throw e;
+    // TTS mid-call hit a stale CSRF cookie: refresh + retry once
+    // instead of dropping to device-voice fallback.
+    if (!(await refreshCsrf())) {
+      throw new ApiError(CSRF_FINAL_MESSAGE, err.status);
+    }
+    try {
+      return await reqBlobOnce(path, body, timeoutMs);
+    } catch (e2) {
+      const err2 = asApiError(e2);
+      if (isCsrfError(err2.status || 0, err2.message)) {
+        throw new ApiError(CSRF_FINAL_MESSAGE, err2.status);
+      }
+      throw e2;
+    }
+  }
+}
+
+async function reqBlobOnce(path: string, body: unknown,
+                       timeoutMs = 60_000): Promise<{ blob: Blob; contentType: string }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${BASE}/api${path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-csrf-token": csrfToken(),
+      },
+      credentials: "include",
+      signal: controller.signal,
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      let detail = res.statusText || `Request failed (${res.status})`;
+      try {
+        const j = JSON.parse(await res.text());
+        detail = j.error?.detail || j.detail || detail;
+      } catch { /* keep status fallback */ }
+      throw new ApiError(detail, res.status);
+    }
+    return {
+      blob: await res.blob(),
+      contentType: res.headers.get("content-type") || "",
+    };
+  } catch (e: unknown) {
+    throw toApiError(e);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function reqBlobGet(path: string,
+                          timeoutMs = 30_000): Promise<{ blob: Blob; contentType: string }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${BASE}/api${path}`, {
+      credentials: "include", signal: controller.signal,
+    });
+    if (!res.ok) throw new ApiError(`Request failed (${res.status})`, res.status);
+    return { blob: await res.blob(),
+             contentType: res.headers.get("content-type") || "" };
+  } catch (e: unknown) {
+    throw toApiError(e);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function blobToBase64(blob: Blob): Promise<string> {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < buf.length; i += 0x8000)
+    bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/** True when an endpoint is simply not there yet (404/501): the
+ *  operator UI degrades to its local/browser fallback, honestly. */
+export function isUnavailable(e: unknown): boolean {
+  const s = asApiError(e).status;
+  return s === 404 || s === 501;
+}
 
 // ---------------------------------------------------------------------------
 // Response types (mirror dashboard/api dicts; extend as pages adopt them)
@@ -312,7 +477,7 @@ export interface LocalActionResult {
   [k: string]: unknown;
 }
 export interface ProvidersResult {
-  providers: Array<{ key: string; label: string; description?: string; category?: string; tier?: string; requires_key?: boolean; behavior_profile?: string }>;
+  providers: Array<{ key: string; label: string; description?: string; category?: string; tier?: string; requires_key?: boolean; has_key?: boolean; behavior_profile?: string }>;
   active: { provider?: string; model?: string; selected_at?: number; timestamp?: number; [k: string]: unknown };
   resolved: ResolvedConfig;
   claude_classifier_available?: boolean;
@@ -694,11 +859,13 @@ export const api = {
                              permission_mode: permissionMode, effort }),
     }),
   chatSend: (sid: string, content: string, permissionMode = "", cwd = "",
-             attachmentIds: string[] = [], effort = "", model = "") =>
+             attachmentIds: string[] = [], effort = "", model = "",
+             lane = "") =>
     req<{ ok: boolean; queued?: boolean; session_id?: string; adopted?: boolean }>(`/chat/sessions/${sid}/message`, {
       method: "POST",
       body: JSON.stringify({ content, permission_mode: permissionMode, cwd,
-                             attachment_ids: attachmentIds, effort, model }),
+                             attachment_ids: attachmentIds, effort, model,
+                             lane }),
     }, SEND_TIMEOUT),
   // Composer attachment upload: JSON base64 (CSRF middleware requires
   // application/json mutations; no multipart dependency). Generous
@@ -849,6 +1016,73 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ values }),
     }),
+  // Atlas Operator (agent="atlas"): brain routing, voice, memory,
+  // delegation board, Auto-Best caps, kill switch, undo. Every caller
+  // treats 404/501 as "backend lane not landed yet" and degrades
+  // honestly (browser speech / local settings / live-session board).
+  atlasBrain: (lane: "voice" | "planner" = "voice", pin = "") =>
+    req<Record<string, unknown>>(
+      `/chat/atlas/brain?lane=${lane}${pin ? `&model=${encodeURIComponent(pin)}` : ""}`),
+  // JSON base64 like attachments: CSRF middleware requires
+  // application/json mutations, so no multipart here either.
+  // partial: cumulative audio-so-far -> local-only greedy preview
+  // ({text, partial:true} or {busy:true} = keep previous preview).
+  // format:"pcm16" = raw PCM16LE 16kHz mono, the call-capture path.
+  atlasTranscribe: (
+    audioBase64: string, mimeType: string, filename: string,
+    opts?: { partial?: boolean; format?: string },
+  ) =>
+    req<Record<string, unknown>>(
+      `/chat/atlas/voice/transcribe${opts?.partial ? "/partial" : ""}`, {
+        method: "POST",
+        body: JSON.stringify({
+          audio_base64: audioBase64, mime_type: mimeType, filename,
+          ...(opts?.format ? { format: opts.format } : {}),
+        }),
+      }, opts?.partial ? 20_000 : 120_000),
+  atlasTts: (text: string, overrides?: Record<string, string>) =>
+    reqBlob("/chat/atlas/voice/tts",
+      overrides ? { text, overrides } : { text }),
+  atlasVoiceWarm: () =>
+    req<Record<string, unknown>>("/chat/atlas/voice/warm", {
+      method: "POST", body: JSON.stringify({ force: false }),
+    }),
+  atlasFiller: (index: number) =>
+    reqBlobGet(`/chat/atlas/voice/filler/${index}`),
+  atlasMemory: (q = "") =>
+    req<Record<string, unknown>>(
+      `/chat/atlas/memory${q ? `?q=${encodeURIComponent(q)}` : ""}`),
+  atlasMemoryAdd: (body: Record<string, unknown>) =>
+    req<Record<string, unknown>>("/chat/atlas/memory", {
+      method: "POST", body: JSON.stringify(body),
+    }),
+  atlasMemoryPatch: (id: string, body: Record<string, unknown>) =>
+    req<Record<string, unknown>>(`/chat/atlas/memory/${encodeURIComponent(id)}`, {
+      method: "PATCH", body: JSON.stringify(body),
+    }),
+  atlasMemoryForget: (id: string) =>
+    req<Record<string, unknown>>(`/chat/atlas/memory/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  atlasDelegations: () =>
+    req<Record<string, unknown>>("/chat/atlas/delegations"),
+  // Backend contract: GET /status carries settings; POST /settings
+  // takes {values: {atlas_*: string}}.
+  atlasSettings: () =>
+    req<Record<string, unknown>>("/chat/atlas/status"),
+  atlasSaveSettings: (values: Record<string, string>) =>
+    req<Record<string, unknown>>("/chat/atlas/settings", {
+      method: "POST", body: JSON.stringify({ values }),
+    }),
+  atlasKillSwitch: (engaged: boolean) =>
+    req<Record<string, unknown>>("/chat/atlas/kill-switch", {
+      method: "POST", body: JSON.stringify({ engaged }),
+    }),
+  atlasUndoState: () =>
+    req<Record<string, unknown>>("/chat/atlas/undo"),
+  atlasUndo: () =>
+    req<Record<string, unknown>>("/chat/atlas/undo", { method: "POST" }),
+
   // Git panel (Monitoring > Git)
   gitRepos: () => req<GitReposResult>("/git/repos"),
   gitRepoSearch: (q: string) =>

@@ -214,6 +214,35 @@ def _live_by_index() -> dict:
         return {}
 
 
+def server_side_key(provider: str) -> str:
+    """First enabled key for ``provider``, for dashboard-internal use ONLY.
+
+    This is the one deliberate exception to "raw keys never leave this
+    module": server-side voice (STT/TTS) must present the user's own
+    OpenAI key to OpenAI from the dashboard process. Callers must never
+    serialise, log, or return the value to a client — it exists only to
+    build an Authorization header inside this process. Returns "" when
+    no enabled key is configured.
+    """
+    try:
+        name = resolve_provider(provider)
+    except Exception:  # noqa: BLE001 — unknown provider = no key
+        return ""
+    if keyless_active(name):
+        return ""
+    prefix = _provider_cfg(name).key_prefix
+    seen: set[str] = set()
+    for ln in _read_lines(name):
+        s = ln.strip()
+        if not s or s.startswith("#") or (prefix and not s.startswith(prefix)):
+            continue
+        if s in seen:
+            continue
+        seen.add(s)
+        return s
+    return ""
+
+
 def pool_summary(provider: str | None = None) -> dict:
     name = resolve_provider(provider)
     if keyless_active(name):

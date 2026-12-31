@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { rovingIndex } from "../../lib/keyboard";
-import { XCircle, Pencil, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { XCircle, Pencil, ChevronDown, ChevronLeft, ChevronRight, KanbanSquare, BrainCircuit, Settings2 } from "lucide-react";
 import { Session, statusLabel, relTime, absTime, shortDate, isoTime } from "./types";
 import AgentIcon from "./AgentIcon";
 
@@ -42,6 +42,7 @@ export default function SessionSidebar({
   loadingMore = false,
   hasMore = false,
   onLoadMore,
+  onOpenOperator,
 }: {
   sessions: Session[];
   activeId: string;
@@ -68,6 +69,8 @@ export default function SessionSidebar({
   loadingMore?: boolean;
   hasMore?: boolean;
   onLoadMore?: () => void;
+  /** Atlas Operator shortcuts (board/memory/settings) under recents. */
+  onOpenOperator?: (view: "board" | "memory" | "settings") => void;
 }) {
   const [focusId, setFocusId] = useState("");
   /* Collapsed recent groups; undefined = default (Today open, older
@@ -434,6 +437,23 @@ export default function SessionSidebar({
           </div>
         )}
       </div>
+      {onOpenOperator && (
+        <div className="atlas-sidebar-operator">
+          <h4>Operator</h4>
+          <button type="button" onClick={() => onOpenOperator("board")}>
+            <KanbanSquare size={14} strokeWidth={1.75} aria-hidden="true" />
+            Delegation board
+          </button>
+          <button type="button" onClick={() => onOpenOperator("memory")}>
+            <BrainCircuit size={14} strokeWidth={1.75} aria-hidden="true" />
+            Memory
+          </button>
+          <button type="button" onClick={() => onOpenOperator("settings")}>
+            <Settings2 size={14} strokeWidth={1.75} aria-hidden="true" />
+            Brain &amp; caps
+          </button>
+        </div>
+      )}
         </>
       )}
     </aside>

@@ -1,5 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./lib/api";
+import { safeLazy } from "./lib/chunkReload";
 import atlasLogo from "./assets/atlas-logo.png";
 import Sidebar, { sectionForPage } from "./components/Sidebar";
 import PhoneNav from "./components/PhoneNav";
@@ -8,24 +9,24 @@ import PaneBoundary from "./components/PaneBoundary";
 import Overview from "./pages/Overview";
 /* Every non-landing page is its own chunk, loaded on first visit.
    Overview stays eager: it is the landing page. */
-const Keypool = lazy(() => import("./pages/Keypool"));
-const Models = lazy(() => import("./pages/Models"));
-const Live = lazy(() => import("./pages/Live"));
-const Analytics = lazy(() => import("./pages/Analytics"));
-const Config = lazy(() => import("./pages/Config"));
-const Appearance = lazy(() => import("./pages/Appearance"));
-const System = lazy(() => import("./pages/System"));
-const Logs = lazy(() => import("./pages/Logs"));
-const Security = lazy(() => import("./pages/Security"));
-const Setup = lazy(() => import("./pages/Setup"));
-const Login = lazy(() => import("./pages/Login"));
-const Harnesses = lazy(() => import("./pages/Harnesses"));
-const Git = lazy(() => import("./pages/Git"));
+const Keypool = safeLazy(() => import("./pages/Keypool"));
+const Models = safeLazy(() => import("./pages/Models"));
+const Live = safeLazy(() => import("./pages/Live"));
+const Analytics = safeLazy(() => import("./pages/Analytics"));
+const Config = safeLazy(() => import("./pages/Config"));
+const Appearance = safeLazy(() => import("./pages/Appearance"));
+const System = safeLazy(() => import("./pages/System"));
+const Logs = safeLazy(() => import("./pages/Logs"));
+const Security = safeLazy(() => import("./pages/Security"));
+const Setup = safeLazy(() => import("./pages/Setup"));
+const Login = safeLazy(() => import("./pages/Login"));
+const Harnesses = safeLazy(() => import("./pages/Harnesses"));
+const Git = safeLazy(() => import("./pages/Git"));
 /* Chat (xterm + markdown) is the heavy chunk: load it on first visit. */
-const Chat = lazy(() => import("./pages/chat/Chat"));
+const Chat = safeLazy(() => import("./pages/chat/Chat"));
 /* Docs is a big static text page: load it on first visit too. */
-const DocsPage = lazy(() => import("./pages/DocsPage"));
-const Palette = lazy(() => import("./components/Palette"));
+const DocsPage = safeLazy(() => import("./pages/DocsPage"));
+const Palette = safeLazy(() => import("./components/Palette"));
 
 function Lazy({ children }: { children: React.ReactNode }) {
   return (
@@ -37,6 +38,11 @@ function Lazy({ children }: { children: React.ReactNode }) {
   );
 }
 import { ToastProvider } from "./components/Toast";
+import FloatingOverlay from "./pages/chat/atlas/FloatingOverlay";
+import { setWakeEnabled, useWakeWord, wakeEnabled } from "./pages/chat/atlas/wake";
+import type { OperatorView } from "./pages/chat/atlas/OperatorPanel";
+import type { Session } from "./pages/chat/types";
+const OperatorPanel = safeLazy(() => import("./pages/chat/atlas/OperatorPanel"));
 import { ActiveCtx, usePageAwake } from "./lib/usePolling";
 import { useWorkspace } from "./lib/workspace";
 
@@ -96,6 +102,43 @@ export default function App() {
     }
   });
   const ws = useWorkspace();
+  /* Atlas Operator chrome is dashboard-wide: floating logo, wake word
+     (default on, arms until first gesture) and panel live here, not
+     only in Chat. Ask/talk/session-select route into Chat via a
+     pending slot + event so they work before Chat has ever mounted. */
+  const [overlayOpen, setOverlayOpen] = useState(false);
+  const [operatorView, setOperatorView] = useState<OperatorView | null>(null);
+  const [wakeOn, setWakeOn] = useState(() => wakeEnabled());
+  useEffect(() => {
+    const onWake = (e: Event) =>
+      setWakeOn(!!(e as Event & { detail?: boolean }).detail);
+    const onPanel = (e: Event) => {
+      const view = (e as Event & { detail?: OperatorView }).detail;
+      if (view) setOperatorView(view);
+    };
+    window.addEventListener("atlas:wake-changed", onWake);
+    window.addEventListener("atlas:operator-open-panel", onPanel);
+    return () => {
+      window.removeEventListener("atlas:wake-changed", onWake);
+      window.removeEventListener("atlas:operator-open-panel", onPanel);
+    };
+  }, []);
+  /* Wake word: saying "Atlas" must NOT open the menu (clicking the
+     logo does that) — the logo pulses, the following command is
+     captured in place and sent to the Atlas session, reply spoken.
+     Chat handles it in its (possibly hidden) pane; only if Chat has
+     never mounted do we navigate there so the command can land. */
+  const wakeCommand = useCallback((text: string) => {
+    try {
+      sessionStorage.setItem("atlas.operator.pendingVoiceCommand", text);
+    } catch { /* noop */ }
+    if (!ws.visited.includes("chat")) ws.open("chat");
+    window.dispatchEvent(
+      new window.CustomEvent<string>("atlas:operator-voice-command", {
+        detail: text,
+      }));
+  }, [ws]);
+  const wakeState = useWakeWord(wakeOn && phase === "app", wakeCommand);
 
   useEffect(() => {
     const onMulti = (e: Event) =>
@@ -126,6 +169,25 @@ export default function App() {
   }, [boot]);
 
   const go = useCallback((p: string) => ws.open(p), [ws]);
+  const operatorAsk = useCallback((text: string) => {
+    try { sessionStorage.setItem("atlas.operator.pendingAsk", text); } catch { /* noop */ }
+    go("chat");
+    window.dispatchEvent(
+      new window.CustomEvent<string>("atlas:operator-ask", { detail: text }));
+  }, [go]);
+  const operatorTalk = useCallback(() => {
+    try { sessionStorage.setItem("atlas.operator.pendingCall", "1"); } catch { /* noop */ }
+    go("chat");
+    window.dispatchEvent(new Event("atlas:operator-talk"));
+  }, [go]);
+  const operatorSelect = useCallback((sess: Session) => {
+    try {
+      sessionStorage.setItem("atlas.operator.pendingSelect", JSON.stringify(sess));
+    } catch { /* noop */ }
+    go("chat");
+    window.dispatchEvent(
+      new window.CustomEvent<Session>("atlas:operator-select", { detail: sess }));
+  }, [go]);
 
   /* Hidden panes stay mounted (state survives) but must not be focusable:
      display:none alone still leaves their controls in the tab order in some
@@ -275,6 +337,29 @@ export default function App() {
           </div>
         </main>
       </div>
+      <FloatingOverlay
+        open={overlayOpen}
+        onOpenChange={setOverlayOpen}
+        onAsk={operatorAsk}
+        onTalk={operatorTalk}
+        onOpenPanel={(view) => setOperatorView(view)}
+        wakeOn={wakeOn}
+        wakeState={wakeState}
+        onWakeToggle={setWakeEnabled}
+      />
+      {operatorView && (
+        <Suspense fallback={null}>
+          <OperatorPanel
+            view={operatorView}
+            onView={setOperatorView}
+            onClose={() => setOperatorView(null)}
+            onSelectSession={(sess) => {
+              setOperatorView(null);
+              operatorSelect(sess);
+            }}
+          />
+        </Suspense>
+      )}
       <PhoneNav
         page={ws.page}
         multi={multi}

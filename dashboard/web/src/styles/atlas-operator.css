@@ -1,0 +1,635 @@
+/* Atlas Operator: brain pill, push-to-talk, status cards, delegation
+   board, memory, settings, voice call, floating overlay.
+   Tokens only — appearance themes recolour chrome, never the logo
+   (.agent-logo guard in chat.css). */
+
+.chat-agent-pill-operator.on {
+  border-color: var(--accent-line);
+  background: var(--accent-wash);
+  box-shadow: var(--glow-shadow);
+}
+.chat-agent-pill .agent-logo { border-radius: 5px; }
+
+/* Icon-button centring (bug: icons sat low-left in their boxes).
+   Root cause: inline-flex without justify-content + asymmetric
+   padding + inline SVG baseline (line-height 1.5/1.65 by density)
+   + touch min-width/min-height stretching the box around a
+   left/top-anchored icon. Robust against appearance settings:
+   flex centre both axes, zero padding, line-height 0, block SVG. */
+.atlas-icon-btn,
+.atlas-call-btn,
+.atlas-call-debug-toggle,
+.atlas-ptt,
+.atlas-orb-wrap {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; line-height: 0; text-align: center;
+}
+.atlas-icon-btn svg, .atlas-call-btn svg, .atlas-call-debug-toggle svg,
+.atlas-ptt svg, .atlas-wake-toggle svg, .atlas-talk-link svg {
+  display: block; flex: none; margin: 0;
+}
+
+/* Brain pill */
+.atlas-brain-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  max-width: 100%; min-height: 30px; padding: 5px 10px;
+  border: 1px solid var(--border); border-radius: var(--r-pill);
+  background: var(--surface); color: var(--text-2);
+  font-size: var(--t-xs); line-height: 1.25; white-space: nowrap;
+}
+button.atlas-brain-pill { cursor: pointer; }
+button.atlas-brain-pill:hover { color: var(--text); border-color: var(--accent-line); }
+button.atlas-brain-pill:focus-visible,
+.atlas-ptt:focus-visible,
+.atlas-panel-tab:focus-visible,
+.atlas-fab:focus-visible,
+.atlas-call-btn:focus-visible,
+.atlas-orb-wrap:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+.atlas-brain-label { overflow: hidden; text-overflow: ellipsis; }
+.atlas-brain-dot {
+  flex: none; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--ok); box-shadow: 0 0 8px var(--ok);
+}
+.atlas-brain-dot.paid { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+.chat-meta .atlas-brain-pill { margin-left: auto; }
+
+/* Push-to-talk */
+.atlas-ptt {
+  position: relative;
+  width: 36px; height: 36px; flex: none;
+  border: 1px solid transparent; border-radius: 50%;
+  background: none; color: var(--text-2); cursor: pointer;
+  touch-action: none; -webkit-user-select: none; user-select: none;
+  -webkit-touch-callout: none;
+}
+.atlas-ptt:hover { color: var(--text); }
+.atlas-ptt:disabled { opacity: .45; cursor: default; }
+.atlas-ptt.live {
+  color: #fff; background: var(--bad);
+  box-shadow: 0 0 0 4px var(--bad-wash);
+}
+.atlas-ptt.speaking { color: var(--accent); border-color: var(--accent-line); }
+.atlas-ptt-level {
+  position: absolute; left: 6px; right: 6px; bottom: 3px; height: 3px;
+  border-radius: 99px; background: rgba(255,255,255,.35); overflow: hidden;
+}
+.atlas-ptt-level i {
+  display: block; height: 100%; background: #fff;
+  transform-origin: left; transition: transform 60ms linear;
+}
+.atlas-voice-note { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.atlas-voice-note .chat-link { flex: none; }
+
+/* Status cards */
+.atlas-card {
+  border: 1px solid var(--border); border-radius: var(--r-3);
+  background: var(--surface); padding: 12px 14px; margin: 8px 0;
+  max-width: 720px;
+}
+.atlas-card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.atlas-card-head h3 { margin: 0; font-size: var(--t-sm); font-weight: 650; color: var(--text); }
+.atlas-card-rows { margin: 0; display: grid; gap: 6px; }
+.atlas-card-row {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 14px; font-size: var(--t-sm);
+}
+.atlas-card-row dt {
+  display: inline-flex; align-items: center; gap: 7px;
+  color: var(--text); font-weight: 560; min-width: 0;
+}
+.atlas-card-row dd {
+  margin: 0; display: inline-flex; align-items: center; gap: 8px;
+  color: var(--text-2); text-align: right; min-width: 0;
+}
+.atlas-status-pill {
+  flex: none; padding: 2px 8px; border-radius: var(--r-pill);
+  font-size: var(--t-2xs); font-weight: 600;
+  background: var(--surface-2); color: var(--text-2);
+}
+.atlas-status-pill.ok { background: var(--ok-wash); color: var(--ok); }
+.atlas-status-pill.warn { background: var(--warn-wash); color: var(--warn); }
+.atlas-status-pill.bad { background: var(--bad-wash); color: var(--bad); }
+.atlas-status-pill.info { background: var(--info-wash); color: var(--info); }
+
+/* Operator panel */
+.atlas-panel-scrim {
+  /* Pin to the VISUAL viewport: with the iPad keyboard up iOS pans
+     it, and inset:0 (layout viewport) clipped the panel's left edge
+     (title/pill/tabs/input cut). --vv-* come from lib/viewport.ts. */
+  position: fixed; z-index: 90;
+  left: var(--vv-left, 0px); top: var(--vv-top, 0px);
+  width: var(--vv-w, 100dvw); height: var(--vv-h, 100dvh);
+  background: rgba(2, 4, 12, .72); backdrop-filter: blur(6px);
+  display: grid; place-items: center;
+  padding:
+    calc(16px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right))
+    calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
+  box-sizing: border-box;
+}
+.atlas-panel {
+  width: min(1060px, 100%); max-width: 100%; min-width: 0;
+  max-height: min(100%, 920px);
+  display: flex; flex-direction: column;
+  border: 1px solid var(--border); border-radius: min(20px, calc(20px * var(--radius-scale)));
+  background: var(--surface); color: var(--text);
+  box-shadow: var(--shadow-pop); overflow: hidden;
+}
+.atlas-panel-head, .atlas-panel-tabs, .atlas-panel-body { min-width: 0; }
+.atlas-panel-head > div { min-width: 0; }
+.atlas-panel-head h2, .atlas-panel-head p {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.atlas-panel-head {
+  display: flex; align-items: center; gap: 12px;
+  padding: 16px 18px 10px;
+}
+.atlas-panel-head img, .atlas-panel-head .agent-logo { border-radius: 8px; }
+.atlas-panel-head h2 { margin: 0; font-size: var(--t-lg); }
+.atlas-panel-head p { margin: 2px 0 0; color: var(--text-3); font-size: var(--t-xs); }
+.atlas-panel-close { margin-left: auto; }
+.atlas-panel-tabs {
+  display: flex; gap: 8px; padding: 6px 18px 12px; overflow-x: auto;
+  scrollbar-width: none;
+}
+.atlas-panel-tabs::-webkit-scrollbar { display: none; }
+.atlas-panel-tab {
+  display: inline-flex; align-items: center; gap: 7px; flex: none;
+  padding: 8px 13px; border: 1px solid var(--border);
+  border-radius: var(--r-pill); background: var(--bg);
+  color: var(--text-2); font-size: var(--t-sm); cursor: pointer;
+}
+.atlas-panel-tab.on {
+  color: var(--text); border-color: var(--accent-line);
+  background: var(--accent-wash);
+}
+.atlas-panel-body { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 4px 18px 20px; min-height: 0; }
+.atlas-panel-note {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  color: var(--text-2); font-size: var(--t-sm); line-height: 1.5;
+  margin: 6px 0 14px;
+}
+.atlas-panel-error {
+  border: 1px solid var(--bad); background: var(--bad-wash);
+  color: var(--text); border-radius: var(--r-2);
+  padding: 10px 12px; font-size: var(--t-sm); margin: 8px 0 14px;
+}
+.atlas-panel-empty {
+  display: grid; justify-items: center; gap: 12px; text-align: center;
+  padding: 36px 18px; color: var(--text-2); line-height: 1.55;
+  max-width: 560px; margin: 0 auto;
+}
+.atlas-refresh { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; }
+
+/* Board */
+.atlas-board {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px; align-items: start;
+}
+.atlas-board-col h3 {
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 2px 10px; font-size: var(--t-xs);
+  letter-spacing: .1em; text-transform: uppercase; color: var(--text-3);
+}
+.atlas-board-count {
+  padding: 1px 7px; border-radius: var(--r-pill);
+  background: var(--surface-2); color: var(--text-2); letter-spacing: 0;
+}
+.atlas-board-empty { color: var(--text-3); font-size: var(--t-sm); margin: 4px 2px; }
+.atlas-task {
+  border: 1px solid var(--border-soft); border-radius: var(--r-3);
+  background: var(--bg); padding: 13px; margin-bottom: 10px;
+}
+.atlas-task.needs { border-color: var(--warn); }
+.atlas-task-head {
+  display: flex; align-items: center; gap: 7px;
+  font-size: var(--t-xs); color: var(--text-2); text-transform: capitalize;
+}
+.atlas-task-status { margin-left: auto; color: var(--text-3); }
+.atlas-task h4 { margin: 9px 0 5px; font-size: var(--t-base); line-height: 1.4; }
+.atlas-task p { margin: 0 0 9px; color: var(--text-2); font-size: var(--t-sm); line-height: 1.5; }
+.atlas-progress {
+  height: 6px; border-radius: 99px; background: var(--surface-2);
+  overflow: hidden; margin: 8px 0;
+}
+.atlas-progress i {
+  display: block; height: 100%; border-radius: 99px;
+  background: var(--accent);
+}
+.atlas-task-foot {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  font-size: var(--t-xs); color: var(--text-3);
+}
+.atlas-task-foot .mono { overflow: hidden; text-overflow: ellipsis; }
+
+/* Memory */
+.atlas-memory-add {
+  display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;
+}
+.atlas-memory-add input[type="text"], .atlas-memory-add > input,
+.atlas-memory-search, .atlas-memory-item input,
+.atlas-caps input, .atlas-caps select {
+  min-height: 38px; padding: 8px 11px;
+  border: 1px solid var(--border); border-radius: var(--r-2);
+  background: var(--bg); color: var(--text); font: inherit; font-size: var(--t-sm);
+}
+.atlas-memory-add > input { flex: 1 1 260px; }
+.atlas-memory-add select {
+  min-height: 38px; padding: 8px; border: 1px solid var(--border);
+  border-radius: var(--r-2); background: var(--bg); color: var(--text);
+  font: inherit; font-size: var(--t-sm);
+}
+.atlas-memory-search { width: 100%; margin-bottom: 12px; }
+.atlas-memory-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.atlas-memory-item {
+  display: flex; gap: 12px; align-items: flex-start;
+  border: 1px solid var(--border-soft); border-radius: var(--r-3);
+  background: var(--bg); padding: 12px 14px;
+}
+.atlas-memory-main { flex: 1; min-width: 0; }
+.atlas-memory-main p { margin: 0 0 7px; line-height: 1.5; overflow-wrap: anywhere; }
+.atlas-memory-main form { display: flex; gap: 8px; flex-wrap: wrap; }
+.atlas-memory-main form input { flex: 1 1 220px; }
+.atlas-memory-meta {
+  display: flex; gap: 7px; flex-wrap: wrap; align-items: center;
+  font-size: var(--t-xs); color: var(--text-3);
+}
+.atlas-chip {
+  padding: 2px 8px; border: 1px solid var(--border-soft);
+  border-radius: var(--r-pill); color: var(--text-2);
+}
+.atlas-chip.on { border-color: var(--accent-line); color: var(--text); background: var(--accent-wash); }
+.atlas-memory-actions { display: flex; gap: 6px; flex: none; align-items: center; }
+.atlas-danger { color: var(--bad) !important; }
+
+/* Settings */
+.atlas-settings { display: grid; gap: 16px; max-width: 760px; }
+.atlas-settings-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 14px; flex-wrap: wrap;
+}
+.atlas-settings-row p { margin: 3px 0 0; color: var(--text-3); font-size: var(--t-sm); }
+.atlas-fieldset {
+  border: 1px solid var(--border-soft); border-radius: var(--r-3);
+  padding: 14px 16px; margin: 0; display: grid; gap: 11px;
+}
+.atlas-fieldset legend {
+  padding: 0 6px; font-size: var(--t-xs); font-weight: 650;
+  letter-spacing: .08em; text-transform: uppercase; color: var(--text-3);
+}
+.atlas-radio, .atlas-check {
+  display: flex; gap: 10px; align-items: flex-start;
+  font-size: var(--t-sm); line-height: 1.55; color: var(--text-2); cursor: pointer;
+}
+.atlas-radio input, .atlas-check input { margin-top: 3px; flex: none; }
+.atlas-caps { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.atlas-caps label {
+  display: grid; gap: 6px; font-size: var(--t-xs); color: var(--text-3);
+}
+.atlas-caps-wide { grid-column: 1 / -1; }
+.atlas-caps input:disabled { opacity: .45; }
+.atlas-caps select { min-height: 38px; padding: 8px 11px; border: 1px solid var(--border); border-radius: var(--r-2); background: var(--bg); color: var(--text); font: inherit; font-size: var(--t-sm); }
+.atlas-caps input[type="range"] { padding: 0; min-height: 38px; accent-color: var(--accent); }
+.atlas-limits { margin: 0; font-size: var(--t-xs); line-height: 1.55; color: var(--text-3); }
+.atlas-settings-actions { display: flex; gap: 9px; flex-wrap: wrap; }
+.atlas-settings-actions .btn { display: inline-flex; align-items: center; gap: 7px; }
+.atlas-kill p { margin: 0; font-size: var(--t-sm); line-height: 1.55; color: var(--text-2); }
+.atlas-kill .btn { justify-self: start; display: inline-flex; align-items: center; gap: 7px; }
+.atlas-kill-btn { border-color: var(--bad) !important; color: var(--bad) !important; }
+
+/* Sidebar operator section */
+.atlas-sidebar-operator { padding: 10px 2px 2px; border-top: 1px solid var(--border-soft); margin-top: 8px; }
+.atlas-sidebar-operator h4 {
+  margin: 0 4px 7px; font-size: var(--t-2xs); letter-spacing: .13em;
+  text-transform: uppercase; color: var(--text-3);
+}
+.atlas-sidebar-operator button {
+  display: flex; width: 100%; align-items: center; gap: 8px;
+  padding: 8px 10px; border: 0; border-radius: var(--r-2);
+  background: none; color: var(--text-2); font-size: var(--t-sm);
+  cursor: pointer; text-align: left;
+}
+.atlas-sidebar-operator button:hover { background: var(--surface-2); color: var(--text); }
+
+/* Floating overlay */
+.atlas-fab {
+  /* Draggable logo: fixed at 0,0, moved by transform only (rAF,
+     compositor-only). Snaps to left/right edge; position is clamped
+     inside the visual viewport in JS. */
+  position: fixed; left: 0; top: 0;
+  z-index: 60; width: 54px; height: 54px; padding: 0;
+  border: 1px solid var(--accent-line); border-radius: 50%;
+  background: var(--surface); cursor: grab; overflow: visible;
+  box-shadow: var(--shadow-pop);
+  touch-action: none; -webkit-user-select: none; user-select: none;
+  -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+  will-change: transform;
+}
+.atlas-fab.snapping { transition: transform 280ms var(--ease); }
+.atlas-fab.dragging {
+  cursor: grabbing;
+  /* Cheap paint while dragging: big soft shadows + wave animation
+     repaint every frame on iPad and tank the drag to ~10fps. */
+  box-shadow: 0 2px 10px rgba(0,0,0,.45);
+  transition: none;
+}
+.atlas-fab.dragging img { transition: none; }
+.atlas-fab.dragging .atlas-fab-wave { animation: none; opacity: 0; }
+.atlas-fab img {
+  width: 100%; height: 100%; object-fit: cover; display: block;
+  border-radius: 50%; pointer-events: none;
+}
+/* Wake waves: ONLY while capturing a command after "Atlas" or
+   speaking the reply — pulsing rings + slight enlarge. Silent
+   wake listening leaves the logo completely normal (no spinner,
+   Dominic dogfood). The FAB's own transform is its dock position,
+   so enlarge scales the img, never the button. */
+.atlas-fab img { transition: transform 260ms var(--ease); }
+.atlas-fab-wave {
+  position: absolute; inset: -2px; border-radius: 50%;
+  border: 2px solid var(--accent); pointer-events: none; opacity: 0;
+}
+.atlas-fab.wake-capturing img,
+.atlas-fab.wake-speaking img { transform: scale(1.14); }
+.atlas-fab.wake-capturing .atlas-fab-wave,
+.atlas-fab.wake-speaking .atlas-fab-wave {
+  animation: atlas-fab-wave 1.6s ease-out infinite;
+}
+.atlas-fab.wake-capturing .atlas-fab-wave-2,
+.atlas-fab.wake-speaking .atlas-fab-wave-2 { animation-delay: .8s; }
+@keyframes atlas-fab-wave {
+  0% { transform: scale(1); opacity: .75; }
+  70% { opacity: .18; }
+  100% { transform: scale(1.55); opacity: 0; }
+}
+.atlas-overlay {
+  /* JS clamps left/top inside the visual rect; CSS caps size to it
+     (safe-area included) and scrolls internally, so no appearance
+     setting (text scale/density/radius) can push it off-screen. */
+  position: fixed; z-index: 61;
+  width: min(410px, calc(var(--vv-w, 100dvw) - env(safe-area-inset-left) - env(safe-area-inset-right) - 24px));
+  max-width: calc(var(--vv-w, 100dvw) - 24px);
+  max-height: calc(var(--vv-h, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px);
+  overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
+  box-sizing: border-box;
+  border: 1px solid var(--accent-line);
+  border-radius: min(22px, calc(22px * var(--radius-scale)));
+  background: var(--surface); color: var(--text);
+  box-shadow: var(--shadow-pop); padding: 16px;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px;
+}
+.atlas-overlay > * { min-width: 0; }
+.atlas-overlay-head { display: flex; align-items: center; gap: 11px; }
+.atlas-overlay-head img { width: 38px; height: 38px; flex: none; border-radius: 11px; object-fit: cover; }
+.atlas-overlay-titles { flex: 1; min-width: 0; }
+.atlas-overlay-head h3 { margin: 0; font-size: var(--t-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atlas-overlay-head p { margin: 2px 0 0; color: var(--text-3); font-size: var(--t-xs); line-height: 1.35; overflow-wrap: anywhere; }
+.atlas-overlay-head .chat-hbtn { margin-left: auto; flex: none; }
+.atlas-overlay .atlas-brain-pill { justify-self: start; max-width: 100%; }
+.atlas-overlay-wake {
+  display: flex; align-items: center; gap: 9px;
+  border: 1px solid var(--border-soft); border-radius: var(--r-3);
+  background: var(--bg); padding: 9px 11px;
+}
+.atlas-overlay-wake p {
+  flex: 1; min-width: 0; margin: 0;
+  color: var(--text-2); font-size: var(--t-xs); line-height: 1.45;
+}
+.atlas-wake-dot {
+  flex: none; width: 9px; height: 9px; border-radius: 50%;
+  background: var(--text-3);
+}
+.atlas-wake-dot.wake-listening,
+.atlas-wake-dot.wake-capturing,
+.atlas-wake-dot.wake-speaking {
+  background: var(--ok); box-shadow: 0 0 0 0 var(--ok-wash);
+  animation: atlas-wake-pulse 1.8s ease-out infinite;
+}
+.atlas-wake-dot.wake-armed, .atlas-wake-dot.wake-paused { background: var(--warn); }
+.atlas-wake-dot.wake-blocked { background: var(--bad); }
+@keyframes atlas-wake-pulse {
+  0% { box-shadow: 0 0 0 0 var(--ok-wash); }
+  70% { box-shadow: 0 0 0 8px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+.atlas-wake-toggle {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  gap: 6px; min-height: 36px; padding: 6px 12px; line-height: 1;
+  border: 1px solid var(--border); border-radius: var(--r-pill);
+  background: var(--surface); color: var(--text);
+  font-size: var(--t-sm); cursor: pointer;
+}
+.atlas-wake-toggle[aria-pressed="false"] { color: var(--text-3); }
+.atlas-overlay-quick { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.atlas-overlay-quick button {
+  min-width: 0; overflow-wrap: anywhere;
+  text-align: left; border: 1px solid var(--border-soft);
+  background: var(--bg); border-radius: var(--r-3); padding: 11px;
+  color: var(--text); font-size: var(--t-sm); line-height: 1.4; cursor: pointer;
+}
+.atlas-overlay-quick button:hover { border-color: var(--accent-line); }
+.atlas-overlay-links { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+.atlas-talk-link { display: inline-flex; align-items: center; gap: 6px; line-height: 1; }
+.atlas-overlay-ask {
+  display: flex; gap: 8px; align-items: center;
+  position: sticky; bottom: -16px; padding: 10px 0 16px;
+  background: var(--surface);
+}
+.atlas-overlay-ask input {
+  flex: 1; min-width: 0; min-height: 40px; padding: 9px 12px;
+  border: 1px solid var(--border); border-radius: var(--r-pill);
+  background: var(--bg); color: var(--text); font: inherit; font-size: var(--t-sm);
+}
+.atlas-overlay-ask .chat-send { flex: none; }
+
+/* Voice call */
+.atlas-call {
+  position: fixed; z-index: 95; overflow-y: auto; overflow-x: hidden;
+  left: var(--vv-left, 0px); top: var(--vv-top, 0px);
+  width: var(--vv-w, 100dvw); height: var(--vv-h, 100dvh);
+  box-sizing: border-box;
+  display: flex; flex-direction: column; align-items: center;
+  padding: calc(18px + env(safe-area-inset-top)) 20px
+           calc(22px + env(safe-area-inset-bottom));
+  text-align: center; color: var(--text);
+  /* Same starfield/nebula language as the chat body. */
+  background:
+    radial-gradient(1.5px 1.5px at 12% 18%, rgba(255,255,255,.75), transparent 60%),
+    radial-gradient(1px 1px at 28% 8%, rgba(255,255,255,.55), transparent 60%),
+    radial-gradient(1.5px 1.5px at 44% 22%, rgba(255,255,255,.45), transparent 60%),
+    radial-gradient(1px 1px at 63% 12%, rgba(255,255,255,.7), transparent 60%),
+    radial-gradient(2px 2px at 78% 26%, rgba(255,255,255,.5), transparent 60%),
+    radial-gradient(1px 1px at 90% 14%, rgba(255,255,255,.6), transparent 60%),
+    radial-gradient(1px 1px at 6% 44%, rgba(255,255,255,.4), transparent 60%),
+    radial-gradient(1.5px 1.5px at 18% 66%, rgba(255,255,255,.5), transparent 60%),
+    radial-gradient(1px 1px at 34% 82%, rgba(255,255,255,.4), transparent 60%),
+    radial-gradient(1px 1px at 56% 70%, rgba(255,255,255,.38), transparent 60%),
+    radial-gradient(1.5px 1.5px at 72% 58%, rgba(255,255,255,.5), transparent 60%),
+    radial-gradient(1px 1px at 86% 76%, rgba(255,255,255,.45), transparent 60%),
+    radial-gradient(1px 1px at 94% 48%, rgba(255,255,255,.55), transparent 60%),
+    radial-gradient(1px 1px at 48% 40%, rgba(255,255,255,.32), transparent 60%),
+    radial-gradient(900px 600px at 85% 0%, color-mix(in srgb, var(--accent-dim) 24%, transparent), transparent 60%),
+    radial-gradient(800px 560px at 5% 25%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 60%),
+    radial-gradient(700px 500px at 50% 90%, color-mix(in srgb, var(--accent-dim) 13%, transparent), transparent 65%),
+    radial-gradient(560px 420px at 50% 30%, var(--accent-wash), transparent 68%),
+    var(--bg);
+}
+.atlas-call-top {
+  align-self: stretch; display: flex; justify-content: center;
+  position: relative;
+}
+.atlas-call-debug-toggle {
+  position: absolute; right: 0; top: 50%; transform: translateY(-50%);
+  width: 34px; height: 34px;
+  border: 1px solid var(--border); border-radius: 50%;
+  background: var(--surface); color: var(--text-3); cursor: pointer;
+}
+.atlas-call-debug-toggle.on { color: var(--accent); border-color: var(--accent-line); }
+.atlas-call-debug-toggle:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+.atlas-call-debug {
+  align-self: stretch; max-width: 560px; margin: 12px auto 0;
+  padding: 10px 12px; text-align: left;
+  border: 1px solid var(--border); border-radius: var(--r-2);
+  background: var(--surface); color: var(--text-2);
+  font-family: var(--font-mono, monospace); font-size: var(--t-xs);
+  line-height: 1.7; overflow-wrap: anywhere;
+}
+.atlas-call-state {
+  margin-top: 16px; color: var(--info); font-size: var(--t-xs);
+  letter-spacing: .12em; text-transform: uppercase;
+}
+.atlas-orb-wrap {
+  position: relative; width: 248px; height: 248px; flex: none;
+  margin: 14px auto 4px; padding: 0;
+  display: grid; place-items: center;
+  border: 0; background: none; cursor: pointer; border-radius: 50%;
+}
+.atlas-orb-glow {
+  position: absolute; inset: 24px; border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(circle, var(--accent-wash), transparent 68%);
+}
+.atlas-orb-frame {
+  /* The profile-picture barrier: a clean circle the whole logo
+     fits inside. Overflow hidden + centred grid; the img is
+     contained at 76% so even max reactive scale (1.16x = 88%)
+     never touches or crosses the edge. */
+  width: 184px; height: 184px; border-radius: 50%;
+  display: grid; place-items: center; overflow: hidden;
+  background: radial-gradient(circle at 50% 42%, #0b1020, #04060c 72%);
+  border: 1px solid var(--accent-line);
+  box-shadow: var(--glow-shadow);
+}
+.atlas-orb {
+  --orb-glow: 0;
+  width: 76%; height: auto; max-height: 76%;
+  object-fit: contain; display: block;
+  filter: drop-shadow(0 0 calc(14px + var(--orb-glow) * 26px) var(--accent-wash));
+  will-change: transform;
+}
+.atlas-call-title { margin: 8px 0 0; font-size: var(--t-2xl); }
+.atlas-wave {
+  display: flex; gap: 5px; align-items: center; height: 58px;
+  margin: 14px 0 4px;
+}
+.atlas-wave i {
+  width: 5px; border-radius: 99px; background: var(--accent);
+  opacity: .55; transition: height 70ms linear;
+}
+.atlas-wave.speaking i, .atlas-wave.busy i, .atlas-wave.recording i {
+  opacity: 1; animation: atlas-wave-bounce 900ms ease-in-out infinite alternate;
+}
+@keyframes atlas-wave-bounce {
+  from { transform: scaleY(.55); }
+  to { transform: scaleY(1.08); }
+}
+.atlas-captions { max-width: 720px; font-size: var(--t-lg); line-height: 1.55; }
+.atlas-captions p { margin: 6px 0; overflow-wrap: anywhere; }
+.atlas-captions span { color: var(--text-3); }
+.atlas-caption-dim { color: var(--text-3); font-size: var(--t-base); }
+.atlas-task-chip {
+  display: inline-flex; align-items: center; gap: 9px; flex-wrap: wrap;
+  justify-content: center; max-width: 92vw;
+  border: 1px solid var(--border); background: var(--surface);
+  border-radius: var(--r-pill); padding: 9px 14px;
+  color: var(--text-2); font-size: var(--t-sm); margin: 16px 0 4px;
+}
+.atlas-call-note {
+  max-width: 640px; margin-top: 12px; padding: 10px 13px;
+  border: 1px solid var(--warn); background: var(--warn-wash);
+  border-radius: var(--r-2); font-size: var(--t-sm); line-height: 1.5;
+}
+.atlas-call-ios {
+  max-width: 560px; color: var(--text-3);
+  font-size: var(--t-xs); line-height: 1.55; margin: 10px 0 0;
+}
+.atlas-call-btns {
+  display: flex; gap: 20px; align-items: flex-start; justify-content: center;
+  flex-wrap: wrap; max-width: 100%;
+  margin-top: auto; padding-top: 26px;
+}
+.atlas-call-btn-wrap {
+  display: grid; justify-items: center; gap: 7px;
+  color: var(--text-3); font-size: var(--t-xs);
+}
+.atlas-call-btn {
+  width: 62px; height: 62px; flex: none; border-radius: 50%;
+  border: 1px solid var(--border); background: var(--surface);
+  color: var(--text); cursor: pointer;
+}
+.atlas-call-btn.muted { color: var(--bad); border-color: var(--bad); }
+.atlas-call-btn.end {
+  width: 72px; height: 72px; background: #e11d48;
+  border-color: #e11d48; color: #fff;
+}
+.atlas-call-ptt {
+  width: 72px; height: 72px; color: #fff;
+  background: var(--accent); border: 0;
+}
+.atlas-call-ptt.live { background: var(--bad); }
+.atlas-call-btn.start {
+  width: 72px; height: 72px; background: #16a34a;
+  border-color: #16a34a; color: #fff;
+}
+.atlas-call-btn:disabled { opacity: .45; cursor: default; }
+.atlas-call-mode {
+  display: inline-flex; gap: 4px; margin-top: 18px; padding: 4px;
+  border: 1px solid var(--border); border-radius: var(--r-pill);
+  background: var(--surface);
+}
+.atlas-call-mode button {
+  border: 0; background: none; color: var(--text-3); font: inherit;
+  font-size: var(--t-sm); padding: 7px 16px; border-radius: var(--r-pill);
+  cursor: pointer; min-height: 36px;
+}
+.atlas-call-mode button.on { background: var(--accent-wash); color: var(--text); }
+
+/* Conversation header operator actions */
+.atlas-conv-actions { display: inline-flex; gap: 4px; align-items: center; }
+
+@media (max-width: 900px) {
+  .atlas-board { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 640px) {
+  .atlas-panel-scrim { padding: 0; place-items: stretch; }
+  .atlas-panel { width: 100%; max-height: 100%; border-radius: 0; border: 0; }
+  .atlas-panel-scrim { padding: 0; }
+  .atlas-board { grid-template-columns: 1fr; }
+  .atlas-caps { grid-template-columns: 1fr; }
+  .atlas-memory-item { flex-direction: column; }
+  .atlas-orb-wrap { width: 212px; height: 212px; }
+  .atlas-orb-frame { width: 156px; height: 156px; }
+  .atlas-captions { font-size: var(--t-md); }
+  .atlas-card-row { flex-direction: column; gap: 2px; }
+  .atlas-card-row dd { text-align: left; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .atlas-wave i,
+  .atlas-fab-wave,
+  .atlas-wake-dot { animation: none !important; }
+  .atlas-orb { transform: none !important; }
+  .atlas-fab.snapping { transition: none; }
+}

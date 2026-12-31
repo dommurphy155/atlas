@@ -39,7 +39,10 @@ test("palette trigger accessible name contains visible text", () => {
 });
 
 test("approval cards announce without stealing focus, shortcut jumps to them", () => {
-  assert.match(card, /aria-live=\{shownDecision \? "polite" : "assertive"\}/);
+  // Pending cards announce assertively; resolved cards vanish
+  // immediately (render null) instead of lingering as polite cards.
+  assert.match(card, /aria-live="assertive"/);
+  assert.match(card, /if \(approval\.decision \|\| expired\) return null;/);
   assert.match(card, /data-approval-pending/);
   assert.match(card, /approval-countdown" aria-hidden="true"/);
   assert.match(room, /data-approval-pending="true"/);

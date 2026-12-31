@@ -36,6 +36,13 @@ const PRECACHE = [
   "./icons/apple-touch-icon.png",
   "./favicon.ico",
   "./icons/favicon-32.png",
+  // Every hashed JS/CSS chunk of this build (stamped by vite.config.ts).
+  // Without this, a resident PWA running the previous shell lazy-loads
+  // e.g. Chat-<oldhash>.js after a deploy, the server 404s it (the file
+  // was replaced), and React.lazy crashes on _result.default. Precaching
+  // means the kept previous cache actually contains the previous
+  // build's chunks, visited or not.
+  ...__PRECACHE_ASSETS__,
 ];
 
 const SHELL_URL = new URL("./index.html", self.location.href).href;
@@ -161,6 +168,41 @@ self.addEventListener("fetch", (event) => {
  * Payload is {title, body, tag, url} JSON from push.py. The tag
  * matches the page-level notification for the same event, so a hidden
  * tab + push collapse into a single banner instead of doubling. */
+/* Foreground presence (page heartbeat, see pwa/register.ts) plus a
+ * clients check: a push banner while Dominic is looking at the app
+ * is noise — the result is already on screen. Banners are for
+ * background/closed only. Duplicate pushes (same tag inside 10s,
+ * e.g. page + server double-fire) collapse to one. */
+let lastPresence = null;
+let lastPush = { tag: "", at: 0 };
+self.addEventListener("message", (event) => {
+  const d = event.data || {};
+  if (d.type === "atlas-presence") {
+    lastPresence = {
+      visible: !!d.visible,
+      focused: !!d.focused,
+      at: Date.now(),
+    };
+  }
+});
+
+async function appInForeground() {
+  if (lastPresence && Date.now() - lastPresence.at < 20_000 &&
+      lastPresence.visible && lastPresence.focused)
+    return true;
+  try {
+    const clients = await self.clients.matchAll({
+      type: "window",
+      includeUncontrolled: true,
+    });
+    return clients.some((c) =>
+      c.visibilityState === "visible" &&
+      (c.focused === undefined || c.focused));
+  } catch {
+    return false;
+  }
+}
+
 self.addEventListener("push", (event) => {
   let data = {};
   try {
@@ -169,17 +211,22 @@ self.addEventListener("push", (event) => {
     data = { body: event.data ? event.data.text() : "" };
   }
   const title = data.title || "Atlas";
-  event.waitUntil(
-    self.registration.showNotification(title, {
+  const tag = data.tag || "atlas";
+  event.waitUntil((async () => {
+    if (await appInForeground()) return;
+    const now = Date.now();
+    if (lastPush.tag === tag && now - lastPush.at < 10_000) return;
+    lastPush = { tag, at: now };
+    await self.registration.showNotification(title, {
       body: data.body || "",
-      tag: data.tag || "atlas",
+      tag,
       renotify: data.renotify !== false,
       timestamp: data.timestamp || Date.now(),
       icon: "./icons/icon-192.png",
       badge: "./icons/icon-192.png",
       data: { url: data.url || "./#chat" },
-    }),
-  );
+    });
+  })());
 });
 
 self.addEventListener("notificationclick", (event) => {

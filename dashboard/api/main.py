@@ -39,6 +39,7 @@ from .routers import (
     security,
     system,
 )
+from .routers.chat_pkg import atlas as _chat_atlas
 from .routers.chat_pkg import attachments as _chat_attachments
 from .routers.chat_pkg import discovery as _chat_discovery
 from .routers.chat_pkg import folders as _chat_folders
@@ -89,9 +90,23 @@ async def _topics_ticker() -> None:
 async def _lifespan(_app: FastAPI):
     _startup()
     ticker = asyncio.create_task(_topics_ticker())
+    # Delegation watcher: resume persisted watches from before the
+    # restart (rows in atlas_delegation_watch) and follow them up.
+    try:
+        from .services.atlas import watcher as _watcher
+        _watcher.ensure()
+        _watcher.start_service()
+    except Exception:  # noqa: BLE001 — never block boot on the watcher
+        import logging
+        logging.warning("delegation watcher start failed", exc_info=True)
     try:
         yield
     finally:
+        try:
+            from .services.atlas import watcher as _watcher
+            await _watcher.stop_service()
+        except Exception:  # noqa: BLE001
+            pass
         ticker.cancel()
         try:
             await ticker
@@ -207,6 +222,10 @@ async def body_size_limit(request: Request, call_next):
         # tight global cap. Auth+CSRF+rate-limit still apply there.
         limit = (40 * 1024 * 1024
                  if request.url.path.endswith("/api/chat/attachments")
+                 else 26 * 1024 * 1024
+                 if request.url.path.endswith(
+                     ("/api/chat/atlas/voice/transcribe",
+                      "/api/chat/atlas/voice/transcribe/partial"))
                  else _config.MAX_BODY_BYTES)
         cl = request.headers.get("content-length")
         if cl:
@@ -310,7 +329,16 @@ async def csrf_protection(request: Request, call_next):
             clen = request.headers.get("content-length") or ""
             has_body = bool(clen and clen != "0") or "chunked" in (request.headers.get("transfer-encoding") or "").lower()
             if has_body and ctype != "application/json":
-                return _error_response(415, "Content-Type must be application/json")
+                # Deliberate single exception: Atlas voice upload is
+                # multipart audio. Origin/Sec-Fetch checks above and
+                # the per-route session+CSRF double-submit still gate
+                # it; a cross-origin form cannot set the CSRF header.
+                if not (request.url.path.endswith(
+                        ("/api/chat/atlas/voice/transcribe",
+                         "/api/chat/atlas/voice/transcribe/partial"))
+                        and ctype == "multipart/form-data"):
+                    return _error_response(
+                        415, "Content-Type must be application/json")
     return await call_next(request)
 
 
@@ -451,6 +479,9 @@ def _startup() -> None:
         # Multi-Agent Room tables (additive, same pattern).
         from .services.room import store as _room_store
         _room_store.init_room_tables()
+        # Atlas Operator tables (additive, same pattern).
+        from .services.atlas import store as _atlas_store
+        _atlas_store.ensure()
         # A turn that died with the previous process must not leave its row
         # "active" forever — that would wedge the composer for that session.
         from .services.chat import runtime as _chat_runtime
@@ -542,6 +573,7 @@ app.include_router(_chat_folders.router)  # /chat/folders*
 app.include_router(_chat_meta.router)       # /chat/notifications*, /chat/settings
 app.include_router(_chat_ws.router)         # /chat/ws
 app.include_router(_chat_attachments.router)  # /chat/attachments*, /chat/capabilities
+app.include_router(_chat_atlas.router)        # /chat/atlas/* — operator brain/voice/controls
 
 
 @app.get("/api/health")

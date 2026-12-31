@@ -32,16 +32,50 @@ def _models_mod():
     return m
 
 
-def providers() -> list[dict[str, str]]:
+def providers() -> list[dict[str, Any]]:
     m = _models_mod()
-    return [{"key": p.key, "label": p.label, "description": p.description,
-             "category": p.category, "tier": p.tier,
-             "behavior_profile": p.behavior_profile,
-             "requires_key": p.requires_key}
-            for p in m.PROVIDER_MENU]
+    # has_key lets model pickers label no-key providers honestly
+    # instead of offering models that cannot run. Counts only —
+    # key values never leave key_service.
+    try:
+        from . import key_service
+    except Exception:  # noqa: BLE001 — picker degrades, page stays up
+        key_service = None  # type: ignore[assignment]
+    out = []
+    for p in m.PROVIDER_MENU:
+        has_key = not p.requires_key
+        if p.requires_key and key_service is not None:
+            try:
+                has_key = key_service.configured_counts(p.key)["enabled"] > 0
+            except Exception:  # noqa: BLE001
+                has_key = False
+        out.append({"key": p.key, "label": p.label,
+                    "description": p.description,
+                    "category": p.category, "tier": p.tier,
+                    "behavior_profile": p.behavior_profile,
+                    "requires_key": p.requires_key,
+                    "has_key": has_key})
+    return out
 
 
 def _serialise(model) -> dict[str, Any]:
+    # Pricing presence is load-bearing for the Atlas brain router:
+    # Model.prompt_price defaults a MISSING price to 0.0, so is_free
+    # alone cannot distinguish "verified $0" from "price unknown"
+    # (NVIDIA's catalogue publishes no pricing at all). Unknown pricing
+    # must never be treated as free, so surface whether both prices
+    # were actually published, plus the tool-calling evidence and the
+    # paid flag the catalogue parsers recorded.
+    pricing = getattr(model, "pricing", None)
+    pricing_known = (
+        isinstance(pricing, dict)
+        and pricing.get("prompt") not in (None, "")
+        and pricing.get("completion") not in (None, ""))
+    raw = getattr(model, "raw", None)
+    raw = raw if isinstance(raw, dict) else {}
+    supported = raw.get("supported_parameters")
+    supported = ([str(p).lower() for p in supported]
+                 if isinstance(supported, (list, tuple)) else [])
     return {
         "id": model.id,
         "name": model.name,
@@ -52,6 +86,13 @@ def _serialise(model) -> dict[str, Any]:
         "prompt_price": model.prompt_price,
         "completion_price": model.completion_price,
         "is_free": model.is_free,
+        "pricing_known": pricing_known,
+        "paid": bool(raw.get("paid")),
+        "supported_parameters": supported,
+        # True = catalogue advertises tools; False = advertises a
+        # parameter surface without tools; None = no evidence either way.
+        "tool_calling": (True if "tools" in supported
+                         else False if supported else None),
         "score_hint": round(model.score_hint, 3),
         "modalities": list(getattr(model, "modalities", []) or []),
     }

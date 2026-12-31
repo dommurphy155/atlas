@@ -130,6 +130,25 @@
   overflow: auto;
 }
 
+.chat-act-debug-btn {
+  border: 0;
+  background: none;
+  padding: 2px 0;
+  color: var(--text-3);
+  font-size: var(--t-2xs);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+.chat-act-debug-btn:hover { color: var(--text); }
+/* Brief transcript note after an approval card vanishes on decision. */
+.approval-note {
+  flex: none;
+  padding: 6px 14px 0;
+  color: var(--text-3);
+  font-size: var(--t-xs);
+}
+
 /* Stacked tool activity — one expandable row for a burst of calls. */
 .chat-stack {
   border: 1px solid var(--border-soft);
@@ -1443,6 +1462,7 @@ html[data-awake="0"] *::after {
   .chat-tabbar { min-height:44px; }
   .chat-conv-head { padding:6px 10px; min-height:44px; }
   .chat-model-btn, .chat-hbtn { min-height:44px; }
+  .chat-hbtn-ic { min-width:44px; } /* square touch box, icon centred */
   .chat-send { width:44px; height:44px; }
   .chat-quick button, .effort-wrap select { min-height:44px; }
   .chat-greeting { padding:10px; }

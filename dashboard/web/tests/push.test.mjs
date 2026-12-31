@@ -56,3 +56,15 @@ test("wording names the agent, iOS supplies 'from Atlas'", () => {
   assert.match(sw, /renotify/);
   assert.match(sw, /timestamp/);
 });
+
+test("push suppressed while app foreground, shown background, deduped", () => {
+  const sw = read("public/sw.js");
+  assert.match(sw, /appInForeground/);
+  assert.match(sw, /visibilityState === "visible"/);
+  assert.match(sw, /atlas-presence/);
+  assert.match(sw, /if \(await appInForeground\(\)\) return;/);
+  assert.match(sw, /lastPush\.tag === tag/);
+  const reg = read("src/pwa/register.ts");
+  assert.match(reg, /atlas-presence/);
+  assert.match(reg, /document\.hasFocus\(\)/);
+});

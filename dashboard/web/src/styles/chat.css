@@ -418,6 +418,17 @@
 .chat-main.panes-2 .pane-b {
   border-left: 1px solid var(--border-soft);
 }
+/* Split pane A collapsed to 0x0 (pre-existing, reproduced on main):
+   .chat-conv height:100% inside the column-flex pane (pane bar +
+   conversation) shrank to nothing when the split was added after the
+   conversation mounted. Basis 0% (not auto) is the fix: content-sized
+   basis collapses this flex column to 0x0 in Chromium. */
+.chat-pane > .chat-conv {
+  flex: 1 1 0%;
+  min-height: 0;
+  height: auto;
+  width: 100%;
+}
 
 /* Sessions */
 .chat-sessions {
@@ -691,7 +702,24 @@
   border-color: var(--border-soft);
 }
 .chat-hbtn-ic {
-  padding: 5px 7px;
+  /* Icon-only: centre both axes regardless of appearance (density
+     line-height, text scale, touch min-size stretching the box).
+     Was padding 5px 7px + inline-flex default justify + inline SVG
+     baseline — icons sat low-left, worst at 44px touch size. */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  padding: 0;
+  line-height: 0;
+  text-align: center;
+}
+.chat-hbtn-ic svg {
+  display: block;
+  flex: none;
+  margin: 0;
 }
 
 .chat-messages {

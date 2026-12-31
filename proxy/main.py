@@ -316,7 +316,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization"],
-    expose_headers=["x-request-id"],
+    expose_headers=["x-request-id", "x-atlas-provider", "x-atlas-model"],
 )
 
 # FAIL-CLOSED BIND GUARD (audit fix): a non-loopback bind with no

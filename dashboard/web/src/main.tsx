@@ -12,6 +12,7 @@ import "./styles/chat.css";
 import "./styles/chat-responsive.css";
 import "./styles/room.css";
 import "./styles/phone.css";
+import "./styles/atlas-operator.css";
 import PwaPrompt from "./pwa/PwaPrompt";
 import { trackVisualViewport } from "./lib/viewport";
 import { installChunkReloadHandlers } from "./lib/chunkReload";

@@ -415,7 +415,8 @@ async def _quiet_cleanup(fn, *args, what: str = "cleanup", rid: str = "") -> Non
 
 
 def _enforce_default_model(body: bytes | None,
-                           provider: str | None = None) -> bytes | None:
+                           provider: str | None = None,
+                           routed_model: str | None = None) -> bytes | None:
     """Authoritative provider/model override.
 
     Every outgoing upstream payload passes through here. When
@@ -425,14 +426,14 @@ def _enforce_default_model(body: bytes | None,
     names (e.g. "claude-sonnet-5") can never reach the upstream provider
     regardless of endpoint, streaming mode, or provider. Returns the body
     unchanged if it is None or not JSON.
+
+    Per-request routing (proxy/routing.py): when *routed_model* is set
+    (an authorised ``_atlas_route``), that exact model wins and the
+    force-default override is bypassed for this request only. The
+    internal ``_atlas_route`` field itself is always stripped here as
+    defence in depth, even on paths that never extracted it.
     """
-    active = get_provider()
-    provider = provider or active
-    # Zero-arg call on the active-provider path preserves the historical
-    # seam (tests monkeypatch get_force_default_model/get_default_model).
-    force = (get_force_default_model() if provider == active
-             else get_force_default_model(provider))
-    if not force or body is None:
+    if body is None:
         return body
     try:
         parsed = loads(body)
@@ -440,13 +441,25 @@ def _enforce_default_model(body: bytes | None,
         return body
     if not isinstance(parsed, dict):
         return body
-    if "model" not in parsed:
-        return body
+    stripped = "_atlas_route" in parsed
+    if stripped:
+        parsed.pop("_atlas_route", None)
+    if routed_model:
+        parsed["model"] = routed_model
+        return dumps(parsed)
+    active = get_provider()
+    provider = provider or active
+    # Zero-arg call on the active-provider path preserves the historical
+    # seam (tests monkeypatch get_force_default_model/get_default_model).
+    force = (get_force_default_model() if provider == active
+             else get_force_default_model(provider))
+    if not force or "model" not in parsed:
+        return dumps(parsed) if stripped else body
     # Dahl capacity fallback rewrites the model to another Dahl model
     # Dahl itself reported available. Preserve only that explicit
     # whitelist; client model names still never reach upstream.
     if provider == "dahl" and parsed.get("model") in get_provider_config("dahl").free_tier_models:
-        return body
+        return dumps(parsed) if stripped else body
     parsed["model"] = (get_default_model() if provider == active
                        else get_default_model(provider))
     return dumps(parsed)
@@ -457,7 +470,8 @@ def _enforce_default_model(body: bytes | None,
 # payload with suspected-incompatible fields progressively removed.  The
 # first attempt is always sent exactly as translated (no field removal).
 # ---------------------------------------------------------------------------
-def _repair_fields_for_status(body: bytes | None, error_body: bytes) -> list[str]:
+def _repair_fields_for_status(body: bytes | None, error_body: bytes,
+                              provider: str | None = None) -> list[str]:
     """Fields to strip for the next repair attempt, in order.
 
     NVIDIA names the offending fields in its 400 body
@@ -467,7 +481,9 @@ def _repair_fields_for_status(body: bytes | None, error_body: bytes) -> list[str
     a repair is still *meaningfully different* from the last attempt.
     """
     named = _unsupported_params_from_body(error_body or b"")
-    if provider_is_openai_compatible():
+    # *provider* is the request's effective (possibly routed) provider;
+    # None keeps the historical active-provider behaviour.
+    if provider_is_openai_compatible(provider):
         max_steps = max(1, int(NVIDIA_MAX_REPAIR_ATTEMPTS))
         fallback: list[str] = [
             "output_config",

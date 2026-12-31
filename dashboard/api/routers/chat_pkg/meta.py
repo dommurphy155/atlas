@@ -12,12 +12,12 @@ from ...deps import (
     require_session,
 )
 from ...services.chat import approval_rules, native_models, push, store
+from ...services.chat.agents import RUNNABLE_AGENTS
 from .sessions import _owner_of
 from .terminals import _resolve_shell
 
 REVALIDATE_SECONDS = 30
 
-RUNNABLE_AGENTS = ("claude", "codex", "hermes", "opencode", "pi")
 
 
 
@@ -123,7 +123,13 @@ def push_test(request: Request) -> dict:
 @router.get("/settings")
 def get_settings(request: Request) -> dict:
     require_session(request)
-    return {"settings": store.get_settings()}
+    settings = store.get_settings()
+    try:
+        from ...services.atlas import store as atlas_store
+        settings = {**settings, **atlas_store.get_settings()}
+    except Exception:  # noqa: BLE001
+        pass
+    return {"settings": settings}
 
 
 @router.post("/settings")
@@ -137,9 +143,22 @@ def set_settings(body: SettingsUpdate, request: Request) -> dict:
         "terminal_max", "terminal_shell",
         "notifications_enabled",
     }
-    unknown = set(body.values) - _SETTINGS_KEYS
+    from ...services.atlas import store as atlas_store
+    unknown = set(body.values) - _SETTINGS_KEYS - atlas_store.SETTING_KEYS
     if unknown:
         raise HTTPException(400, f"unknown setting(s): {', '.join(sorted(unknown))}")
+    # Atlas Operator settings live in their own table (vault paths
+    # exceed the chat settings 256-char truncation) and validate
+    # through the operator store: policy enum, caps, kill switch.
+    atlas_values = {k: v for k, v in body.values.items()
+                    if k in atlas_store.SETTING_KEYS}
+    if atlas_values:
+        try:
+            atlas_store.set_settings(atlas_values)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+    body.values = {k: v for k, v in body.values.items()
+                   if k not in atlas_store.SETTING_KEYS}
     values = {k: str(v) for k, v in body.values.items()}
     # Validate/clamp numerics + booleans + agent server-side: an
     # unvalidated "chat_max_active": "999999" (or "abc" silently falling
@@ -180,7 +199,13 @@ def set_settings(body: SettingsUpdate, request: Request) -> dict:
         values["chat_permission_mode"] = mode
     security.audit("chat_settings_changed", "", client_ip(request),
                    f"keys={'+'.join(sorted(values))}")
-    return {"settings": store.set_settings(values)}
+    merged = store.set_settings(values) if values else store.get_settings()
+    try:
+        from ...services.atlas import store as atlas_store
+        merged = {**merged, **atlas_store.get_settings()}
+    except Exception:  # noqa: BLE001
+        pass
+    return {"settings": merged}
 
 
 # ---------------------------------------------------------------------------

@@ -54,6 +54,14 @@ export default class PaneBoundary extends Component<Props, State> {
           <button
             className="btn"
             onClick={() => {
+              // A stale chunk cannot heal by resetting the boundary:
+              // React.lazy caches its failed/undefined result, so the
+              // pane would re-crash instantly. Only a real reload
+              // fetches the fresh shell + chunks.
+              if (isChunkLoadError(err)) {
+                window.location.reload();
+                return;
+              }
               this.setState({ err: null });
               this.props.onReset?.();
             }}
