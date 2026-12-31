@@ -337,6 +337,8 @@
 .chat-pane-bar-title {
   font-weight: 600;
   white-space: nowrap;
+  word-break: normal;
+  overflow-wrap: normal;
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
@@ -736,6 +738,13 @@
      native touch scrolling when the scroller's content box is a flex
      container (wheel works, touch freezes). Spacing via child margins. */
   display: block;
+  transition: margin-top 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* When ambient thinking collapses, the whole live tail glides down
+   into the freed space; reopening glides it back up. Margin equals
+   ambient height + its bottom margin, so the spinner stays put. */
+.chat-messages-inner.ambient-collapsed {
+  margin-top: calc(var(--t-sm) * 1.5 * 2 + 6px);
 }
 .chat-messages-inner > * + * { margin-top: 14px; }
 .chat-msg {
@@ -1047,8 +1056,18 @@
   height: calc(var(--t-sm) * 1.5 * 2);
   overflow: hidden;
   margin-bottom: 6px;
-  mask-image: linear-gradient(to bottom, transparent, black 58%);
-  -webkit-mask-image: linear-gradient(to bottom, transparent, black 58%);
+  opacity: 1;
+  mask-image: linear-gradient(to bottom, transparent, black 38%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, black 38%);
+  transition:
+    height 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+    margin-bottom 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.32s ease;
+}
+.ambient-thinking.is-closed {
+  height: 0;
+  margin-bottom: 0;
+  opacity: 0;
 }
 .ambient-thinking-stack {
   display: flex;
@@ -1059,23 +1078,28 @@
   will-change: transform;
 }
 .ambient-thinking-line {
-  color: var(--text-3);
+  color: var(--text-2);
   font-size: var(--t-sm);
+  font-weight: 500;
   font-style: italic;
   line-height: 1.5;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+  max-width: 100%;
   animation: ambient-line-in 0.55s cubic-bezier(0.22, 1, 0.36, 1);
   transition: opacity 0.55s ease;
 }
-.ambient-thinking-line.age-0 { opacity: 0.92; }
-.ambient-thinking-line.age-1 { opacity: 0.45; }
-.ambient-thinking-line.age-2 { opacity: 0.16; }
+.ambient-thinking-line.age-0 { opacity: 1; }
+.ambient-thinking-line.age-1 { opacity: 0.68; }
+.ambient-thinking-line.age-2 { opacity: 0.3; }
 @keyframes ambient-line-in {
   from { opacity: 0; transform: translateY(7px); }
 }
 @media (prefers-reduced-motion: reduce) {
+  .ambient-thinking,
+  .chat-messages-inner,
   .ambient-thinking-stack,
   .ambient-thinking-line {
     animation: none !important;

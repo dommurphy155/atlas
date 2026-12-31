@@ -39,9 +39,11 @@ export function ambientLines(text: string, keep = 3): AmbientLine[] {
 export default function AmbientThinking({
   text,
   className = "",
+  open = true,
 }: {
   text: string;
   className?: string;
+  open?: boolean;
 }) {
   const lines = useMemo(() => ambientLines(text), [text]);
   const [shift, setShift] = useState(0);
@@ -62,9 +64,10 @@ export default function AmbientThinking({
 
   return (
     <div
-      className={`ambient-thinking ${className}`}
+      className={`ambient-thinking ${open ? "is-open" : "is-closed"} ${className}`}
       aria-hidden="true"
       data-lines={lines.length}
+      data-open={open ? "true" : "false"}
     >
       <div
         className="ambient-thinking-stack"
