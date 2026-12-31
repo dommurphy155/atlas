@@ -11,5 +11,9 @@ name = "atlas-proxy-sse"
 version = "0.1.0"
 
 [[package]]
+name = "atlas-tui"
+version = "0.1.0"
+
+[[package]]
 name = "atlas-voice-sidecar"
 version = "0.1.0"
