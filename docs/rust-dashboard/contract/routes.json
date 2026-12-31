@@ -1,0 +1,2599 @@
+{
+  "route_count": 166,
+  "routes": [
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/.well-known/security.txt",
+      "name": "security_txt",
+      "group": "main",
+      "endpoint": "dashboard.api.main.security_txt",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/auth/status",
+      "name": "auth_status",
+      "group": "auth",
+      "endpoint": "dashboard.api.routers.auth.auth_status",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/setup/complete",
+      "name": "setup_complete",
+      "group": "auth",
+      "endpoint": "dashboard.api.routers.auth.setup_complete",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/auth/login",
+      "name": "login",
+      "group": "auth",
+      "endpoint": "dashboard.api.routers.auth.login",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/auth/local-session",
+      "name": "local_session",
+      "group": "auth",
+      "endpoint": "dashboard.api.routers.auth.local_session",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/auth/logout",
+      "name": "logout",
+      "group": "auth",
+      "endpoint": "dashboard.api.routers.auth.logout",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/auth/me",
+      "name": "me",
+      "group": "auth",
+      "endpoint": "dashboard.api.routers.auth.me",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/overview",
+      "name": "overview",
+      "group": "system",
+      "endpoint": "dashboard.api.routers.system.overview",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/system/status",
+      "name": "system_status",
+      "group": "system",
+      "endpoint": "dashboard.api.routers.system.system_status",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/system/diagnostics",
+      "name": "diagnostics",
+      "group": "system",
+      "endpoint": "dashboard.api.routers.system.diagnostics",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/system/updates",
+      "name": "updates",
+      "group": "system",
+      "endpoint": "dashboard.api.routers.system.updates",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/system/backups",
+      "name": "backups",
+      "group": "system",
+      "endpoint": "dashboard.api.routers.system.backups",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/system/doctor",
+      "name": "doctor",
+      "group": "system",
+      "endpoint": "dashboard.api.routers.system.doctor",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/system/update",
+      "name": "update_info",
+      "group": "system",
+      "endpoint": "dashboard.api.routers.system.update_info",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/system/update",
+      "name": "apply_update",
+      "group": "system",
+      "endpoint": "dashboard.api.routers.system.apply_update",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/system/port",
+      "name": "set_port",
+      "group": "system",
+      "endpoint": "dashboard.api.routers.system.set_port",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/system/{unit}/{action}",
+      "name": "unit_action",
+      "group": "system",
+      "endpoint": "dashboard.api.routers.system.unit_action",
+      "path_params": [
+        "unit",
+        "action"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/system/backup",
+      "name": "make_backup",
+      "group": "system",
+      "endpoint": "dashboard.api.routers.system.make_backup",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/keys",
+      "name": "list_keys",
+      "group": "keys",
+      "endpoint": "dashboard.api.routers.keys.list_keys",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/keys/utilisation",
+      "name": "key_utilisation",
+      "group": "keys",
+      "endpoint": "dashboard.api.routers.keys.key_utilisation",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/keys/import",
+      "name": "import_keys",
+      "group": "keys",
+      "endpoint": "dashboard.api.routers.keys.import_keys",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/keys/import-file",
+      "name": "import_key_file",
+      "group": "keys",
+      "endpoint": "dashboard.api.routers.keys.import_key_file",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/keys/remove",
+      "name": "remove_key",
+      "group": "keys",
+      "endpoint": "dashboard.api.routers.keys.remove_key",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/keys/toggle",
+      "name": "toggle_key",
+      "group": "keys",
+      "endpoint": "dashboard.api.routers.keys.toggle_key",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/keys/bulk-toggle",
+      "name": "bulk_toggle",
+      "group": "keys",
+      "endpoint": "dashboard.api.routers.keys.bulk_toggle",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/config",
+      "name": "get_config",
+      "group": "config",
+      "endpoint": "dashboard.api.routers.config.get_config",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/config/env",
+      "name": "get_env",
+      "group": "config",
+      "endpoint": "dashboard.api.routers.config.get_env",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/config/provider",
+      "name": "set_provider",
+      "group": "config",
+      "endpoint": "dashboard.api.routers.config.set_provider",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/config/env/preview",
+      "name": "preview_env",
+      "group": "config",
+      "endpoint": "dashboard.api.routers.config.preview_env",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/config/env",
+      "name": "write_env",
+      "group": "config",
+      "endpoint": "dashboard.api.routers.config.write_env",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/system/restart",
+      "name": "restart",
+      "group": "config",
+      "endpoint": "dashboard.api.routers.config.restart",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/live",
+      "name": "live",
+      "group": "monitor",
+      "endpoint": "dashboard.api.routers.monitor.live",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/live/errors",
+      "name": "live_errors",
+      "group": "monitor",
+      "endpoint": "dashboard.api.routers.monitor.live_errors",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/logs",
+      "name": "logs",
+      "group": "monitor",
+      "endpoint": "dashboard.api.routers.monitor.logs",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/analytics",
+      "name": "analytics",
+      "group": "analytics",
+      "endpoint": "dashboard.api.routers.analytics.analytics",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/analytics/series",
+      "name": "series",
+      "group": "analytics",
+      "endpoint": "dashboard.api.routers.analytics.series",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/analytics/models",
+      "name": "models",
+      "group": "analytics",
+      "endpoint": "dashboard.api.routers.analytics.models",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/analytics/keys",
+      "name": "keys",
+      "group": "analytics",
+      "endpoint": "dashboard.api.routers.analytics.keys",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/analytics/harness-usage",
+      "name": "harness_usage",
+      "group": "analytics",
+      "endpoint": "dashboard.api.routers.analytics.harness_usage",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/security",
+      "name": "security_overview",
+      "group": "security",
+      "endpoint": "dashboard.api.routers.security.security_overview",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/security/password",
+      "name": "change_password",
+      "group": "security",
+      "endpoint": "dashboard.api.routers.security.change_password",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/security/sessions/revoke",
+      "name": "revoke",
+      "group": "security",
+      "endpoint": "dashboard.api.routers.security.revoke",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/auth/logout-all",
+      "name": "logout_all",
+      "group": "security",
+      "endpoint": "dashboard.api.routers.security.logout_all",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/security/audit/verify",
+      "name": "audit_verify",
+      "group": "security",
+      "endpoint": "dashboard.api.routers.security.audit_verify",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/models/providers",
+      "name": "providers",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.providers",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/models/catalogue",
+      "name": "catalogue",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.catalogue",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/models/local",
+      "name": "get_local",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.get_local",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/models/local/test",
+      "name": "test_local",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.test_local",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/models/local",
+      "name": "save_local",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.save_local",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/models/switch",
+      "name": "switch",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.switch",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/models/local/hardware",
+      "name": "local_hardware",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.local_hardware",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/models/local/catalogue",
+      "name": "local_catalogue",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.local_catalogue",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/models/local/installed",
+      "name": "local_installed",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.local_installed",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/models/local/runtime/install",
+      "name": "local_runtime_install",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.local_runtime_install",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/models/local/install",
+      "name": "local_install",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.local_install",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/models/local/jobs/{job_id}",
+      "name": "local_job",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.local_job",
+      "path_params": [
+        "job_id"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/models/local/jobs/{job_id}/cancel",
+      "name": "local_job_cancel",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.local_job_cancel",
+      "path_params": [
+        "job_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/models/local/load",
+      "name": "local_load",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.local_load",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/models/local/unload",
+      "name": "local_unload",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.local_unload",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/models/local/select",
+      "name": "local_select",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.local_select",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "DELETE"
+      ],
+      "path": "/api/models/local/installed/{preset_name}",
+      "name": "local_delete",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.local_delete",
+      "path_params": [
+        "preset_name"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/models/local/runtime/{action}",
+      "name": "local_runtime_action",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.local_runtime_action",
+      "path_params": [
+        "action"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/models/local/benchmark",
+      "name": "local_benchmark",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.local_benchmark",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/models/local/probe",
+      "name": "local_probe",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.local_probe",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/models/local/catalogue-update",
+      "name": "local_catalogue_update",
+      "group": "models",
+      "endpoint": "dashboard.api.routers.models.local_catalogue_update",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/harness",
+      "name": "list_harness",
+      "group": "harness",
+      "endpoint": "dashboard.api.routers.harness.list_harness",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/harness/{harness}/plan",
+      "name": "harness_plan",
+      "group": "harness",
+      "endpoint": "dashboard.api.routers.harness.harness_plan",
+      "path_params": [
+        "harness"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/harness/{harness}/verify",
+      "name": "harness_verify",
+      "group": "harness",
+      "endpoint": "dashboard.api.routers.harness.harness_verify",
+      "path_params": [
+        "harness"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/harness/{harness}/apply",
+      "name": "harness_apply",
+      "group": "harness",
+      "endpoint": "dashboard.api.routers.harness.harness_apply",
+      "path_params": [
+        "harness"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/harness/install/state",
+      "name": "install_state",
+      "group": "harness",
+      "endpoint": "dashboard.api.routers.harness.install_state",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/appearance",
+      "name": "get_appearance",
+      "group": "appearance",
+      "endpoint": "dashboard.api.routers.appearance.get_appearance",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/appearance",
+      "name": "post_appearance",
+      "group": "appearance",
+      "endpoint": "dashboard.api.routers.appearance.post_appearance",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/git/repos",
+      "name": "repos",
+      "group": "git",
+      "endpoint": "dashboard.api.routers.git.repos",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/git/repos/search",
+      "name": "repos_search",
+      "group": "git",
+      "endpoint": "dashboard.api.routers.git.repos_search",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/git/repos/recent",
+      "name": "pick_repo",
+      "group": "git",
+      "endpoint": "dashboard.api.routers.git.pick_repo",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/git/status",
+      "name": "git_status",
+      "group": "git",
+      "endpoint": "dashboard.api.routers.git.git_status",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/git/log",
+      "name": "git_log",
+      "group": "git",
+      "endpoint": "dashboard.api.routers.git.git_log",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/git/diff",
+      "name": "git_diff",
+      "group": "git",
+      "endpoint": "dashboard.api.routers.git.git_diff",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/git/stage",
+      "name": "git_stage",
+      "group": "git",
+      "endpoint": "dashboard.api.routers.git.git_stage",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/git/unstage",
+      "name": "git_unstage",
+      "group": "git",
+      "endpoint": "dashboard.api.routers.git.git_unstage",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/git/commit",
+      "name": "git_commit",
+      "group": "git",
+      "endpoint": "dashboard.api.routers.git.git_commit",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/git/push",
+      "name": "git_push",
+      "group": "git",
+      "endpoint": "dashboard.api.routers.git.git_push",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/git/pull",
+      "name": "git_pull",
+      "group": "git",
+      "endpoint": "dashboard.api.routers.git.git_pull",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/room/rooms",
+      "name": "list_rooms",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.list_rooms",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/room/search",
+      "name": "search_rooms",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.search_rooms",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/room/rooms",
+      "name": "create_room",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.create_room",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/room/rooms/{room_id}",
+      "name": "get_room",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.get_room",
+      "path_params": [
+        "room_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "PATCH"
+      ],
+      "path": "/api/room/rooms/{room_id}",
+      "name": "patch_room",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.patch_room",
+      "path_params": [
+        "room_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "DELETE"
+      ],
+      "path": "/api/room/rooms/{room_id}",
+      "name": "delete_room",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.delete_room",
+      "path_params": [
+        "room_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/room/rooms/{room_id}/archive",
+      "name": "archive_room",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.archive_room",
+      "path_params": [
+        "room_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/room/rooms/{room_id}/restore",
+      "name": "restore_room",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.restore_room",
+      "path_params": [
+        "room_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/room/rooms/{room_id}/messages",
+      "name": "post_message",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.post_message",
+      "path_params": [
+        "room_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/room/rooms/{room_id}/timeline",
+      "name": "timeline",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.timeline",
+      "path_params": [
+        "room_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/room/rooms/{room_id}/tasks",
+      "name": "list_tasks",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.list_tasks",
+      "path_params": [
+        "room_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/room/rooms/{room_id}/tasks/{task_id}",
+      "name": "get_task",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.get_task",
+      "path_params": [
+        "room_id",
+        "task_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/room/rooms/{room_id}/approvals",
+      "name": "list_approvals",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.list_approvals",
+      "path_params": [
+        "room_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/room/rooms/{room_id}/approvals/{approval_id}",
+      "name": "resolve_approval",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.resolve_approval",
+      "path_params": [
+        "room_id",
+        "approval_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/room/rooms/{room_id}/stop",
+      "name": "stop_agent",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.stop_agent",
+      "path_params": [
+        "room_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/room/rooms/{room_id}/stop-all",
+      "name": "stop_all",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.stop_all",
+      "path_params": [
+        "room_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/room/rooms/{room_id}/resume",
+      "name": "resume_room",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.resume_room",
+      "path_params": [
+        "room_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/room/rooms/{room_id}/redirect",
+      "name": "redirect_room",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.redirect_room",
+      "path_params": [
+        "room_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "PATCH"
+      ],
+      "path": "/api/room/rooms/{room_id}/members/{agent}",
+      "name": "set_member_permission",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.set_member_permission",
+      "path_params": [
+        "room_id",
+        "agent"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/room/rooms/{room_id}/checkpoints",
+      "name": "list_checkpoints",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.list_checkpoints",
+      "path_params": [
+        "room_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/room/rooms/{room_id}/checkpoints/compare",
+      "name": "compare_checkpoints",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.compare_checkpoints",
+      "path_params": [
+        "room_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/room/rooms/{room_id}/checkpoints/{checkpoint_id}/rollback-request",
+      "name": "rollback_request",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.rollback_request",
+      "path_params": [
+        "room_id",
+        "checkpoint_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/room/rooms/{room_id}/digest",
+      "name": "get_digest",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.get_digest",
+      "path_params": [
+        "room_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/room/rooms/{room_id}/changes",
+      "name": "get_changes",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.get_changes",
+      "path_params": [
+        "room_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "WS"
+      ],
+      "path": "/api/room/rooms/{room_id}/ws",
+      "name": "room_ws",
+      "group": "room",
+      "endpoint": "dashboard.api.routers.room.room_ws",
+      "path_params": [
+        "room_id"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/sessions",
+      "name": "sessions",
+      "group": "sessions",
+      "endpoint": "dashboard.api.routers.chat_pkg.sessions.sessions",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/sessions",
+      "name": "new_session",
+      "group": "sessions",
+      "endpoint": "dashboard.api.routers.chat_pkg.sessions.new_session",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/sessions/{sid}",
+      "name": "get_session",
+      "group": "sessions",
+      "endpoint": "dashboard.api.routers.chat_pkg.sessions.get_session",
+      "path_params": [
+        "sid"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/sessions/{sid}/message",
+      "name": "send_message",
+      "group": "sessions",
+      "endpoint": "dashboard.api.routers.chat_pkg.sessions.send_message",
+      "path_params": [
+        "sid"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "PATCH"
+      ],
+      "path": "/api/chat/sessions/{sid}",
+      "name": "rename_session",
+      "group": "sessions",
+      "endpoint": "dashboard.api.routers.chat_pkg.sessions.rename_session",
+      "path_params": [
+        "sid"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/sessions/{sid}/approvals/{approval_id}",
+      "name": "approval_decision",
+      "group": "sessions",
+      "endpoint": "dashboard.api.routers.chat_pkg.sessions.approval_decision",
+      "path_params": [
+        "sid",
+        "approval_id"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "DELETE"
+      ],
+      "path": "/api/chat/sessions/{sid}",
+      "name": "delete_session",
+      "group": "sessions",
+      "endpoint": "dashboard.api.routers.chat_pkg.sessions.delete_session",
+      "path_params": [
+        "sid"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/sessions/{sid}/messages/{mid}/edit",
+      "name": "edit_message",
+      "group": "sessions",
+      "endpoint": "dashboard.api.routers.chat_pkg.sessions.edit_message",
+      "path_params": [
+        "sid",
+        "mid"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/sessions/{sid}/messages/{mid}/retry",
+      "name": "retry_message",
+      "group": "sessions",
+      "endpoint": "dashboard.api.routers.chat_pkg.sessions.retry_message",
+      "path_params": [
+        "sid",
+        "mid"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/sessions/{sid}/cancel",
+      "name": "cancel_session",
+      "group": "sessions",
+      "endpoint": "dashboard.api.routers.chat_pkg.sessions.cancel_session",
+      "path_params": [
+        "sid"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/agents",
+      "name": "agents",
+      "group": "discovery",
+      "endpoint": "dashboard.api.routers.chat_pkg.discovery.agents",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/commands",
+      "name": "commands",
+      "group": "discovery",
+      "endpoint": "dashboard.api.routers.chat_pkg.discovery.commands",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/terminals",
+      "name": "new_terminal",
+      "group": "terminals",
+      "endpoint": "dashboard.api.routers.chat_pkg.terminals.new_terminal",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/terminals",
+      "name": "list_terminals",
+      "group": "terminals",
+      "endpoint": "dashboard.api.routers.chat_pkg.terminals.list_terminals",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "DELETE"
+      ],
+      "path": "/api/chat/terminals/{tid}",
+      "name": "delete_terminal",
+      "group": "terminals",
+      "endpoint": "dashboard.api.routers.chat_pkg.terminals.delete_terminal",
+      "path_params": [
+        "tid"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/folders",
+      "name": "get_folders",
+      "group": "folders",
+      "endpoint": "dashboard.api.routers.chat_pkg.folders.get_folders",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/folders/search",
+      "name": "search_folders",
+      "group": "folders",
+      "endpoint": "dashboard.api.routers.chat_pkg.folders.search_folders",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/folders/recent",
+      "name": "pick_folder",
+      "group": "folders",
+      "endpoint": "dashboard.api.routers.chat_pkg.folders.pick_folder",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/notifications",
+      "name": "notifications",
+      "group": "meta",
+      "endpoint": "dashboard.api.routers.chat_pkg.meta.notifications",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/notifications/read",
+      "name": "notifications_read",
+      "group": "meta",
+      "endpoint": "dashboard.api.routers.chat_pkg.meta.notifications_read",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/push/key",
+      "name": "push_key",
+      "group": "meta",
+      "endpoint": "dashboard.api.routers.chat_pkg.meta.push_key",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/push/subscribe",
+      "name": "push_subscribe",
+      "group": "meta",
+      "endpoint": "dashboard.api.routers.chat_pkg.meta.push_subscribe",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/push/unsubscribe",
+      "name": "push_unsubscribe",
+      "group": "meta",
+      "endpoint": "dashboard.api.routers.chat_pkg.meta.push_unsubscribe",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/push/test",
+      "name": "push_test",
+      "group": "meta",
+      "endpoint": "dashboard.api.routers.chat_pkg.meta.push_test",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/settings",
+      "name": "get_settings",
+      "group": "meta",
+      "endpoint": "dashboard.api.routers.chat_pkg.meta.get_settings",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/settings",
+      "name": "set_settings",
+      "group": "meta",
+      "endpoint": "dashboard.api.routers.chat_pkg.meta.set_settings",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/search",
+      "name": "search",
+      "group": "meta",
+      "endpoint": "dashboard.api.routers.chat_pkg.meta.search",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/sessions/{sid}/usage",
+      "name": "session_usage",
+      "group": "meta",
+      "endpoint": "dashboard.api.routers.chat_pkg.meta.session_usage",
+      "path_params": [
+        "sid"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/native-models",
+      "name": "native_models_route",
+      "group": "meta",
+      "endpoint": "dashboard.api.routers.chat_pkg.meta.native_models_route",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/approval-rules",
+      "name": "approval_rules_list",
+      "group": "meta",
+      "endpoint": "dashboard.api.routers.chat_pkg.meta.approval_rules_list",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "DELETE"
+      ],
+      "path": "/api/chat/approval-rules/{rule_id}",
+      "name": "approval_rule_revoke",
+      "group": "meta",
+      "endpoint": "dashboard.api.routers.chat_pkg.meta.approval_rule_revoke",
+      "path_params": [
+        "rule_id"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/approval-rules/clear",
+      "name": "approval_rules_clear",
+      "group": "meta",
+      "endpoint": "dashboard.api.routers.chat_pkg.meta.approval_rules_clear",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "WS"
+      ],
+      "path": "/api/chat/ws",
+      "name": "chat_ws",
+      "group": "ws",
+      "endpoint": "dashboard.api.routers.chat_pkg.ws.chat_ws",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/attachments",
+      "name": "upload_attachment",
+      "group": "attachments",
+      "endpoint": "dashboard.api.routers.chat_pkg.attachments.upload_attachment",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/attachments/{aid}",
+      "name": "get_attachment",
+      "group": "attachments",
+      "endpoint": "dashboard.api.routers.chat_pkg.attachments.get_attachment",
+      "path_params": [
+        "aid"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/capabilities",
+      "name": "chat_capabilities",
+      "group": "attachments",
+      "endpoint": "dashboard.api.routers.chat_pkg.attachments.chat_capabilities",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/atlas/brain",
+      "name": "brain",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.brain",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/atlas/status",
+      "name": "status",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.status",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/atlas/settings",
+      "name": "set_settings",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.set_settings",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/atlas/kill-switch",
+      "name": "kill_switch",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.kill_switch",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/atlas/memory",
+      "name": "memory_list",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.memory_list",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/atlas/memory",
+      "name": "memory_create",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.memory_create",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "PATCH"
+      ],
+      "path": "/api/chat/atlas/memory/{memory_id}",
+      "name": "memory_patch",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.memory_patch",
+      "path_params": [
+        "memory_id"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "DELETE"
+      ],
+      "path": "/api/chat/atlas/memory/{memory_id}",
+      "name": "memory_delete",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.memory_delete",
+      "path_params": [
+        "memory_id"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/atlas/audit",
+      "name": "audit",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.audit",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/atlas/undo",
+      "name": "undo_list",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.undo_list",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/atlas/undo",
+      "name": "undo_apply",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.undo_apply",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/atlas/paid-consents",
+      "name": "paid_consents",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.paid_consents",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "DELETE"
+      ],
+      "path": "/api/chat/atlas/paid-consents/{consent_id}",
+      "name": "paid_consent_revoke",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.paid_consent_revoke",
+      "path_params": [
+        "consent_id"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/atlas/voice/transcribe",
+      "name": "voice_transcribe",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.voice_transcribe",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/atlas/voice/transcribe/partial",
+      "name": "voice_transcribe_partial",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.voice_transcribe_partial",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/atlas/voice/warm",
+      "name": "voice_warm",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.voice_warm",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/atlas/voice/fillers",
+      "name": "voice_fillers",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.voice_fillers",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/chat/atlas/voice/filler/{index}",
+      "name": "voice_filler",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.voice_filler",
+      "path_params": [
+        "index"
+      ],
+      "auth": {
+        "require_session": true,
+        "require_csrf": false,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "POST"
+      ],
+      "path": "/api/chat/atlas/voice/tts",
+      "name": "voice_tts",
+      "group": "atlas",
+      "endpoint": "dashboard.api.routers.chat_pkg.atlas.voice_tts",
+      "path_params": [],
+      "auth": {
+        "require_session": true,
+        "require_csrf": true,
+        "rate_limit": true
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/api/health",
+      "name": "api_health",
+      "group": "main",
+      "endpoint": "dashboard.api.main.api_health",
+      "path_params": [],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/assets/{asset_path:path}",
+      "name": "_serve_asset",
+      "group": "main",
+      "endpoint": "dashboard.api.main._serve_asset",
+      "path_params": [
+        "asset_path"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    },
+    {
+      "methods": [
+        "GET"
+      ],
+      "path": "/{full_path:path}",
+      "name": "spa",
+      "group": "main",
+      "endpoint": "dashboard.api.main.spa",
+      "path_params": [
+        "full_path"
+      ],
+      "auth": {
+        "require_session": false,
+        "require_csrf": false,
+        "rate_limit": false
+      }
+    }
+  ]
+}
