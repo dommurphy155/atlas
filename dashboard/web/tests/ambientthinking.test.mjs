@@ -14,8 +14,8 @@ execFileSync(join(process.cwd(), "node_modules", ".bin", "esbuild"), [
 const { ambientLines } = await import(pathToFileURL(out).href);
 
 test("keeps only last lines for the two-line window", () => {
-  const lines = ambientLines("One. Two. Three. Four. Five");
-  assert.deepEqual(lines.map((l) => l.text), ["Three.", "Four.", "Five"]);
+  const lines = ambientLines("First thought here. Second thought here. Third thought here. Fourth thought here. Fifth thought streaming");
+  assert.deepEqual(lines.map((l) => l.text), ["Third thought here.", "Fourth thought here.", "Fifth thought streaming"]);
 });
 
 test("stable keys grow with the stream, never shrink", () => {
@@ -39,7 +39,7 @@ test("solo chat shows ambient while busy even when reply streams", () => {
   const src = readFileSync(
     join(process.cwd(), "src/pages/chat/Conversation.tsx"), "utf8");
   assert.match(src, /\{busy && \(\s*<AmbientThinking/);
-  assert.match(src, /text=\{thinking \|\| activity \|\| "Thinking…"\}/);
+  assert.match(src, /text=\{ambientText\}/);
   assert.match(src, /open=\{thinkingOpen\}/);
   assert.doesNotMatch(src, /busy && !streaming && <AmbientThinking/);
 });
@@ -49,4 +49,21 @@ test("ambient collapses completely after thinking stops", () => {
     join(process.cwd(), "src/styles/chat.css"), "utf8");
   assert.match(css, /\.ambient-thinking\.is-closed \{\s*height: 0;/);
   assert.match(css, /transition:\s*height 0\.45s/);
+});
+
+test("lone partial token tail is buffered, not shown as just \"The\"", () => {
+  const lines = ambientLines(
+    "Currently reviewing these established facts. The");
+  assert.deepEqual(lines.map((l) => l.text),
+    ["Currently reviewing these established facts."]);
+  const grown = ambientLines(
+    "Currently reviewing these established facts. The folder contains");
+  assert.equal(grown[grown.length - 1].text, "The folder contains");
+});
+
+test("single busy indicator: status row only when ambient collapsed", () => {
+  const src = readFileSync(
+    join(process.cwd(), "src/pages/chat/Conversation.tsx"), "utf8");
+  assert.match(src, /\{busy && !thinkingOpen && \(/);
+  assert.doesNotMatch(src, /chat-spin[^}]*Thinking/);
 });

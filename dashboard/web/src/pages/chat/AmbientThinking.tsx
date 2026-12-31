@@ -33,6 +33,14 @@ export function ambientLines(text: string, keep = 3): AmbientLine[] {
   }
   const tail = clean.slice(start).trim();
   if (tail) lines.push({ key: start, text: tail });
+  /* Buffer lone partial tokens: a new thinking block after tool calls
+     streams in word by word, and showing just "The" is noise. Keep
+     the previous phrase until the tail is a meaningful fragment. */
+  while (lines.length > 1
+      && lines[lines.length - 1].text.length < 16
+      && !/[.!?…]$/.test(lines[lines.length - 1].text)) {
+    lines.pop();
+  }
   return lines.slice(-keep);
 }
 
