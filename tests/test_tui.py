@@ -215,11 +215,11 @@ def test_clicks_and_typing():
             await pilot.click("#harness-hermes"); await pilot.pause(0.4)
             assert app.harness == "hermes"
             await pilot.click("#harness-claude"); await pilot.pause(0.4)
-            # Tap Resume: native picker launched (fake runner), back here
+            # Tap Resume: Atlas picker launched (fake runner), back here
             launched = []
             app.launch_runner = lambda argv, cwd, env: launched.append(argv)
             await pilot.click("#chat-resume"); await pilot.pause(0.5)
-            assert launched and launched[0][-1] == "--resume"
+            assert launched and launched[0][1:3] == ["resume", "claude"]
             assert app.focused.id == "chat-new"
             # Click Multi-Chat, Approve
             await pilot.click("#nav", offset=(4, 4)); await pilot.pause(0.6)
@@ -299,21 +299,22 @@ def test_refresh_preserves_list_cursor():
 
 
 def test_launcher_commands():
-    """Native commands: New + native resume picker per harness."""
+    """New = native; Resume = Atlas picker (native pickers hide
+    dashboard sdk-cli / non-interactive / oneshot sessions)."""
     from tui.launcher import build_command, launch_spec
     which = lambda name: f"/usr/local/bin/{name}"  # noqa: E731
     assert build_command("claude", "new", which) == ["/usr/local/bin/claude"]
     assert build_command("claude", "resume", which) == \
-        ["/usr/local/bin/claude", "--resume"]
+        ["/usr/local/bin/atlas", "resume", "claude", "--all"]
     assert build_command("codex", "new", which) == ["/usr/local/bin/codex"]
     assert build_command("codex", "resume", which) == \
-        ["/usr/local/bin/codex", "resume"]
+        ["/usr/local/bin/atlas", "resume", "codex", "--all"]
     assert build_command("hermes", "new", which) == \
         ["/usr/local/bin/hermes", "--tui"]
     assert build_command("hermes", "resume", which) == \
-        ["/usr/local/bin/hermes", "sessions", "browse"]
+        ["/usr/local/bin/atlas", "resume", "hermes", "--all"]
     spec = launch_spec("claude", "resume")
-    assert spec["argv"][-1] == "--resume" and spec["cwd"]
+    assert spec["argv"][1:3] == ["resume", "claude"] and spec["cwd"]
     assert ".local/bin" in spec["env"]["PATH"]
 
 
@@ -333,11 +334,11 @@ def test_launch_suspends_and_returns():
             assert launched and launched[0][0][0].endswith("claude")
             assert app.query_one("#main", ContentSwitcher).current == "chat"
             assert app.focused.id == "chat-new"  # back in Atlas
-            # Tap Codex tab, tap Resume -> codex resume picker
+            # Tap Codex tab, tap Resume -> Atlas resume picker for codex
             await pilot.click("#harness-codex"); await pilot.pause(0.3)
             await pilot.click("#chat-resume"); await pilot.pause(0.5)
-            assert launched[-1][0][-1] == "resume"
-            assert "codex" in launched[-1][0][0]
+            assert launched[-1][0][1:] == ["resume", "codex", "--all"]
+            assert "atlas" in launched[-1][0][0]
     asyncio.run(run())
 
 

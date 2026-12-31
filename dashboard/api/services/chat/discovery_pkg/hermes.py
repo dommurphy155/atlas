@@ -14,6 +14,7 @@ from .common import (
     _session,
     _text_of,
     _truncate,
+    hermes_base,
 )
 
 # --------------------------------------------------------------------------
@@ -119,6 +120,128 @@ def _hermes_meta(path: Path) -> dict[str, Any] | None:
     return {"id": sid, "cwd": cwd, "title": title, "ts": ts}
 
 
+
+# --------------------------------------------------------------------------
+# Hermes state.db — the real session store
+# --------------------------------------------------------------------------
+# `~/.hermes/sessions/*.json` are request *dumps* (error/retry artefacts),
+# not the session list. Every actual session — CLI, ACP, dashboard
+# `chat -q` (source "oneshot"), gateway — is a row in state.db
+# `sessions` with its transcript in `messages`. Scanning only the dumps
+# made dashboard-created Hermes sessions invisible here (and their cwd
+# always ""), so they could not be listed or resumed from Atlas.
+
+def _hermes_state_db() -> Path:
+    return hermes_base() / "state.db"
+
+
+def _hermes_state_conn():
+    import sqlite3
+
+    path = _hermes_state_db()
+    if not path.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        conn.execute("PRAGMA query_only=ON")
+        return conn
+    except sqlite3.Error:
+        return None
+
+
+def _hermes_columns(conn, table: str) -> set[str]:
+    import sqlite3
+
+    try:
+        return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})")}
+    except sqlite3.Error:
+        return set()
+
+
+def _discover_hermes_state(budget: int = 0) -> list[dict[str, Any]]:
+    """Sessions from state.db, newest first; [] when absent/unreadable.
+
+    Schema-tolerant: older Hermes builds lack title/cwd/activity columns,
+    and hidden/archived rows stay hidden exactly as in `hermes sessions`.
+    """
+    import sqlite3
+
+    conn = _hermes_state_conn()
+    if conn is None:
+        return []
+    limit = max(1, budget or 200)
+    try:
+        cols = _hermes_columns(conn, "sessions")
+        if "id" not in cols:
+            return []
+        title = "title" if "title" in cols else "''"
+        cwd = "cwd" if "cwd" in cols else "''"
+        started = "started_at" if "started_at" in cols else "0"
+        activity = "last_activity_at" if "last_activity_at" in cols else "NULL"
+        where = []
+        if "hidden" in cols:
+            where.append("COALESCE(hidden,0)=0")
+        if "archived" in cols:
+            where.append("COALESCE(archived,0)=0")
+        order = ("COALESCE(last_activity_at, started_at) DESC"
+                 if {"last_activity_at", "started_at"} <= cols
+                 else "started_at DESC" if "started_at" in cols else "id")
+        sql = (f"SELECT id, {title}, {cwd}, {started}, {activity} "
+               f"FROM sessions"
+               + (" WHERE " + " AND ".join(where) if where else "")
+               + f" ORDER BY {order} LIMIT ?")
+        rows = conn.execute(sql, (limit,)).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+    out = []
+    for sid, title, cwd, started_at, last in rows:
+        if not sid:
+            continue
+        out.append(_session(
+            sid=str(sid), agent="hermes",
+            title=_truncate(str(title or "")) or str(sid),
+            project=str(cwd or ""), cwd=str(cwd or ""),
+            updated_at=int(last or started_at or 0),
+            resumable=True))
+    return out
+
+
+def _read_hermes_state(session_id: str) -> list[dict[str, Any]]:
+    """Transcript from state.db `messages`; [] when not there."""
+    import sqlite3
+
+    conn = _hermes_state_conn()
+    if conn is None:
+        return []
+    try:
+        cols = _hermes_columns(conn, "messages")
+        if not {"session_id", "role", "content"} <= cols:
+            return []
+        ts = "timestamp" if "timestamp" in cols else "0"
+        order = "id" if "id" in cols else ts
+        rows = conn.execute(
+            f"SELECT role, content, {ts} FROM messages "
+            f"WHERE session_id = ? AND role IN ('user','assistant') "
+            f"ORDER BY {order} LIMIT 2000", (session_id,)).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+    out = []
+    for role, content, stamp in rows:
+        text, _workspace = _hermes_strip_workspace(
+            _text_of(content).strip() if not isinstance(content, str)
+            else content.strip())
+        if not text:
+            continue
+        out.append({"role": role, "content": text[:262144],
+                    "ts": int(stamp or 0) if isinstance(stamp, (int, float))
+                    else _parse_ts(stamp)})
+    return out
+
+
 def _discover_hermes(budget: int = 0) -> list[dict[str, Any]]:
     newest: dict[str, dict[str, Any]] = {}
     for path in _newest_files(_hermes_files(), budget):
@@ -143,10 +266,17 @@ def _discover_hermes(budget: int = 0) -> list[dict[str, Any]]:
             updated_at=updated,
             resumable=bool(sid),
         )
+    # state.db is authoritative (real cwd/title/activity); a dump for
+    # the same id is a stale artefact and must not shadow it.
+    for sess in _discover_hermes_state(budget):
+        newest[sess["id"]] = sess
     return list(newest.values())
 
 
 def _read_hermes(session_id: str) -> list[dict[str, Any]]:
+    state = _read_hermes_state(session_id)
+    if state:
+        return state
     target: Path | None = None
     target_mtime = -1
     files = _hermes_files()

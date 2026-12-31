@@ -411,7 +411,7 @@ def verify(repo_root: Path) -> tuple[bool, str]:
     lazy-imported subcommand module resolves.
 
     ``atlas --version`` alone does not exercise the lazy imports in
-    ``atlas/bin/atlas`` (ports_cli, tokens_cli, dashboard_cli, harness,
+    ``atlas/bin/atlas`` (ports_cli, tokens_cli, dashboard_cli, resume_cli, harness,
     updater) — a stale/partial tarball missing one of them passes a
     version check and crashes on first use. Probe them all here.
     """
@@ -435,7 +435,7 @@ def verify(repo_root: Path) -> tuple[bool, str]:
             return False, f"import check failed: {r.stderr.strip()[:200]}"
         probe = (
             "import sys; sys.path.insert(0, 'atlas/bin'); "
-            "import ports_cli, tokens_cli, dashboard_cli, harness, updater, switch, deps"
+            "import ports_cli, tokens_cli, dashboard_cli, resume_cli, harness, updater, switch, deps"
         )
         r = _run([py, "-c", probe], cwd=repo_root, timeout=30)
         if r.returncode != 0:

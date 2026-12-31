@@ -7,7 +7,6 @@ from .common import (
     _CONVERSATION_ROLES,
     _META_LINE_BUDGET,
     _TAIL_LINES,
-    _home,
     _is_real_prompt,
     _loads,
     _mtime,
@@ -20,6 +19,7 @@ from .common import (
     _tail_lines,
     _text_of,
     _truncate,
+    codex_base,
 )
 
 # --------------------------------------------------------------------------
@@ -44,7 +44,7 @@ def _codex_index() -> dict[str, str]:
     Line shape: ``{"id": "...", "thread_name": "hi", "updated_at": "..."}``.
     """
     index: dict[str, str] = {}
-    path = _home() / ".codex" / "session_index.jsonl"
+    path = codex_base() / "session_index.jsonl"
     if not path.is_file():
         return index
     rust_index = rust_cli.codex_index(path)
