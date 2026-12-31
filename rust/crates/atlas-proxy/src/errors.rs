@@ -56,13 +56,6 @@ impl ProxyError {
     pub fn body_too_large() -> Self {
         Self::new(413, "request body too large", "invalid_request_error").with_code()
     }
-    pub fn response_too_large(max_bytes: usize) -> Self {
-        Self::new(
-            413,
-            format!("Response exceeded max size of {max_bytes} bytes. Use stream=True for large responses."),
-            "length",
-        )
-    }
     pub fn unauthorized() -> Self {
         Self::new(
             401,
@@ -103,27 +96,11 @@ impl ProxyError {
         )
         .with_code()
     }
-    pub fn upstream_transport(detail: &str) -> Self {
-        Self::new(
-            502,
-            format!("upstream request failed: {detail}"),
-            "proxy_error",
-        )
-        .with_code()
-    }
     #[allow(dead_code)] // parity shape, used when core-not-ready path returns
     pub fn not_ready() -> Self {
         let mut e = Self::new(503, "proxy core is not ready (starting up)", "proxy_error");
         e.detail_shape = true;
         e
-    }
-    pub fn not_implemented(what: &str) -> Self {
-        Self::new(
-            501,
-            format!("{what} is not yet implemented in the Rust proxy"),
-            "proxy_error",
-        )
-        .with_code()
     }
 }
 

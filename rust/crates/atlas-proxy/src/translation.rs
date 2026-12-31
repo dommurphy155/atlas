@@ -3231,7 +3231,8 @@ pub fn prepare_messages_body(body: &Value, opts: &PrepareOptions) -> Value {
                 body.insert("system".to_string(), Value::Array(blocks));
             }
             None => {
-                body.remove("system");
+                // Python always assigns body["system"] (None included).
+                body.insert("system".to_string(), Value::Null);
             }
         }
     }

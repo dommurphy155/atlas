@@ -676,7 +676,7 @@ mod tests {
             "# comment\n\nsk-one\nKEY=sk-two\nnvapi-three\nnot a key line\n",
         )
         .unwrap();
-        let providers = crate::config::builtin_providers(&dir);
+        let providers = crate::config::load_providers(&dir);
         let keys = load_keys(f.to_str().unwrap(), Some("openrouter"), &providers);
         assert_eq!(keys, vec!["sk-one", "sk-two", "nvapi-three"]);
         assert!(load_keys("/nonexistent/keys.txt", None, &providers).is_empty());

@@ -772,6 +772,9 @@ pub struct ResponsesStreamTranslator {
     finish_reason: Option<String>,
     usage: Option<Value>,
     pub finished: bool,
+    /// Content events seen; the coordinator watches this counter to
+    /// run Python's first-content/idle stall guards.
+    pub content_events: u64,
 }
 
 impl ResponsesStreamTranslator {
@@ -800,6 +803,7 @@ impl ResponsesStreamTranslator {
             finish_reason: None,
             usage: None,
             finished: false,
+            content_events: 0,
         }
     }
 
@@ -864,6 +868,7 @@ impl ResponsesStreamTranslator {
     fn emit_content(&mut self, out: &mut Vec<Vec<u8>>, content: &str) {
         self.ensure_message_item(out);
         self.emitted_any = true;
+        self.content_events += 1;
         self.text_so_far.push(content.to_string());
         out.push(sse_event(
             "response.output_text.delta",
@@ -911,6 +916,7 @@ impl ResponsesStreamTranslator {
             .or_else(|| get_str(&delta, "reasoning").filter(|s| !s.is_empty()));
         if reasoning.is_some() {
             self.emitted_any = true;
+            self.content_events += 1;
         }
 
         if let Some(tcs) = get(&delta, "tool_calls")
@@ -995,6 +1001,7 @@ impl ResponsesStreamTranslator {
             state.output_index = Some(self.next_output_index);
             self.next_output_index += 1;
             self.emitted_any = true;
+            self.content_events += 1;
             let item = tool_call_item(&state.to_call_state(), "in_progress", false);
             out.push(sse_event(
                 "response.output_item.added",

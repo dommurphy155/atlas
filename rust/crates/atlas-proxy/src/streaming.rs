@@ -1663,6 +1663,9 @@ pub struct OpenAiToAnthropicStream {
     terminal_seen: bool,
     pending_delta: Option<Value>,
     pub finished: bool,
+    /// Parsed upstream chunks; routes.py resets its stall guard on
+    /// every parsed chunk, content or not.
+    pub parsed_chunks: u64,
 }
 
 impl OpenAiToAnthropicStream {
@@ -1676,6 +1679,7 @@ impl OpenAiToAnthropicStream {
             terminal_seen: false,
             pending_delta: None,
             finished: false,
+            parsed_chunks: 0,
         }
     }
 
@@ -1706,6 +1710,7 @@ impl OpenAiToAnthropicStream {
     }
 
     fn feed_value(&mut self, chunk: &Value, out: &mut Vec<Vec<u8>>) -> bool {
+        self.parsed_chunks += 1;
         // Returns false when the stream must stop (error emitted).
         if get_str(chunk, "type") == Some("error")
             || get(chunk, "error").map(|e| e.is_object()).unwrap_or(false)
@@ -2116,6 +2121,9 @@ pub struct PassthroughStream {
     pub error_emitted: bool,
     pub yielded_any: bool,
     pub finished: bool,
+    /// Content frames seen; the coordinator watches this counter to
+    /// run Python's first-content/idle stall guards.
+    pub content_events: u64,
     actions: Vec<StreamAction>,
 }
 
@@ -2132,6 +2140,7 @@ impl PassthroughStream {
             error_emitted: false,
             yielded_any: false,
             finished: false,
+            content_events: 0,
             actions: Vec::new(),
         }
     }
@@ -2232,6 +2241,7 @@ impl PassthroughStream {
             }
             if is_content_sse_frame(frame) {
                 self.saw_content = true;
+                self.content_events += 1;
             }
             let mut yielded = frame.clone();
             yielded.extend_from_slice(b"\n\n");
@@ -2255,6 +2265,7 @@ impl PassthroughStream {
         if !buf.trim_ascii().is_empty() && !is_openai_done_frame(&buf) {
             if is_content_sse_frame(&buf) {
                 self.saw_content = true;
+                self.content_events += 1;
             }
             if self.is_messages && find_subslice(&buf, b"message_stop").is_some() {
                 self.saw_message_stop = true;

@@ -37,6 +37,15 @@ pub fn route_authorized(peer: Option<IpAddr>, headers: &HeaderMap, token: &str) 
     token_matches(&supplied_token(headers), token)
 }
 
+/// Python repr() for a str (single quotes unless the value has one).
+fn py_repr(value: &str) -> String {
+    if value.contains('\'') && !value.contains('"') {
+        format!("\"{}\"", value.replace('\\', "\\\\"))
+    } else {
+        format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+    }
+}
+
 /// Pop and validate `_atlas_route` from `body` (mutates it in all cases).
 pub fn extract_route(
     peer: Option<IpAddr>,
@@ -82,8 +91,8 @@ pub fn extract_route(
         return Err(ProxyError::route(
             400,
             format!(
-                "unknown _atlas_route provider: {:?} (registered: {})",
-                provider_raw.trim(),
+                "unknown _atlas_route provider: {} (registered: {})",
+                py_repr(provider_raw.trim()),
                 registered.join(", ")
             ),
         ));
@@ -116,10 +125,10 @@ pub fn extract_route(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::builtin_providers;
+    use crate::config::load_providers;
     use serde_json::json;
     fn providers() -> BTreeMap<String, ProviderConfig> {
-        builtin_providers(std::path::Path::new("/tmp/atlas-test-data"))
+        load_providers(std::path::Path::new("/tmp/atlas-test-data"))
     }
     #[test]
     fn loopback_route_ok_and_stripped() {

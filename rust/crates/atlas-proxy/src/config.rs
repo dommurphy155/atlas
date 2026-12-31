@@ -1,13 +1,13 @@
-//! Configuration (proxy/config.py + the provider registry seam).
+//! Configuration (proxy/config.py) + provider registry wiring.
 //!
 //! Every env var Python reads is read here with the same name, default
-//! and ATLAS_*-first/legacy-fallback order. `ProviderConfig` and the
-//! registry map type are defined here so Lane B's `providers` module can
-//! implement `build_providers(data_dir) -> BTreeMap<String, ProviderConfig>`
-//! (plus `normalize_provider`, `auth_headers`, local-config load/save)
-//! without a type cycle; until it lands, `builtin_providers` below is a
-//! faithful port of proxy/providers.py's registry rows (local slot
-//! resolution simplified to the flat/custom shape + env overrides).
+//! and ATLAS_*-first/legacy-fallback order. The registry rows, aliases,
+//! auth/attribution headers and local-slot shapes are Lane B's
+//! `providers` module (proxy/providers.py); this module owns the file
+//! IO Python did in providers.py/config.py: reading
+//! `local_data/config.json`, the managed key file behind its
+//! path-traversal guard, runtime_provider.json and the prompt
+//! override, then assembling the registry map.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -38,10 +38,6 @@ pub fn env_i64(key: &str, default: i64) -> i64 {
         .and_then(|v| v.parse().ok())
         .unwrap_or(default)
 }
-/// ATLAS_X with legacy X fallback, as Python nests _env calls.
-fn env2(primary: &str, legacy: &str, default: &str) -> String {
-    env(primary, &env(legacy, default))
-}
 fn env_i64_2(primary: &str, legacy: &str, default: i64) -> i64 {
     env_i64(primary, env_i64(legacy, default))
 }
@@ -50,89 +46,13 @@ fn env_f64_2(primary: &str, legacy: &str, default: f64) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// Provider registry types (Lane B providers.rs returns these)
+// Provider registry (Lane B providers.rs) + local-config file IO
 // ---------------------------------------------------------------------------
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProviderConfig {
-    pub name: String,
-    pub base_url: String,
-    pub key_prefix: String,
-    pub default_model: String,
-    pub key_file: String,
-    pub key_label: String,
-    pub chat_path: String,
-    pub messages_path: String,
-    pub models_path: String,
-    pub requires_key: bool,
-    pub auth_mode: String, // bearer | none | anthropic | optional_bearer
-    pub native_messages: bool,
-    pub strict_param_compat: bool,
-    pub free_tier_always: bool,
-    pub category: String,
-    pub behavior_profile: String,
-    pub free_tier_models: Vec<String>,
-    pub tier: String,
-    pub display_name: String,
-    pub description: String,
-    pub messages_base_url: String,
-    pub api_key: String, // local single key only; never logged
-}
+pub use crate::providers::ProviderConfig;
 
-impl ProviderConfig {
-    fn new(
-        name: &str,
-        base_url: String,
-        key_prefix: &str,
-        default_model: String,
-        key_file: String,
-        key_label: &str,
-    ) -> Self {
-        Self {
-            name: name.into(),
-            base_url,
-            key_prefix: key_prefix.into(),
-            default_model,
-            key_file,
-            key_label: key_label.into(),
-            chat_path: "/chat/completions".into(),
-            messages_path: "/messages".into(),
-            models_path: "/models".into(),
-            requires_key: true,
-            auth_mode: "bearer".into(),
-            native_messages: true,
-            strict_param_compat: false,
-            free_tier_always: false,
-            category: "free".into(),
-            behavior_profile: "openrouter".into(),
-            free_tier_models: vec![],
-            tier: "free".into(),
-            display_name: String::new(),
-            description: String::new(),
-            messages_base_url: String::new(),
-            api_key: String::new(),
-        }
-    }
-    pub fn chat_url(&self) -> String {
-        format!("{}{}", self.base_url, self.chat_path)
-    }
-    pub fn messages_url(&self) -> String {
-        let base = if self.messages_base_url.is_empty() {
-            &self.base_url
-        } else {
-            &self.messages_base_url
-        };
-        format!("{base}{}", self.messages_path)
-    }
-    pub fn models_url(&self) -> String {
-        format!("{}{}", self.base_url, self.models_path)
-    }
-    pub fn label(&self) -> &str {
-        if self.display_name.is_empty() {
-            &self.key_label
-        } else {
-            &self.display_name
-        }
-    }
+/// providers.normalize_provider: strip/lower + alias map.
+pub fn normalize_provider(name: &str) -> String {
+    crate::providers::normalize_provider(name)
 }
 
 pub const PAID_PROVIDER_NAMES: &[&str] = &[
@@ -149,356 +69,69 @@ pub const PAID_PROVIDER_NAMES: &[&str] = &[
     "cohere",
 ];
 
-/// providers.normalize_provider: strip/lower + alias map.
-pub fn normalize_provider(name: &str) -> String {
-    let slug = name.trim().to_ascii_lowercase();
-    match slug.as_str() {
-        "nv" => "nvidia".into(),
-        "or" => "openrouter".into(),
-        "gemini" => "google".into(),
-        "kimi" => "moonshot".into(),
-        "qwen" => "alibaba".into(),
-        "grok" => "xai".into(),
-        "claude" => "anthropic".into(),
-        "gpt" => "openai".into(),
-        _ => slug,
-    }
+/// providers._read_local_slots: stored slots only, no env, no
+/// write-back (legacy flat file migrates in memory). Missing or
+/// malformed file reads as empty.
+fn read_local_slots(data_dir: &Path) -> crate::providers::LocalSlots {
+    let raw = std::fs::read_to_string(crate::providers::local_config_file(data_dir))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}));
+    crate::providers::normalise_local_slots(&raw)
 }
 
-/// providers.auth_headers.
-pub fn auth_headers(cfg: &ProviderConfig, key: Option<&str>) -> Vec<(&'static str, String)> {
-    match key {
-        None | Some("") => vec![],
-        Some(_) if cfg.auth_mode == "none" => vec![],
-        Some(k) if cfg.auth_mode == "anthropic" => vec![
-            ("x-api-key", k.to_string()),
-            ("anthropic-version", "2023-06-01".to_string()),
-        ],
-        Some(k) => vec![("authorization", format!("Bearer {k}"))],
-    }
-}
-
-fn normalize_local_base_url(url: &str) -> String {
-    let mut u = url.trim().trim_end_matches('/').to_string();
-    if u.is_empty() {
-        return "http://127.0.0.1:8000/v1".into();
-    }
-    if !u.contains("://") {
-        u = format!("http://{u}");
-    }
-    if !u.ends_with("/v1") {
-        u.push_str("/v1");
-    }
-    u
-}
-
-/// Local slot resolution (simplified): env overrides, else
-/// <data>/local_data/config.json active slot (custom flat or v2 slots).
-fn local_resolved(data_dir: &Path) -> (String, String, String) {
-    let (mut base, mut model, mut key) = (
-        "http://127.0.0.1:8000/v1".to_string(),
-        "local-model".to_string(),
-        String::new(),
-    );
-    if let Ok(text) = std::fs::read_to_string(data_dir.join("local_data/config.json")) {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-            let slot = match v.get("active_source").and_then(|s| s.as_str()) {
-                Some(src @ ("custom" | "managed")) => v.get(src).cloned().unwrap_or_default(),
-                _ => v.clone(),
-            };
-            if let Some(b) = slot.get("base_url").and_then(|s| s.as_str()) {
-                if !b.trim().is_empty() {
-                    base = normalize_local_base_url(b);
-                }
-            }
-            if let Some(m) = slot.get("model").and_then(|s| s.as_str()) {
-                if !m.trim().is_empty() {
-                    model = m.trim().to_string();
-                }
-            }
-            if let Some(k) = slot.get("api_key").and_then(|s| s.as_str()) {
-                key = k.trim().to_string();
-            }
-        }
-    }
-    if let Ok(b) = std::env::var("ATLAS_LOCAL_BASE_URL") {
-        base = normalize_local_base_url(&b);
-    }
-    if let Ok(m) = std::env::var("ATLAS_LOCAL_MODEL") {
-        model = m;
-    }
-    if let Ok(k) = std::env::var("ATLAS_LOCAL_API_KEY") {
-        key = k;
-    }
-    (base, model, key)
-}
-
-/// Port of providers.build_providers (registry rows + env overrides).
-/// Lane B replaces this with providers::build_providers; signature is
-/// the contract.
-pub fn builtin_providers(data_dir: &Path) -> BTreeMap<String, ProviderConfig> {
-    let base = data_dir;
-    let kf = |parts: &[&str]| -> String {
-        let mut p = base.to_path_buf();
-        for part in parts {
-            p.push(part);
-        }
-        p.to_string_lossy().into_owned()
+/// providers._managed_api_key: first non-empty line of the managed key
+/// file (ref absolute or relative to <data>/local_data/). A tampered
+/// config must not turn this into an arbitrary file read whose first
+/// line is then sent as a Bearer token: the resolved path must stay
+/// inside local_data/.
+fn managed_api_key(data_dir: &Path, api_key_ref: &str) -> String {
+    let local_dir = data_dir.join("local_data");
+    let local_dir = match std::fs::canonicalize(&local_dir) {
+        Ok(p) => p,
+        Err(_) => return String::new(),
     };
-    let mut m: BTreeMap<String, ProviderConfig> = BTreeMap::new();
-
-    let mut or = ProviderConfig::new(
-        "openrouter",
-        env2(
-            "ATLAS_OPENROUTER_BASE_URL",
-            "OPENROUTER_BASE_URL",
-            "https://openrouter.ai/api/v1",
-        ),
-        "sk-",
-        env2(
-            "ATLAS_OPENROUTER_MODEL",
-            "OPENROUTER_MODEL",
-            "nvidia/nemotron-3-ultra-550b-a55b:free",
-        ),
-        env2(
-            "ATLAS_OPENROUTER_KEYS_FILE",
-            "KEY_FILE",
-            &kf(&["openrouter_data", "openroute_keys.txt"]),
-        ),
-        "OpenRouter",
-    );
-    or.native_messages = true;
-    m.insert("openrouter".into(), or);
-
-    let mut nv = ProviderConfig::new(
-        "nvidia",
-        env("ATLAS_NV_BASE_URL", "https://integrate.api.nvidia.com/v1"),
-        "nvapi-",
-        env("ATLAS_NV_MODEL", "nvidia/llama-3.3-70b-instruct"),
-        env("ATLAS_NV_KEYS_FILE", &kf(&["nvda_data", "keys.txt"])),
-        "NVIDIA",
-    );
-    nv.behavior_profile = "nvidia".into();
-    nv.native_messages = false;
-    nv.strict_param_compat = true;
-    nv.free_tier_always = true;
-    m.insert("nvidia".into(), nv);
-
-    let mut kilo = ProviderConfig::new(
-        "kilo",
-        env("ATLAS_KILO_BASE_URL", "https://ai-gateway.kilo.ai/api/v1"),
-        "",
-        env("ATLAS_KILO_MODEL", "kilo-auto/free"),
-        kf(&["kilo_data", "keys.txt"]),
-        "Kilo",
-    );
-    kilo.category = "no_api_key".into();
-    kilo.tier = "no_api_key".into();
-    kilo.behavior_profile = "kilo".into();
-    kilo.native_messages = false;
-    kilo.requires_key = false;
-    kilo.auth_mode = "none".into();
-    kilo.free_tier_always = true;
-    m.insert("kilo".into(), kilo);
-
-    let mut dahl = ProviderConfig::new(
-        "dahl",
-        env("ATLAS_DAHL_BASE_URL", "https://inference.dahl.global/v1"),
-        "dahl_",
-        env("ATLAS_DAHL_MODEL", "deepseek-ai/DeepSeek-V4-Flash-0731"),
-        env("ATLAS_DAHL_KEYS_FILE", &kf(&["dahl_data", "keys.txt"])),
-        "Dahl",
-    );
-    dahl.native_messages = false;
-    dahl.free_tier_models = vec![
-        "deepseek-ai/DeepSeek-V4-Flash-0731".into(),
-        "zai-org/GLM-5.3-Flash".into(),
-        "MiniMaxAI/MiniMax-M2.7".into(),
-    ];
-    m.insert("dahl".into(), dahl);
-
-    let mut inferaft = ProviderConfig::new(
-        "inferaft",
-        env("ATLAS_INFERAFT_BASE_URL", "https://inferaft.com/v1"),
-        "rl_",
-        env("ATLAS_INFERAFT_MODEL", "deepseek-v4.1-flash"),
-        env(
-            "ATLAS_INFERAFT_KEYS_FILE",
-            &kf(&["inferaft_data", "keys.txt"]),
-        ),
-        "Inferaft",
-    );
-    inferaft.native_messages = true;
-    inferaft.free_tier_models = vec!["deepseek-v4.1-flash".into()];
-    m.insert("inferaft".into(), inferaft);
-
-    // Paid maker rows: (name, display, base, model, prefix, native, auth, msg_base, msg_path)
-    let paid: &[(&str, &str, &str, &str, &str, bool, &str, &str, &str)] = &[
-        (
-            "openai",
-            "OpenAI",
-            "https://api.openai.com/v1",
-            "gpt-6.2-sol",
-            "sk-",
-            false,
-            "bearer",
-            "",
-            "/messages",
-        ),
-        (
-            "anthropic",
-            "Anthropic",
-            "https://api.anthropic.com/v1",
-            "claude-sonnet-5-6",
-            "sk-ant-",
-            true,
-            "anthropic",
-            "",
-            "/messages",
-        ),
-        (
-            "google",
-            "Google",
-            "https://generativelanguage.googleapis.com/v1beta/openai",
-            "gemini-3.8-flash",
-            "",
-            false,
-            "bearer",
-            "",
-            "/messages",
-        ),
-        (
-            "xai",
-            "xAI",
-            "https://api.x.ai/v1",
-            "grok-4.7",
-            "xai-",
-            false,
-            "bearer",
-            "",
-            "/messages",
-        ),
-        (
-            "deepseek",
-            "DeepSeek",
-            "https://api.deepseek.com",
-            "deepseek-flash",
-            "sk-",
-            true,
-            "bearer",
-            "https://api.deepseek.com/anthropic",
-            "/v1/messages",
-        ),
-        (
-            "zai",
-            "Z.ai",
-            "https://api.z.ai/api/paas/v4",
-            "glm-5.3",
-            "",
-            true,
-            "bearer",
-            "https://api.z.ai/api/anthropic",
-            "/v1/messages",
-        ),
-        (
-            "moonshot",
-            "Moonshot",
-            "https://api.moonshot.ai/v1",
-            "kimi-k3.1-pro",
-            "sk-",
-            true,
-            "bearer",
-            "https://api.moonshot.ai/anthropic",
-            "/v1/messages",
-        ),
-        (
-            "minimax",
-            "MiniMax",
-            "https://api.minimax.io/v1",
-            "MiniMax-M4",
-            "",
-            true,
-            "bearer",
-            "https://api.minimax.io/anthropic",
-            "/v1/messages",
-        ),
-        (
-            "alibaba",
-            "Alibaba",
-            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-            "qwen3.8-max",
-            "sk-",
-            true,
-            "bearer",
-            "https://dashscope-intl.aliyuncs.com/apps/anthropic",
-            "/v1/messages",
-        ),
-        (
-            "mistral",
-            "Mistral",
-            "https://api.mistral.ai/v1",
-            "mistral-large-latest",
-            "",
-            false,
-            "bearer",
-            "",
-            "/messages",
-        ),
-        (
-            "cohere",
-            "Cohere",
-            "https://api.cohere.ai/compatibility/v1",
-            "command-a-plus-05-2026",
-            "",
-            false,
-            "bearer",
-            "",
-            "/messages",
-        ),
-    ];
-    for (name, display, url, model, prefix, native, auth, msg_base, msg_path) in paid {
-        let up = name.to_ascii_uppercase();
-        let mut p = ProviderConfig::new(
-            name,
-            env(&format!("ATLAS_{up}_BASE_URL"), url),
-            prefix,
-            env(&format!("ATLAS_{up}_MODEL"), model),
-            env(
-                &format!("ATLAS_{up}_KEYS_FILE"),
-                &kf(&[&format!("{name}_data"), "keys.txt"]),
-            ),
-            display,
-        );
-        p.display_name = display.to_string();
-        p.category = "paid".into();
-        p.tier = "paid".into();
-        p.behavior_profile = "paid".into();
-        p.native_messages = *native;
-        p.auth_mode = auth.to_string();
-        p.messages_base_url = env(&format!("ATLAS_{up}_MESSAGES_BASE_URL"), msg_base);
-        p.messages_path = msg_path.to_string();
-        m.insert(name.to_string(), p);
+    let reference = if api_key_ref.is_empty() {
+        "api_keys.txt"
+    } else {
+        api_key_ref
+    };
+    let candidate = if Path::new(reference).is_absolute() {
+        PathBuf::from(reference)
+    } else {
+        local_dir.join(reference)
+    };
+    let path = match std::fs::canonicalize(&candidate) {
+        Ok(p) => p,
+        Err(_) => return String::new(),
+    };
+    if !path.starts_with(&local_dir) {
+        return String::new();
     }
+    match std::fs::read_to_string(&path) {
+        Ok(text) => text
+            .lines()
+            .map(|l| l.trim())
+            .find(|l| !l.is_empty())
+            .unwrap_or("")
+            .to_string(),
+        Err(_) => String::new(),
+    }
+}
 
-    let (lbase, lmodel, lkey) = local_resolved(base);
-    let mut local = ProviderConfig::new(
-        "local",
-        lbase,
-        "",
-        lmodel,
-        kf(&["local_data", "keys.txt"]),
-        "Local model",
-    );
-    local.display_name = "Local model".into();
-    local.description = "Your own server — give Atlas its URL.".into();
-    local.category = "local".into();
-    local.tier = "local".into();
-    local.native_messages = false;
-    local.requires_key = false;
-    local.auth_mode = "optional_bearer".into();
-    local.api_key = lkey;
-    m.insert("local".into(), local);
-    m
+/// providers.build_providers(data_dir): registry rows + env overrides
+/// + resolved local config (slots, managed key, ATLAS_LOCAL_* env).
+/// The proxy only reads local config; dashboard/CLI write it.
+pub fn load_providers(data_dir: &Path) -> BTreeMap<String, ProviderConfig> {
+    let slots = read_local_slots(data_dir);
+    let managed_key = managed_api_key(data_dir, &slots.managed.api_key_ref);
+    let local = crate::providers::resolve_local_config(&slots, &managed_key, &|name| {
+        std::env::var(name).ok()
+    });
+    crate::providers::build_providers(data_dir, &local)
+        .into_iter()
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -562,6 +195,8 @@ pub struct Config {
     pub nvidia_max_repair_attempts: i64,
     pub stream_idle_timeout: f64,
     pub empty_response_max_retries: i64,
+    pub empty_retry_backoff_base_seconds: f64,
+    pub payload_max_bytes: i64,
 }
 
 pub fn is_loopback_bind(host: &str) -> bool {
@@ -579,7 +214,7 @@ impl Config {
     }
 
     pub fn load(data_dir: PathBuf) -> Self {
-        let providers = builtin_providers(&data_dir);
+        let providers = load_providers(&data_dir);
         let runtime_provider_file = data_dir.join("proxy_data/runtime_provider.json");
         let provider = load_runtime_provider(&runtime_provider_file, &providers);
         let force = env_bool("FORCE_DEFAULT_MODEL", true);
@@ -718,6 +353,14 @@ impl Config {
                 60.0,
             ),
             empty_response_max_retries: env_i64("ATLAS_EMPTY_RESPONSE_MAX_RETRIES", 5),
+            // proxy.py parses this at import; a bad value falls back to 1.
+            empty_retry_backoff_base_seconds: std::env::var(
+                "ATLAS_EMPTY_RETRY_BACKOFF_BASE_SECONDS",
+            )
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1.0),
+            payload_max_bytes: env_i64("ATLAS_PAYLOAD_MAX_BYTES", 256 * 1024 * 1024),
         };
         cfg.refresh_resolved_models();
         cfg
@@ -805,7 +448,7 @@ impl Config {
                 .map(|p| p.api_key.clone())
                 .unwrap_or_default(),
         );
-        self.providers = builtin_providers(&self.data_dir);
+        self.providers = load_providers(&self.data_dir);
         self.provider = load_runtime_provider(&self.runtime_provider_file, &self.providers);
         self.refresh_resolved_models();
         let after = (
