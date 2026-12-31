@@ -1040,20 +1040,47 @@
   color: var(--text-3);
   font-size: var(--t-base);
 }
-/* Live reasoning tail while the model thinks — dim, clipped, proof of
-   life instead of a bare spinner. Ephemeral: gone when the reply lands. */
-.chat-thinking-text {
+/* Ambient thinking window: fixed two-line viewport into the live
+   reasoning summary. Older lines fade up/out, newest settles in.
+   Fixed height = zero layout jump while streaming, any agent. */
+.ambient-thinking {
+  height: calc(var(--t-sm) * 1.5 * 2);
+  overflow: hidden;
+  margin-bottom: 6px;
+  mask-image: linear-gradient(to bottom, transparent, black 58%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, black 58%);
+}
+.ambient-thinking-stack {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  height: 100%;
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+.ambient-thinking-line {
   color: var(--text-3);
   font-size: var(--t-sm);
   font-style: italic;
-  line-height: 1.45;
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 7.5em;
+  line-height: 1.5;
+  white-space: nowrap;
   overflow: hidden;
-  mask-image: linear-gradient(to bottom, transparent, black 2.2em);
-  -webkit-mask-image: linear-gradient(to bottom, transparent, black 2.2em);
-  margin-bottom: 6px;
+  text-overflow: ellipsis;
+  animation: ambient-line-in 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.55s ease;
+}
+.ambient-thinking-line.age-0 { opacity: 0.92; }
+.ambient-thinking-line.age-1 { opacity: 0.45; }
+.ambient-thinking-line.age-2 { opacity: 0.16; }
+@keyframes ambient-line-in {
+  from { opacity: 0; transform: translateY(7px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ambient-thinking-stack,
+  .ambient-thinking-line {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 .chat-spin {
   width: 11px;

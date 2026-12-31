@@ -32,6 +32,7 @@ import {
   type PastedBlock,
 } from "./pastedText";
 import Greeting from "./Greeting";
+import AmbientThinking from "./AmbientThinking";
 import ModelPicker from "./ModelPicker";
 import ActivityRow, { ErrorRow, NoticeRow, Call } from "./ActivityRow";
 import Markdown from "./Markdown";
@@ -1378,11 +1379,7 @@ export default function Conversation({
             </div>
           </div>
         )}
-        {busy && thinking && !streaming && (
-          <div className="chat-thinking-text" aria-hidden="true">
-            {thinking.slice(-600)}
-          </div>
-        )}
+        {busy && !streaming && <AmbientThinking text={thinking} />}
         {busy && (
           <div className="chat-thinking">
             <span className="chat-spin" /> {activity || "Thinking…"}
