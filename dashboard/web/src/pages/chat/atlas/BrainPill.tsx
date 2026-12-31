@@ -7,7 +7,7 @@ import ModelDropdown from "../../../components/ModelDropdown";
 /* The brain pill: always-visible provider/model/cost for Atlas.
    GET /api/chat/atlas/brain?lane=voice. A 404/501 (backend lane not
    landed) reads honestly as "Brain · not wired yet", never a fake
-   model name. Polls slowly; a switch mid-turn shows up within 30s,
+   model name. Polls slowly; a switch mid-turn shows up within 2min,
    and status events in the transcript announce it immediately. */
 export function useBrain(lane: "voice" | "planner" = "voice") {
   const [brain, setBrain] = useState<BrainInfo | null>(null);
@@ -33,7 +33,7 @@ export function useBrain(lane: "voice" | "planner" = "voice") {
   useEffect(() => {
     live.current = true;
     void refresh();
-    const t = window.setInterval(() => void refresh(), 30_000);
+    const t = window.setInterval(() => { if (!document.hidden) void refresh(); }, 120_000);
     return () => {
       live.current = false;
       window.clearInterval(t);

@@ -133,7 +133,7 @@ function Board({
 
   useEffect(() => {
     void load();
-    const t = window.setInterval(() => void load(), 15_000);
+    const t = window.setInterval(() => { if (!document.hidden) void load(); }, 60_000);
     return () => window.clearInterval(t);
   }, [load]);
 

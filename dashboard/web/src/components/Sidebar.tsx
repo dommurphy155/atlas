@@ -140,7 +140,7 @@ export function destinationForPage(page: string): Destination {
    opens it in a new tab instead of the in-dashboard Docs page. The
    destination/route data above stays, so #/docs and palette search
    keep working for anyone who lands there directly. */
-export const DOCS_URL = "https://imitate-swell-hardener.ngrok-free.dev/docs";
+export const DOCS_URL = "https://improving-scuba-silver.ngrok-free.dev/docs";
 export const KOFI_URL = "https://ko-fi.com/O5B82DCUO1";
 
 export function sectionForPage(page: string): NavSection {

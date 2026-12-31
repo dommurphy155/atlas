@@ -306,7 +306,7 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
   // the safety net, same posture as the chat workspace.
   useEffect(() => {
     if (!activeId) return;
-    const poll = setInterval(() => { void loadRoom(activeId); }, 5000);
+    const poll = setInterval(() => { if (!document.hidden) void loadRoom(activeId); }, 30000);
     let ws: WebSocket | null = null;
     let closed = false;
     let retry: ReturnType<typeof setTimeout> | null = null;

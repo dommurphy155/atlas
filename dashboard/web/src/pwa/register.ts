@@ -32,7 +32,7 @@ export function registerServiceWorker(): void {
         };
         document.addEventListener("visibilitychange", checkForUpdate);
         window.addEventListener("focus", checkForUpdate);
-        window.setInterval(checkForUpdate, 60_000);
+        window.setInterval(checkForUpdate, 600_000);
         // Presence heartbeat: lets the worker suppress push banners
         // while Dominic is looking at the app (foreground PWA gets
         // the in-app result; iOS banner only when background/closed).

@@ -66,7 +66,7 @@ import {
    the API, so idle providers say "no traffic" and CPU shows the chip
    and cores, never an invented percentage). */
 
-const DOCS_URL = "https://imitate-swell-hardener.ngrok-free.dev/docs";
+const DOCS_URL = "https://improving-scuba-silver.ngrok-free.dev/docs";
 
 /* Real provider logos, paths and fills verbatim from the published
    marks (same set as the onboarding front door; sources recorded
