@@ -36,8 +36,12 @@ not justify a big-bang rewrite of a working dashboard/proxy.
   `CONDITION <n>` + n f32-LE 16 kHz mono samples → `CONDITION <m>` +
   m f32-LE samples, m = n + 8000. Conditioning is the `voice.py`
   algorithm exactly: DC removal, 250 ms silence pads, FFT highpass
-  with a 50–90 Hz ramp (f64 mixed-radix FFT for smooth lengths,
-  Bluestein for arbitrary lengths, radix-2 for powers of two),
+  with a 50–90 Hz ramp (fast f32 FFT: real-input packing into a
+  half-size mixed-radix/Bluestein transform rewriting only the
+  sub-90 Hz bins, specialised radix-2/3/4/5 butterflies with
+  runtime AVX2/FMA dispatch, cached plans and pooled scratch
+  buffers; the original f64 FFT remains as reference and as the
+  path for extreme amplitudes),
   clipping attenuation, and capped-gain
   quiet peak normalisation. Conditioning input is capped at 60 s;
   longer, empty or non-finite input stays on Python. Conditioning
@@ -51,7 +55,7 @@ not justify a big-bang rewrite of a working dashboard/proxy.
   reply all fall back to the Python reference. The summary's core
   fields match exactly (only `via` differs); conditioned samples
   match to float32 FFT rounding error (fuzz-asserted at 2e-6,
-  measured worst case ~7e-7; silence is exact).
+  measured worst case ~4e-7; silence is exact).
 - `voice.py` `_condition_audio` delegates to the client with
   `_condition_audio_python` as the fallback, so the API, output
   shape/dtype and non-array/empty pass-through are identical either
@@ -73,20 +77,32 @@ not justify a big-bang rewrite of a working dashboard/proxy.
 Integer parity detail: mono downmix is floor((l+r)/2). Python `//`
 floors; Rust uses `div_euclid` so negative odd sums match bit-for-bit.
 
-Latency honesty: conditioning is NumPy pocketfft's home turf, and
-the stdlib-only scalar f64 FFT here does not beat it. Measured on
-the VPS (release build, health check + IPC included): 1 s of audio
-conditions in ~14 ms via Rust vs ~1.4 ms via Python; 5 s in ~67 ms
-vs ~4 ms. The AUDIO summary/VAD integer path is where Rust wins
-CPU; conditioning parity is proven and wired, but that latency gap
-is a default-on blocker until the FFT is optimised (real-input
-packing / f32 / radix-4) or dogfooding shows it does not matter
-next to STT latency. Flag off remains the live default either way.
+Latency: the conditioning FFT was optimised after the first
+checkpoint measured ~14 ms (1 s, IPC included) vs ~1.4 ms for
+NumPy. Profiling showed page faults on fresh scratch allocations
+dominating the transform itself, hence the buffer pool and plan
+cache. In-process compute medians on the VPS (release build,
+loaded machine; reproduce with the ignored bench_condition cargo test and rust/bench/bench_condition.py):
+
+| Input | Rust compute | NumPy reference |
+|---|---|---|
+| 1 s (24000) | ~0.43 ms | ~1.5 ms |
+| 1 s + 1 sample (24001, Bluestein) | ~7.5 ms | ~15 ms |
+| 3 s (56000) | ~1.1 ms | ~2.2 ms |
+| 5 s (88000) | ~1.7 ms | ~3.6 ms |
+| 60 s (968000) | ~52 ms | ~120 ms |
+| varying 1–2 s lengths (plan-cache misses) | ~7.1 ms median | ~10–12 ms median |
+
+End-to-end over the TCP protocol adds IPC/thread-spawn latency
+(~1 ms floor on this VPS under load), so small inputs are
+IPC-bound either way; the compute gap that blocked default-on
+is closed. Flag off remains the live default until dogfooding.
 
 ### Phase 1 exit criteria
 
-1. ~~`cargo test` green in `rust/`~~ — done (8 tests: summary,
-   clipping/negative extremes, FFT vs naive DFT, conditioning).
+1. ~~`cargo test` green in `rust/`~~ — done (11 tests + 1 ignored bench: summary,
+   clipping/negative extremes, f64/f32 FFT vs naive DFT,
+   conditioning parity vs the f64 reference at 2e-6).
 2. ~~Real binary vs Python fuzz over silence, clipping and
    negative-heavy samples~~ — done, seeded random included, in
    `tests/test_rust_voice_sidecar.py`.
