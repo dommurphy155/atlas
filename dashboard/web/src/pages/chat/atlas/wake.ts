@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { speechCtor, type SpeechRecognitionLike } from "../attachments";
-import { stripWakePrefix, wakeCommandFrom, wakeShouldFire } from "./operator";
+import {
+  correctAgentNames, mergeWakeCommand, stripWakePrefix,
+  wakeCommandFrom, wakeShouldFire,
+} from "./operator";
 
 /* Foreground wake word, ON by default, dashboard-wide.
  *
@@ -109,6 +112,10 @@ export function useWakeWord(
     let guardUntil = 0;    // TTS echo tail + post-command cooldown
     let capturing = false; // heard "Atlas", awaiting the command
     let pendingCommand = "";
+    /* Pre-roll transcript buffer: SR may split the command so the
+       wake word lands in an earlier segment than the one that
+       finally fires; keep the last few seconds to reconstruct. */
+    let recent: { text: string; at: number }[] = [];
     let captureTimer = 0;
     let settleTimer = 0;
 
@@ -129,7 +136,8 @@ export function useWakeWord(
       window.clearTimeout(settleTimer);
     };
     const deliver = (command: string) => {
-      const text = command.trim();
+      const text = correctAgentNames(command.trim());
+      recent = [];
       endCapture();
       if (!text) {
         if (rec) setState("listening");
@@ -159,11 +167,14 @@ export function useWakeWord(
        delivers once it stops changing (Safari finals can lag). */
     const captureResult = (command: string, isFinal: boolean) => {
       if (!command) return;
+      /* Merge, never overwrite: a later segment/final may carry
+         only the tail ("folder please") of a command whose
+         beginning an interim already heard. */
+      pendingCommand = mergeWakeCommand(pendingCommand, command);
       if (isFinal) {
-        deliver(command);
+        deliver(pendingCommand);
         return;
       }
-      pendingCommand = command;
       window.clearTimeout(settleTimer);
       settleTimer = window.setTimeout(
         () => deliver(pendingCommand), CAPTURE_SETTLE_MS);
@@ -201,9 +212,18 @@ export function useWakeWord(
             try { return !!window.speechSynthesis?.speaking; }
             catch { return false; }
           })();
-          if (wakeShouldFire(transcript, Date.now(), guardUntil, tts)) {
+          const now = Date.now();
+          recent = [...recent.filter((r) => now - r.at < 5000),
+                    { text: transcript, at: now }].slice(-4);
+          if (wakeShouldFire(transcript, now, guardUntil, tts)) {
             beginCapture();
-            captureResult(wakeCommandFrom(transcript) || "", isFinal);
+            /* Reconstruct from the pre-roll buffer too: if SR split
+               "Atlas go and get Claude…" across segments, the joined
+               transcript carries the whole command, not the tail. */
+            const joined = recent.map((r) => r.text).join(" ");
+            captureResult(
+              wakeCommandFrom(joined) || wakeCommandFrom(transcript) || "",
+              isFinal);
             if (!capturing) return; // delivered in one breath
           }
         }
