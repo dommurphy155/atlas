@@ -169,6 +169,47 @@ test("settings parse + Auto-Best caps validation", () => {
   assert.equal(op.parseSettings(null).policy, "auto_free");
 });
 
+test("Edge voice catalogue: curated GB/US styles, preview + persist", () => {
+  assert.equal(op.EDGE_VOICE_OPTIONS.length, 24);
+  assert.deepEqual(op.EDGE_VOICES, op.EDGE_VOICE_OPTIONS.map((v) => v.id));
+  for (const locale of ["en-GB", "en-US"]) {
+    for (const gender of ["Female", "Male"]) {
+      assert.ok(op.EDGE_VOICE_OPTIONS.some(
+        (v) => v.locale === locale && v.gender === gender && v.style));
+    }
+  }
+  for (const id of [
+    "en-GB-HollieNeural", "en-GB-OliverNeural",
+    "en-US-AvaMultilingualNeural", "en-US-AndrewMultilingualNeural",
+    "en-US-EmmaMultilingualNeural", "en-US-BrianMultilingualNeural",
+  ]) assert.ok(op.EDGE_VOICES.includes(id), id);
+  assert.equal(
+    op.parseSettings({ atlas_edge_voice: "en-GB-HollieNeural" }).edge_voice,
+    "en-GB-HollieNeural");
+  const panel = readFileSync(
+    join(process.cwd(), "src/pages/chat/atlas/OperatorPanel.tsx"), "utf8");
+  assert.match(panel, /optgroup label="British English"/);
+  assert.match(panel, /optgroup label="American English"/);
+  assert.match(panel, /previewVoice\("edge"\)/);
+  assert.match(panel, /atlasSaveSettings\(\{ atlas_edge_voice: edge_voice \}\)/);
+  assert.match(panel, /saveLocalSettings\(\{ \.\.\.loadLocalSettings\(\), edge_voice \}\)/);
+  assert.deepEqual(
+    op.EDGE_VOICE_PRESETS.map((p) => [p.id, p.voice_pitch_hz, p.voice_speed]),
+    [
+      ["ryan-butler", -8, 1],
+      ["ryan-brisk", -10, 1.04],
+      ["ryan-softer", -6, 0.97],
+      ["thomas-butler", -12, 1],
+      ["thomas-deeper", -14, 1],
+      ["thomas-lighter", -10, 1],
+    ]);
+  assert.equal(
+    op.parseSettings({ atlas_voice_pitch_hz: "-8" }).voice_pitch_hz, -8);
+  assert.match(panel, /applyEdgePreset/);
+  assert.match(panel, /atlas_voice_pitch_hz: String\(preset\.voice_pitch_hz\)/);
+  assert.match(panel, /previewVoice\("edge", preset\)/);
+});
+
 test("wake phrase + iOS detection", () => {
   assert.equal(op.wakePhraseHeard("Atlas, what's blocked?"), true);
   assert.equal(op.wakePhraseHeard("hey atlas"), true);

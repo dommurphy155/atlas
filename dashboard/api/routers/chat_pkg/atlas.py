@@ -16,9 +16,8 @@ Contracts for the frontend lane:
   {text, partial: true, final: false} (``busy: true`` = skipped
   tick, keep the previous preview)
 * ``POST /api/chat/atlas/voice/tts`` {text} -> audio bytes
-  (NVIDIA if configured, else Edge neural, else Piper local,
-  else OpenAI-if-keyed; Kokoro pin only,
-  never auto) with provider/latency headers, or 501 fallback
+  (Edge neural, else Piper local; NVIDIA/OpenAI/Kokoro are
+  explicit pins only, never auto) with provider/latency headers, or 501 fallback
 * ``POST /api/chat/atlas/voice/warm`` -> preload local STT model +
   pre-synthesise filler phrases (call-open hook)
 * ``GET  /api/chat/atlas/voice/fillers`` / ``.../voice/filler/{i}``

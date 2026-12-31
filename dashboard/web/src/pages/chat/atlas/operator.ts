@@ -29,6 +29,7 @@ export type OperatorSettings = {
   kokoro_blend_voice: string;
   kokoro_blend_weight: number; // 0-100, % of blend voice
   voice_speed: number; // 0.5-2
+  voice_pitch_hz: number; // Edge-only pitch offset, -50..50Hz
 };
 
 export const DEFAULT_SETTINGS: OperatorSettings = {
@@ -48,17 +49,69 @@ export const DEFAULT_SETTINGS: OperatorSettings = {
   kokoro_blend_voice: "",
   kokoro_blend_weight: 0,
   voice_speed: 1,
+  voice_pitch_hz: 0,
 };
 
-/** Edge neural voices offered in the picker (en-GB first). */
-export const EDGE_VOICES = [
-  "en-GB-RyanNeural", "en-GB-SoniaNeural", "en-GB-LibbyNeural",
-  "en-GB-MaisieNeural", "en-GB-ThomasNeural",
-  "en-US-AriaNeural", "en-US-GuyNeural", "en-US-JennyNeural",
-  "en-US-ChristopherNeural", "en-US-EricNeural", "en-US-MichelleNeural",
-  "en-US-RogerNeural", "en-US-SteffanNeural", "en-US-AnaNeural",
-  "en-US-AndrewNeural", "en-US-AvaNeural", "en-US-BrianNeural",
-  "en-US-EmmaNeural",
+export type EdgeVoiceOption = {
+  id: string;
+  label: string;
+  locale: "en-GB" | "en-US";
+  gender: "Female" | "Male";
+  style: string;
+};
+
+/**
+ * Curated Edge neural voices for the picker: British voices first,
+ * then American, with male/female styles labelled for quick choice.
+ * Multilingual variants keep the same personality and can pronounce
+ * non-English words more naturally.
+ */
+export const EDGE_VOICE_OPTIONS: EdgeVoiceOption[] = [
+  { id: "en-GB-RyanNeural", label: "Ryan", locale: "en-GB", gender: "Male", style: "friendly, positive" },
+  { id: "en-GB-SoniaNeural", label: "Sonia", locale: "en-GB", gender: "Female", style: "friendly, positive" },
+  { id: "en-GB-OliverNeural", label: "Oliver", locale: "en-GB", gender: "Male", style: "friendly, positive" },
+  { id: "en-GB-HollieNeural", label: "Hollie", locale: "en-GB", gender: "Female", style: "friendly, positive" },
+  { id: "en-GB-ThomasNeural", label: "Thomas", locale: "en-GB", gender: "Male", style: "friendly, positive" },
+  { id: "en-GB-LibbyNeural", label: "Libby", locale: "en-GB", gender: "Female", style: "friendly, positive" },
+  { id: "en-GB-MaisieNeural", label: "Maisie", locale: "en-GB", gender: "Female", style: "bright, youthful" },
+  { id: "en-US-AvaNeural", label: "Ava", locale: "en-US", gender: "Female", style: "expressive, caring" },
+  { id: "en-US-AndrewNeural", label: "Andrew", locale: "en-US", gender: "Male", style: "warm, confident" },
+  { id: "en-US-EmmaNeural", label: "Emma", locale: "en-US", gender: "Female", style: "cheerful, clear" },
+  { id: "en-US-BrianNeural", label: "Brian", locale: "en-US", gender: "Male", style: "approachable, casual" },
+  { id: "en-US-JennyNeural", label: "Jenny", locale: "en-US", gender: "Female", style: "friendly, considerate" },
+  { id: "en-US-GuyNeural", label: "Guy", locale: "en-US", gender: "Male", style: "passionate, energetic" },
+  { id: "en-US-AriaNeural", label: "Aria", locale: "en-US", gender: "Female", style: "positive, confident" },
+  { id: "en-US-ChristopherNeural", label: "Christopher", locale: "en-US", gender: "Male", style: "reliable, authoritative" },
+  { id: "en-US-MichelleNeural", label: "Michelle", locale: "en-US", gender: "Female", style: "friendly, pleasant" },
+  { id: "en-US-EricNeural", label: "Eric", locale: "en-US", gender: "Male", style: "rational, measured" },
+  { id: "en-US-AnaNeural", label: "Ana", locale: "en-US", gender: "Female", style: "cute, playful" },
+  { id: "en-US-RogerNeural", label: "Roger", locale: "en-US", gender: "Male", style: "lively, upbeat" },
+  { id: "en-US-SteffanNeural", label: "Steffan", locale: "en-US", gender: "Male", style: "rational, measured" },
+  { id: "en-US-AvaMultilingualNeural", label: "Ava Multilingual", locale: "en-US", gender: "Female", style: "expressive, caring" },
+  { id: "en-US-AndrewMultilingualNeural", label: "Andrew Multilingual", locale: "en-US", gender: "Male", style: "warm, confident" },
+  { id: "en-US-EmmaMultilingualNeural", label: "Emma Multilingual", locale: "en-US", gender: "Female", style: "cheerful, clear" },
+  { id: "en-US-BrianMultilingualNeural", label: "Brian Multilingual", locale: "en-US", gender: "Male", style: "approachable, casual" },
+];
+
+export const EDGE_VOICES = EDGE_VOICE_OPTIONS.map((v) => v.id);
+
+export type EdgeVoicePreset = {
+  id: string;
+  label: string;
+  detail: string;
+  edge_voice: string;
+  voice_speed: number;
+  voice_pitch_hz: number;
+};
+
+/** Generic British male delivery presets tuned from a short reference. */
+export const EDGE_VOICE_PRESETS: EdgeVoicePreset[] = [
+  { id: "ryan-butler", label: "British Butler · Ryan", detail: "Pitch −8Hz · rate 0%", edge_voice: "en-GB-RyanNeural", voice_speed: 1, voice_pitch_hz: -8 },
+  { id: "ryan-brisk", label: "British Brisk · Ryan", detail: "Pitch −10Hz · rate +4%", edge_voice: "en-GB-RyanNeural", voice_speed: 1.04, voice_pitch_hz: -10 },
+  { id: "ryan-softer", label: "British Softer · Ryan", detail: "Pitch −6Hz · rate −3%", edge_voice: "en-GB-RyanNeural", voice_speed: 0.97, voice_pitch_hz: -6 },
+  { id: "thomas-butler", label: "British Butler · Thomas", detail: "Pitch −12Hz · rate 0%", edge_voice: "en-GB-ThomasNeural", voice_speed: 1, voice_pitch_hz: -12 },
+  { id: "thomas-deeper", label: "British Deeper · Thomas", detail: "Pitch −14Hz · rate 0%", edge_voice: "en-GB-ThomasNeural", voice_speed: 1, voice_pitch_hz: -14 },
+  { id: "thomas-lighter", label: "British Lighter · Thomas", detail: "Pitch −10Hz · rate 0%", edge_voice: "en-GB-ThomasNeural", voice_speed: 1, voice_pitch_hz: -10 },
 ];
 
 /** All 54 Kokoro-82M voices, en-GB first. Prefix = lang+gender. */
@@ -631,6 +684,9 @@ export function parseSettings(raw: unknown): OperatorSettings {
   if (bw !== null) out.kokoro_blend_weight = Math.max(0, Math.min(100, bw));
   const vs = num(r.atlas_voice_speed);
   if (vs !== null) out.voice_speed = Math.max(0.5, Math.min(2, vs));
+  const pitch = num(r.atlas_voice_pitch_hz);
+  if (pitch !== null)
+    out.voice_pitch_hz = Math.max(-50, Math.min(50, Math.round(pitch)));
   if (str(r.voice_provider)) out.voice_provider = str(r.voice_provider);
   if (str(r.stt_provider)) out.stt_provider = str(r.stt_provider);
   if (typeof r.voice_filler === "boolean") out.voice_filler = r.voice_filler;
@@ -642,6 +698,9 @@ export function parseSettings(raw: unknown): OperatorSettings {
   if (bw2 !== null) out.kokoro_blend_weight = Math.max(0, Math.min(100, bw2));
   const vs2 = num(r.voice_speed);
   if (vs2 !== null) out.voice_speed = Math.max(0.5, Math.min(2, vs2));
+  const pitch2 = num(r.voice_pitch_hz);
+  if (pitch2 !== null)
+    out.voice_pitch_hz = Math.max(-50, Math.min(50, Math.round(pitch2)));
   if (typeof r.voice_replies === "boolean") out.voice_replies = r.voice_replies;
   if (typeof r.wake_foreground === "boolean") out.wake_foreground = r.wake_foreground;
   if (typeof r.kill_switch === "boolean") out.kill_switch = r.kill_switch;

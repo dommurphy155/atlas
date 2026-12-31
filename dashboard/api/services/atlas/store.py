@@ -174,12 +174,12 @@ SETTING_DEFAULTS: dict[str, str] = {
     "atlas_tts_model": "gpt-4o-mini-tts",
     "atlas_tts_voice": "alloy",
     # Voice legs — existing providers only, no new external service:
-    # STT auto = NVIDIA speech (when configured, below) -> local
-    # faster-whisper -> OpenAI only when a key is already configured
-    # -> browser. TTS auto = NVIDIA -> Edge -> Piper ->
-    # OpenAI-if-configured -> browser. Kokoro is an explicit pin
-    # only (measured too slow on the VPS to sit in the auto chain).
-    # Explicit values (nvidia|whisper|openai /
+    # STT auto = local Moonshine -> local faster-whisper -> browser.
+    # TTS auto = Edge -> Piper -> browser. NVIDIA/OpenAI/Kokoro are
+    # explicit pins only (Kokoro measured too slow on the VPS to sit
+    # in the auto chain). Existing "auto" settings migrate with the
+    # chain order; explicit provider pins are preserved.
+    # Explicit values (moonshine|nvidia|whisper|openai|browser /
     # nvidia|edge|piper|kokoro|openai|browser) pin one leg.
     "atlas_voice_provider": "auto",
     "atlas_stt_provider": "auto",
@@ -218,6 +218,9 @@ SETTING_DEFAULTS: dict[str, str] = {
     # voices are style vectors, so a second voice can be blended in
     # by weight (0 = pure primary voice).
     "atlas_voice_speed": "1",
+    # Edge-only pitch offset in Hz; presets use small negative values
+    # for a calmer, deeper British male delivery.
+    "atlas_voice_pitch_hz": "0",
     "atlas_kokoro_blend_voice": "",
     "atlas_kokoro_blend_weight": "0",
 }
@@ -231,7 +234,7 @@ _FLOAT_KEYS = {"atlas_paid_per_turn_cap_usd", "atlas_paid_daily_cap_usd",
 _INT_KEYS = {"atlas_daily_token_cap", "atlas_max_steps",
              "atlas_delegate_wait_seconds",
              "atlas_delegation_watch_timeout_seconds",
-             "atlas_kokoro_blend_weight",
+             "atlas_kokoro_blend_weight", "atlas_voice_pitch_hz",
              "atlas_whisper_beam_size",
              "atlas_whisper_vad_min_silence_ms"}
 
@@ -288,6 +291,7 @@ def validate_settings(values: dict[str, Any]) -> dict[str, str]:
                 "atlas_delegate_wait_seconds": (300, 0),
                 "atlas_delegation_watch_timeout_seconds": (86400, 60),
                 "atlas_kokoro_blend_weight": (100, 0),
+                "atlas_voice_pitch_hz": (50, -50),
                 "atlas_whisper_beam_size": (5, 1),
                 "atlas_whisper_vad_min_silence_ms": (2000, 100),
             }.get(key, (100_000_000, 0))

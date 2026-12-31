@@ -351,7 +351,7 @@ fn atlas_setting_defaults() -> Vec<(&'static str, &'static str)> {
          ("atlas_voice_filler", "true"), ("atlas_edge_voice", "en-GB-RyanNeural"),
          ("atlas_piper_voice", ""), ("atlas_kokoro_voice", "bm_george"),
          ("atlas_kokoro_blend_voice", ""), ("atlas_kokoro_blend_weight", "0"),
-         ("atlas_voice_speed", "1")]
+         ("atlas_voice_speed", "1"), ("atlas_voice_pitch_hz", "0")]
 }
 pub(crate) fn chat_settings(c: &Cfg) -> BTreeMap<String, String> {
     ensure_schema(c);
@@ -413,7 +413,8 @@ fn validate_atlas_setting(key: &str, raw: &str) -> Result<String, String> {
         }
         "atlas_daily_token_cap" | "atlas_max_steps" | "atlas_delegate_wait_seconds"
         | "atlas_delegation_watch_timeout_seconds" | "atlas_kokoro_blend_weight"
-        | "atlas_whisper_beam_size" | "atlas_whisper_vad_min_silence_ms" => {
+        | "atlas_whisper_beam_size" | "atlas_whisper_vad_min_silence_ms"
+        | "atlas_voice_pitch_hz" => {
             let n: i64 = v.parse().map_err(|_| format!("{key} must be an integer"))?;
             let (lo, hi) = match key {
                 "atlas_max_steps" => (1, 20),
@@ -422,6 +423,7 @@ fn validate_atlas_setting(key: &str, raw: &str) -> Result<String, String> {
                 "atlas_kokoro_blend_weight" => (0, 100),
                 "atlas_whisper_beam_size" => (1, 5),
                 "atlas_whisper_vad_min_silence_ms" => (100, 2000),
+                "atlas_voice_pitch_hz" => (-50, 50),
                 _ => (0, 100_000_000),
             };
             if !(lo..=hi).contains(&n) { return Err(format!("{key} must be between {lo} and {hi}")); }

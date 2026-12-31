@@ -10,7 +10,7 @@
 //   triggers a native fetch refresh (phase2::refresh_catalogue, with
 //   failure backoff) instead of reading as unavailable; a configured
 //   local base URL with no model name is probed natively too.
-// * Voice: piper/edge CLI legs and the OpenAI HTTP legs run natively
+// * Voice: Edge/Piper CLI legs and the OpenAI HTTP legs run natively
 //   (no Python bridge); filler generation/warm use the same legs and
 //   write the same disk cache. Moonshine/Whisper/Kokoro/NVIDIA model
 //   legs still shell to the Python voice service (ONNX/CTranslate2/
@@ -136,6 +136,7 @@ const SETTING_DEFAULTS: &[(&str, &str)] = &[
     ("atlas_nvidia_tts_voice", ""), ("atlas_voice_filler", "true"),
     ("atlas_edge_voice", "en-GB-RyanNeural"), ("atlas_piper_voice", ""),
     ("atlas_kokoro_voice", "bm_george"), ("atlas_voice_speed", "1"),
+    ("atlas_voice_pitch_hz", "0"),
     ("atlas_kokoro_blend_voice", ""), ("atlas_kokoro_blend_weight", "0"),
 ];
 pub(crate) fn get_settings(c: &Cfg) -> Map<String, Value> {
@@ -213,7 +214,7 @@ fn validate_settings(values: &Map<String, Value>) -> Result<Map<String, Value>, 
             | "atlas_delegate_wait_seconds"
             | "atlas_delegation_watch_timeout_seconds"
             | "atlas_kokoro_blend_weight" | "atlas_whisper_beam_size"
-            | "atlas_whisper_vad_min_silence_ms" => {
+            | "atlas_whisper_vad_min_silence_ms" | "atlas_voice_pitch_hz" => {
                 let n: i64 = v.parse().map_err(|_| format!("{} must be an integer", key))?;
                 let (hi, lo) = match key.as_str() {
                     "atlas_max_steps" => (20, 1),
@@ -222,6 +223,7 @@ fn validate_settings(values: &Map<String, Value>) -> Result<Map<String, Value>, 
                     "atlas_kokoro_blend_weight" => (100, 0),
                     "atlas_whisper_beam_size" => (5, 1),
                     "atlas_whisper_vad_min_silence_ms" => (2000, 100),
+                    "atlas_voice_pitch_hz" => (50, -50),
                     _ => (100_000_000, 0),
                 };
                 if n < lo || n > hi {
@@ -1307,9 +1309,19 @@ fn piper_voice_path(c: &Cfg, settings: &Map<String, Value>) -> String {
     String::new()
 }
 fn filler_key(text: &str, settings: &Map<String, Value>) -> String {
+    let provider = {
+        let p = sget(settings, "atlas_voice_provider");
+        if p.is_empty() { "auto".to_string() } else { p }
+    };
+    let chain = match provider.as_str() {
+        "nvidia" => "nvidia", "edge" => "edge", "piper" => "piper",
+        "kokoro" => "kokoro", "openai" => "openai", "browser" => "",
+        _ => "edge>piper",
+    };
     let material = [
         text.to_string(),
-        sget(settings, "atlas_voice_provider"),
+        provider,
+        chain.to_string(),
         sget(settings, "atlas_edge_voice"),
         sget(settings, "atlas_piper_voice"),
         sget(settings, "atlas_kokoro_voice"),
@@ -1319,6 +1331,7 @@ fn filler_key(text: &str, settings: &Map<String, Value>) -> String {
         sget(settings, "atlas_nvidia_tts_model"),
         sget(settings, "atlas_nvidia_tts_voice"),
         sget(settings, "atlas_voice_speed"),
+        sget(settings, "atlas_voice_pitch_hz"),
     ].join("\0");
     // Python defaults provider to "auto" only when unset; settings here
     // always carry defaults, and speed defaults to "1" likewise.
@@ -1376,7 +1389,7 @@ fn voice_status(c: &Cfg, settings: &Map<String, Value>) -> Value {
         "nvidia" => vec!["nvidia"], "edge" => vec!["edge"],
         "piper" => vec!["piper"], "kokoro" => vec!["kokoro"],
         "openai" => vec!["openai"], "browser" => vec![],
-        _ => vec!["piper", "edge"],
+        _ => vec!["edge", "piper"],
     };
     let stt_avail = |p: &str| match p {
         "nvidia" => nv, "whisper" => whisper,
@@ -1457,6 +1470,10 @@ fn voice_speed(settings: &Map<String, Value>) -> f64 {
     sget(settings, "atlas_voice_speed").parse::<f64>()
         .unwrap_or(1.0).clamp(0.5, 2.0)
 }
+fn voice_pitch_hz(settings: &Map<String, Value>) -> i64 {
+    sget(settings, "atlas_voice_pitch_hz").parse::<i64>()
+        .unwrap_or(0).clamp(-50, 50)
+}
 fn openai_voice_key(c: &Cfg) -> String {
     let env = envs("OPENAI_API_KEY", "");
     if !env.trim().is_empty() {
@@ -1513,12 +1530,19 @@ fn tts_edge_native(c: &Cfg, settings: &Map<String, Value>, text: &str,
     };
     let pct = ((speed - 1.0) * 100.0).round() as i64;
     let rate = if pct >= 0 { format!("+{pct}%") } else { format!("{pct}%") };
+    let pitch_hz = voice_pitch_hz(settings);
+    let pitch = if pitch_hz >= 0 {
+        format!("+{pitch_hz}Hz")
+    } else {
+        format!("{pitch_hz}Hz")
+    };
     // Text via temp file (-f): no argv length/escaping surprises.
     let tmp = std::env::temp_dir().join(format!(
         "atlas-edge-{}-{}.txt", std::process::id(), now()));
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
     let argv = vec![bin, "-f".into(), tmp.to_string_lossy().into_owned(),
-        "-v".into(), voice, "--rate".into(), rate];
+        "-v".into(), voice, "--rate".into(), rate,
+        "--pitch".into(), pitch];
     let res = crate::native::run_cmd(&argv, None, 30, 32 * 1024 * 1024,
         &[], None);
     let _ = std::fs::remove_file(&tmp);
@@ -1579,7 +1603,7 @@ fn tts_native(c: &Cfg, settings: &Map<String, Value>, text: &str)
         "edge" => vec!["edge"], "piper" => vec!["piper"],
         "openai" => vec!["openai"], "browser" => vec![],
         "nvidia" | "kokoro" => return None,
-        _ => vec!["piper", "edge"],
+        _ => vec!["edge", "piper"],
     };
     let speed = voice_speed(settings);
     let started = std::time::Instant::now();

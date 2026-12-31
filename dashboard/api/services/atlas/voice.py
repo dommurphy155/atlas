@@ -28,12 +28,11 @@ both default ``auto``):
   ``{fallback: "browser"}``. Partials
   (``transcribe(..., partial=True)``) are local-only, greedy, and
   skip rather than queue behind a final pass.
-* TTS auto: NVIDIA speech if configured -> Microsoft Edge neural
-  voices via the ``edge-tts``
+* TTS auto: Microsoft Edge neural voices via the ``edge-tts``
   package (no key; measured first-audio ~0.6-1.3s on the same VPS)
   -> local Piper when a voice model is present (fully offline,
-  licence-clean) -> OpenAI TTS only when a key is already
-  configured -> browser. Kokoro-82M (Apache-2.0, 54 voices) measured
+  licence-clean) -> browser. NVIDIA/OpenAI are explicit pins only.
+  Kokoro-82M (Apache-2.0, 54 voices) measured
   RTF 1.75-2.86 on Dominic's 6-vCPU VPS (4.3s for a 1.5s clause) —
   far too slow for a live call, so it is an explicit pin only and
   is NOT in the auto chain at all.
@@ -94,11 +93,11 @@ class VoiceBusyError(Exception):
 
 
 # Auto chains are KEYLESS (Dominic: everything free without
-# keys): local whisper STT, Piper-first TTS (Edge fallback).
+# keys): local Moonshine STT, Edge-first TTS (Piper fallback).
 # NVIDIA/OpenAI legs
 # remain explicit pins only and never join auto.
 STT_AUTO_CHAIN = ["moonshine", "whisper"]
-TTS_AUTO_CHAIN = ["piper", "edge"]
+TTS_AUTO_CHAIN = ["edge", "piper"]
 
 FILLER_PHRASES = (
     "One moment.",
@@ -1472,7 +1471,7 @@ async def transcribe(audio: bytes, filename: str = "audio.webm",
 
 
 # ---------------------------------------------------------------------------
-# TTS: Edge neural -> Piper local -> OpenAI
+# TTS: Edge neural -> Piper local (OpenAI/NVIDIA/Kokoro pins only)
 # ---------------------------------------------------------------------------
 def _sentences(text: str) -> list[str]:
     parts = re.findall(r"[^.!?]+[.!?]+[\"')\]]*\s*|[^.!?]+$", text)
@@ -1486,13 +1485,24 @@ def _speed(settings: dict[str, str]) -> float:
         return 1.0
 
 
-async def _tts_edge(text: str, voice: str, speed: float = 1.0) -> bytes:
+def _pitch_hz(settings: dict[str, str]) -> int:
+    try:
+        return max(-50, min(50, int(float(
+            settings.get("atlas_voice_pitch_hz") or 0))))
+    except (TypeError, ValueError):
+        return 0
+
+
+async def _tts_edge(text: str, voice: str, speed: float = 1.0,
+                    pitch_hz: int = 0) -> bytes:
     import edge_tts
     chunks: list[bytes] = []
     rate = f"{round((speed - 1) * 100):+d}%"
+    pitch = f"{max(-50, min(50, pitch_hz)):+d}Hz"
 
     async def collect() -> None:
-        communicate = edge_tts.Communicate(text, voice, rate=rate)
+        communicate = edge_tts.Communicate(
+            text, voice, rate=rate, pitch=pitch)
         async for chunk in communicate.stream():
             if chunk.get("type") == "audio" and chunk.get("data"):
                 chunks.append(chunk["data"])
@@ -1735,9 +1745,8 @@ async def tts(text: str,
                                     if k in atlas_store.SETTING_KEYS}}
     provider = settings.get("atlas_voice_provider") or "auto"
     speed = _speed(settings)
-    # Auto = nvidia-if-configured -> edge -> piper ->
-    # openai-if-configured. Kokoro is pin only (too slow on the
-    # VPS to ever sit in the auto chain).
+    # Auto = edge -> piper. NVIDIA/OpenAI/Kokoro are explicit pins
+    # only (Kokoro is too slow on the VPS for the auto chain).
     chain = _tts_chain(provider)
     started = time.monotonic()
     errors: list[str] = []
@@ -1762,7 +1771,7 @@ async def tts(text: str,
                 attempted = True
                 audio = await _tts_edge(
                     text, settings.get("atlas_edge_voice")
-                    or "en-GB-RyanNeural", speed)
+                    or "en-GB-RyanNeural", speed, _pitch_hz(settings))
                 return audio, "audio/mpeg", "edge", round(
                     (time.monotonic() - started) * 1000)
             if leg == "piper":
@@ -1835,6 +1844,8 @@ def _filler_key(text: str, settings: dict[str, str]) -> str:
     material = "\0".join([
         text,
         settings.get("atlas_voice_provider") or "auto",
+        ">".join(_tts_chain(
+            settings.get("atlas_voice_provider") or "auto")),
         settings.get("atlas_edge_voice") or "",
         settings.get("atlas_piper_voice") or "",
         settings.get("atlas_kokoro_voice") or "",
@@ -1844,6 +1855,7 @@ def _filler_key(text: str, settings: dict[str, str]) -> str:
         settings.get("atlas_nvidia_tts_model") or NV_TTS_MODEL,
         settings.get("atlas_nvidia_tts_voice") or "",
         settings.get("atlas_voice_speed") or "1",
+        settings.get("atlas_voice_pitch_hz") or "0",
     ])
     return hashlib.sha256(material.encode()).hexdigest()[:32]
 

@@ -19,7 +19,8 @@ import BrainPill, { useBrain } from "./BrainPill";
 import {
   BOARD_COLUMNS,
   DEFAULT_SETTINGS,
-  EDGE_VOICES,
+  EDGE_VOICE_OPTIONS,
+  EDGE_VOICE_PRESETS,
   WAKE_LIMITS,
   boardColumn,
   capsError,
@@ -28,6 +29,7 @@ import {
   parseTask,
   str,
   type DelegationTask,
+  type EdgeVoicePreset,
   type MemoryItem,
   type OperatorSettings,
 } from "./operator";
@@ -496,20 +498,26 @@ function Settings() {
   const [undoAvailable, setUndoAvailable] = useState<boolean | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const previewAudio = useRef<HTMLAudioElement | null>(null);
+  const edgeVoiceSaveSeq = useRef(0);
 
-  const previewVoice = async () => {
+  const previewVoice = async (
+    provider = settings.voice_provider,
+    preset?: EdgeVoicePreset,
+  ) => {
     setPreviewing(true);
     setError("");
     try {
       const { blob } = await api.atlasTts(
         "Hello Dominic, this is Atlas. Checking Claude now.",
         {
-          atlas_voice_provider: settings.voice_provider,
-          atlas_edge_voice: settings.edge_voice,
+          atlas_voice_provider: provider,
+          atlas_edge_voice: preset?.edge_voice ?? settings.edge_voice,
           atlas_kokoro_voice: settings.kokoro_voice,
           atlas_kokoro_blend_voice: settings.kokoro_blend_voice,
           atlas_kokoro_blend_weight: String(Math.round(settings.kokoro_blend_weight)),
-          atlas_voice_speed: String(settings.voice_speed),
+          atlas_voice_speed: String(preset?.voice_speed ?? settings.voice_speed),
+          atlas_voice_pitch_hz: String(
+            preset?.voice_pitch_hz ?? settings.voice_pitch_hz),
           atlas_nvidia_voice: settings.nvidia_voice,
         });
       const url = URL.createObjectURL(blob);
@@ -580,6 +588,71 @@ function Settings() {
   const patch = (p: Partial<OperatorSettings>) =>
     setSettings((s) => ({ ...s, ...p }));
 
+  const selectEdgeVoice = async (edge_voice: string) => {
+    const seq = ++edgeVoiceSaveSeq.current;
+    setSettings((s) => ({ ...s, edge_voice }));
+    saveLocalSettings({ ...loadLocalSettings(), edge_voice });
+    setError("");
+    setSaved("");
+    try {
+      await api.atlasSaveSettings({ atlas_edge_voice: edge_voice });
+      if (seq !== edgeVoiceSaveSeq.current) return;
+      setSynced(true);
+      setSaved("Edge voice saved.");
+    } catch (e) {
+      if (seq !== edgeVoiceSaveSeq.current) return;
+      if (isUnavailable(e)) {
+        setSynced(false);
+        setSaved("Edge voice saved on this device only — the settings endpoint isn't available yet.");
+      } else {
+        setError(errorMessage(e));
+      }
+    }
+  };
+
+  const applyEdgePreset = async (preset: EdgeVoicePreset) => {
+    const seq = ++edgeVoiceSaveSeq.current;
+    const next = {
+      ...settings,
+      voice_provider: "auto",
+      edge_voice: preset.edge_voice,
+      voice_speed: preset.voice_speed,
+      voice_pitch_hz: preset.voice_pitch_hz,
+    };
+    setSettings(next);
+    saveLocalSettings({
+      ...loadLocalSettings(),
+      voice_provider: "auto",
+      edge_voice: preset.edge_voice,
+      voice_speed: preset.voice_speed,
+      voice_pitch_hz: preset.voice_pitch_hz,
+    });
+    setError("");
+    setSaved("");
+    try {
+      await api.atlasSaveSettings({
+        atlas_voice_provider: "auto",
+        atlas_edge_voice: preset.edge_voice,
+        atlas_voice_speed: String(preset.voice_speed),
+        atlas_voice_pitch_hz: String(preset.voice_pitch_hz),
+      });
+      if (seq === edgeVoiceSaveSeq.current) {
+        setSynced(true);
+        setSaved(`${preset.label} saved.`);
+      }
+    } catch (e) {
+      if (seq === edgeVoiceSaveSeq.current) {
+        if (isUnavailable(e)) {
+          setSynced(false);
+          setSaved(`${preset.label} saved on this device only — the settings endpoint isn't available yet.`);
+        } else {
+          setError(errorMessage(e));
+        }
+      }
+    }
+    await previewVoice("edge", preset);
+  };
+
   const save = async () => {
     const problem = capsError(settings);
     if (problem) {
@@ -604,6 +677,7 @@ function Settings() {
         atlas_kokoro_blend_voice: settings.kokoro_blend_voice,
         atlas_kokoro_blend_weight: String(Math.round(settings.kokoro_blend_weight)),
         atlas_voice_speed: String(settings.voice_speed),
+        atlas_voice_pitch_hz: String(settings.voice_pitch_hz),
         atlas_stt_provider: settings.stt_provider,
         atlas_voice_filler: String(settings.voice_filler),
         atlas_nvidia_voice: settings.nvidia_voice,
@@ -795,7 +869,7 @@ function Settings() {
               value={settings.voice_provider}
               onChange={(e) => patch({ voice_provider: e.target.value })}
             >
-              <option value="auto">Auto — Piper, then Edge (free, no key)</option>
+              <option value="auto">Auto — Edge, then Piper (free, no key)</option>
               <option value="edge">Edge neural (fast, Microsoft)</option>
               <option value="piper">Piper (local, offline)</option>
               <option value="browser">Browser voice</option>
@@ -822,27 +896,86 @@ function Settings() {
             />
             Say “One moment” while Atlas thinks
           </label>
-          <label>
-            Edge voice
-            <select
-              aria-label="Edge voice"
-              value={settings.edge_voice}
-              onChange={(e) => patch({ edge_voice: e.target.value })}
-            >
-              {EDGE_VOICES.map((v) => (
-                <option key={v} value={v}>{v.replace("Neural", "")}</option>
-              ))}
-            </select>
-          </label>
+          <div className="atlas-caps-field">
+            <label htmlFor="atlas-edge-voice">Edge voice</label>
+            <div className="atlas-voice-picker">
+              <select
+                id="atlas-edge-voice"
+                aria-label="Edge voice"
+                value={settings.edge_voice}
+                onChange={(e) => void selectEdgeVoice(e.target.value)}
+              >
+                {!EDGE_VOICE_OPTIONS.some((v) => v.id === settings.edge_voice) && (
+                  <option value={settings.edge_voice}>
+                    {settings.edge_voice.replace("Neural", "")} · current
+                  </option>
+                )}
+                <optgroup label="British English">
+                  {EDGE_VOICE_OPTIONS.filter((v) => v.locale === "en-GB").map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label} · {v.gender} · {v.style}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="American English">
+                  {EDGE_VOICE_OPTIONS.filter((v) => v.locale === "en-US").map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label} · {v.gender} · {v.style}
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
+              <button
+                type="button" className="btn" disabled={previewing}
+                onClick={() => void previewVoice("edge")}
+              >
+                {previewing ? "Synthesising…" : "Preview"}
+              </button>
+            </div>
+          </div>
           <label>
             Speaking speed: {settings.voice_speed.toFixed(2)}×
             <input
-              type="range" min="0.5" max="1.5" step="0.05"
+              type="range" min="0.5" max="1.5" step="0.01"
               aria-label="Speaking speed"
               value={settings.voice_speed}
               onChange={(e) => patch({ voice_speed: Number(e.target.value) })}
             />
           </label>
+          <label>
+            Edge pitch: {settings.voice_pitch_hz > 0 ? "+" : ""}
+            {settings.voice_pitch_hz}Hz
+            <input
+              type="range" min="-50" max="50" step="1"
+              aria-label="Edge pitch offset in hertz"
+              value={settings.voice_pitch_hz}
+              onChange={(e) => patch({ voice_pitch_hz: Number(e.target.value) })}
+            />
+          </label>
+          <div className="atlas-caps-field atlas-caps-wide">
+            <span>British male presets</span>
+            <div className="atlas-voice-presets">
+              {EDGE_VOICE_PRESETS.map((preset) => {
+                const active =
+                  settings.edge_voice === preset.edge_voice &&
+                  settings.voice_speed === preset.voice_speed &&
+                  settings.voice_pitch_hz === preset.voice_pitch_hz;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className={active ? "btn atlas-preset-active" : "btn"}
+                    aria-pressed={active}
+                    disabled={previewing}
+                    onClick={() => void applyEdgePreset(preset)}
+                  >
+                    <span>{preset.label}</span>
+                    <small>{preset.detail}</small>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
         <div>
           <button
@@ -854,7 +987,8 @@ function Settings() {
         </div>
         <p className="atlas-limits">
           Voice in/out is free with no keys: local Moonshine
-          recognition and Piper speech (Edge fallback).
+          recognition and Edge speech (Piper fallback; reply text
+          goes to Microsoft when Edge is used).
         </p>
       </fieldset>
 

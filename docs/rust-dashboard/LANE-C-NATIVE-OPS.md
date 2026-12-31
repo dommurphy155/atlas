@@ -36,7 +36,7 @@ lane only changes the Rust dashboard crate plus this note.
   without the Python bridge (keys via curl stdin config, never argv).
   Filler generation and warm write the same disk cache. Explicit
   OpenAI STT pin is native; auto chain order unchanged
-  (TTS piper -> edge; STT moonshine -> whisper via bridge).
+  (TTS edge -> piper; STT moonshine -> whisper via bridge).
 - **Warm harness processes**: Claude stream-json, Codex app-server
   (thread + RPC seq preserved, acceptForSession survives) and Hermes
   ACP (session context preserved) are parked after a clean done,
