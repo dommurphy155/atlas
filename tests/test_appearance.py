@@ -11,8 +11,13 @@ Pins the contract:
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+# Set env vars BEFORE any dashboard imports so config picks them up
+os.environ["DASHBOARD_ALLOWED_HOSTS"] = "localhost,127.0.0.1,::1,testserver,testserver.local"
+os.environ["DASHBOARD_PUBLIC_TLS"] = "0"
 
 import pytest
 

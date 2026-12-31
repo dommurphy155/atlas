@@ -40,6 +40,13 @@ _SESSION_DATA_DIR = os.environ.get("DASHBOARD_DATA_DIR") or tempfile.mkdtemp(
 )
 os.environ.setdefault("DASHBOARD_DATA_DIR", _SESSION_DATA_DIR)
 
+# TestClient uses base_url=http://testserver but the dashboard's Host allowlist
+# and cookie logic expect testserver.local when running under TestClient.
+# Set these before any dashboard import so the config module picks them up.
+os.environ.setdefault("DASHBOARD_ALLOWED_HOSTS", "localhost,127.0.0.1,::1,testserver,testserver.local")
+# Tests run over plain HTTP; disable Secure cookie flag so TestClient sends them.
+os.environ.setdefault("DASHBOARD_PUBLIC_TLS", "0")
+
 
 def pytest_pyfunc_call(pyfuncitem):
     """Run ``async def test_*`` without pytest-asyncio (not a dependency)."""

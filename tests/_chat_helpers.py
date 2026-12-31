@@ -35,8 +35,9 @@ def signed_in_client(password: str, step_up: bool):
             # minted directly, so stamp it in its place.
             conn.execute("UPDATE sessions SET reauth_at = ? WHERE id = ?",
                          (_db.now(), security._hash_token(sid)))
-    client = TestClient(app)
-    client.cookies.set("atlas_session", sid)
-    client.cookies.set("atlas_csrf", csrf)
+    # Use testserver.local base_url so cookies match the server's expected domain
+    client = TestClient(app, base_url="http://testserver.local")
+    client.cookies.set("atlas_session", sid, domain="testserver.local")
+    client.cookies.set("atlas_csrf", csrf, domain="testserver.local")
     client.headers["x-csrf-token"] = csrf
     return client

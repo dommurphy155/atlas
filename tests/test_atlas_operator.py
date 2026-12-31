@@ -882,8 +882,11 @@ class TestCsrfHealing:
         client = signed_in_client("correct horse battery", step_up=False)
         with dash_db.connect() as conn:
             conn.execute("UPDATE sessions SET csrf_token = NULL")
+        # The server sets CSRF cookie with domain=testserver.local in TestClient.
+        # Use the same domain so the stale cookie matches the new one's scope
+        # and TestClient sends only the updated value after /auth/me.
         client.cookies.delete("atlas_csrf")
-        client.cookies.set("atlas_csrf", "stale-value")
+        client.cookies.set("atlas_csrf", "stale-value", domain="testserver.local")
         client.headers["x-csrf-token"] = "stale-value"
         bad = client.post("/api/chat/settings",
                           json={"values": {"chat_default_agent": "atlas"}})
@@ -893,6 +896,10 @@ class TestCsrfHealing:
         token = me.json()["csrf_token"]
         assert token and token != "stale-value"
         assert f"atlas_csrf={token}" in me.headers.get("set-cookie", "")
+        # TestClient doesn't auto-update cookies from set-cookie on responses.
+        # Manually sync the cookie jar so the next request sends the healed token.
+        client.cookies.delete("atlas_csrf", domain="testserver.local")
+        client.cookies.set("atlas_csrf", token, domain="testserver.local")
         client.headers["x-csrf-token"] = token
         ok = client.post("/api/chat/settings",
                          json={"values": {"chat_default_agent": "atlas"}})

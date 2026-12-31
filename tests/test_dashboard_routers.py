@@ -7,8 +7,14 @@ and the audit side effects.
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+# Set env vars BEFORE any dashboard imports so config picks them up
+# Must override, not setdefault, because test infrastructure may have set them
+os.environ["DASHBOARD_ALLOWED_HOSTS"] = "localhost,127.0.0.1,::1,testserver,testserver.local"
+os.environ["DASHBOARD_PUBLIC_TLS"] = "0"
 
 import pytest
 
@@ -33,7 +39,7 @@ def anon(_db_env):
     from fastapi.testclient import TestClient
 
     from dashboard.api.main import app
-    return TestClient(app)
+    return TestClient(app, base_url="http://testserver.local")
 
 
 # ---------------------------------------------------------------------------

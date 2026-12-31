@@ -168,7 +168,8 @@ class TestDeliveryShapes:
         caps = att.capabilities()
         assert caps["voice"]["server_transcription"] is False
         assert "whisper" in caps["voice"]["reason"]
-        assert set(caps["image"]) == {"claude", "codex", "hermes"}
+        # Image capabilities now include opencode and pi in addition to the original three
+        assert set(caps["image"]) == {"claude", "codex", "hermes", "opencode", "pi"}
 
 
 class TestUploadRoute:
