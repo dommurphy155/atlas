@@ -1,9 +1,9 @@
 """Compatibility tests for the Rust tokens log scan (phase 4).
 
-Contract under test (rust/README.md): ATLAS_RUST_TOKENS off = pure
-Python and no process is spawned; on + healthy helper = identical
-UsageData/summary/render to the Python regex scan; on + missing/
-garbage/fallback helper = automatic Python fallback, still identical.
+Contract under test (rust/README.md): Rust is always attempted (no
+enable flag); healthy helper = identical UsageData/summary/render to
+the Python regex scan; missing/garbage/fallback helper = automatic
+Python fallback, still identical.
 The real-binary tests build the stdlib-only crate when cargo is
 available and skip otherwise (an Atlas install without cargo is fully
 supported). Where parity is asserted, the tests also assert the Rust
@@ -39,7 +39,6 @@ DONE = (
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    monkeypatch.delenv(tc.RUST_TOKENS_FLAG_ENV, raising=False)
     monkeypatch.delenv(tc.RUST_TOKENS_BIN_ENV, raising=False)
     monkeypatch.delenv("ATLAS_PROXY_LOG", raising=False)
 
@@ -85,7 +84,6 @@ def _collect_both(tmp_path, monkeypatch, helper_binary, files, now=NOW):
     """(python, rust) UsageData; asserts Rust really ran and parity."""
     repo = _repo(tmp_path, files)
     expected = tc.collect_usage(repo, now=now)
-    monkeypatch.setenv(tc.RUST_TOKENS_FLAG_ENV, "1")
     monkeypatch.setenv(tc.RUST_TOKENS_BIN_ENV, str(helper_binary))
     direct = tc._collect_usage_rust(repo, tc.log_files(repo), now)
     assert direct is not None, "helper declined/fell back unexpectedly"
@@ -102,23 +100,25 @@ def _collect_both(tmp_path, monkeypatch, helper_binary, files, now=NOW):
 
 
 # ---------------------------------------------------------------------------
-# Flag / fallback contract (no real binary needed)
+# Default-on / fallback contract (no real binary needed)
 # ---------------------------------------------------------------------------
 
-def test_flag_off_spawns_nothing(tmp_path, monkeypatch):
+def test_default_on_attempts_helper_and_falls_back(tmp_path, monkeypatch):
     repo = _repo(tmp_path, {"": START + "\n" + DONE + "\n"})
+    calls = []
 
-    def boom(*a, **k):
-        raise AssertionError("process spawned while flag off")
+    def missing(*a, **k):
+        calls.append(a)
+        raise FileNotFoundError("no helper binary")
 
-    monkeypatch.setattr(tc.subprocess, "run", boom)
-    assert tc._rust_tokens_enabled() is False
+    # No flag set anywhere: helper attempted, absence falls back.
+    monkeypatch.setattr(tc.subprocess, "run", missing)
     data = tc.collect_usage(repo, now=NOW)
+    assert calls, "helper was not attempted without a flag"
     assert data.token_records == 1
 
 
-def test_flag_on_no_files_spawns_nothing(tmp_path, monkeypatch):
-    monkeypatch.setenv(tc.RUST_TOKENS_FLAG_ENV, "1")
+def test_no_files_spawns_nothing(tmp_path, monkeypatch):
 
     def boom(*a, **k):
         raise AssertionError("process spawned with no log files")
@@ -127,9 +127,8 @@ def test_flag_on_no_files_spawns_nothing(tmp_path, monkeypatch):
     assert tc.collect_usage(tmp_path, now=NOW).files_scanned == 0
 
 
-def test_flag_on_aware_now_stays_python(tmp_path, monkeypatch):
+def test_aware_now_stays_python(tmp_path, monkeypatch):
     repo = _repo(tmp_path, {"": START + "\n" + DONE + "\n"})
-    monkeypatch.setenv(tc.RUST_TOKENS_FLAG_ENV, "1")
 
     def boom(*a, **k):
         raise AssertionError("process spawned for aware now")
@@ -179,7 +178,6 @@ def _fake_binary(tmp_path: Path, body: str) -> Path:
 def test_bad_helper_falls_back_to_python(tmp_path, monkeypatch, body):
     repo = _repo(tmp_path, {"": START + "\n" + DONE + "\n"})
     expected = tc.collect_usage(repo, now=NOW)
-    monkeypatch.setenv(tc.RUST_TOKENS_FLAG_ENV, "1")
     monkeypatch.setenv(tc.RUST_TOKENS_BIN_ENV, str(_fake_binary(tmp_path, body)))
     assert tc.collect_usage(repo, now=NOW) == expected
 
@@ -187,7 +185,6 @@ def test_bad_helper_falls_back_to_python(tmp_path, monkeypatch, body):
 def test_missing_binary_falls_back_to_python(tmp_path, monkeypatch):
     repo = _repo(tmp_path, {"": START + "\n" + DONE + "\n"})
     expected = tc.collect_usage(repo, now=NOW)
-    monkeypatch.setenv(tc.RUST_TOKENS_FLAG_ENV, "1")
     monkeypatch.setenv(tc.RUST_TOKENS_BIN_ENV, str(tmp_path / "no-such-helper"))
     assert tc.collect_usage(repo, now=NOW) == expected
 
@@ -195,7 +192,6 @@ def test_missing_binary_falls_back_to_python(tmp_path, monkeypatch):
 def test_slow_helper_times_out_to_python(tmp_path, monkeypatch):
     repo = _repo(tmp_path, {"": START + "\n" + DONE + "\n"})
     expected = tc.collect_usage(repo, now=NOW)
-    monkeypatch.setenv(tc.RUST_TOKENS_FLAG_ENV, "1")
     monkeypatch.setenv(
         tc.RUST_TOKENS_BIN_ENV,
         str(_fake_binary(tmp_path, "import time; time.sleep(5)")),
@@ -206,8 +202,11 @@ def test_slow_helper_times_out_to_python(tmp_path, monkeypatch):
 
 def test_build_script_copies_binaries():
     build = (REPO / "scripts/build_rust_sidecars.sh").read_text()
-    assert 'cp "$REPO_ROOT/rust/target/release/$bin"' in build
-    assert '"$REPO_ROOT/rust/bin/$bin"' in build
+    assert 'src="$REPO_ROOT/rust/target/release/$bin"' in build
+    assert 'dst="$REPO_ROOT/rust/bin/$bin"' in build
+    # Self-healing: finds rustup cargo off PATH, installs if absent.
+    assert '"$HOME/.cargo/bin/cargo"' in build
+    assert "rustup" in build
 
 
 # ---------------------------------------------------------------------------
@@ -346,7 +345,6 @@ def test_helper_declines_invalid_utf8(tmp_path, monkeypatch, helper_binary):
     log = repo / "proxy" / "logs" / "atlas-proxy.log"
     assert _direct_helper(helper_binary, log) == {"__fallback__": True}
     expected = tc.collect_usage(repo, now=NOW)
-    monkeypatch.setenv(tc.RUST_TOKENS_FLAG_ENV, "1")
     monkeypatch.setenv(tc.RUST_TOKENS_BIN_ENV, str(helper_binary))
     assert tc.collect_usage(repo, now=NOW) == expected
 
@@ -360,7 +358,6 @@ def test_helper_declines_exotic_digit_status(tmp_path, monkeypatch, helper_binar
     assert _direct_helper(helper_binary, log) == {"__fallback__": True}
     expected = tc.collect_usage(repo, now=NOW)
     assert expected.records[0].status == 200
-    monkeypatch.setenv(tc.RUST_TOKENS_FLAG_ENV, "1")
     monkeypatch.setenv(tc.RUST_TOKENS_BIN_ENV, str(helper_binary))
     assert tc.collect_usage(repo, now=NOW) == expected
 

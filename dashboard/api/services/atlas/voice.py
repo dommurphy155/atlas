@@ -723,7 +723,7 @@ def _condition_audio_python(samples: Any) -> Any:
     """Python reference for _condition_audio (see its docstring).
 
     This is the automatic fallback for the Rust voice sidecar and
-    the exact pre-Rust behaviour: flag off, sidecar down or any
+    the exact pre-Rust behaviour: sidecar missing/down or any
     malformed Rust reply lands here with identical output/API."""
     try:
         import numpy as np
@@ -763,10 +763,11 @@ def _condition_audio(samples: Any) -> Any:
     encoder's edge effects. Non-array input (ffmpeg missing ->
     BytesIO for whisper's own decoder) passes through untouched.
 
-    With ATLAS_RUST_VOICE_SIDECAR=1 the Rust sidecar runs the same
-    algorithm (rust/README.md); the flag defaults off, and any
-    sidecar failure falls back to _condition_audio_python, so the
-    API and output are identical either way."""
+    The Rust sidecar runs the same algorithm (rust/README.md) and is
+    always attempted — the client auto-starts it when nothing is
+    listening. Only a missing/failing sidecar (or input it declines)
+    falls back to _condition_audio_python, so the API and output are
+    identical either way."""
     try:
         import numpy as np
     except ImportError:

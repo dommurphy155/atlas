@@ -433,6 +433,12 @@ def test_unreadable_transcript_is_skipped(fake_home: Path, monkeypatch):
         return real_open(path, *args, **kwargs)
 
     monkeypatch.setattr(discovery, "_open_readonly", fake_open)
+    # Rust is on by default and reads transcripts directly, bypassing
+    # the simulated PermissionError above (and root ignores chmod).
+    # Point the helper at a missing binary so this exercises the
+    # Python fallback path the simulation targets; a genuinely
+    # unreadable file is dropped by the helper too (rust tests).
+    monkeypatch.setenv("ATLAS_RUST_CLI_HELPER_BIN", "/nonexistent/helper")
 
     sessions = discovery.discover("claude")
 

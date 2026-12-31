@@ -233,25 +233,25 @@ def _collect_usage_python(files: list[Path], now: datetime) -> UsageData:
 
 
 # ---------------------------------------------------------------------------
-# Rust tokens helper (phase 4) — flag off by default, Python fallback
+# Rust tokens helper (phase 4) — on by default, Python fallback
 #
-# ATLAS_RUST_TOKENS=1 swaps the log scan above for one spawn of the
+# The log scan above is swapped for one spawn of the
 # atlas-cli-helper `tokens` subcommand (rust/crates/atlas-cli-helper),
 # which reproduces RE_TOKENS/RE_START/RE_DONE + sanitize_log_field
 # exactly or declines with {"__fallback__": true} for input it cannot
 # reproduce bit-for-bit (invalid UTF-8, a match that consumed a
 # non-ASCII digit/word char, over-long lines/numbers). Anything else —
-# flag off (no spawn, no stat), binary missing, timeout, non-zero exit,
-# malformed or shape-mismatched output — also falls back, so the
-# dashboard is identical either way and rollback is flag off.
+# binary missing, timeout, non-zero exit, malformed or shape-mismatched
+# output — also falls back, so the dashboard is identical either way.
+# There is no enable flag: Rust is attempted on every scan.
 # ATLAS_RUST_CLI_HELPER_BIN overrides the binary (same helper as the
-# phase-3 meta scan); default <repo>/rust/bin/atlas-cli-helper.
+# phase-3 meta scan); default <repo>/rust/bin/atlas-cli-helper, then
+# rust/target/release/atlas-cli-helper for cargo-build checkouts.
 # The helper returns records in first-seen order with raw HH:MM:SS
 # seconds; _wallclock + the stable sort stay here, so date bucketing
 # cannot diverge. Env is read on every call.
 # ---------------------------------------------------------------------------
 
-RUST_TOKENS_FLAG_ENV = "ATLAS_RUST_TOKENS"
 RUST_TOKENS_BIN_ENV = "ATLAS_RUST_CLI_HELPER_BIN"
 _RUST_TOKENS_TIMEOUT_S = 30.0
 _RID_RE = re.compile(r"[0-9a-f]{4,12}")
@@ -267,16 +267,16 @@ _RECORD_KEYS = {
 }
 
 
-def _rust_tokens_enabled() -> bool:
-    return os.environ.get(RUST_TOKENS_FLAG_ENV, "0") == "1"
-
-
 def _rust_tokens_binary(repo_root: Path) -> Path:
     override = os.environ.get(RUST_TOKENS_BIN_ENV, "")
     if override:
         return Path(override)
     name = "atlas-cli-helper.exe" if os.name == "nt" else "atlas-cli-helper"
-    return Path(repo_root) / "rust" / "bin" / name
+    installed = Path(repo_root) / "rust" / "bin" / name
+    if installed.is_file():
+        return installed
+    built = Path(repo_root) / "rust" / "target" / "release" / name
+    return built if built.is_file() else installed
 
 
 def _valid_count(value: Any) -> bool:
@@ -291,7 +291,7 @@ def _collect_usage_rust(
     repo_root: Path, files: list[Path], now: datetime
 ) -> UsageData | None:
     """UsageData from the Rust helper, or None to redo it in Python."""
-    if not _rust_tokens_enabled() or not files:
+    if not files:
         return None
     if now.tzinfo is not None and now.utcoffset() is not None:
         return None  # aware `now` stays on the Python reference

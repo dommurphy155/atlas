@@ -1,9 +1,9 @@
 """Compatibility tests for the Rust CLI helper checkpoint (phase 3).
 
-Contract under test (rust/README.md): flag off = pure Python and no
-process is spawned; flag on + healthy helper = identical listings to
-the Python scan; flag on + missing/garbage/fallback helper = automatic
-Python fallback with identical listings. The real-binary tests build
+Contract under test (rust/README.md): Rust is always attempted (no
+enable flag); healthy helper = identical listings to the Python scan;
+missing/garbage/fallback helper = automatic Python fallback with
+identical listings. The real-binary tests build
 the stdlib-only crate when cargo is available and skip otherwise (an
 Atlas install without cargo is fully supported).
 """
@@ -43,7 +43,6 @@ def _write_jsonl(path: Path, records: list) -> Path:
 def fake_home(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
-    monkeypatch.delenv(rust_cli.FLAG_ENV, raising=False)
     monkeypatch.delenv(rust_cli.BIN_ENV, raising=False)
     return tmp_path
 
@@ -197,24 +196,27 @@ def _seed_all(home: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Flag / fallback contract (no real binary needed)
+# Default-on / fallback contract (no real binary needed)
 # ---------------------------------------------------------------------------
 
 
-def test_flag_off_spawns_nothing(fake_home, monkeypatch):
+def test_default_on_attempts_helper_and_falls_back(fake_home, monkeypatch):
     _seed_all(fake_home)
+    expected = {a: discovery.discover(a) for a in ("claude", "codex", "pi")}
+    calls = []
 
-    def boom(*a, **k):
-        raise AssertionError("process spawned while flag off")
+    def missing(*a, **k):
+        calls.append(a)
+        raise FileNotFoundError("no helper binary")
 
-    monkeypatch.setattr(rust_cli.subprocess, "run", boom)
-    assert rust_cli.enabled() is False
+    # No flag set anywhere: the helper must be attempted anyway, and
+    # its absence must fall back to the identical Python listings.
+    monkeypatch.setattr(rust_cli.subprocess, "run", missing)
     assert rust_cli.meta_batch("claude", [(fake_home / "x.jsonl", "-x")]) is None
     assert rust_cli.codex_index(fake_home / "index.jsonl") is None
-    # Listing still works, pure Python.
-    assert discovery.discover("claude")
-    assert discovery.discover("codex")
-    assert discovery.discover("pi")
+    assert calls, "helper was not attempted without a flag"
+    for agent in ("claude", "codex", "pi"):
+        assert discovery.discover(agent) == expected[agent]
 
 
 def _fake_binary(tmp_path: Path, body: str) -> Path:
@@ -240,7 +242,6 @@ def _fake_binary(tmp_path: Path, body: str) -> Path:
 def test_bad_helper_falls_back_to_python(fake_home, monkeypatch, body):
     _seed_all(fake_home)
     expected = {a: discovery.discover(a) for a in ("claude", "codex", "pi")}
-    monkeypatch.setenv(rust_cli.FLAG_ENV, "1")
     monkeypatch.setenv(rust_cli.BIN_ENV, str(_fake_binary(fake_home, body)))
     for agent in ("claude", "codex", "pi"):
         assert discovery.discover(agent) == expected[agent]
@@ -249,7 +250,6 @@ def test_bad_helper_falls_back_to_python(fake_home, monkeypatch, body):
 def test_missing_binary_falls_back_to_python(fake_home, monkeypatch):
     _seed_all(fake_home)
     expected = discovery.discover("claude")
-    monkeypatch.setenv(rust_cli.FLAG_ENV, "1")
     monkeypatch.setenv(rust_cli.BIN_ENV, str(fake_home / "no-such-helper"))
     assert discovery.discover("claude") == expected
 
@@ -320,7 +320,6 @@ def helper_binary() -> Path:
 def rust_on(fake_home, monkeypatch, helper_binary):
     _seed_all(fake_home)
     expected = {a: discovery.discover(a) for a in ("claude", "codex", "pi")}
-    monkeypatch.setenv(rust_cli.FLAG_ENV, "1")
     monkeypatch.setenv(rust_cli.BIN_ENV, str(helper_binary))
     return expected
 
@@ -332,7 +331,6 @@ def test_real_helper_identical_listings(rust_on):
 
 def test_real_helper_meta_matches_python_per_file(fake_home, monkeypatch, helper_binary):
     _seed_all(fake_home)
-    monkeypatch.setenv(rust_cli.FLAG_ENV, "1")
     monkeypatch.setenv(rust_cli.BIN_ENV, str(helper_binary))
 
     claude_files = claude_pkg._claude_files()
@@ -369,7 +367,6 @@ def _pi_meta_ok(path: Path) -> bool:
 def test_real_helper_unreadable_and_missing_match_python(
     fake_home, monkeypatch, helper_binary
 ):
-    monkeypatch.setenv(rust_cli.FLAG_ENV, "1")
     monkeypatch.setenv(rust_cli.BIN_ENV, str(helper_binary))
     missing = fake_home / "gone.jsonl"
     directory = fake_home / "a-dir.jsonl"
@@ -401,7 +398,6 @@ def test_exotic_input_falls_back_but_stays_identical(
     )
     expected = discovery.discover("claude")
     assert len(expected) == 2
-    monkeypatch.setenv(rust_cli.FLAG_ENV, "1")
     monkeypatch.setenv(rust_cli.BIN_ENV, str(helper_binary))
     # Whole batch declines to Python, listing is still identical.
     assert rust_cli.meta_batch("claude", claude_pkg._claude_files()) is None

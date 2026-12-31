@@ -1,10 +1,9 @@
 """Live-loop wiring tests for the Rust proxy SSE shadow tap.
 
 Contract: ``proxy/streaming.py`` taps raw upstream chunks into
-``LiveShadowTap``. Flag off (default) = zero behaviour change: no
-buffering, no task, no subprocess, identical served bytes. Flag on =
-the comparison runs async/bounded after the stream ends and only
-logs metadata; served bytes are always the Python loop's own, even
+``LiveShadowTap``, always on (no enable flag): the comparison runs
+async/bounded after the stream ends and only logs metadata; served
+bytes are always the Python loop's own, even
 when Rust is missing, slow, garbage, mismatched or exploding, and
 shadow logs never contain stream content.
 """
@@ -173,47 +172,40 @@ def _chunks(stream: bytes, size: int) -> list[bytes]:
 
 
 # ---------------------------------------------------------------------------
-# Flag off: zero behaviour change
+# Default on: tap buffers and compares with no flag set anywhere
 # ---------------------------------------------------------------------------
 
-def test_flag_off_serves_identical_and_spawns_nothing(monkeypatch, caplog):
-    monkeypatch.delenv(shadow.FLAG_ENV, raising=False)
-
-    def boom(*a, **k):
-        raise AssertionError("shadow work happened while flag off")
-
-    monkeypatch.setattr(subprocess, "run", boom)
-    monkeypatch.setattr(shadow, "analyze_shadow", boom)
+def test_default_on_tap_buffers_and_compares(monkeypatch, caplog, tmp_path):
+    monkeypatch.setenv(shadow.BIN_ENV, str(tmp_path / "missing"))
 
     async def main():
         with caplog.at_level(logging.DEBUG, logger=SHADOW_LOGGER):
             served, host, upstream = await _serve(_chunks(OPENAI_STREAM, 7))
-        assert served == OPENAI_STREAM
-        assert shadow.pending_count() == 0
+            assert served == OPENAI_STREAM
+            await _drain()
         assert host.pool.in_flight == 0
         assert host._free_sem._value == 5
         assert upstream.closed is True
 
     asyncio.run(main())
-    assert _shadow_log(caplog) == ""
+    # Comparison ran (and reported the missing binary) unprompted.
+    assert "parity=unavailable" in _shadow_log(caplog)
 
 
-def test_flag_off_tap_retains_nothing(monkeypatch):
-    monkeypatch.delenv(shadow.FLAG_ENV, raising=False)
-    tap = shadow.LiveShadowTap("rid-off")
+def test_tap_retains_chunks_by_default():
+    tap = shadow.LiveShadowTap("rid-on")
     tap.feed(OPENAI_STREAM)
-    assert tap._chunks == []
-    assert tap._total_bytes == 0
-    tap.finish()  # no running loop, no task, no raise
+    assert tap._chunks == [OPENAI_STREAM]
+    assert tap._total_bytes == len(OPENAI_STREAM)
+    tap.finish()  # no running loop: schedules nothing, never raises
     assert shadow.pending_count() == 0
 
 
 # ---------------------------------------------------------------------------
-# Flag on: parity / failure modes never touch served bytes or logs
+# Parity / failure modes never touch served bytes or logs
 # ---------------------------------------------------------------------------
 
-def test_flag_on_real_binary_parity_ok(monkeypatch, caplog, rust_binary):
-    monkeypatch.setenv(shadow.FLAG_ENV, "1")
+def test_real_binary_parity_ok(monkeypatch, caplog, rust_binary):
     monkeypatch.setenv(shadow.BIN_ENV, str(rust_binary))
 
     async def main():
@@ -238,24 +230,26 @@ def test_flag_on_real_binary_parity_ok(monkeypatch, caplog, rust_binary):
     (ERROR_STREAM, "https://x/v1/messages"),
     (PARTIAL_STREAM, "https://x/v1/chat/completions"),
 ])
-def test_flag_on_missing_binary_served_bytes_unchanged(
+def test_missing_binary_served_bytes_unchanged(
         monkeypatch, tmp_path, stream, url):
     async def main():
-        monkeypatch.delenv(shadow.FLAG_ENV, raising=False)
-        served_off, _, _ = await _serve(_chunks(stream, 11), url=url)
-        monkeypatch.setenv(shadow.FLAG_ENV, "1")
-        monkeypatch.setenv(shadow.BIN_ENV, str(tmp_path / "missing"))
-        served_on, _, _ = await _serve(_chunks(stream, 11), url=url)
+        # Default binary (rust/bin) first, then missing: served bytes
+        # must be identical — they are always the Python loop's own
+        # (incl. its synthesized endings / normalized error frame).
+        served_default, _, _ = await _serve(_chunks(stream, 11), url=url)
         await _drain()
-        assert served_on == served_off
-        assert MARKER.encode() not in served_on or stream is not ERROR_STREAM
+        monkeypatch.setenv(shadow.BIN_ENV, str(tmp_path / "missing"))
+        served_missing, _, _ = await _serve(_chunks(stream, 11), url=url)
+        await _drain()
+        assert served_missing == served_default
+        assert MARKER.encode() not in served_missing or \
+            stream is not ERROR_STREAM
 
     asyncio.run(main())
 
 
-def test_flag_on_missing_binary_logs_unavailable_no_content(
+def test_missing_binary_logs_unavailable_no_content(
         monkeypatch, caplog, tmp_path):
-    monkeypatch.setenv(shadow.FLAG_ENV, "1")
     monkeypatch.setenv(shadow.BIN_ENV, str(tmp_path / "missing"))
 
     async def main():
@@ -270,7 +264,7 @@ def test_flag_on_missing_binary_logs_unavailable_no_content(
     assert MARKER not in log_text
 
 
-def test_flag_on_mismatch_logs_metadata_only(monkeypatch, caplog, tmp_path):
+def test_mismatch_logs_metadata_only(monkeypatch, caplog, tmp_path):
     fake = tmp_path / "fake-atlas-proxy-sse"
     fake.write_text(
         "#!/bin/sh\n"
@@ -280,7 +274,6 @@ def test_flag_on_mismatch_logs_metadata_only(monkeypatch, caplog, tmp_path):
         "echo 'OUTPUT eHl6'\n"
         "echo END\n")
     fake.chmod(0o755)
-    monkeypatch.setenv(shadow.FLAG_ENV, "1")
     monkeypatch.setenv(shadow.BIN_ENV, str(fake))
 
     async def main():
@@ -299,9 +292,8 @@ def test_flag_on_mismatch_logs_metadata_only(monkeypatch, caplog, tmp_path):
     assert "some-model" not in log_text
 
 
-def test_flag_on_error_frame_tapped_but_served_normalized(
+def test_error_frame_tapped_but_served_normalized(
         monkeypatch, caplog, rust_binary):
-    monkeypatch.setenv(shadow.FLAG_ENV, "1")
     monkeypatch.setenv(shadow.BIN_ENV, str(rust_binary))
 
     async def main():
@@ -322,9 +314,8 @@ def test_flag_on_error_frame_tapped_but_served_normalized(
     assert MARKER not in log_text
 
 
-def test_flag_on_exploding_analyzer_is_swallowed(
+def test_exploding_analyzer_is_swallowed(
         monkeypatch, caplog):
-    monkeypatch.setenv(shadow.FLAG_ENV, "1")
 
     def explode(chunks):
         raise RuntimeError(MARKER)
@@ -350,13 +341,11 @@ def test_flag_on_exploding_analyzer_is_swallowed(
 # ---------------------------------------------------------------------------
 
 def test_comparison_does_not_block_serving(monkeypatch, caplog):
-    monkeypatch.setenv(shadow.FLAG_ENV, "1")
     release = threading.Event()
     real_analyze = shadow.analyze_shadow
 
     def blocking(chunks):
         assert release.wait(timeout=10)
-        monkeypatch.delenv(shadow.FLAG_ENV, raising=False)
         return real_analyze(chunks)
 
     monkeypatch.setattr(shadow, "analyze_shadow", blocking)
@@ -374,7 +363,6 @@ def test_comparison_does_not_block_serving(monkeypatch, caplog):
 
 
 def test_pending_bound_skips_instead_of_queueing(monkeypatch, caplog):
-    monkeypatch.setenv(shadow.FLAG_ENV, "1")
     monkeypatch.setattr(shadow, "MAX_PENDING", 1)
     release = threading.Event()
     calls = []
@@ -408,7 +396,6 @@ def test_pending_bound_skips_instead_of_queueing(monkeypatch, caplog):
 
 
 def test_overflow_skips_and_frees_buffer(monkeypatch, caplog):
-    monkeypatch.setenv(shadow.FLAG_ENV, "1")
     monkeypatch.setattr(shadow, "MAX_LIVE_BYTES", 16)
 
     def boom(*a, **k):
@@ -429,7 +416,6 @@ def test_overflow_skips_and_frees_buffer(monkeypatch, caplog):
 
 
 def test_tap_finish_is_idempotent_and_captures_chunks_once(monkeypatch):
-    monkeypatch.setenv(shadow.FLAG_ENV, "1")
     captured = []
 
     def capture(chunks):
@@ -459,7 +445,6 @@ def test_tap_finish_is_idempotent_and_captures_chunks_once(monkeypatch):
 
 def test_aclose_mid_stream_schedules_once_and_releases(
         monkeypatch, caplog):
-    monkeypatch.setenv(shadow.FLAG_ENV, "1")
     captured = []
 
     def capture(chunks):

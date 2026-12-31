@@ -1,6 +1,6 @@
 # Rust in Atlas — selective sidecars, not a rewrite
 
-Status: **checkpoint 7 (voice FFT + proxy live shadow + CLI helper + tokens + log-tail/vault + full TUI), TUI on branch `lane/rust-tui`.** Sidecar flags default off; live paths pure Python unless enabled. The TUI is the one entry that prefers Rust when its binary is built (see phase 6). Python is reference + automatic fallback everywhere, and rollback is "flag off" / binary absent.
+Status: **Rust on by default (voice FFT + proxy live shadow + CLI helper + tokens + log-tail/vault + full TUI).** There are no enable flags: every Rust path below is attempted first on live traffic, and Python is reference + automatic fallback only when a binary is missing/failing or declines exotic input. The installer/build script (`scripts/build_rust_sidecars.sh`) is self-healing — it finds cargo (including `~/.cargo/bin`, which non-login shells/systemd often lack on PATH), installs a minimal rustup user toolchain if there is none, builds offline, smoke-tests each binary and atomically installs it into `rust/bin/`. It never fails an install: no toolchain = identical Python fallback until the next install/update retries. Binary-location overrides (`ATLAS_RUST_*_BIN`, voice `ATLAS_RUST_VOICE_SIDECAR_ADDR`) remain for tests/operators; they are not on/off switches.
 
 ## Why selective
 
@@ -46,25 +46,33 @@ not justify a big-bang rewrite of a working dashboard/proxy.
   longer, empty or non-finite input stays on Python. Conditioning
   jobs are serialised in the sidecar so concurrent partial/final
   passes cannot multiply FFT memory/CPU.
-- `dashboard/api/services/atlas/rust_sidecar.py` — Python client.
-  `ATLAS_RUST_VOICE_SIDECAR=1` enables it (default **off**);
-  `ATLAS_RUST_VOICE_SIDECAR_ADDR=host:port` overrides
-  `127.0.0.1:8799`. Every Rust call is health-checked first; flag
-  off, sidecar down, timeout, malformed/wrong-length/non-finite
-  reply all fall back to the Python reference. The summary's core
+- `dashboard/api/services/atlas/rust_sidecar.py` — Python client,
+  always attempted. `ATLAS_RUST_VOICE_SIDECAR_ADDR=host:port`
+  overrides `127.0.0.1:8799`; `ATLAS_RUST_VOICE_SIDECAR_BIN` overrides
+  the binary. Rust is attempted directly (no per-call health probe;
+  replies are strictly validated), and on connection-refused on a
+  loopback address the client auto-spawns the
+  installed binary detached (rate-limited per address/binary, never
+  over something else already listening) — nothing else starts this
+  daemon, so without auto-spawn default-on would just fall back.
+  Binary missing, spawn/health failure, timeout,
+  malformed/wrong-length/non-finite reply all fall back to the
+  Python reference. The summary's core
   fields match exactly (only `via` differs); conditioned samples
   match to float32 FFT rounding error (fuzz-asserted at 2e-6,
   measured worst case ~4e-7; silence is exact).
 - `voice.py` `_condition_audio` delegates to the client with
   `_condition_audio_python` as the fallback, so the API, output
   shape/dtype and non-array/empty pass-through are identical either
-  way. Flag off opens no socket (a test guards this).
-- `scripts/build_rust_sidecars.sh` — installer hook: builds the
-  workspace if cargo is present, otherwise prints that the Python
-  path stays and exits 0. It never fails an install. Stdlib-only
-  means the build works offline (`cargo build --offline`).
-- `tests/test_rust_voice_sidecar.py` — compatibility: flag-off opens
-  no socket, healthy sidecar matches Python, dead/unhealthy/garbage/
+  way. Missing binary = Python, identical output (tests guard this).
+- `scripts/build_rust_sidecars.sh` — installer hook (see Status):
+  self-healing cargo discovery/toolchain install, offline build,
+  smoke test, atomic install into `rust/bin/`, never fails an
+  install. Stdlib-only means the build works offline
+  (`cargo build --offline`).
+- `tests/test_rust_voice_sidecar.py` — compatibility: missing binary
+  is pure Python, auto-spawn starts the real sidecar, healthy sidecar
+  matches Python, dead/unhealthy/garbage/
   wrong-length/non-finite sidecar falls back, no-cargo build keeps
   Python, plus a real-binary parity fuzz (built when cargo is
   available, skipped otherwise) over silence, clipping rails,
@@ -95,24 +103,15 @@ loaded machine; reproduce with the ignored bench_condition cargo test and rust/b
 End-to-end over the TCP protocol adds IPC/thread-spawn latency
 (~1 ms floor on this VPS under load), so small inputs are
 IPC-bound either way; the compute gap that blocked default-on
-is closed. Flag off remains the live default until dogfooding.
+is closed, and the sidecar is on by default (auto-spawned).
 
 ### Phase 1 exit criteria
 
-1. ~~`cargo test` green in `rust/`~~ — done (11 tests + 1 ignored bench: summary,
-   clipping/negative extremes, f64/f32 FFT vs naive DFT,
-   conditioning parity vs the f64 reference at 2e-6).
-2. ~~Real binary vs Python fuzz over silence, clipping and
-   negative-heavy samples~~ — done, seeded random included, in
-   `tests/test_rust_voice_sidecar.py`.
-3. ~~Wire into `voice.py` conditioning behind the same flag,
-   default off~~ — done in this checkpoint.
-4. Dogfood with the flag on (non-live first, then live) and watch
-   for fallbacks and conditioning latency (see above); default-on
-   only after a dogfood period with zero fallbacks that weren't
-   deliberate and latency that is proven acceptable or optimised
-   away. Auto-fallback stays forever, and rollback is still just
-   flag off.
+1. ~~`cargo test` green in `rust/`~~ — done.
+2. ~~Real binary vs Python fuzz~~ — done.
+3. ~~Wire into `voice.py` conditioning~~ — done.
+4. ~~Default-on~~ — done: no flag, client auto-spawns the sidecar,
+   auto-fallback stays forever.
 
 ## Phase 2 — proxy SSE shadow analyzer (live shadow wired)
 
@@ -129,18 +128,16 @@ Target: SSE chunk parse/route/token-count in the proxy hot loop
   chunks -> per-frame route/error/content/done/malformed/token/usage
   records with base64 frame bytes, a summary, and base64 of the full
   input so byte identity can be proven. Input capped at 16 MiB.
-- `proxy/rust_sse_shadow.py` — Python client/reference.
-  `ATLAS_RUST_PROXY_SSE_SHADOW=1` enables comparison (default
-  **off**, no subprocess spawned); `ATLAS_RUST_PROXY_SSE_BIN`
-  overrides binary discovery (`rust/bin/`, then `rust/target/`).
-  The output bytes are ALWAYS the Python bytes — Rust bytes are
-  returned only for parity comparison and are never served, even
-  with the flag on and parity proven. Missing/dead/slow/garbage/
-  mismatched Rust all fall back to the Python result.
+- `proxy/rust_sse_shadow.py` — Python client/reference. Comparison
+  always runs (no flag); `ATLAS_RUST_PROXY_SSE_BIN` overrides binary
+  discovery (`rust/bin/`, then `rust/target/`). The output bytes are
+  ALWAYS the Python bytes — Rust bytes are returned only for parity
+  comparison and are never served, even with parity proven (serving
+  Rust bytes is a future cutover, not this phase). Missing/dead/
+  slow/garbage/mismatched Rust = parity False, Python stands.
 - `proxy/streaming.py` now taps the raw upstream chunks into
   `LiveShadowTap` as they are read (including the probe-replayed
-  prefix, exactly once). Flag off the tap retains nothing and
-  schedules nothing — zero behaviour change. Flag on it buffers a
+  prefix, exactly once). The tap is always on: it buffers a
   bounded copy (16 MiB cap; overflow frees the buffer and skips the
   stream) and, when the stream ends for any reason (complete,
   provider error, timeout, client cancel/disconnect), runs the
@@ -151,12 +148,13 @@ Target: SSE chunk parse/route/token-count in the proxy hot loop
   chunk/frame counts, first differing frame index and field names —
   never frame content, provider/model strings or exception
   messages). Streams the empty-stream probe discards before the
-  loop (empty 200 / prompt fault) are not tapped. Recorded-traffic
-  parity from dogfooding with the flag on is the next gate; Rust
-  serving a byte needs its own flag and gate after that.
-- `tests/test_rust_proxy_live_shadow.py` — live-loop wiring:
-  flag-off served bytes identical with no subprocess/task, flag-on
-  parity/mismatch/missing/slow binary all serve identical Python
+  loop (empty 200 / prompt fault) are not tapped. The always-on tap
+  costs a bounded buffer copy per stream plus one background
+  comparison (max 2 pending); recorded-traffic parity from live
+  shadow logs is the gate for any future Rust-served byte.
+- `tests/test_rust_proxy_live_shadow.py` — live-loop wiring: tap
+  buffers/compares with no flag set, parity/mismatch/missing/slow
+  binary all serve identical Python
   bytes, mismatch logs carry no stream content, overflow/busy
   bounds skip, cancel/disconnect still schedules exactly once and
   releases the pool/semaphore.
@@ -165,10 +163,10 @@ Target: SSE chunk parse/route/token-count in the proxy hot loop
   limit, content policy), content mentioning error words, CRLF,
   malformed/non-object frames, named-error non-JSON, partial tails,
   empty streams, unicode/escapes, multi-`data:` frames and usage —
-  each whole, byte-by-byte, and in 3-byte chunks — plus flag-off,
-  missing/garbage/wrong-bytes/slow binary fallback.
-- `scripts/build_rust_sidecars.sh` now builds/copies both sidecars;
-  still never fails an install without cargo.
+  each whole, byte-by-byte, and in 3-byte chunks — plus
+  missing/garbage/wrong-bytes/slow binary fallback (parity False).
+- `scripts/build_rust_sidecars.sh` builds/installs all sidecars
+  (self-healing, see Status); never fails an install.
 
 Known intentional divergences, all fail-safe (parity=False, Python
 served): JSON deeper than 128 levels, Python-only JSON constants
@@ -176,7 +174,7 @@ served): JSON deeper than 128 levels, Python-only JSON constants
 `delta`/`content_block` shapes (counted non-content instead of
 raising like the live helper).
 
-## Phase 3 — CLI/TUI helpers (this checkpoint)
+## Phase 3 — CLI/TUI helpers
 
 Inventory of the CLI/TUI hot helpers, and what was done with each:
 
@@ -205,17 +203,15 @@ What shipped:
   Pi ids, over-deep nesting) yields `{"__fallback__":true}` instead of
   a guess, and the client redoes the whole batch in Python. Identical
   output is therefore guaranteed by construction, not just by tests.
-- `dashboard/api/services/chat/discovery_pkg/rust_cli.py` — client.
-  `ATLAS_RUST_CLI_HELPER=1` enables it (default **off**: no spawn, no
-  stat); `ATLAS_RUST_CLI_HELPER_BIN` overrides
-  `rust/bin/atlas-cli-helper`. Missing/garbage/timing-out helper,
+- `dashboard/api/services/chat/discovery_pkg/rust_cli.py` — client,
+  always attempted; `ATLAS_RUST_CLI_HELPER_BIN` overrides
+  `rust/bin/atlas-cli-helper` (then `rust/target/release/`). Missing/garbage/timing-out helper,
   wrong row count, path echo mismatch, wrong meta shape — all fall
   back to the Python scan. Wired into `_discover_claude`,
   `_discover_codex`, `_discover_pi` and `_codex_index`; the per-file
   Python meta functions remain the reference and the fallback.
-- `scripts/build_rust_sidecars.sh` now builds/copies both binaries;
-  still never fails an install without cargo.
-- `tests/test_rust_cli_helper.py` — flag-off spawns nothing,
+- `tests/test_rust_cli_helper.py` — default-on attempts the helper
+  and falls back when it is missing,
   missing/garbage/wrong-shape/fallback-marker helpers all return
   identical listings via Python, and (when cargo or a prebuilt binary
   is present) the real helper matches Python per-file and per-listing,
@@ -230,18 +226,15 @@ back-to-back, listings verified identical): Claude 135 sessions
 not the synthetic 17× field-extract number: real listing is bounded by
 reading 2 MiB heads and scanning huge content strings, which Python's
 C `json` already does fast. The Rust win here is CPU headroom and
-thread fan-out, not an order of magnitude — which is why the flag
-stays off until dogfooded.
+thread fan-out, not an order of magnitude.
 
-### Phase 3 exit criteria (before default-on)
+### Phase 3 exit criteria
 
-1. Dogfood with `ATLAS_RUST_CLI_HELPER=1` on a real install; zero
-   fallbacks that weren't deliberate exotic input.
-2. ~~`atlas tokens` log scan as a second helper subcommand~~ — done
+1. ~~`atlas tokens` log scan as a second helper subcommand~~ — done
    in phase 4 below.
-3. Default-on only after that; auto-fallback stays forever.
+2. ~~Default-on~~ — done: no flag, auto-fallback stays forever.
 
-## Phase 4 — tokens log scan (this checkpoint)
+## Phase 4 — tokens log scan
 
 Target: `atlas tokens` re-parses the whole rotated proxy log with
 three regexes (`RE_TOKENS` search, `RE_START`/`RE_DONE` match) plus
@@ -272,19 +265,17 @@ ANSI/control sanitising of protocol/model on every run.
   Sanitising (OSC/CSI/Fe/lone-ESC alternation order, C0/C1/Cf
   stripping, whitespace collapse, 128-char cap) and universal-newline
   line splitting are reproduced exactly.
-- `atlas/bin/tokens_cli.py` — client inside `collect_usage`.
-  `ATLAS_RUST_TOKENS=1` enables it (default **off**: no spawn, no
-  stat); `ATLAS_RUST_CLI_HELPER_BIN` overrides the binary (shared
+- `atlas/bin/tokens_cli.py` — client inside `collect_usage`, always
+  attempted; `ATLAS_RUST_CLI_HELPER_BIN` overrides the binary (shared
   with phase 3). Missing/garbage/slow/shape-mismatched helper,
   unsanitised fields, duplicate rids, wrong file count, aware `now`
   — all fall back to the Python reference scan
-  (`_collect_usage_python`), so the dashboard is identical either
-  way and rollback is flag off.
+  (`_collect_usage_python`), so the dashboard is identical either way.
 - `scripts/build_rust_sidecars.sh` copy step fixed: it copied from
   `/rust/...` (missing `$REPO_ROOT`/`$bin`), so built binaries never
   landed in `rust/bin/`; now verified to install all three.
-- `tests/test_rust_tokens_helper.py` — flag-off/no-files/aware-now
-  spawn nothing, bad/missing/slow helpers fall back, and (when cargo
+- `tests/test_rust_tokens_helper.py` — default-on attempt +
+  missing-binary fallback, no-files/aware-now spawn nothing, bad/missing/slow helpers fall back, and (when cargo
   or a prebuilt binary is present) the real helper matches Python
   exactly — UsageData, summary and rendered panel — over regex edge
   lines (status-absent whitespace split, comma-mangled numbers, rid
@@ -300,16 +291,13 @@ Measured on the VPS against the real proxy log (5.0 MB, ~50k lines,
 verified identical): Python ~460 ms median vs Rust ~315 ms — about
 1.5x, not an order of magnitude: Python's C regex fails most lines
 fast, and the client still pays JSON/validation per record. The win
-is CPU headroom on a user-invoked command, which is why the flag
-stays off until dogfooded.
+is CPU headroom on a user-invoked command.
 
-### Phase 4 exit criteria (before default-on)
+### Phase 4 exit criteria
 
-1. Dogfood with `ATLAS_RUST_TOKENS=1`; zero fallbacks that weren't
-   deliberate exotic input.
-2. Default-on only after that; auto-fallback stays forever.
+1. ~~Default-on~~ — done: no flag, auto-fallback stays forever.
 
-## Phase 5 — log-tail backfill + vault search scoring (this checkpoint)
+## Phase 5 — log-tail backfill + vault search scoring
 
 Inventory of the remaining named hot paths, measured on the VPS
 (loaded machine; medians, outputs verified identical where a Rust path
@@ -342,9 +330,9 @@ What shipped (both new subcommands of the existing stdlib-only
   with a non-ASCII alphanumeric char (Python `\w`/`\d`/`\b`/case
   questions std cannot answer exactly), invalid UTF-8, or an over-long
   line/digit run declines the whole batch with `{"__fallback__":true}`.
-- `dashboard/api/services/log_service.py` — client inside `backfill`.
-  `ATLAS_RUST_LOG_TAIL=1` enables it (default **off**: no spawn, no
-  stat); backfills under 256 lines stay Python (spawn overhead);
+- `dashboard/api/services/log_service.py` — client inside `backfill`,
+  always attempted; backfills under 256 lines stay Python (spawn
+  overhead would eat the win — a size gate, not a flag);
   `ATLAS_RUST_CLI_HELPER_BIN` overrides the binary. Missing/garbage/
   slow/shape-mismatched helper — including a raw/detail field that
   still matches a secret pattern — falls back to the Python backfill.
@@ -357,13 +345,13 @@ What shipped (both new subcommands of the existing stdlib-only
   snippet/citation building stays in Python. A char whose lowercase
   contains an ASCII alphanumeric (İ, K) declines; accented letters and
   emoji are separators in both implementations.
-- `dashboard/api/services/atlas/vault.py` — client inside `search`.
-  `ATLAS_RUST_VAULT_SEARCH=1` enables it (default **off**); chunk sets
-  under 64K chars stay Python; same binary override. Bad/missing/
+- `dashboard/api/services/atlas/vault.py` — client inside `search`,
+  always attempted; chunk sets under 64K chars stay Python (size
+  gate, not a flag); same binary override. Bad/missing/
   declining helper or shape-mismatched hits fall back to the Python
   scoring. Indexing and the DB fetch are unchanged.
-- `tests/test_rust_logtail_vault.py` — flag-off/small-input spawns
-  nothing, bad/missing/unredacted helpers fall back, decline markers
+- `tests/test_rust_logtail_vault.py` — default-on attempt +
+  missing-binary fallback, small-input spawns nothing, bad/missing/unredacted helpers fall back, decline markers
   for exotic input, and (when cargo or a prebuilt binary is present)
   real-helper parity: log corpus + window slicing + CRLF/partial tail
   + generated 4,000-line backfill compared on raw/records/errors/
@@ -371,11 +359,9 @@ What shipped (both new subcommands of the existing stdlib-only
   end-to-end `vault.search` over a >64K-char indexed vault. Parity
   tests assert the Rust path actually ran.
 
-### Phase 5 exit criteria (before default-on)
+### Phase 5 exit criteria
 
-1. Dogfood with `ATLAS_RUST_LOG_TAIL=1` and `ATLAS_RUST_VAULT_SEARCH=1`;
-   zero fallbacks that weren't deliberate exotic input.
-2. Default-on only after that; auto-fallback stays forever.
+1. ~~Default-on~~ — done: no flags, auto-fallback stays forever.
 
 ## Phase 6 — full TUI (this checkpoint, branch `lane/rust-tui`)
 
@@ -464,5 +450,6 @@ Known parity gaps (honest list):
   (The TUI front-end moved in phase 6; its data layer did not.)
 - No crates until a phase proves stdlib is the bottleneck; every
   dependency is an install-time failure mode on user machines.
-- No required Rust toolchain: an Atlas install without cargo is a
-  complete, supported install, forever.
+- No required Rust toolchain: the installer tries to provide one
+  (minimal rustup), but an Atlas install where that fails is still a
+  complete, supported install on the Python fallback, forever.

@@ -1,9 +1,10 @@
 """Compatibility tests for the Rust log-tail + vault-search helpers (phase 5).
 
-Contract under test (rust/README.md): flags off = pure Python and no
-process is spawned; on + healthy helper = identical backfill state /
-vault ranking to the Python reference; on + missing/garbage/declining
-helper = automatic Python fallback, still identical. The real-binary
+Contract under test (rust/README.md): Rust is always attempted (no
+enable flags, size gates aside); healthy helper = identical backfill
+state / vault ranking to the Python reference; missing/garbage/
+declining helper = automatic Python fallback, still identical.
+The real-binary
 tests build the stdlib-only crate when cargo is available (always, so a
 stale rust/bin cannot masquerade as current source) and skip otherwise.
 Where parity is asserted, the tests also assert the Rust path actually
@@ -32,8 +33,7 @@ from dashboard.api.services.atlas import vault  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    for env in (ls.RUST_LOG_TAIL_FLAG_ENV, ls.RUST_LOG_TAIL_BIN_ENV,
-                vault.RUST_VAULT_FLAG_ENV, vault.RUST_VAULT_BIN_ENV):
+    for env in (ls.RUST_LOG_TAIL_BIN_ENV, vault.RUST_VAULT_BIN_ENV):
         monkeypatch.delenv(env, raising=False)
 
 
@@ -144,7 +144,6 @@ def _backfill_both(tmp_path, monkeypatch, helper_binary, lines,
     path = _write_log(tmp_path, lines, name)
     expected_tail = ls.LogTail(path)
     expected_count = expected_tail.backfill(max_lines=max_lines)
-    monkeypatch.setenv(ls.RUST_LOG_TAIL_FLAG_ENV, "1")
     monkeypatch.setenv(ls.RUST_LOG_TAIL_BIN_ENV, str(helper_binary))
     direct = ls._backfill_rust(path, max_lines, ls.LogTail.MAX_BACKFILL_BYTES)
     assert direct is not None, "helper declined/fell back unexpectedly"
@@ -155,23 +154,27 @@ def _backfill_both(tmp_path, monkeypatch, helper_binary, lines,
     return expected_tail, got_tail
 
 
-def test_logtail_flag_off_spawns_nothing(tmp_path, monkeypatch,
-                                         frozen_wallclock):
+def test_logtail_default_on_attempts_helper_and_falls_back(
+        tmp_path, monkeypatch, frozen_wallclock):
+    monkeypatch.setattr(ls, "_RUST_LOG_TAIL_MIN_LINES", 0)
     path = _write_log(tmp_path, CORPUS)
+    calls = []
 
-    def boom(*a, **k):
-        raise AssertionError("process spawned while flag off")
+    def missing(*a, **k):
+        calls.append(a)
+        raise FileNotFoundError("no helper binary")
 
-    monkeypatch.setattr(ls.subprocess, "run", boom)
+    # No flag set anywhere: helper attempted, absence falls back.
+    monkeypatch.setattr(ls.subprocess, "run", missing)
     tail = ls.LogTail(path)
     assert tail.backfill() == len(CORPUS)
+    assert calls, "helper was not attempted without a flag"
     assert tail.summary()["total"] > 0
 
 
 def test_logtail_small_backfill_spawns_nothing(tmp_path, monkeypatch,
                                                frozen_wallclock):
     path = _write_log(tmp_path, CORPUS)
-    monkeypatch.setenv(ls.RUST_LOG_TAIL_FLAG_ENV, "1")
 
     def boom(*a, **k):
         raise AssertionError("process spawned for a small backfill")
@@ -201,7 +204,6 @@ def test_logtail_window_slicing_parity(tmp_path, monkeypatch, helper_binary,
                     encoding="utf-8")
     expected_tail = ls.LogTail(path)
     expected_count = expected_tail.backfill(max_lines=300)
-    monkeypatch.setenv(ls.RUST_LOG_TAIL_FLAG_ENV, "1")
     monkeypatch.setenv(ls.RUST_LOG_TAIL_BIN_ENV, str(helper_binary))
     direct = ls._backfill_rust(path, 300, 8192)
     assert direct is not None
@@ -254,7 +256,6 @@ def test_logtail_crlf_and_no_final_newline(tmp_path, monkeypatch,
     path = _write_log(tmp_path, data)
     expected_tail = ls.LogTail(path)
     expected_count = expected_tail.backfill()
-    monkeypatch.setenv(ls.RUST_LOG_TAIL_FLAG_ENV, "1")
     monkeypatch.setenv(ls.RUST_LOG_TAIL_BIN_ENV, str(helper_binary))
     assert ls._backfill_rust(path, 4000,
                              ls.LogTail.MAX_BACKFILL_BYTES) is not None
@@ -274,7 +275,6 @@ def test_logtail_declines_to_python(tmp_path, monkeypatch, helper_binary,
         path = _write_log(tmp_path, lines[0] + b"\n")
     else:
         path = _write_log(tmp_path, lines)
-    monkeypatch.setenv(ls.RUST_LOG_TAIL_FLAG_ENV, "1")
     monkeypatch.setenv(ls.RUST_LOG_TAIL_BIN_ENV, str(helper_binary))
     assert ls._backfill_rust(path, 4000,
                              ls.LogTail.MAX_BACKFILL_BYTES) is None
@@ -286,7 +286,7 @@ def test_logtail_declines_to_python(tmp_path, monkeypatch, helper_binary,
         capture_output=True, text=True, timeout=30,
     )
     assert json.loads(proc.stdout) == {"__fallback__": True}
-    # And the flagged backfill still equals the Python reference.
+    # And the backfill still equals the Python reference.
     expected_tail = ls.LogTail(path)
     expected_tail.backfill()
     got_tail = ls.LogTail(path)
@@ -316,7 +316,6 @@ def test_logtail_bad_helper_falls_back(tmp_path, monkeypatch,
     path = _write_log(tmp_path, CORPUS)
     expected_tail = ls.LogTail(path)
     expected_tail.backfill()
-    monkeypatch.setenv(ls.RUST_LOG_TAIL_FLAG_ENV, "1")
     monkeypatch.setenv(ls.RUST_LOG_TAIL_BIN_ENV,
                        str(_fake_helper(tmp_path, body)))
     got_tail = ls.LogTail(path)
@@ -330,7 +329,6 @@ def test_logtail_missing_binary_falls_back(tmp_path, monkeypatch,
     path = _write_log(tmp_path, CORPUS)
     expected_tail = ls.LogTail(path)
     expected_tail.backfill()
-    monkeypatch.setenv(ls.RUST_LOG_TAIL_FLAG_ENV, "1")
     monkeypatch.setenv(ls.RUST_LOG_TAIL_BIN_ENV, "/nonexistent/helper")
     got_tail = ls.LogTail(path)
     got_tail.backfill()
@@ -378,30 +376,24 @@ VAULT_ROWS = [
 ])
 def test_vault_ranking_parity(monkeypatch, helper_binary, query):
     monkeypatch.setattr(vault, "_RUST_VAULT_MIN_CHARS", 0)
-    monkeypatch.setenv(vault.RUST_VAULT_FLAG_ENV, "1")
     monkeypatch.setenv(vault.RUST_VAULT_BIN_ENV, str(helper_binary))
     got = vault._search_rows_rust(query, VAULT_ROWS, 8, vault._tokens(query))
     assert got is not None, "helper declined/fell back unexpectedly"
     assert got == _python_ranked(query, VAULT_ROWS, 8)
 
 
-def test_vault_flag_off_and_small_spawn_nothing(monkeypatch):
+def test_vault_small_input_spawns_nothing(monkeypatch):
     def boom(*a, **k):
         raise AssertionError("process spawned")
 
     monkeypatch.setattr(vault.subprocess, "run", boom)
-    # Flag off.
-    assert vault._search_rows_rust(
-        "atlas", VAULT_ROWS, 8, vault._tokens("atlas")) is None
-    # Flag on but below the size gate.
-    monkeypatch.setenv(vault.RUST_VAULT_FLAG_ENV, "1")
+    # Below the size gate: spawn overhead would eat the win.
     assert vault._search_rows_rust(
         "atlas", VAULT_ROWS, 8, vault._tokens("atlas")) is None
 
 
 def test_vault_declines_exotic_lowercase(monkeypatch, helper_binary):
     monkeypatch.setattr(vault, "_RUST_VAULT_MIN_CHARS", 0)
-    monkeypatch.setenv(vault.RUST_VAULT_FLAG_ENV, "1")
     monkeypatch.setenv(vault.RUST_VAULT_BIN_ENV, str(helper_binary))
     rows = [{"path": "n.md", "heading": "x", "chunk": "İstanbul atlas"}]
     assert vault._search_rows_rust(
@@ -410,7 +402,6 @@ def test_vault_declines_exotic_lowercase(monkeypatch, helper_binary):
 
 def test_vault_bad_helper_falls_back(tmp_path, monkeypatch):
     monkeypatch.setattr(vault, "_RUST_VAULT_MIN_CHARS", 0)
-    monkeypatch.setenv(vault.RUST_VAULT_FLAG_ENV, "1")
     monkeypatch.setenv(vault.RUST_VAULT_BIN_ENV, str(_fake_helper(
         tmp_path,
         "import json; print(json.dumps({'hits': [[99, 1]]}))")))
@@ -440,7 +431,6 @@ def test_vault_search_integration_parity(_db_env, tmp_path, monkeypatch,
     atlas_store.set_settings({"atlas_vault_path": str(tmp_path)})
     expected = vault.search("atlas rust proxy", limit=8)
     assert expected["configured"] and expected["results"]
-    monkeypatch.setenv(vault.RUST_VAULT_FLAG_ENV, "1")
     monkeypatch.setenv(vault.RUST_VAULT_BIN_ENV, str(helper_binary))
     got = vault.search("atlas rust proxy", limit=8)
     assert got == expected

@@ -1,10 +1,11 @@
 """Compatibility tests for the Rust voice sidecar.
 
-Contract under test (rust/README.md): flag off = pure Python and no
-socket is ever opened; flag on + healthy sidecar = Rust result with
-identical core fields / conditioned samples; flag on + dead or
-malformed sidecar = automatic Python fallback. ``voice.py`` wires
-conditioning through the client behind the same default-off flag.
+Contract under test (rust/README.md): Rust is always attempted (no
+enable flag) and the client auto-spawns the sidecar when nothing is
+listening; healthy sidecar = Rust result with identical core fields /
+conditioned samples; missing binary / dead or malformed sidecar =
+automatic Python fallback. ``voice.py`` wires conditioning through
+the client with no flag in between.
 The real-binary fuzz test compares Rust against the Python reference
 over silence, clipping, negative-heavy and seeded random audio; it
 builds the sidecar when cargo is available and skips without one.
@@ -128,7 +129,6 @@ def sidecar_env(monkeypatch):
     def make(mode="ok"):
         server = _FakeSidecar(mode)
         servers.append(server)
-        monkeypatch.setenv(rust_sidecar.FLAG_ENV, "1")
         monkeypatch.setenv(rust_sidecar.ADDR_ENV, f"127.0.0.1:{server.port}")
         return server
 
@@ -175,7 +175,6 @@ def real_sidecar_env(monkeypatch, real_sidecar_binary):
     proc = subprocess.Popen(
         [str(real_sidecar_binary), f"127.0.0.1:{port}"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    monkeypatch.setenv(rust_sidecar.FLAG_ENV, "1")
     monkeypatch.setenv(rust_sidecar.ADDR_ENV, f"127.0.0.1:{port}")
     try:
         deadline = time.monotonic() + 5.0
@@ -197,28 +196,30 @@ def real_sidecar_env(monkeypatch, real_sidecar_binary):
             proc.wait(timeout=5)
 
 
-def test_flag_off_is_pure_python_and_opens_no_socket(monkeypatch):
-    monkeypatch.delenv(rust_sidecar.FLAG_ENV, raising=False)
-
-    def boom(*a, **k):
-        raise AssertionError("socket opened while flag off")
-
-    monkeypatch.setattr(socket, "create_connection", boom)
+def test_missing_binary_is_pure_python(monkeypatch, tmp_path):
+    # Nothing listening + no binary to auto-spawn = Python fallback,
+    # with no flag set anywhere.
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    monkeypatch.setenv(rust_sidecar.ADDR_ENV, f"127.0.0.1:{port}")
+    monkeypatch.setenv(rust_sidecar.BIN_ENV, str(tmp_path / "no-sidecar"))
     result = rust_sidecar.audio_summary(_tone())
     assert result.via == "python"
     assert rust_sidecar.health() is False
 
 
-def test_flag_off_conditioning_is_python_and_opens_no_socket(monkeypatch):
+def test_missing_binary_conditioning_is_python(monkeypatch, tmp_path):
     np = pytest.importorskip("numpy")
     from dashboard.api.services.atlas import voice
 
-    monkeypatch.delenv(rust_sidecar.FLAG_ENV, raising=False)
-
-    def boom(*a, **k):
-        raise AssertionError("socket opened while flag off")
-
-    monkeypatch.setattr(socket, "create_connection", boom)
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    monkeypatch.setenv(rust_sidecar.ADDR_ENV, f"127.0.0.1:{port}")
+    monkeypatch.setenv(rust_sidecar.BIN_ENV, str(tmp_path / "no-sidecar"))
     t = np.arange(16000, dtype=np.float32) / 16000
     samples = (0.3 + 0.02 * np.sin(2 * np.pi * 200 * t)).astype(np.float32)
     result = voice._condition_audio(samples)
@@ -277,14 +278,15 @@ def test_healthy_sidecar_conditions_without_fallback(sidecar_env, monkeypatch):
     assert np.array_equal(voice._condition_audio(samples), expected)
 
 
-def test_dead_sidecar_falls_back_to_python(monkeypatch):
-    # Bind then release a port so nothing is listening there.
+def test_dead_sidecar_falls_back_to_python(monkeypatch, tmp_path):
+    # Bind then release a port so nothing is listening there, and point
+    # the binary override at nothing so auto-spawn cannot heal it.
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
     port = probe.getsockname()[1]
     probe.close()
-    monkeypatch.setenv(rust_sidecar.FLAG_ENV, "1")
     monkeypatch.setenv(rust_sidecar.ADDR_ENV, f"127.0.0.1:{port}")
+    monkeypatch.setenv(rust_sidecar.BIN_ENV, str(tmp_path / "no-sidecar"))
     samples = _tone()
     result = rust_sidecar.audio_summary(samples)
     assert result.via == "python"
@@ -294,7 +296,7 @@ def test_dead_sidecar_falls_back_to_python(monkeypatch):
         [0.0] * 16000, lambda _: sentinel) is sentinel
 
 
-@pytest.mark.parametrize("mode", ["unhealthy", "garbage"])
+@pytest.mark.parametrize("mode", ["garbage"])
 def test_bad_sidecar_falls_back_to_python(sidecar_env, mode):
     sidecar_env(mode)
     samples = _tone()
@@ -304,7 +306,7 @@ def test_bad_sidecar_falls_back_to_python(sidecar_env, mode):
 
 
 @pytest.mark.parametrize(
-    "mode", ["unhealthy", "garbage", "wrong_length", "nonfinite"])
+    "mode", ["garbage", "wrong_length", "nonfinite"])
 def test_bad_sidecar_conditioning_falls_back(sidecar_env, mode):
     np = pytest.importorskip("numpy")
     from dashboard.api.services.atlas import voice
@@ -321,7 +323,6 @@ def test_bad_sidecar_conditioning_falls_back(sidecar_env, mode):
 
 
 def test_invalid_addr_falls_back(monkeypatch):
-    monkeypatch.setenv(rust_sidecar.FLAG_ENV, "1")
     monkeypatch.setenv(rust_sidecar.ADDR_ENV, "not-an-addr")
     assert rust_sidecar.health() is False
     assert rust_sidecar.audio_summary(_tone()).via == "python"
@@ -332,7 +333,6 @@ def test_invalid_addr_falls_back(monkeypatch):
 
 def test_unconditionable_input_falls_back_without_socket(monkeypatch):
     np = pytest.importorskip("numpy")
-    monkeypatch.setenv(rust_sidecar.FLAG_ENV, "1")
 
     def boom(*a, **k):
         raise AssertionError("socket opened for unconditionable input")
@@ -419,7 +419,7 @@ def test_real_sidecar_parity_fuzz(real_sidecar_env, monkeypatch):
                     - expected.astype(np.float64)))))
 
     # The full prepare path (PCM16 decode -> stats -> condition)
-    # also runs through Rust when flagged on.
+    # also runs through Rust by default.
     pcm = (condition_cases["quiet-dc"] * 32767).astype("<i2").tobytes()
     expected = voice._condition_audio_python(
         voice._pcm16_samples(pcm))
@@ -434,15 +434,35 @@ def test_real_sidecar_parity_fuzz(real_sidecar_env, monkeypatch):
     assert np.allclose(result, expected, atol=2e-6, rtol=0)
 
 
-def test_live_call_path_wired_behind_flag_default_off():
+def test_live_call_path_wired_default_on():
     voice = (REPO / "dashboard/api/services/atlas/voice.py").read_text()
     assert "from . import rust_sidecar" in voice
     assert "rust_sidecar.condition_audio(samples, _condition_audio_python)" \
         in voice
-    assert "ATLAS_RUST_VOICE_SIDECAR=1" in voice
     client = (REPO / "dashboard/api/services/atlas/rust_sidecar.py").read_text()
-    # Default off is the guard: unset env must mean pure Python.
-    assert 'os.environ.get(FLAG_ENV, "0") == "1"' in client
+    # No enable flag anywhere; auto-spawn is the self-healing path.
+    assert "FLAG_ENV" not in client
+    assert "ATLAS_RUST_VOICE_SIDECAR=" not in voice
+    assert "_ensure_sidecar" in client
+
+
+def test_auto_spawn_starts_real_sidecar(monkeypatch, real_sidecar_binary):
+    """Nothing listening + real binary = client spawns it, Rust runs."""
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    monkeypatch.setenv(rust_sidecar.ADDR_ENV, f"127.0.0.1:{port}")
+    monkeypatch.setenv(rust_sidecar.BIN_ENV, str(real_sidecar_binary))
+    try:
+        assert rust_sidecar.health() is False  # probe alone spawns nothing
+        result = rust_sidecar.audio_summary(_tone())
+        assert result.via == "rust"
+        assert _core(result) == _core(rust_sidecar.python_summary(_tone()))
+        assert rust_sidecar.health() is True  # spawned sidecar stays up
+    finally:
+        rust_sidecar.shutdown_spawned()
+    assert rust_sidecar.health() is False
 
 
 def test_rust_workspace_is_stdlib_only():

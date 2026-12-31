@@ -124,8 +124,8 @@ def _bounded_claude(budget: int) -> list[tuple[Path, str]]:
 def _discover_claude(budget: int = 0) -> list[dict[str, Any]]:
     sessions: list[dict[str, Any]] = []
     files = _bounded_claude(budget)
-    # Rust CLI helper (flag ATLAS_RUST_CLI_HELPER, default off): one batch
-    # spawn for the whole listing; None means redo it in Python below.
+    # Rust CLI helper (always attempted): one batch spawn for the
+    # whole listing; None (missing/failing/declining) = Python below.
     metas = rust_cli.meta_batch("claude", files)
     for index, (path, slug) in enumerate(files):
         if metas is not None:

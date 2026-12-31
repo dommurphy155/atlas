@@ -165,10 +165,9 @@ class _StreamForwardMixin:
 
             buf = b""
             # Shadow-only Rust SSE comparison tap on the raw upstream
-            # chunks. Flag off (default) it retains nothing and
-            # schedules nothing; flag on it compares a bounded copy
-            # in the background after the stream ends. Either way the
-            # bytes yielded below are always the Python loop's own.
+            # chunks (always on; no flag). It compares a bounded copy
+            # in the background after the stream ends; the bytes
+            # yielded below are always the Python loop's own.
             shadow_tap = LiveShadowTap(request_id)
             upstream_eof = False
             saw_message_stop = False
@@ -424,7 +423,7 @@ class _StreamForwardMixin:
                 # already ran; phase 2 covers every interrupted path.
                 # A stray double-run is harmless: pool.release clamps
                 # at 0 and _quiet_cleanup logs (never raises) failures.
-                # Schedule the shadow comparison (no-op flag off).
+                # Schedule the shadow comparison.
                 # Sync + never raises, so it is safe here even under
                 # GeneratorExit; the comparison itself runs later in
                 # a bounded background task and only logs metadata.
