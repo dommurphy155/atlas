@@ -32,9 +32,9 @@
 //     Python returns defaults merged with atlas_setting. POST below
 //     returns the full merged shape; GET should use
 //     `phase3::merged_settings(&app.cfg)`.
-//   * Agent "atlas" (in-process operator loop) is NOT in this lane:
-//     dispatch/edit/retry on an atlas session fail 501 before mutating.
-//     The operator lane plugs in where run_turn rejects it.
+//   * Agent "atlas" runs the native operator loop (operator.rs):
+//     dispatch/edit/retry go through the same queue/rewind paths as
+//     harness agents; approvals use atlas_approve below.
 //
 // Deliberate deviations from Python, all surfaced rather than silent:
 //   * Harness processes are spawned per turn and resumed via the persisted
@@ -86,12 +86,12 @@ fn clip_ellipsis(t: &str) -> String {
 fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64
 }
-fn uuid_hex() -> String { hash_token(&format!("{}-{}-{}", token(), now_ms(), uid()))[..32].to_string() }
+pub(crate) fn uuid_hex() -> String { hash_token(&format!("{}-{}-{}", token(), now_ms(), uid()))[..32].to_string() }
 fn uuid_dashed() -> String {
     let h = uuid_hex();
     format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
-fn home_dir() -> String {
+pub(crate) fn home_dir() -> String {
     let h = envs("HOME", "");
     if !h.trim().is_empty() && FsPath::new(h.trim()).is_dir() { return h.trim().to_string(); }
     "/root".into()
@@ -107,7 +107,7 @@ fn safe_arg(v: &str) -> bool {
     !b.is_empty() && b.len() <= 200 && b[0].is_ascii_alphanumeric()
         && b.iter().all(|c| c.is_ascii_alphanumeric() || b"._:/@+[]-".contains(c))
 }
-fn valid_atlas_model(raw: &str) -> bool {
+pub(crate) fn valid_atlas_model(raw: &str) -> bool {
     let m = raw.trim();
     if m.is_empty() { return true; }
     let Some((prov, model)) = m.split_once('/') else { return false };
@@ -133,7 +133,7 @@ fn normalize_effort(v: &str) -> String {
     let e = v.trim().to_lowercase();
     if EFFORTS.contains(&e.as_str()) { e } else { String::new() }
 }
-fn legacy_mode(m: &str) -> &str {
+pub(crate) fn legacy_mode(m: &str) -> &str {
     match m { "workspace" | "readonly" | "manual" => "ask", "auto" => "approve_for_me", x => x }
 }
 fn valid_mode(raw: &str) -> Result<String, Response> {
@@ -211,7 +211,7 @@ pub(crate) fn owner_of(app: &App, h: &HeaderMap) -> String {
     let raw = cookies(h).get("atlas_session").cloned().unwrap_or_default();
     if raw.is_empty() { String::new() } else { hash_token(&raw) }
 }
-fn is_owner(c: &Cfg, stored: &str, owner: &str) -> bool {
+pub(crate) fn is_owner(c: &Cfg, stored: &str, owner: &str) -> bool {
     if owner.is_empty() { return false; }
     let stored = stored.trim();
     if !stored.is_empty() { return stored == owner; }
@@ -245,7 +245,7 @@ pub(crate) fn may_mutate(c: &Cfg, sid: &str, owner: &str) -> bool {
         None => false,
     }
 }
-fn update_session(c: &Cfg, sid: &str, fields: &[(&str, Value)]) {
+pub(crate) fn update_session(c: &Cfg, sid: &str, fields: &[(&str, Value)]) {
     if fields.is_empty() { return; }
     ensure_schema(c);
     let x = conn(c);
@@ -260,7 +260,7 @@ fn update_session(c: &Cfg, sid: &str, fields: &[(&str, Value)]) {
     vals.push(sid.to_string().into());
     let _ = x.execute(&sql, rusqlite::params_from_iter(vals));
 }
-fn add_message(c: &Cfg, sid: &str, role: &str, content: &str, turn_id: &str) -> String {
+pub(crate) fn add_message(c: &Cfg, sid: &str, role: &str, content: &str, turn_id: &str) -> String {
     ensure_schema(c);
     let mid = uuid_hex();
     let x = conn(c);
@@ -281,7 +281,7 @@ fn add_event(c: &Cfg, sid: &str, kind: &str, name: &str, status: &str, text: &st
         params![uuid_hex(), sid, turn_id, kind, name, status, clip(text, 65536), clip(meta, 65536), seq, now(), sid]);
     seq
 }
-fn list_messages(c: &Cfg, sid: &str) -> Vec<Value> {
+pub(crate) fn list_messages(c: &Cfg, sid: &str) -> Vec<Value> {
     ensure_schema(c);
     let x = conn(c);
     let Ok(mut st) = x.prepare("SELECT rowid AS _rowid,* FROM chat_message WHERE session_id=? ORDER BY rowid ASC") else { return vec![] };
@@ -302,7 +302,7 @@ fn list_messages(c: &Cfg, sid: &str) -> Vec<Value> {
     }) else { return vec![] };
     rows.flatten().collect()
 }
-fn add_notification(c: &Cfg, kind: &str, title: &str, body: &str, agent: &str, sid: &str) -> Value {
+pub(crate) fn add_notification(c: &Cfg, kind: &str, title: &str, body: &str, agent: &str, sid: &str) -> Value {
     ensure_schema(c);
     let x = conn(c);
     let ts = now();
@@ -379,10 +379,10 @@ pub(crate) fn merged_settings(c: &Cfg) -> Value {
     for (k, v) in atlas_settings(c) { m.insert(k, json!(v)); }
     Value::Object(m)
 }
-fn default_permission_mode(c: &Cfg) -> String {
+pub(crate) fn default_permission_mode(c: &Cfg) -> String {
     normalize_mode(chat_settings(c).get("chat_permission_mode").map(|v| v.as_str()).unwrap_or(""), "approve_for_me")
 }
-fn session_permission_mode(c: &Cfg, row: &Value) -> String {
+pub(crate) fn session_permission_mode(c: &Cfg, row: &Value) -> String {
     let raw = row["permission_mode"].as_str().unwrap_or("").trim().to_lowercase();
     let m = legacy_mode(&raw);
     if PERMISSION_MODES.contains(&m) { m.to_string() } else { default_permission_mode(c) }
@@ -535,7 +535,7 @@ fn display_path(path: &str) -> String {
         format!("~/{rest}")
     } else { path.to_string() }
 }
-fn folder_info(path: &str) -> Value {
+pub(crate) fn folder_info(path: &str) -> Value {
     let name = FsPath::new(path).file_name().map(|n| n.to_string_lossy().to_string())
         .filter(|n| !n.is_empty()).unwrap_or_else(|| path.to_string());
     json!({"path": path, "name": name, "display": display_path(path)})
@@ -550,7 +550,7 @@ pub(crate) fn validate_folder(raw: &str) -> Result<String, String> {
     if !resolved.is_dir() { return Err("not a folder".into()); }
     Ok(resolved.display().to_string())
 }
-fn record_recent(c: &Cfg, owner: &str, path: &str) {
+pub(crate) fn record_recent(c: &Cfg, owner: &str, path: &str) {
     if path.is_empty() || path == "/" { return; }
     ensure_schema(c);
     let x = conn(c);
@@ -562,7 +562,7 @@ fn record_recent(c: &Cfg, owner: &str, path: &str) {
         "DELETE FROM chat_recent_folder WHERE owner=? AND path NOT IN (SELECT path FROM chat_recent_folder WHERE owner=? ORDER BY used_at DESC LIMIT 20)",
         params![owner, owner]);
 }
-fn recent_folders(c: &Cfg, owner: &str, limit: usize) -> Vec<String> {
+pub(crate) fn recent_folders(c: &Cfg, owner: &str, limit: usize) -> Vec<String> {
     ensure_schema(c);
     let x = conn(c);
     let mut out: Vec<String> = vec![];
@@ -588,7 +588,7 @@ fn recent_folders(c: &Cfg, owner: &str, limit: usize) -> Vec<String> {
     }
     existing
 }
-fn default_folder(c: &Cfg, owner: &str) -> String {
+pub(crate) fn default_folder(c: &Cfg, owner: &str) -> String {
     if let Some(first) = recent_folders(c, owner, 1).into_iter().next() { return first; }
     validate_folder(&home_dir()).unwrap_or_else(|_| home_dir())
 }
@@ -673,7 +673,7 @@ fn seed_seq(c: &Cfg, sid: &str) {
         if max > *cur { *cur = max; }
     }
 }
-fn notify_sessions_changed(sid: &str) {
+pub(crate) fn notify_sessions_changed(sid: &str) {
     publish_global(json!({"t": "sessions_changed", "sid": sid}));
 }
 
@@ -683,7 +683,7 @@ fn notify_sessions_changed(sid: &str) {
 fn norm_tool(tool: &str) -> String {
     tool.trim().to_lowercase().replace('-', "_").replace(' ', "_")
 }
-fn is_secret_path(path: &str) -> bool {
+pub(crate) fn is_secret_path(path: &str) -> bool {
     let p = path.replace('\\', "/");
     let seg: Vec<&str> = p.split('/').collect();
     for (i, part) in seg.iter().enumerate() {
@@ -858,7 +858,7 @@ fn list_rules(c: &Cfg) -> Vec<Value> {
             r
         }).collect()
 }
-fn match_rule(c: &Cfg, agent: &str, tool: &str, payload: &Value, cwd: &str) -> Option<Value> {
+pub(crate) fn match_rule(c: &Cfg, agent: &str, tool: &str, payload: &Value, cwd: &str) -> Option<Value> {
     if is_dangerous(payload) { return None; }
     let args = action_args(payload);
     let command = command_of(&args);
@@ -1661,7 +1661,7 @@ pub(crate) fn push_send_all(c: &Cfg, title: &str, body: &str, tag: &str, urgency
     }
     json!({"sent": sent, "pruned": pruned, "failed": failed})
 }
-fn push_notify_async(c: &Cfg, title: String, body: String, tag: String, urgency: &'static str, ttl: i64) {
+pub(crate) fn push_notify_async(c: &Cfg, title: String, body: String, tag: String, urgency: &'static str, ttl: i64) {
     if chat_settings(c).get("notifications_enabled").map(|v| v.as_str()) != Some("true") { return; }
     if push_subscriptions(c).is_empty() { return; }
     let cfg = c.clone();
@@ -1900,7 +1900,7 @@ fn display_name(agent: &str) -> &'static str {
         "opencode" => "OpenCode", "pi" => "Pi", "atlas" => "Atlas", _ => "Agent",
     }
 }
-fn agent_label(agent: &str) -> &'static str {
+pub(crate) fn agent_label(agent: &str) -> &'static str {
     match agent { "room" => "Multi-Chat", other => display_name(other) }
 }
 fn hermes_acp_available(exe: &str) -> bool {
@@ -3174,6 +3174,24 @@ pub(crate) fn pending_approvals(sid: &str) -> Vec<String> {
     live_existing(sid).map(|l| l.approvals.lock().unwrap().keys().cloned().collect())
         .unwrap_or_default()
 }
+pub(crate) fn is_cancelled(sid: &str) -> bool {
+    live_existing(sid).map(|l| l.cancel.load(Ordering::SeqCst)).unwrap_or(false)
+}
+pub(crate) fn pending_approval_details(sid: &str) -> Vec<Value> {
+    let Some(l) = live_existing(sid) else { return vec![] };
+    let guard = l.approvals.lock().unwrap();
+    guard.iter().map(|(id, entry)| {
+        let (tool, title, detail, _reason) = approval_summary(&entry.payload);
+        json!({"session_id": sid, "approval_id": id,
+               "tool": if entry.tool.is_empty() { tool } else { entry.tool.clone() },
+               "title": title, "detail": detail,
+               "expires_at": entry.expires_at})
+    }).collect()
+}
+pub(crate) fn pending_approval_details_all() -> Vec<Value> {
+    let sids: Vec<String> = registry().lock().unwrap().keys().cloned().collect();
+    sids.iter().flat_map(|sid| pending_approval_details(sid)).collect()
+}
 fn kill_group(pid: u32, sig: &str) {
     // No libc in this lane's deps; the system kill(1) signals the group
     // (spawn uses process_group(0), so pgid == pid).
@@ -3283,7 +3301,7 @@ pub(crate) async fn resolve_approval(c: &Cfg, sid: &str, request_id: &str, decis
         &entry.turn_id, frame["seq"].as_i64());
     true
 }
-struct TurnCtx {
+pub(crate) struct TurnCtx {
     cfg: Cfg,
     sid: String,
     turn_id: String,
@@ -3365,7 +3383,7 @@ impl TurnCtx {
             format!("atlas-approval-{}-{request_id}", self.sid),
             "high", (timeout as i64).max(30));
     }
-    fn handle(&mut self, ev: Ev) {
+    pub(crate) fn handle(&mut self, ev: Ev) {
         if !ev.ref_id.is_empty() && ev.ref_id != self.ref_seen {
             self.ref_seen = ev.ref_id.clone();
             update_session(&self.cfg, &self.sid, &[("agent_ref", json!(self.ref_seen))]);
@@ -3952,7 +3970,16 @@ async fn run_turn(c: &Cfg, sid: &str, queued: Queued) -> Value {
         ctx.ref_seen = new_ref;
     }
     let outcome = if agent == "atlas" {
-        Err("Atlas operator runtime is not part of the phase3 chat lane".to_string())
+        let op_turn = crate::operator::OperatorTurn {
+            session_id: sid.into(), turn_id: turn_id.clone(),
+            prompt: queued.prompt.clone(), cwd: cwd.clone(),
+            permission_mode: turn.mode.clone(),
+            model_pin: s(&row["model"]), lane: queued.lane.clone(),
+            owner: owner.clone(), attachments: queued.attachments.clone(),
+        };
+        let (status, error_text) =
+            crate::operator::run_operator_turn(c, &op_turn, &mut ctx).await;
+        Ok(Outcome { status, error_text, rc: None, saw_done: true })
     } else if !HARNESS.contains(&agent.as_str()) {
         Err(format!("unknown agent {agent}"))
     } else {
@@ -4146,13 +4173,12 @@ pub(crate) fn dispatch_message(c: &Cfg, sid: &str, body: &Value, owner: &str)
     let row = row.unwrap();
     let target_id = s(&row["id"]);
     let agent = s(&row["agent"]);
-    if agent == "atlas" {
-        return Err((501, "Atlas operator runtime is not part of the phase3 chat lane".into()));
-    }
     // Model lane updates picked while draft/history.
     let body_model = body["model"].as_str().unwrap_or("").trim().to_string();
     if !body_model.is_empty() {
-        if safe_arg(&body_model) && is_native_for(&agent, &body_model)
+        if safe_arg(&body_model)
+            && (is_native_for(&agent, &body_model)
+                || (agent == "atlas" && valid_atlas_model(&body_model)))
             && s(&row["model"]) != body_model {
             update_session(c, &target_id, &[("model", json!(body_model))]);
         }
@@ -4417,9 +4443,6 @@ async fn rewind_and_resend(c: &Cfg, sid: &str, owner: &str, target_id: &str,
                            new_text: &str) -> Result<Value, (u16, String)> {
     let row = session_row(c, sid).ok_or((404, "unknown session".to_string()))?;
     let agent = s(&row["agent"]);
-    if agent == "atlas" {
-        return Err((501, "Atlas operator runtime is not part of the phase3 chat lane".into()));
-    }
     let l = live(sid);
     l.deleting.store(true, Ordering::SeqCst);
     l.queue.lock().unwrap().clear();
@@ -4464,7 +4487,12 @@ async fn rewind_and_resend(c: &Cfg, sid: &str, owner: &str, target_id: &str,
                 new_ref = forked;
             }
         }
-        if mechanism == "fresh" && !prior.is_empty() {
+        if agent == "atlas" {
+            // Operator history lives in the transcript itself; the
+            // truncated rows are the context, no seed prompt needed.
+            mechanism = "atlas-rewind".into();
+            detail = "Atlas session rewound; surviving history stays in the transcript.".into();
+        } else if mechanism == "fresh" && !prior.is_empty() {
             mechanism = "fresh-seeded".into();
             detail = format!("{agent} cannot truncate a resumed session, so a fresh session was seeded with the surviving history as context.");
             harness_prompt = Some(seed_prompt(&prior, new_text));

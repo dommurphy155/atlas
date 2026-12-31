@@ -14,10 +14,10 @@
 //   itself uses the Rust voice sidecar with Python fallback. No new
 //   speech provider is introduced; failure maps to the same
 //   501 {fallback:"browser"} / 502 contract as Python.
-// * Operator tool-execution loop (loop.py/tools.py) is NOT ported:
-//   chat turns for the atlas agent remain a TODO for cutover. Undo
-//   kinds config/provider delegate to the Python tool executor via
-//   the same bridge; all other undo kinds run natively here.
+// * Operator tool-execution loop lives in operator.rs (native).
+//   Undo kinds config/provider from THIS route still delegate to the
+//   Python tool executor via the bridge; the operator tool path
+//   applies them natively.
 use crate::*;
 use axum::{body::Bytes, extract::DefaultBodyLimit, routing::patch};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -26,7 +26,7 @@ use sha2::Digest as _;
 // ---------------------------------------------------------------------
 // Schema (verbatim from services/atlas/store.py _SCHEMA)
 // ---------------------------------------------------------------------
-fn ensure_schema(c: &Cfg) {
+pub(crate) fn ensure_schema(c: &Cfg) {
     let x = conn(c);
     let _ = x.execute_batch(
         "CREATE TABLE IF NOT EXISTS atlas_memory (id TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'fact', text TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'global', source TEXT NOT NULL DEFAULT 'user_explicit', confidence REAL NOT NULL DEFAULT 1.0, pinned INTEGER NOT NULL DEFAULT 0, local_only INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, expires_at INTEGER NOT NULL DEFAULT 0, superseded_by TEXT NOT NULL DEFAULT '');
@@ -136,7 +136,7 @@ const SETTING_DEFAULTS: &[(&str, &str)] = &[
     ("atlas_kokoro_voice", "bm_george"), ("atlas_voice_speed", "1"),
     ("atlas_kokoro_blend_voice", ""), ("atlas_kokoro_blend_weight", "0"),
 ];
-fn get_settings(c: &Cfg) -> Map<String, Value> {
+pub(crate) fn get_settings(c: &Cfg) -> Map<String, Value> {
     ensure_schema(c);
     let mut out = Map::new();
     for (k, v) in SETTING_DEFAULTS {
@@ -151,7 +151,7 @@ fn get_settings(c: &Cfg) -> Map<String, Value> {
     }
     out
 }
-fn sget(s: &Map<String, Value>, k: &str) -> String {
+pub(crate) fn sget(s: &Map<String, Value>, k: &str) -> String {
     s.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string()
 }
 fn charset_ok(v: &str, extra: &str, max: usize) -> bool {
@@ -321,7 +321,7 @@ fn is_secret_path(v: &str) -> bool {
     lower.split('/').any(|p| matches!(p, ".ssh" | ".aws" | ".gnupg" | ".env" | "id_rsa" | "id_ed25519" | "credentials"))
         || lower.ends_with(".pem") || lower.ends_with(".key")
 }
-fn set_settings(c: &Cfg, values: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+pub(crate) fn set_settings(c: &Cfg, values: &Map<String, Value>) -> Result<Map<String, Value>, String> {
     let clean = validate_settings(values)?;
     ensure_schema(c);
     let x = conn(c);
@@ -333,7 +333,7 @@ fn set_settings(c: &Cfg, values: &Map<String, Value>) -> Result<Map<String, Valu
     }
     Ok(get_settings(c))
 }
-fn kill_switch_on(c: &Cfg) -> (bool, bool) {
+pub(crate) fn kill_switch_on(c: &Cfg) -> (bool, bool) {
     if matches!(envs("ATLAS_OPERATOR_KILL", "").trim(), "1" | "true" | "yes") {
         return (true, true);
     }
@@ -343,7 +343,7 @@ fn kill_switch_on(c: &Cfg) -> (bool, bool) {
 // ---------------------------------------------------------------------
 // Memory (store.py: secret scan refuses, never redacts-and-stores)
 // ---------------------------------------------------------------------
-fn secret_scan(text: &str) -> bool {
+pub(crate) fn secret_scan(text: &str) -> bool {
     let t = text;
     let lower = t.to_lowercase();
     for prefix in ["sk-", "nvapi-"] {
@@ -395,7 +395,7 @@ fn secret_scan(text: &str) -> bool {
     }
     false
 }
-fn redact_text(s: &str) -> String {
+pub(crate) fn redact_text(s: &str) -> String {
     if secret_scan(s) { "«redacted»".to_string() } else { s.chars().take(2000).collect() }
 }
 fn redact_args(args: &Value) -> String {
@@ -428,12 +428,12 @@ fn mem_row(c: &Cfg, sql: &str, arg: &str) -> Option<Value> {
         }))
     }).optional().ok().flatten()
 }
-const MEM_COLS: &str = "id, kind, text, scope, source, confidence, pinned, local_only, created_at, updated_at, expires_at, superseded_by";
-fn memory_get(c: &Cfg, mid: &str) -> Option<Value> {
+pub(crate) const MEM_COLS: &str = "id, kind, text, scope, source, confidence, pinned, local_only, created_at, updated_at, expires_at, superseded_by";
+pub(crate) fn memory_get(c: &Cfg, mid: &str) -> Option<Value> {
     ensure_schema(c);
     mem_row(c, &format!("SELECT {} FROM atlas_memory WHERE id = ?", MEM_COLS), mid)
 }
-fn memory_add(c: &Cfg, text: &str, kind: &str, scope: &str, source: &str,
+pub(crate) fn memory_add(c: &Cfg, text: &str, kind: &str, scope: &str, source: &str,
               confidence: f64, pinned: bool, local_only: bool) -> Result<Value, String> {
     let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(2000).collect();
     if text.is_empty() {
@@ -461,7 +461,7 @@ fn memory_add(c: &Cfg, text: &str, kind: &str, scope: &str, source: &str,
     ).map_err(|e| e.to_string())?;
     memory_get(c, &mid).ok_or_else(|| "memory insert failed".to_string())
 }
-fn memory_rows(c: &Cfg, sql: &str, limit: i64) -> Vec<Value> {
+pub(crate) fn memory_rows(c: &Cfg, sql: &str, limit: i64) -> Vec<Value> {
     ensure_schema(c);
     let x = conn(c);
     let Ok(mut st) = x.prepare(sql) else { return vec![] };
@@ -477,7 +477,7 @@ fn memory_rows(c: &Cfg, sql: &str, limit: i64) -> Vec<Value> {
     }) else { return vec![] };
     rs.filter_map(|r| r.ok()).collect()
 }
-fn memory_list(c: &Cfg, limit: i64) -> Vec<Value> {
+pub(crate) fn memory_list(c: &Cfg, limit: i64) -> Vec<Value> {
     let limit = limit.clamp(1, 500);
     memory_rows(c, &format!("SELECT {} FROM atlas_memory WHERE superseded_by = '' ORDER BY pinned DESC, updated_at DESC LIMIT ?", MEM_COLS), limit)
 }
@@ -485,7 +485,7 @@ fn tokens(s: &str) -> std::collections::HashSet<String> {
     s.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|t| t.len() >= 3).map(|t| t.to_string()).collect()
 }
-fn memory_search(c: &Cfg, query: &str, limit: i64) -> Vec<Value> {
+pub(crate) fn memory_search(c: &Cfg, query: &str, limit: i64) -> Vec<Value> {
     let limit = limit.clamp(1, 50) as usize;
     let q = tokens(query);
     let ts = now();
@@ -506,7 +506,7 @@ fn memory_search(c: &Cfg, query: &str, limit: i64) -> Vec<Value> {
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     scored.into_iter().take(limit).map(|(_, r)| r).collect()
 }
-fn memory_update(c: &Cfg, mid: &str, text: Option<&str>, kind: Option<&str>,
+pub(crate) fn memory_update(c: &Cfg, mid: &str, text: Option<&str>, kind: Option<&str>,
                  pinned: Option<bool>, local_only: Option<bool>) -> Result<Option<Value>, String> {
     ensure_schema(c);
     let Some(cur) = memory_get(c, mid) else { return Ok(None) };
@@ -542,13 +542,13 @@ fn memory_update(c: &Cfg, mid: &str, text: Option<&str>, kind: Option<&str>,
     }
     Ok(memory_get(c, mid))
 }
-fn memory_forget(c: &Cfg, mid: &str) -> Option<Value> {
+pub(crate) fn memory_forget(c: &Cfg, mid: &str) -> Option<Value> {
     ensure_schema(c);
     let cur = memory_get(c, mid)?;
     let _ = conn(c).execute("DELETE FROM atlas_memory WHERE id = ?", params![mid]);
     Some(cur)
 }
-fn memory_restore(c: &Cfg, row: &Value) -> Result<Value, String> {
+pub(crate) fn memory_restore(c: &Cfg, row: &Value) -> Result<Value, String> {
     ensure_schema(c);
     let id = row["id"].as_str().ok_or("memory row missing id")?;
     conn(c).execute(
@@ -580,18 +580,37 @@ fn audit_finish(c: &Cfg, aid: &str, decision: &str, approver: &str, result: &str
         "UPDATE operator_action SET decision = ?, approver = ?, result = ?, undo_id = ? WHERE id = ?",
         params![decision, approver, result.chars().take(4000).collect::<String>(), undo_id, aid]);
 }
-fn audit_list(c: &Cfg, limit: i64) -> Vec<Value> {
+pub(crate) fn audit_begin_full(c: &Cfg, session_id: &str, tool: &str, tier: i64,
+                               args: &Value, brain_provider: &str,
+                               brain_model: &str) -> String {
+    ensure_schema(c);
+    let aid = format!("op_{}", uid());
+    let _ = conn(c).execute(
+        "INSERT INTO operator_action (id, ts, session_id, brain_provider, brain_model, tool, args_redacted, tier, decision, before_hash) VALUES (?,?,?,?,?,?,?,?,'pending','')",
+        params![aid, now(), session_id, brain_provider, brain_model, tool,
+                redact_args(args), tier]);
+    aid
+}
+pub(crate) fn audit_finish_full(c: &Cfg, aid: &str, decision: &str,
+                                approver: &str, result: &str,
+                                after_hash: &str, undo_id: &str) {
+    let _ = conn(c).execute(
+        "UPDATE operator_action SET decision = ?, approver = ?, result = ?, after_hash = ?, undo_id = ? WHERE id = ?",
+        params![decision, approver, result.chars().take(4000).collect::<String>(),
+                after_hash, undo_id, aid]);
+}
+pub(crate) fn audit_list(c: &Cfg, limit: i64) -> Vec<Value> {
     ensure_schema(c);
     rows_json(c, &format!(
         "SELECT * FROM operator_action ORDER BY ts DESC, rowid DESC LIMIT {}", limit.clamp(1, 500)))
 }
-fn undo_list(c: &Cfg, limit: i64) -> Vec<Value> {
+pub(crate) fn undo_list(c: &Cfg, limit: i64) -> Vec<Value> {
     ensure_schema(c);
     rows_json(c, &format!(
         "SELECT id, ts, session_id, kind, label, applied_at FROM atlas_undo ORDER BY ts DESC, rowid DESC LIMIT {}",
         limit.clamp(1, 100)))
 }
-fn undo_peek(c: &Cfg, undo_id: &str) -> Option<Value> {
+pub(crate) fn undo_peek(c: &Cfg, undo_id: &str) -> Option<Value> {
     ensure_schema(c);
     let x = conn(c);
     let row = if undo_id.is_empty() {
@@ -617,7 +636,7 @@ fn consent_list(c: &Cfg) -> Vec<Value> {
 fn consent_for(c: &Cfg, provider: &str) -> Option<Value> {
     consent_list(c).into_iter().find(|r| r["provider"].as_str() == Some(provider))
 }
-fn today_string() -> String {
+pub(crate) fn today_string() -> String {
     // Civil-from-days (UTC; Python uses localtime, VPS runs UTC).
     let days = now().div_euclid(86400);
     let z = days + 719468;
@@ -632,7 +651,7 @@ fn today_string() -> String {
     let y = if m <= 2 { y + 1 } else { y };
     format!("{:04}-{:02}-{:02}", y, m, d)
 }
-fn usage_today(c: &Cfg) -> Value {
+pub(crate) fn usage_today(c: &Cfg) -> Value {
     ensure_schema(c);
     let day = today_string();
     let x = conn(c);
@@ -642,7 +661,7 @@ fn usage_today(c: &Cfg) -> Value {
         .unwrap_or((0, 0.0, 0));
     json!({"day": day, "tokens": tokens, "cost_usd": cost, "turns": turns})
 }
-fn route_state(c: &Cfg, provider: &str, model: &str) -> Value {
+pub(crate) fn route_state(c: &Cfg, provider: &str, model: &str) -> Value {
     ensure_schema(c);
     let rows = rows_json(c, &format!(
         "SELECT * FROM atlas_brain_route WHERE provider = '{}' AND model = '{}'",
@@ -657,25 +676,28 @@ fn route_state(c: &Cfg, provider: &str, model: &str) -> Value {
 // Brain router (brain.py choose/gather, catalogue-cache backed)
 // ---------------------------------------------------------------------
 #[derive(Clone)]
-struct Cand {
-    provider: String, model: String, tier: String, cost_class: String,
-    prompt_price: Option<f64>, completion_price: Option<f64>,
-    context_length: i64, tool_evidence: String, score_hint: f64,
-    catalogue_rank: usize, modalities: Vec<String>,
-    reason: String, excluded: String,
+pub(crate) struct Cand {
+    pub(crate) provider: String, pub(crate) model: String,
+    pub(crate) tier: String, pub(crate) cost_class: String,
+    pub(crate) prompt_price: Option<f64>,
+    pub(crate) completion_price: Option<f64>,
+    pub(crate) context_length: i64, pub(crate) tool_evidence: String,
+    pub(crate) score_hint: f64, pub(crate) catalogue_rank: usize,
+    pub(crate) modalities: Vec<String>,
+    pub(crate) reason: String, pub(crate) excluded: String,
 }
 impl Cand {
-    fn cost_label(&self) -> &'static str {
+    pub(crate) fn cost_label(&self) -> &'static str {
         match self.cost_class.as_str() {
             "free" => "Free", "keyless" => "Free · no key",
             "local" => "Local · free", "paid" => "Paid",
             _ => "Price unknown",
         }
     }
-    fn is_paid_boundary(&self) -> bool {
+    pub(crate) fn is_paid_boundary(&self) -> bool {
         self.cost_class == "paid" || self.cost_class == "unknown"
     }
-    fn estimate_cost(&self, input: i64, output: i64) -> Option<f64> {
+    pub(crate) fn estimate_cost(&self, input: i64, output: i64) -> Option<f64> {
         if matches!(self.cost_class.as_str(), "free" | "keyless" | "local") {
             return Some(0.0);
         }
@@ -684,7 +706,7 @@ impl Cand {
             _ => None,
         }
     }
-    fn public(&self) -> Value {
+    pub(crate) fn public(&self) -> Value {
         json!({"provider": self.provider, "model": self.model, "tier": self.tier,
                "cost_class": self.cost_class, "cost_label": self.cost_label(),
                "reason": if self.reason.is_empty() { &self.excluded } else { &self.reason },
@@ -694,7 +716,7 @@ impl Cand {
     }
 }
 // (slug, tier, requires_key, key_prefix, key_file relative to data root, env override)
-const PROVIDERS: &[(&str, &str, bool, &str, &str, &str)] = &[
+pub(crate) const PROVIDERS: &[(&str, &str, bool, &str, &str, &str)] = &[
     ("openrouter", "free", true, "sk-", "openrouter_data/openroute_keys.txt", "ATLAS_OPENROUTER_KEYS_FILE"),
     ("nvidia", "free", true, "nvapi-", "nvda_data/keys.txt", "ATLAS_NV_KEYS_FILE"),
     ("dahl", "free", true, "dahl_", "dahl_data/keys.txt", "ATLAS_DAHL_KEYS_FILE"),
@@ -715,7 +737,7 @@ const PROVIDERS: &[(&str, &str, bool, &str, &str, &str)] = &[
 fn data_root(c: &Cfg) -> PathBuf {
     std::env::var("ATLAS_DATA_DIR").map(PathBuf::from).unwrap_or_else(|_| c.root.join("data"))
 }
-fn enabled_keys(c: &Cfg, slug: &str) -> i64 {
+pub(crate) fn enabled_keys(c: &Cfg, slug: &str) -> i64 {
     // Counts only; key values never leave this function.
     let Some((_, _, _, prefix, rel, env_key)) = PROVIDERS.iter().find(|p| p.0 == slug) else { return 0 };
     let path = if !env_key.is_empty() && !envs(env_key, "").is_empty() {
@@ -731,14 +753,14 @@ fn enabled_keys(c: &Cfg, slug: &str) -> i64 {
             && (prefix.is_empty() || s.starts_with(prefix)))
         .count() as i64
 }
-fn price_of(v: &Value) -> Option<f64> {
+pub(crate) fn price_of(v: &Value) -> Option<f64> {
     match v {
         Value::Number(n) => n.as_f64(),
         Value::String(s) if !s.is_empty() => s.parse().ok(),
         _ => None,
     }
 }
-fn catalogue_items(c: &Cfg, provider: &str) -> Vec<Value> {
+pub(crate) fn catalogue_items(c: &Cfg, provider: &str) -> Vec<Value> {
     // .cache/{provider}_models.json + meta, 6h TTL (atlas/bin/models.py).
     let dir = c.root.join(".cache");
     let meta: Value = std::fs::read_to_string(dir.join(format!("{}_models.meta.json", provider)))
@@ -771,7 +793,7 @@ fn catalogue_items(c: &Cfg, provider: &str) -> Vec<Value> {
     items.sort_by(|a, b| score(b).partial_cmp(&score(a)).unwrap_or(std::cmp::Ordering::Equal));
     items
 }
-fn local_model(c: &Cfg) -> (String, String) {
+pub(crate) fn local_model(c: &Cfg) -> (String, String) {
     // (base_url, model) from env or data/local_data/config.json slots.
     let mut base = envs("ATLAS_LOCAL_BASE_URL", "");
     let mut model = envs("ATLAS_LOCAL_MODEL", "");
@@ -1006,7 +1028,15 @@ fn parse_pin(pin: &str) -> Option<(String, String)> {
         && model.chars().all(|c| c.is_ascii_alphanumeric() || "._:/@+~[]-".contains(c));
     if pok && mok { Some((provider, model)) } else { None }
 }
-fn brain_choose(c: &Cfg, lane: &str, pin: &str) -> Value {
+pub(crate) struct BrainChoiceFull {
+    pub(crate) chain: Vec<Cand>,
+    pub(crate) paid_boundary: Option<Cand>,
+    pub(crate) public: Value,
+}
+pub(crate) fn brain_choose(c: &Cfg, lane: &str, pin: &str) -> Value {
+    brain_choose_full(c, lane, pin).public
+}
+pub(crate) fn brain_choose_full(c: &Cfg, lane: &str, pin: &str) -> BrainChoiceFull {
     let settings = get_settings(c);
     let usage = usage_today(c);
     let policy = sget(&settings, "atlas_brain_policy");
@@ -1100,11 +1130,12 @@ fn brain_choose(c: &Cfg, lane: &str, pin: &str) -> Value {
                     boundary = Some(pe);
                     chain = vec![];
                 } else {
-                    return json!({"provider": "", "model": "", "tier": "",
+                    return BrainChoiceFull { chain: vec![], paid_boundary: None,
+                        public: json!({"provider": "", "model": "", "tier": "",
                         "cost_label": "", "cost_class": "",
                         "reason": format!("pinned brain {} unavailable: {}", pin, pe.excluded),
                         "available": false, "lane": lane, "policy": policy,
-                        "kill_switch": kill, "chain": [], "paid_boundary": null});
+                        "kill_switch": kill, "chain": [], "paid_boundary": null}) };
                 }
             } else {
                 let (tier, cost) = if provider == "local" {
@@ -1145,7 +1176,7 @@ fn brain_choose(c: &Cfg, lane: &str, pin: &str) -> Value {
         };
     }
     let sel = chain.first();
-    json!({
+    let public = json!({
         "provider": sel.map(|s| s.provider.clone()).unwrap_or_default(),
         "model": sel.map(|s| s.model.clone()).unwrap_or_default(),
         "tier": sel.map(|s| s.tier.clone()).unwrap_or_default(),
@@ -1155,10 +1186,11 @@ fn brain_choose(c: &Cfg, lane: &str, pin: &str) -> Value {
         "available": sel.is_some(), "lane": lane, "policy": policy,
         "kill_switch": kill,
         "chain": chain.iter().map(|x| x.public()).collect::<Vec<_>>(),
-        "paid_boundary": boundary.map(|b| b.public()),
-    })
+        "paid_boundary": boundary.as_ref().map(|b| b.public()),
+    });
+    BrainChoiceFull { chain, paid_boundary: boundary, public }
 }
-fn brain_configured(c: &Cfg) -> bool {
+pub(crate) fn brain_configured(c: &Cfg) -> bool {
     if kill_switch_on(c).0 {
         return false;
     }
@@ -1774,7 +1806,7 @@ async fn undo_list_h(State(app): State<App>, h: HeaderMap, ci: ConnectInfo<Socke
     Json(json!({"undo": undo_list(&app.cfg, limit)})).into_response()
 }
 
-fn undo_apply_native(c: &Cfg, entry: &Value) -> Result<(), String> {
+pub(crate) fn undo_apply_native(c: &Cfg, entry: &Value) -> Result<(), String> {
     let kind = entry["kind"].as_str().unwrap_or("");
     let payload = &entry["payload"];
     match kind {

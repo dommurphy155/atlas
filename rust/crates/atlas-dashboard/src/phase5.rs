@@ -785,6 +785,57 @@ async fn room_list(State(app): State<App>, h: HeaderMap, ci: ConnectInfo<SocketA
     let page: Vec<Value> = rooms.into_iter().skip(offset).take(limit).collect();
     ok_json(json!({"rooms": page, "total": total}))
 }
+pub(crate) fn list_rooms_pub(cfg: &Cfg, owner: &str) -> Vec<Value> {
+    list_rooms_impl(cfg, owner, "", false)
+}
+pub(crate) fn post_human_pub(cfg: &Cfg, owner: &str, room_id: &str,
+                             content: &str, mentions: &[String])
+    -> Result<Value, String> {
+    if get_room_row(cfg, owner, room_id).is_none() {
+        return Err("Room not found".into());
+    }
+    Ok(post_human(cfg, room_id, content, mentions, &[], mentions, ""))
+}
+pub(crate) fn harness_apply_start(cfg: &Cfg, harness: &str,
+                                  install_missing: bool)
+    -> Result<Value, String> {
+    // harness_service.start_install shape, shared install_state.
+    {
+        let mut state = install_state().lock().unwrap();
+        if state.get("running").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let running = state.get("harness").and_then(|v| v.as_str())
+                .unwrap_or("").to_string();
+            return Ok(json!({"ok": false,
+                "error": format!("{running} is already running"),
+                "state": state.clone()}));
+        }
+        *state = json!({"running": true, "harness": harness, "log": "",
+            "ok": Value::Null, "started": now() as f64, "finished": 0.0});
+    }
+    let cfg2 = cfg.clone();
+    let harness2 = harness.to_string();
+    std::thread::spawn(move || {
+        let res = py_json(&cfg2, PY_HARNESS,
+            &[root(&cfg2).to_string_lossy().into_owned(), "apply".into(),
+              harness2, if install_missing { "1".into() } else { "0".into() }],
+            1800);
+        let (ok, log) = match res {
+            Ok(v) => (v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false),
+                      v.get("log").and_then(|x| x.as_str()).unwrap_or("").to_string()),
+            Err(_) => (false, "install failed".to_string()),
+        };
+        let mut state = install_state().lock().unwrap();
+        if let Some(o) = state.as_object_mut() {
+            o.insert("running".into(), json!(false));
+            o.insert("ok".into(), json!(ok));
+            o.insert("log".into(), json!(log));
+            o.insert("finished".into(), json!(now() as f64));
+        }
+    });
+    audit(cfg, "harness_apply_started", "", "", harness);
+    let state = install_state().lock().unwrap().clone();
+    Ok(json!({"ok": true, "started": true, "harness": harness, "state": state}))
+}
 fn list_rooms_impl(cfg: &Cfg, owner: &str, query: &str, archived: bool) -> Vec<Value> {
     room_schema(cfg);
     let mut rooms: Vec<Value> = if query.trim().len() >= 2 {
@@ -2921,7 +2972,7 @@ from dashboard.api.services import runtime_service
 import json
 print(json.dumps(runtime_service.action(sys.argv[2])))
 "#;
-fn runtime_action(cfg: &Cfg, action: &str) -> Value {
+pub(crate) fn runtime_action(cfg: &Cfg, action: &str) -> Value {
     if !["start", "stop", "restart"].contains(&action) {
         return json!({"ok": false, "message": format!("action not allowed: {action}")});
     }
