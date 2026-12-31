@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -98,24 +99,64 @@ def _cache_meta_path(repo_root: Path, provider: str) -> Path:
     return repo_root / CACHE_DIR_NAME / f"{provider}_models.meta.json"
 
 
+# In-process memo for load_cached, keyed by the cache files' identity
+# (mtime_ns + size of data and meta). The dashboard re-read and re-parsed
+# the multi-MB catalogue JSON on every operator turn / picker open /
+# attachment check; with the memo those are two stat() calls. TTL and
+# require_full are still evaluated per call from the memoised meta, and
+# any rewrite of either file changes the stamp and forces a re-read.
+# Model is frozen; its dict/list fields are shared between calls and
+# must be treated as read-only (every current caller only reads).
+_LOAD_MEMO: dict[str, tuple[tuple, float, bool, list[Model]]] = {}
+_LOAD_MEMO_LOCK = threading.Lock()
+
+
+def _cache_stamp(path: Path, meta_path: Path) -> tuple | None:
+    try:
+        a, b = path.stat(), meta_path.stat()
+    except OSError:
+        return None
+    return (a.st_mtime_ns, a.st_size, b.st_mtime_ns, b.st_size)
+
+
 def load_cached(repo_root: Path, provider: str, ttl: int = CACHE_TTL_SECONDS,
                 require_full: bool = False) -> list[Model] | None:
     path = _cache_path(repo_root, provider)
     meta_path = _cache_meta_path(repo_root, provider)
-    if not path.exists() or not meta_path.exists():
+    stamp = _cache_stamp(path, meta_path)
+    if stamp is None:
         return None
+    with _LOAD_MEMO_LOCK:
+        hit = _LOAD_MEMO.get(str(path))
+    if hit is not None and hit[0] == stamp:
+        _, fetched_at, full, models = hit
+        if time.time() - fetched_at > ttl:
+            return None
+        if require_full and not full:
+            return None
+        return list(models)
     try:
         meta = json.loads(meta_path.read_text())
-        if time.time() - meta.get("fetched_at", 0) > ttl:
+        fetched_at = meta.get("fetched_at", 0)
+        if time.time() - fetched_at > ttl:
             return None
         # Older caches stored only the free-filtered list, so the
         # "all" catalogue could never show a paid model (swarm4).
         # A full-list request must refetch rather than trust them.
         if require_full and not meta.get("full"):
             return None
-        return [Model(**m) for m in json.loads(path.read_text())]
+        models = [Model(**m) for m in json.loads(path.read_text())]
     except Exception:
         return None
+    # Re-stat: only memoise when the files are still the ones we stamped,
+    # so a concurrent save_cache cannot pin stale models to a fresh stamp.
+    if _cache_stamp(path, meta_path) == stamp:
+        with _LOAD_MEMO_LOCK:
+            if len(_LOAD_MEMO) > 64:  # tmp roots in tests; providers are ~15
+                _LOAD_MEMO.clear()
+            _LOAD_MEMO[str(path)] = (stamp, fetched_at, bool(meta.get("full")),
+                                     models)
+    return list(models)
 
 
 def save_cache(repo_root: Path, provider: str, models: list[Model]) -> None:
@@ -127,6 +168,8 @@ def save_cache(repo_root: Path, provider: str, models: list[Model]) -> None:
     meta_path.write_text(json.dumps(
         {"fetched_at": int(time.time()), "provider": provider, "full": True},
         indent=2))
+    with _LOAD_MEMO_LOCK:
+        _LOAD_MEMO.pop(str(path), None)
 
 
 # ---------------------------------------------------------------------------

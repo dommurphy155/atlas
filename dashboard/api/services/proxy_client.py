@@ -5,6 +5,8 @@ Dashboard is independent: if the proxy is down this returns a clean
 """
 from __future__ import annotations
 
+import copy
+import threading
 import time
 
 import httpx
@@ -71,8 +73,54 @@ def reachable(timeout: float = 1.0) -> bool:
     return data is not None
 
 
+# Short-TTL dedup cache for the two hot polls. /health/keys is ~215KB of
+# per-key detail and live_summary() + key_health() are called back-to-back
+# by overview/analytics/monitor (and polled every few seconds by several
+# pages), so each poll used to fetch+parse that payload two or more times
+# (~14ms a fetch). A 2s TTL collapses a poll burst into one fetch; the
+# data is display/sample state, and reachable() stays uncached for
+# fail-fast chat. Fetches run under the lock so concurrent callers dedup
+# onto one in-flight fetch instead of stampeding; the lock is therefore
+# held for at most the client timeout, and waiters get the cached result
+# (including a cached failure) rather than each hanging in turn.
+_CACHE_TTL_SECONDS = 2.0
+_cache_lock = threading.RLock()
+_cache: dict[str, tuple[float, object]] = {}
+
+
+def _reset_caches() -> None:
+    """Drop cached live state (tests; also a manual freshness lever)."""
+    with _cache_lock:
+        _cache.clear()
+
+
+def _cached(key: str, fetch):
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit is not None and time.monotonic() < hit[0]:
+            return hit[1]
+        value = fetch()
+        _cache[key] = (time.monotonic() + _CACHE_TTL_SECONDS, value)
+        return value
+
+
+def _key_health_cached() -> dict | None:
+    return _cached("key_health", lambda: _get_data("/health/keys"))
+
+
 def key_health() -> dict | None:
-    return _get_data("/health/keys")
+    """Per-key detail, deduped within the TTL window above.
+
+    Returns a shallow copy (top level + keys list); nested per-key dicts
+    are shared with the cache and must be treated as read-only.
+    """
+    value = _key_health_cached()
+    if not isinstance(value, dict):
+        return value
+    out = dict(value)
+    if isinstance(out.get("keys"), list):
+        out["keys"] = list(out["keys"])
+    return out
 
 
 def stats() -> dict | None:
@@ -88,9 +136,15 @@ def live_summary() -> dict:
 
     Deliberately omits per-key detail: the overview polls every few seconds and
     1000+ key records per poll is wasted bandwidth. /health/keys serves detail.
+    Cached for the same short TTL as key_health() (see above), sharing its
+    /health/keys fetch; checked_at is when the cached sample was taken.
     """
+    return copy.deepcopy(_cached("live_summary", _live_summary_uncached))
+
+
+def _live_summary_uncached() -> dict:
     h, err = _get("/health")
-    kh = _get_data("/health/keys")
+    kh = _key_health_cached()
     root = root_info()
     reachable = h is not None
     h = h if isinstance(h, dict) else {}
