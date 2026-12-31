@@ -17,8 +17,10 @@ is a T3 approval for the user to perform/approve separately).
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -152,6 +154,115 @@ def _tokens(text: str) -> set[str]:
     return {t for t in re.findall(r"[a-z0-9]{3,}", (text or "").lower())}
 
 
+# ---------------------------------------------------------------------------
+# Rust vault-search scoring (phase 5) — flag off by default, Python fallback
+#
+# ATLAS_RUST_VAULT_SEARCH=1 swaps the token-overlap scoring in search()
+# for one spawn of the atlas-cli-helper `vaultsearch` subcommand
+# (rust/crates/atlas-cli-helper), which reproduces _tokens + overlap +
+# title boost + the stable ranking exactly, or declines with
+# {"__fallback__": true} for text it cannot reproduce bit-for-bit (a
+# char whose lowercase contains an ASCII alphanumeric, e.g. İ/K).
+# Anything else — flag off (no spawn, no stat), a small chunk set (spawn
+# + payload would eat the win; the operator-memory search in store.py is
+# the same shape but capped at 1,000 small rows, so it stays Python),
+# binary missing, timeout, non-zero exit, malformed/shape-mismatched
+# hits — also falls back, so results are identical either way and
+# rollback is flag off. ATLAS_RUST_CLI_HELPER_BIN overrides the binary
+# (same helper as phases 3-4); default <repo>/rust/bin/atlas-cli-helper.
+# Rows travel length-prefixed raw UTF-8 (payload build is memcpy-speed,
+# no JSON escaping of chunk text); snippet/citation building stays
+# here. Env is read on every call.
+# ---------------------------------------------------------------------------
+
+RUST_VAULT_FLAG_ENV = "ATLAS_RUST_VAULT_SEARCH"
+RUST_VAULT_BIN_ENV = "ATLAS_RUST_CLI_HELPER_BIN"
+_RUST_VAULT_TIMEOUT_S = 10.0
+_RUST_VAULT_MIN_CHARS = 65_536
+
+
+def _rust_vault_binary() -> Path:
+    override = os.environ.get(RUST_VAULT_BIN_ENV, "")
+    if override:
+        return Path(override)
+    # dashboard/api/services/atlas/vault.py -> repo root is parents[4].
+    repo = Path(__file__).resolve().parents[4]
+    name = "atlas-cli-helper.exe" if os.name == "nt" else "atlas-cli-helper"
+    return repo / "rust" / "bin" / name
+
+
+def _search_rows_rust(
+    query: str, rows: list[dict[str, Any]], limit: int, q: set[str]
+) -> list[dict[str, Any]] | None:
+    """Ranked rows from the Rust helper, or None to score in Python."""
+    if os.environ.get(RUST_VAULT_FLAG_ENV, "0") != "1":
+        return None
+    total_chars = sum(
+        len(row["path"]) + len(row["heading"]) + len(row["chunk"])
+        for row in rows
+    )
+    if total_chars < _RUST_VAULT_MIN_CHARS:
+        return None
+    try:
+        query_b = (query or "").encode("utf-8")
+        parts = [
+            f"vaultsearch {limit} {len(query_b)} {len(rows)}\n".encode(),
+            query_b,
+        ]
+        for row in rows:
+            path_b = row["path"].encode("utf-8")
+            heading_b = row["heading"].encode("utf-8")
+            chunk_b = row["chunk"].encode("utf-8")
+            parts.append(
+                f"{len(path_b)} {len(heading_b)} {len(chunk_b)}\n".encode())
+            parts.extend((path_b, heading_b, chunk_b))
+        payload = b"".join(parts)
+    except (UnicodeEncodeError, AttributeError, TypeError):
+        return None  # e.g. surrogateescape paths stay on Python
+    try:
+        proc = subprocess.run(
+            [str(_rust_vault_binary()), "vaultsearch"],
+            input=payload,
+            capture_output=True,
+            timeout=_RUST_VAULT_TIMEOUT_S,
+        )
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        row = json.loads(proc.stdout.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(row, dict) or set(row) != {"hits"}:
+        return None  # includes the helper's {"__fallback__": true}
+    hits = row["hits"]
+    if not isinstance(hits, list) or len(hits) > limit:
+        return None
+    max_score = len(q) + 3
+    seen: set[int] = set()
+    ranked: list[dict[str, Any]] = []
+    prev_score: int | None = None
+    for hit in hits:
+        if not isinstance(hit, list) or len(hit) != 2:
+            return None
+        idx, score = hit
+        if (
+            not isinstance(idx, int) or isinstance(idx, bool)
+            or not isinstance(score, int) or isinstance(score, bool)
+            or not 0 <= idx < len(rows)
+            or idx in seen
+            or not 0 <= score <= max_score
+            or (q and score == 0)  # zero-overlap rows are skipped
+            or (prev_score is not None and score > prev_score)
+        ):
+            return None
+        seen.add(idx)
+        prev_score = score
+        ranked.append(rows[idx])
+    return ranked
+
+
 def search(query: str, limit: int = 8) -> dict[str, Any]:
     """Token-overlap search over indexed chunks with citations.
 
@@ -167,17 +278,20 @@ def search(query: str, limit: int = 8) -> dict[str, Any]:
     with db.connect() as conn:
         rows = [dict(r) for r in conn.execute(
             "SELECT path, heading, chunk FROM atlas_vault_chunk LIMIT 20000")]
-    scored: list[tuple[float, dict[str, Any]]] = []
-    for row in rows:
-        overlap = len(q & _tokens(row["chunk"] + " " + row["heading"]
-                                   + " " + row["path"]))
-        if q and overlap == 0:
-            continue
-        title_boost = 3.0 if q & _tokens(row["path"]) else 0.0
-        scored.append((overlap + title_boost, row))
-    scored.sort(key=lambda pair: pair[0], reverse=True)
+    ranked = _search_rows_rust(query, rows, limit, q)
+    if ranked is None:
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for row in rows:
+            overlap = len(q & _tokens(row["chunk"] + " " + row["heading"]
+                                       + " " + row["path"]))
+            if q and overlap == 0:
+                continue
+            title_boost = 3.0 if q & _tokens(row["path"]) else 0.0
+            scored.append((overlap + title_boost, row))
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        ranked = [row for _score, row in scored[:limit]]
     results = []
-    for _score, row in scored[:limit]:
+    for row in ranked:
         snippet = " ".join(row["chunk"].split())[:600]
         results.append({"path": row["path"], "heading": row["heading"],
                         "snippet": snippet,

@@ -1,0 +1,16 @@
+[package]
+name = "atlas-proxy-sse"
+version = "0.1.0"
+edition = "2021"
+description = "Atlas proxy SSE shadow analyzer (stdlib only, Python fallback)"
+license = "MIT"
+
+# Deliberately no [dependencies]: stdlib only, so the installer can
+# build it offline with a bare cargo/rustc and no crates.io access.
+[lib]
+name = "atlas_proxy_sse"
+path = "src/lib.rs"
+
+[[bin]]
+name = "atlas-proxy-sse"
+path = "src/main.rs"

@@ -106,6 +106,12 @@ fi
 "$REPO_ROOT/.venv/bin/python" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
 "$REPO_ROOT/.venv/bin/python" -m pip install --quiet -r "$REPO_ROOT/requirements.txt" || { echo "[!] pip install failed"; exit 1; }
 
+# ---- Optional Rust sidecars (best-effort; Python fallback is identical)
+# Builds only if cargo is present, never fails the install, and the
+# sidecar stays feature-flagged off (ATLAS_RUST_VOICE_SIDECAR) until
+# explicitly enabled. See rust/README.md.
+bash "$REPO_ROOT/scripts/build_rust_sidecars.sh" || true
+
 # ---- Run the wizard
 cd "$REPO_ROOT"
 exec "$REPO_ROOT/.venv/bin/python" -m setup.wizard

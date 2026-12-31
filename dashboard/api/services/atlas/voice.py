@@ -67,6 +67,7 @@ import wave
 from pathlib import Path
 from typing import Any
 
+from . import rust_sidecar
 from . import store as atlas_store
 
 # STT decisions are logged with provider/model/latency + audio
@@ -718,18 +719,12 @@ def _audio_stats(samples: Any) -> dict[str, float]:
             "peak": round(float(np.max(np.abs(x))), 4)}
 
 
-def _condition_audio(samples: Any) -> Any:
-    """Make real-room audio legible to Moonshine/Whisper.
+def _condition_audio_python(samples: Any) -> Any:
+    """Python reference for _condition_audio (see its docstring).
 
-    iPad speech arrives quiet, DC-offset, rumbly and clipped at
-    the edges by VAD — tiny Moonshine simply missed it. Steps, all
-    numpy: DC removal, FFT highpass (50-90Hz ramp; hum/rumble
-    gone, voice fundamentals untouched), peak-normalise
-    quiet audio only (capped gain so hiss is not pumped into fake
-    speech; near-silence left alone), attenuate clipping, and pad
-    250ms silence both ends so first/last syllables survive the
-    encoder's edge effects. Non-array input (ffmpeg missing ->
-    BytesIO for whisper's own decoder) passes through untouched."""
+    This is the automatic fallback for the Rust voice sidecar and
+    the exact pre-Rust behaviour: flag off, sidecar down or any
+    malformed Rust reply lands here with identical output/API."""
     try:
         import numpy as np
     except ImportError:
@@ -753,6 +748,32 @@ def _condition_audio(samples: Any) -> Any:
     elif 0.0015 < peak < 0.45:
         x *= min(0.9 / peak, 40.0)
     return x
+
+
+def _condition_audio(samples: Any) -> Any:
+    """Make real-room audio legible to Moonshine/Whisper.
+
+    iPad speech arrives quiet, DC-offset, rumbly and clipped at
+    the edges by VAD — tiny Moonshine simply missed it. Steps:
+    DC removal, FFT highpass (50-90Hz ramp; hum/rumble gone, voice
+    fundamentals untouched), peak-normalise quiet audio only
+    (capped gain so hiss is not pumped into fake speech;
+    near-silence left alone), attenuate clipping, and pad 250ms
+    silence both ends so first/last syllables survive the
+    encoder's edge effects. Non-array input (ffmpeg missing ->
+    BytesIO for whisper's own decoder) passes through untouched.
+
+    With ATLAS_RUST_VOICE_SIDECAR=1 the Rust sidecar runs the same
+    algorithm (rust/README.md); the flag defaults off, and any
+    sidecar failure falls back to _condition_audio_python, so the
+    API and output are identical either way."""
+    try:
+        import numpy as np
+    except ImportError:
+        return samples
+    if not isinstance(samples, np.ndarray) or samples.size == 0:
+        return samples
+    return rust_sidecar.condition_audio(samples, _condition_audio_python)
 
 
 def _prepare_samples(audio: bytes, pcm16: bool,

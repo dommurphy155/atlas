@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 
+from . import rust_cli
 from .common import *  # noqa: F401,F403
 from .common import (
     _CONVERSATION_ROLES,
@@ -80,11 +81,16 @@ def _pi_meta(path: Path) -> dict[str, Any] | None:
 
 def _discover_pi(budget: int = 0) -> list[dict[str, Any]]:
     newest: dict[str, dict[str, Any]] = {}
-    for path in _newest_files(_pi_files(), budget):
-        try:
-            meta = _pi_meta(path)
-        except Exception:  # noqa: BLE001
-            continue
+    files = _newest_files(_pi_files(), budget)
+    metas = rust_cli.meta_batch("pi", [(p, "") for p in files])
+    for index, path in enumerate(files):
+        if metas is not None:
+            meta = metas[index]
+        else:
+            try:
+                meta = _pi_meta(path)
+            except Exception:  # noqa: BLE001
+                continue
         if meta is None:
             continue
         sid = meta["id"]

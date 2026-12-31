@@ -116,3 +116,7 @@ dashboard/chat-workspace/plan/
 dashboard/ai_complaints/
 .freebuff/
 .ruff_cache/
+
+# Rust sidecar build output (source in rust/, binary rebuilt by installer)
+rust/target/
+rust/bin/
