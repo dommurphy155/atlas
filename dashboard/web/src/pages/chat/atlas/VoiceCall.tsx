@@ -359,7 +359,7 @@ export default function VoiceCall({
             <button
               type="button"
               className="atlas-call-btn start"
-              aria-label="Start call"
+              aria-label="Start call" data-atlas-call
               onClick={() => void voice.startCall()}
             >
               <Phone size={22} strokeWidth={1.75} aria-hidden="true" />

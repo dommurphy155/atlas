@@ -101,9 +101,26 @@ let activeCalls = 0;
    the restart carries user activation. force=true (endCall)
    clears stale phase holds; a plain resume still respects a
    speaking/recording phase from another pane. */
-export function stopWakeForCall(): void {
-  try { window.dispatchEvent(new window.CustomEvent("atlas:wake-stop")); }
-  catch { /* wake is best-effort */ }
+export function stopWakeForCall(): Promise<void> {
+  /* Resolves when wake SR has actually released the mic (ack from
+     wake.ts after abort), bounded so a wedged recognizer cannot
+     block the call. Fire-and-forget was the race: getUserMedia
+     opened while Safari still held the mic for wake SR and the
+     call captured digital zero. */
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      window.removeEventListener("atlas:wake-stopped", finish);
+      resolve();
+    };
+    try {
+      window.addEventListener("atlas:wake-stopped", finish);
+      window.dispatchEvent(new window.CustomEvent("atlas:wake-stop"));
+    } catch { finish(); return; }
+    window.setTimeout(finish, 1500);
+  });
 }
 export function resumeWake(force = false): void {
   try {
@@ -118,7 +135,8 @@ async function micStream(forceNew = false): Promise<MediaStream> {
     sharedStream.getTracks().forEach((t) => { try { t.stop(); } catch { /* noop */ } });
     sharedStream = null;
   }
-  if (sharedStream && sharedStream.getAudioTracks().some((t) => t.readyState === "live")) {
+  if (sharedStream && sharedStream.getAudioTracks().some(
+        (t) => t.readyState === "live" && t.enabled && !t.muted)) {
     // A stream opened by an older build/launch may still carry
     // NS/AGC; re-apply the current constraints best-effort.
     await Promise.all(sharedStream.getAudioTracks().map((t) =>
@@ -1033,7 +1051,7 @@ export function useOperatorVoice({
 
   /* ---- browser dictation fallback ---- */
   const startDictation = useCallback((handsFree: boolean) => {
-    stopWakeForCall(); // one SR at a time: wake yields synchronously
+    void stopWakeForCall(); // one SR at a time: wake aborts + acks
     const Ctor = speechCtor();
     if (!Ctor) {
       setError(
@@ -1136,15 +1154,22 @@ export function useOperatorVoice({
     setLevel(0);
   }, []);
 
-  const startVadLoop = useCallback(async (stream: MediaStream): Promise<boolean> => {
+  const startVadLoop = useCallback(async (
+    stream: MediaStream, prebuiltCtx?: AudioContext | null,
+  ): Promise<boolean> => {
     stopVadLoop();
     vad.current.reset();
     try {
       const Ctx = window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext })
           .webkitAudioContext;
-      if (!Ctx) return false;
-      const ctx = new Ctx();
+      if (!Ctx && !prebuiltCtx) return false;
+      /* Prefer the context created synchronously in the Start tap:
+         one created after getUserMedia/ack awaits is outside the
+         user activation and iOS leaves it suspended/interrupted,
+         reading flat silence under a live track. */
+      const ctx = prebuiltCtx && prebuiltCtx.state !== "closed"
+        ? prebuiltCtx : new Ctx!();
       analyserCtx.current = ctx;
       captureRate.current = ctx.sampleRate;
       /* Await the resume: a context created while wake SR still
@@ -1327,11 +1352,12 @@ export function useOperatorVoice({
   const openMic = useCallback(async (
     forceNew = false,
   ): Promise<MediaStream | null> => {
-    /* Synchronous, before any await: wake SR releases the mic
-       first or Safari may hand this call a silent capture. */
-    stopWakeForCall();
+    /* Wake SR must RELEASE the mic before getUserMedia, or Safari
+       hands this call a silent capture. Await the abort ack
+       (bounded); unlocks stay synchronous in the tap. */
     unlockSpeech();
     unlockAudio();
+    await stopWakeForCall();
     setError("");
     if (!window.isSecureContext) {
       setMicState("unavailable");
@@ -1415,10 +1441,20 @@ export function useOperatorVoice({
     // Synchronous in the tap handler: wake releases the mic and
     // TTS audio + synth unlock before any await, or iOS refuses
     // the first spoken reply / hands over silent capture.
-    stopWakeForCall();
+    void stopWakeForCall();
     unlockSpeech();
     unlockAudio();
-    if (callRef.current) return;
+    /* Capture context created+resumed synchronously in the tap,
+       before any await (wake ack, getUserMedia): iOS only runs
+       contexts born inside user activation. */
+    let tapCtx: AudioContext | null = null;
+    try {
+      const Ctx = window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (Ctx) { tapCtx = new Ctx(); void tapCtx.resume().catch(() => {}); }
+    } catch { tapCtx = null; }
+    if (callRef.current) { void tapCtx?.close().catch(() => {}); return; }
     setNote("");
     setInterim("");
     // Clean slate each entry: no caption/transcript from before
@@ -1449,7 +1485,7 @@ export function useOperatorVoice({
     setPhase("listening");
     // Capture loop runs in both modes: PTT utterances get the same
     // pre-roll + partial captions as hands-free ones.
-    let hearing = await startVadLoop(stream) &&
+    let hearing = await startVadLoop(stream, tapCtx) &&
       await verifyCapture(stream);
     if (!hearing && callRef.current) {
       /* Silent join (wake race / suspended context / dead track):

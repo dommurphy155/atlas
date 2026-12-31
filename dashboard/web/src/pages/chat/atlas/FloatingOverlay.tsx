@@ -367,7 +367,7 @@ export default function FloatingOverlay({
             ))}
           </div>
           <div className="atlas-overlay-links">
-            <button type="button" className="chat-link atlas-talk-link" onClick={() => { onOpenChange(false); onTalk(); }}>
+            <button type="button" className="chat-link atlas-talk-link" data-atlas-call onClick={() => { onOpenChange(false); onTalk(); }}>
               <Phone size={14} strokeWidth={1.75} aria-hidden="true" /> Talk to Atlas
             </button>
             <button type="button" className="chat-link" onClick={() => { onOpenChange(false); onOpenPanel("board"); }}>

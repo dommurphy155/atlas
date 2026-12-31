@@ -1325,7 +1325,7 @@ export default function Conversation({
           {isAtlas && (
             <span className="atlas-conv-actions" role="group" aria-label="Atlas Operator">
               <button type="button" className="chat-hbtn chat-hbtn-ic"
-                aria-label="Voice call with Atlas" title="Voice call"
+                aria-label="Voice call with Atlas" title="Voice call" data-atlas-call
                 onClick={() => {
                   setCallFloor({
                     floorId: messages[messages.length - 1]?.id ?? "",

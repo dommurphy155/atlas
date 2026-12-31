@@ -119,10 +119,47 @@ export function useWakeWord(
     let captureTimer = 0;
     let settleTimer = 0;
 
-    const stopRec = () => {
+    /* Ack waiters for an in-flight abort: startCall and openMic
+       both dispatch wake-stop; the second must not ack instantly
+       while the first abort is still releasing the mic (QA order
+       sr-abort -> getUserMedia -> sr-end). All waiters flush on
+       the one real release. */
+    let stopWaiters: Array<() => void> = [];
+    let stopping = false;
+    const stopRec = (abort = false, onStopped?: () => void) => {
       const r = rec;
       rec = null;
-      try { r?.stop(); } catch { /* noop */ }
+      if (!r) {
+        if (abort && stopping && onStopped) stopWaiters.push(onStopped);
+        else onStopped?.();
+        return;
+      }
+      if (abort) {
+        stopping = true;
+        if (onStopped) stopWaiters.push(onStopped);
+        /* Call handoff: stop() is graceful — Safari keeps the mic
+           until onend, which can lag seconds or never arrive, and
+           the call that asked second got exact-zero PCM
+           (reconnecting screenshot, 2026-12-31). abort() releases
+           now; ack on end/error so the call opens capture only
+           after wake actually let go. */
+        let acked = false;
+        const ack = () => {
+          if (acked) return;
+          acked = true;
+          stopping = false;
+          const waiters = stopWaiters;
+          stopWaiters = [];
+          waiters.forEach((w) => w());
+        };
+        r.onend = ack;
+        r.onerror = ack;
+        try { (r.abort ?? r.stop).call(r); } catch { ack(); }
+        window.setTimeout(ack, 1200); // Safari may never fire either
+        return;
+      }
+      try { r.stop(); } catch { /* noop */ }
+      onStopped?.();
     };
     const schedule = (ms: number) => {
       if (stopped) return;
@@ -280,7 +317,13 @@ export function useWakeWord(
        arms, a tap after a silence-end re-arms, a tap after a real
        denial asks again. One-shot gestured was the wedge — once
        spent, nothing could ever restart recognition. */
-    const onGesture = () => {
+    const onGesture = (e: Event) => {
+      /* The tap that opens a call must not start wake SR first:
+         pointerdown fires before the click that joins, and Safari
+         then hands the call silent capture. Call-entry controls
+         are tagged; wake stays armed for the next ordinary tap. */
+      const t = e.target as Element | null;
+      if (t?.closest?.("[data-atlas-call]")) { gestured = true; return; }
       gestured = true;
       if (rec || voiceBusy || wakeHold || document.hidden) return;
       blocked = false;
@@ -366,9 +409,13 @@ export function useWakeWord(
     const onWakeStop = () => {
       wakeHold = true;
       endCapture();
-      stopRec();
       window.clearTimeout(restartTimer);
       if (gestured) setState("paused");
+      stopRec(true, () => {
+        try {
+          window.dispatchEvent(new window.CustomEvent("atlas:wake-stopped"));
+        } catch { /* noop */ }
+      });
     };
     const onWakeResume = (e: Event) => {
       wakeHold = false;

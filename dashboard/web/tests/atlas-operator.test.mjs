@@ -881,3 +881,20 @@ test("call capture: zero PCM recovers, never didn't-catch", () => {
   assert.match(call, /captureSilent/);
   assert.match(call, /Mic not picking up/);
 });
+
+test("call mic handoff: wake aborts and acks before capture opens", () => {
+  const wake = read("src/pages/chat/atlas/wake.ts");
+  const voice = read("src/pages/chat/atlas/useOperatorVoice.ts");
+  // Graceful stop() kept the mic; abort + ack is the release proof.
+  assert.match(wake, /r\.abort \?\? r\.stop/);
+  assert.match(wake, /atlas:wake-stopped/);
+  assert.match(voice, /await stopWakeForCall\(\)/);
+  // Capture context born in the Start tap, not after awaits.
+  assert.match(voice, /tapCtx = new Ctx\(\)/);
+  assert.match(voice, /startVadLoop\(stream, tapCtx\)/);
+  // Disabled/muted shared stream is not reused as if live.
+  assert.match(voice, /t\.enabled && !t\.muted/);
+  // The tap opening the call does not start wake SR first.
+  assert.match(wake, /data-atlas-call/);
+  assert.match(read("src/pages/chat/Conversation.tsx"), /data-atlas-call/);
+});
