@@ -377,7 +377,8 @@ def get_session(sid: str, request: Request, agent: str = "") -> dict:
         sess["permission_mode"] = store.session_permission_mode(sess)
         return {"session": sess,
                 "messages": store.list_messages(sid, limit=400),
-                "events": store.list_events(sid, limit=1000)}
+                "events": store.list_events(sid, limit=1000),
+                "queued": agent_svc.queued_count(sid)}
     # Not one of ours — try to read it as a discovered harness transcript.
     if agent:
         try:
@@ -582,7 +583,16 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
     if body.lane and body.lane not in ("voice", "planner"):
         raise HTTPException(400, "lane must be voice or planner")
     if not await agent_svc.try_begin(target_id):
-        raise HTTPException(409, "a turn is already running for this session")
+        # Send-while-busy: queue FIFO behind the running turn instead
+        # of refusing. The bubble is persisted now (visible queued
+        # state, survives reload) and the turn runs next, in order.
+        position = await agent_svc.enqueue_turn(
+            target_id, body.content, resolved, lane=body.lane or "planner")
+        if not position:
+            raise HTTPException(429, "too many queued messages for this session")
+        return {"ok": True, "queued": True, "state": "queued",
+                "position": position, "session_id": sess_row["id"],
+                "adopted": sess_row["id"] != sid}
 
     async def _run() -> None:
         try:
@@ -599,6 +609,8 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
             raise
         finally:
             agent_svc.release(target_id)
+            # Follow-ups sent while this turn ran go next, FIFO.
+            await agent_svc.drain_queue(target_id)
 
     # The turn runs in the background; output arrives over the WebSocket. The
     # task is tracked so a crash cannot leave the row stuck at "active".
@@ -607,7 +619,8 @@ async def send_message(sid: str, body: Message, request: Request) -> dict:
     task.add_done_callback(_TASKS.discard)
     # When a history row was adopted, hand back the owned id so the client can
     # switch to it instead of posting to an id that only exists on disk.
-    return {"ok": True, "queued": True, "session_id": sess_row["id"],
+    return {"ok": True, "queued": False, "state": "started",
+            "session_id": sess_row["id"],
             "adopted": sess_row["id"] != sid}
 
 

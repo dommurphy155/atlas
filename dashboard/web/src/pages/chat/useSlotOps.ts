@@ -80,6 +80,8 @@ export function useSlotOps(d: SlotOpsDeps) {
     const data = {
       messages: normaliseMessages(r.messages),
       events: normaliseEvents(r.events),
+      status: r.session?.status || "",
+      queued: typeof r.queued === "number" ? r.queued : 0,
     };
     transcriptCache.set(s.id, data);
     loading.delete(s.id);
@@ -135,15 +137,21 @@ export function useSlotOps(d: SlotOpsDeps) {
     loading.add(s.id);
     try {
       const data = await fetchTranscript(s);
-      set((prev) =>
-        prev.sid === s.id
-          ? {
-              ...prev,
-              messages: mergeMessages(data.messages, prev.messages),
-              events: mergeEvents(data.events, prev.events),
-            }
-          : prev,
-      );
+      set((prev) => {
+        if (prev.sid !== s.id) return prev;
+        // DB status is authority on reopen: a turn that finished
+        // while this pane was elsewhere must not resurrect Working…
+        const idle = data.status && data.status !== "active" && !data.queued;
+        return {
+          ...prev,
+          messages: mergeMessages(data.messages, prev.messages),
+          events: mergeEvents(data.events, prev.events),
+          queued: data.queued,
+          ...(idle
+            ? { busy: false, streaming: "", thinking: "", activity: "" }
+            : {}),
+        };
+      });
     } catch (e: unknown) {
       loading.delete(s.id);
       // Only banner the pane if it still shows THIS session: a slow
@@ -177,9 +185,20 @@ export function useSlotOps(d: SlotOpsDeps) {
       set((prev) => {
         const cur = prev;
         if (cur.sid !== sid) return prev;
-        // A frame newer than the status that triggered this refetch already
-        // landed: keep its buffer rather than clobbering it with the DB view.
-        if (atSeq !== undefined && cur.after > atSeq) return prev;
+        // A frame newer than the status that triggered this refetch
+          // already landed: keep its buffer, but STILL reconcile busy
+          // from the DB status — returning prev untouched here wedged
+          // Working…/stop on screen after the reply landed.
+        if (atSeq !== undefined && cur.after > atSeq) {
+            const idleNow = r.session?.status
+              && r.session.status !== "active" && !r.queued;
+            return idleNow
+              ? { ...cur, busy: false, streaming: "", thinking: "",
+                  activity: "", queued: 0,
+                  messages: mergeMessages(normaliseMessages(r.messages),
+                                          cur.messages) }
+              : cur;
+          }
         const fetched = normaliseMessages(r.messages);
         // Only the status-triggered refetch (atSeq set) ends the
         // turn. A snapshot/resync/seq-gap refetch landing mid-turn
@@ -198,8 +217,10 @@ export function useSlotOps(d: SlotOpsDeps) {
           events: replace ? normaliseEvents(r.events) : mergeEvents(normaliseEvents(r.events), cur.events),
           streaming: terminal ? "" : cur.streaming,
           thinking: terminal ? "" : cur.thinking,
-          busy: terminal ? false : cur.busy,
-          activity: terminal ? "" : cur.activity,
+          busy: terminal ? (r.session?.status === "active" || (r.queued || 0) > 0) : cur.busy,
+          queued: typeof r.queued === "number" ? r.queued : cur.queued,
+          activity: terminal ? ((r.session?.status === "active" || (r.queued || 0) > 0) ? "Working…" : "")
+                             : cur.activity,
         };
       });
     } catch {

@@ -577,6 +577,7 @@ export interface ChatSessionDetail {
   session: import("../pages/chat/types").Session;
   messages: import("../pages/chat/types").Message[];
   events: import("../pages/chat/types").ChatEvent[];
+  queued?: number;
 }
 export interface TerminalInfo { id: string; shell?: string; cwd?: string; pid?: number; [k: string]: unknown }
 export interface TerminalCreateResult { ok: boolean; id?: string; tid?: string; shell?: string; cwd?: string; error?: string; code?: string; [k: string]: unknown }
@@ -861,7 +862,7 @@ export const api = {
   chatSend: (sid: string, content: string, permissionMode = "", cwd = "",
              attachmentIds: string[] = [], effort = "", model = "",
              lane = "") =>
-    req<{ ok: boolean; queued?: boolean; session_id?: string; adopted?: boolean }>(`/chat/sessions/${sid}/message`, {
+    req<{ ok: boolean; queued?: boolean; state?: string; position?: number; session_id?: string; adopted?: boolean }>(`/chat/sessions/${sid}/message`, {
       method: "POST",
       body: JSON.stringify({ content, permission_mode: permissionMode, cwd,
                              attachment_ids: attachmentIds, effort, model,

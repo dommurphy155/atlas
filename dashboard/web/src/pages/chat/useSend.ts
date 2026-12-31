@@ -66,10 +66,14 @@ export function useSend(deps: SendDeps) {
       // Guard on sid: the pane may have switched conversations between
       // reading slotRef and this updater running — never paint this
       // bubble (or busy state) into the wrong conversation.
+      const wasBusy = cur.busy;
       set((prev) =>
         prev.sid === sid
           ? {
               ...prev,
+              // Send-while-busy: bubble queues behind the running
+              // turn; never wipe its streaming/thinking/activity.
+              queued: prev.busy ? prev.queued + 1 : prev.queued,
               messages: [
                 ...prev.messages,
                 {
@@ -84,8 +88,8 @@ export function useSend(deps: SendDeps) {
                   ts: Date.now() / 1000,
                 },
               ],
-              streaming: "",
-              activity: "Thinking…",
+              streaming: prev.busy ? prev.streaming : "",
+              activity: prev.busy ? prev.activity : "Thinking…",
               busy: true,
             }
           : prev,
@@ -274,13 +278,14 @@ export function useSend(deps: SendDeps) {
               ? {
                   ...prev,
                   messages: prev.messages.filter((m) => m.id !== localId),
-                  busy: false,
-                  activity: "",
-                  streaming: "",
+                  queued: wasBusy ? Math.max(0, prev.queued - 1) : prev.queued,
+                  busy: wasBusy ? prev.busy : false,
+                  activity: wasBusy ? prev.activity : "",
+                  streaming: wasBusy ? prev.streaming : "",
                 }
               : prev,
           );
-          if (!draft) {
+          if (!draft && !wasBusy) {
             setSessions((prev) =>
               prev.map((s) => (s.id === sid ? { ...s, status: "failed" } : s)),
             );

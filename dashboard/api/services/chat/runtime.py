@@ -9,8 +9,9 @@ start-failure fallback). Hermes is one-shot per invocation.
 
 Guarantees
 ----------
-* **One turn at a time per session.** A second send while a turn is running is
-  refused by the caller (409), never interleaved into the same stream.
+* **One turn at a time per session.** A second send while a turn is running
+  queues FIFO (persisted bubble, visible queued state) and runs next —
+  never interleaved into the same stream, never lost.
 * **Every turn terminates.** ``finally`` always writes a terminal status, so a
   crashed turn cannot leave the row ``active`` and wedge the composer.
 * **Ordering.** Events are persisted with a per-session sequence number and
@@ -1552,6 +1553,12 @@ _lock = asyncio.Lock()
 # this two sends in the same tick both pass the guard and interleave.
 _admit: dict[str, asyncio.Lock] = {}
 _deleting: set[str] = set()
+# FIFO follow-up turns sent while a turn is running (send-while-busy).
+# Each entry: dict(prompt, attachments, kwargs, message_id). The user
+# bubble is persisted at enqueue time so a reload still shows it; the
+# turn reuses that row when it starts (no duplicate bubble).
+_turn_queues: dict[str, list[dict[str, Any]]] = {}
+QUEUE_MAX = 20
 
 
 def _admit_lock(session_id: str) -> asyncio.Lock:
@@ -1600,6 +1607,64 @@ def release(session_id: str) -> None:
         s.busy = False
 
 
+def queued_count(session_id: str) -> int:
+    return len(_turn_queues.get(session_id) or [])
+
+
+async def enqueue_turn(session_id: str, prompt: str,
+                       attachments: list[dict[str, Any]] | None = None,
+                       **kwargs: Any) -> int:
+    """Queue a follow-up turn behind the running one. Returns its
+    1-based position, or 0 when the queue is full / session deleting."""
+    async with _admit_lock(session_id):
+        if session_id in _deleting:
+            return 0
+        q = _turn_queues.setdefault(session_id, [])
+        if len(q) >= QUEUE_MAX:
+            return 0
+        display = prompt
+        if attachments:
+            markers = "\n".join(attach_svc.marker(a) for a in attachments)
+            display = f"{prompt}\n\n{markers}" if prompt else markers
+        msg = store.add_message(session_id, "user", display)
+        q.append({"prompt": prompt, "attachments": attachments,
+                  "kwargs": kwargs, "message_id": msg["id"]})
+        position = len(q)
+    hub.publish_stream_event(session_id,
+                             {"t": "queued", "sid": session_id,
+                              "count": position})
+    notify_sessions_changed(session_id)
+    return position
+
+
+async def drain_queue(session_id: str) -> None:
+    """Run queued follow-ups FIFO after a turn releases the session.
+    Each claims the session exactly like a fresh send; a queued turn
+    that fails still drains the next one."""
+    while True:
+        async with _admit_lock(session_id):
+            q = _turn_queues.get(session_id) or []
+            if not q or session_id in _deleting:
+                return
+            s = await get_or_create(session_id)
+            if s.busy or s._closed:
+                return
+            entry = q.pop(0)
+            s.busy = True
+            remaining = len(q)
+        hub.publish_stream_event(session_id,
+                                 {"t": "queued", "sid": session_id,
+                                  "count": remaining})
+        try:
+            await send(session_id, entry["prompt"], entry["attachments"],
+                       reuse_message_id=entry["message_id"],
+                       **entry["kwargs"])
+        except Exception:  # noqa: BLE001 - send() writes terminal status
+            log.exception("queued turn failed sid=%s", session_id)
+        finally:
+            release(session_id)
+
+
 async def forget(session_id: str) -> None:
     """Evict a deleted session's live objects and admission lock.
 
@@ -1615,6 +1680,7 @@ async def forget(session_id: str) -> None:
     async with _admit_lock(session_id):
         s = _sessions.pop(session_id, None)
         _admit.pop(session_id, None)
+        _turn_queues.pop(session_id, None)
         _deleting.discard(session_id)
         if s is not None:
             await s.close(permanent=True)
@@ -1824,6 +1890,7 @@ async def cancel(session_id: str) -> bool:
 def mark_deleting(session_id: str) -> None:
     """Bar new turns while a delete waits for the current turn to end."""
     _deleting.add(session_id)
+    _turn_queues.pop(session_id, None)
 
 
 def clear_deleting(session_id: str) -> None:

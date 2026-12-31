@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { Frame } from "./useChatSocket";
 import { Session, Notification, Tab } from "./types";
 import { PANE_KEYS, PaneKey, Slot } from "./slotState";
@@ -35,6 +35,10 @@ export function useFrameApply(deps: FrameDeps) {
     activeAgentRef, reload, streamBufHasContent, subscribe,
   } = deps;
 
+  // Synchronous seq cursor: slotRef lags React batching, so burst
+  // frames in one tick looked like a seq GAP and got dropped
+  // (thinking/text deltas vanishing mid-stream).
+  const seqSeen = useRef(new Map<string, number>());
   const apply = useCallback((f: Frame) => {
     if (f.t === "terminal_output" && f.tid) {
       // Raw bytes with (offset, seq=end): the pane trims replay overlap
@@ -171,10 +175,14 @@ export function useFrameApply(deps: FrameDeps) {
     // Replay-gap detection (Stage 4.1): a seq jump means frames were lost
     // between the retained ring window and this client. The persisted
     // transcript is the authority — refetch instead of rendering a hole.
+    const seenAfter = Math.max(slotRef.current[key].after,
+                               seqSeen.current.get(sid) ?? 0);
+    if (typeof f.seq === "number" && f.seq > seenAfter)
+      seqSeen.current.set(sid, f.seq);
     if (
       typeof f.seq === "number" &&
-      slotRef.current[key].after > 0 &&
-      f.seq > slotRef.current[key].after + 1
+      seenAfter > 0 &&
+      f.seq > seenAfter + 1
     ) {
       const sessRow2 = sessionsRef.current.find((x) => x.id === sid);
       void reload(sid, key, sessRow2?.agent);
@@ -184,7 +192,13 @@ export function useFrameApply(deps: FrameDeps) {
     }
     set((prev) => {
       const cur = prev;
-      if (f.seq !== undefined && f.seq <= cur.after) return prev; // dup
+      // A terminal status frame ALWAYS applies, even when its seq
+      // looks like a dup (replay/reload raced the cursor past it):
+      // dropping it wedged Working… + the stop button on screen
+      // after the reply had already landed.
+      const terminal = f.t === "status" && f.status !== "active";
+      if (f.seq !== undefined && f.seq <= cur.after && !terminal)
+        return prev; // dup
       const next: Slot = { ...cur, after: f.seq ?? cur.after };
       switch (f.t) {
         case "text_delta":
@@ -302,6 +316,9 @@ export function useFrameApply(deps: FrameDeps) {
             },
           ];
           break;
+        case "queued":
+          next.queued = typeof f.count === "number" ? f.count : cur.queued;
+          break;
         case "status": {
           if (f.status === "active") {
             next.busy = true;
@@ -309,10 +326,12 @@ export function useFrameApply(deps: FrameDeps) {
             next.thinking = "";
             next.streaming = "";
           } else {
-            next.busy = false;
+            // Queued follow-ups start immediately after; stay busy
+            // only when the backend says some are waiting.
+            next.busy = cur.queued > 0;
             next.streaming = "";
             next.thinking = "";
-            next.activity = "";
+            next.activity = cur.queued > 0 ? "Working…" : "";
           }
           break;
         }

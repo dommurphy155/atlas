@@ -597,6 +597,7 @@ export default function Conversation({
   events,
   streaming,
   thinking = "",
+  queued = 0,
   activity,
   shown,
   onShowMore,
@@ -622,6 +623,7 @@ export default function Conversation({
   events: ChatEvent[];
   streaming: string;
   thinking?: string;
+  queued?: number;
   activity: string;
   shown: number;
   onShowMore: () => void;
@@ -1263,13 +1265,6 @@ export default function Conversation({
     },
     [items, messages, session.agent, canModifyBase, stableEdit, stableRetry],
   );
-  const lastUserItem = (() => {
-    for (let i = items.length - 1; i >= 0; i--) {
-      const it = items[i];
-      if (it.kind === "msg" && it.msg.role === "user") return i;
-    }
-    return -1;
-  })();
   const busyBlock = busy ? (
     <div className="chat-busy" role="status" aria-label={statusText}
       data-testid="chat-busy">
@@ -1277,6 +1272,11 @@ export default function Conversation({
       <div className="chat-thinking">
         <span className="chat-spin" aria-hidden="true" />
         <span className="chat-thinking-label">{statusText}</span>
+        {queued > 0 && (
+          <span className="chat-queued-chip">
+            {queued} queued — sends next
+          </span>
+        )}
       </div>
     </div>
   ) : null;
@@ -1430,9 +1430,8 @@ export default function Conversation({
             Show {Math.min(hidden, 40)} earlier messages
           </button>
         )}
-        {lastUserItem >= 0 ? rendered.slice(0, lastUserItem + 1) : rendered}
+        {rendered}
         {busyBlock}
-        {lastUserItem >= 0 ? rendered.slice(lastUserItem + 1) : null}
         {streaming && (
           <div className="chat-msg assistant" aria-hidden="true">
             <div className="chat-avatar">
@@ -1561,7 +1560,7 @@ export default function Conversation({
             value={draft}
             onChange={setDraft}
             onSend={submit}
-            busy={busy || readOnly}
+            busy={readOnly}
             inputRef={ta}
             onPasteFiles={(files) => void addFiles(files)}
             pastedBlocks={pastedBlocks}
@@ -1687,26 +1686,25 @@ export default function Conversation({
                   : <Mic size={16} strokeWidth={1.75} aria-hidden="true" />}
               </button>
               )}
-              {busy ? (
+              {busy && (
                 <button
                   className="chat-send stop"
                   onClick={onCancel}
                   aria-label="Stop current turn"
-                  title="Stop"
+                  title="Stop current turn (queued messages still send next)"
                 >
                   <span className="chat-stop-sq" />
                 </button>
-              ) : (
-                <button
-                  className="chat-send"
-                  onClick={submit}
-                  disabled={(!draft.trim() && !pending.length && !pastedBlocks.length) || readOnly || uploading > 0}
-                  aria-label={proxyDown ? "Send (proxy stopped — start it first)" : "Send message"}
-                  title={readOnly ? "This transcript is read-only" : proxyDown ? "Proxy stopped — start it from the banner above" : "Send"}
-                >
-                  <ArrowUp size={17} strokeWidth={2} aria-hidden="true" />
-                </button>
               )}
+              <button
+                className="chat-send"
+                onClick={submit}
+                disabled={(!draft.trim() && !pending.length && !pastedBlocks.length) || readOnly || uploading > 0}
+                aria-label={proxyDown ? "Send (proxy stopped — start it first)" : busy ? "Queue message — sends when current turn finishes" : "Send message"}
+                title={readOnly ? "This transcript is read-only" : proxyDown ? "Proxy stopped — start it from the banner above" : busy ? "Queue — sends next" : "Send"}
+              >
+                <ArrowUp size={17} strokeWidth={2} aria-hidden="true" />
+              </button>
             </div>
           </div>
         </div>

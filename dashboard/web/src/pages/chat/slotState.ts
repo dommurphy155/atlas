@@ -26,6 +26,7 @@ export type Slot = {
   thinking: string;
   activity: string;
   busy: boolean;
+  queued: number; // follow-ups waiting behind the running turn
   after: number; // last seq applied, for reconnect
   shown: number; // how many trailing messages are rendered
 };
@@ -136,6 +137,7 @@ export const emptySlot = (): Slot => ({
   thinking: "",
   activity: "",
   busy: false,
+  queued: 0,
   after: 0,
   shown: PAGE,
 });

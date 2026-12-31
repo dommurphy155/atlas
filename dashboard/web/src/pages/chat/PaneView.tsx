@@ -174,6 +174,7 @@ export default function PaneView(p: PaneViewProps) {
       streaming={data.streaming}
       thinking={data.thinking}
       activity={data.activity}
+      queued={data.queued}
       shown={data.shown}
       onShowMore={p.onShowMore}
       onSend={p.onSend}

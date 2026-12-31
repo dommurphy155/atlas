@@ -138,6 +138,8 @@ export default function Composer({
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
+      // Send-while-busy queues behind the running turn (backend FIFO);
+      // `busy` here only gates read-only transcripts.
       if (!busy) onSend();
     }
   }

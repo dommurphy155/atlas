@@ -90,3 +90,27 @@ test("room reads live thinking/tool fields", () => {
   assert.match(src, /member\.thinking/);
   assert.match(src, /className="chat-spin"/);
 });
+
+test("busy block is inline, no sticky black box", () => {
+  const css = readFileSync(join(process.cwd(), "src/styles/chat.css"), "utf8");
+  const block = css.match(/\.chat-busy \{[^}]+\}/)[0];
+  assert.doesNotMatch(block, /position:\s*sticky/);
+  assert.doesNotMatch(block, /linear-gradient/);
+  assert.match(block, /background:\s*transparent/);
+});
+
+test("terminal status always clears busy; queued frame tracked", () => {
+  const src = readFileSync(join(process.cwd(), "src/pages/chat/useFrameApply.ts"), "utf8");
+  assert.match(src, /terminal status frame ALWAYS applies/);
+  assert.match(src, /case "queued":/);
+  assert.match(src, /next\.busy = cur\.queued > 0/);
+});
+
+test("send while busy: send + stop both present, Enter not gated by busy", () => {
+  const conv = readFileSync(join(process.cwd(), "src/pages/chat/Conversation.tsx"), "utf8");
+  assert.match(conv, /busy=\{readOnly\}/);
+  assert.match(conv, /Queue message — sends when current turn finishes/);
+  assert.match(conv, /chat-queued-chip/);
+  const send = readFileSync(join(process.cwd(), "src/pages/chat/useSend.ts"), "utf8");
+  assert.match(send, /queued: prev\.busy \? prev\.queued \+ 1/);
+});

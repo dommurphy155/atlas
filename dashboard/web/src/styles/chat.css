@@ -1040,11 +1040,18 @@
    scroller so it stays visible while tools/reply stream below it;
    ambient height transition glides following tool calls. */
 .chat-busy {
-  position: sticky;
-  bottom: 0;
-  z-index: 6;
+  /* Inline at the end of the transcript: spinner + activity sit on
+     the chat background, no sticky bar / black box. */
   padding: 8px 2px 6px;
-  background: linear-gradient(to bottom, transparent, var(--surface) 34%);
+  background: transparent;
+}
+.chat-queued-chip {
+  font-size: var(--t-xs);
+  color: var(--text-3);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
 }
 .chat-thinking {
   display: flex;
