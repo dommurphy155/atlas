@@ -12,6 +12,7 @@ import AgentIcon, { AGENT_BRAND } from "../AgentIcon";
 import FolderPicker from "../FolderPicker";
 import Markdown from "../Markdown";
 import AmbientThinking from "../AmbientThinking";
+import { meaningfulThinking } from "../busyStatus";
 import PastedTextChips, { LongUserMessage } from "../PastedTextChips";
 import { useAutosizeTextarea } from "../autosize";
 import {
@@ -54,6 +55,25 @@ const PUNCHLINES = [
 ];
 
 type InspectorTab = "board" | "changes" | "approvals" | "digest";
+
+/* Live member fields from room/live.py: thinking tail, text tail,
+   current tool. These were populated by the backend but never read
+   by the UI, so Multi-Chat showed generic typing only. */
+function memberActivity(member: RoomMember): { label: string; ambient: string } {
+  const verb = (member.verb || member.current_verb || member.activity || "").trim();
+  if ((member.status || "").toLowerCase() === "awaiting_approval")
+    return { label: "Waiting for approval…", ambient: "" };
+  if (member.tool)
+    return { label: humanToolLabel(member.tool, member.tool_detail) + "…", ambient: "" };
+  if ((member.text || "").trim()) return { label: "Replying…", ambient: "" };
+  if (meaningfulThinking(member.thinking || ""))
+    return { label: "Thinking…", ambient: member.thinking || "" };
+  if (verb && !/^(thinking|working|active)…?$/i.test(verb))
+    return { label: verb.endsWith("…") ? verb : verb + "…", ambient: meaningfulThinking(verb) ? verb : "" };
+  if ((member.status || "").toLowerCase() === "thinking")
+    return { label: "Thinking…", ambient: "" };
+  return { label: "Working…", ambient: "" };
+}
 
 function Mark({ agent, size = 18 }: { agent: string; size?: number }) {
   if (agent === "dominic") {
@@ -533,7 +553,7 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
     const status = isHuman
       ? (pendingApprovals.length ? "needs_you" : "idle")
       : (member.status || "idle");
-    const verb = member.verb || member.current_verb || member.activity || "";
+    const verb = memberActivity(member).label;
     const elapsed = member.elapsed_s
       ?? (member.started_at && isActiveStatus(status)
         ? Math.floor(nowTick / 1000) - member.started_at : undefined);
@@ -1376,8 +1396,7 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
               latest: lastByAuthor.get(item.author) === item.id,
             }))}
           {activeAgents.map(({ identity, member }) => {
-            const verb = member.verb || member.current_verb
-              || member.activity || "";
+            const { label: activityLabel, ambient } = memberActivity(member);
             const elapsed = member.elapsed_s
               ?? (member.started_at
                 ? Math.floor(nowTick / 1000) - member.started_at : undefined);
@@ -1403,15 +1422,13 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
                     <StatusPill status={member.status} />
                   </div>
                   <div className="room-bubble room-typing-bubble">
-                    <span className="room-typing-dots" aria-hidden="true">
-                      <span /><span /><span />
-                    </span>
+                    <span className="chat-spin" aria-hidden="true" />
                     <span className="room-typing-label">
-                      {identity.name} {doing}
+                      {activityLabel}
                       {elapsed !== undefined ? ` · ${fmtElapsed(elapsed)}` : ""}
                     </span>
-                    {verb && !/^(thinking|working|active)…?$/i.test(verb.trim()) && (
-                      <AmbientThinking text={verb} className="room-ambient" />
+                    {ambient && (
+                      <AmbientThinking text={ambient} className="room-ambient" />
                     )}
                   </div>
                 </div>

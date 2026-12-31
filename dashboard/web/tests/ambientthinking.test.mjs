@@ -12,6 +12,12 @@ execFileSync(join(process.cwd(), "node_modules", ".bin", "esbuild"), [
   "--bundle", "--format=esm", "--outfile=" + out,
 ], { stdio: "pipe" });
 const { ambientLines } = await import(pathToFileURL(out).href);
+const busyOut = join(mkdtempSync(join(tmpdir(), "atlas-busy-")), "mod.mjs");
+execFileSync(join(process.cwd(), "node_modules", ".bin", "esbuild"), [
+  join(process.cwd(), "src/pages/chat/busyStatus.ts"),
+  "--bundle", "--format=esm", "--outfile=" + busyOut,
+], { stdio: "pipe" });
+const { busyStatusText, meaningfulThinking } = await import(pathToFileURL(busyOut).href);
 
 test("keeps only last lines for the two-line window", () => {
   const lines = ambientLines("First thought here. Second thought here. Third thought here. Fourth thought here. Fifth thought streaming");
@@ -35,13 +41,15 @@ test("long unbroken thought is chunked", () => {
   assert.ok(lines.length >= 2 && lines.length <= 3);
 });
 
-test("solo chat shows ambient while busy even when reply streams", () => {
+test("solo chat busy block: ambient real thinking + unconditional spinner", () => {
   const src = readFileSync(
     join(process.cwd(), "src/pages/chat/Conversation.tsx"), "utf8");
-  assert.match(src, /\{busy && \(\s*<AmbientThinking/);
-  assert.match(src, /text=\{ambientText\}/);
-  assert.match(src, /open=\{thinkingOpen\}/);
-  assert.doesNotMatch(src, /busy && !streaming && <AmbientThinking/);
+  assert.match(src, /className="chat-busy"/);
+  assert.match(src, /<AmbientThinking text=\{ambientText\} open=\{thinkingOpen\} \/>/);
+  assert.match(src, /className="chat-spin"/);
+  assert.match(src, /chat-thinking-label">\{statusText\}/);
+  assert.doesNotMatch(src, /busy && !thinkingOpen/);
+  assert.match(src, /const ambientText = thinking;/);
 });
 
 test("ambient collapses completely after thinking stops", () => {
@@ -61,9 +69,24 @@ test("lone partial token tail is buffered, not shown as just \"The\"", () => {
   assert.equal(grown[grown.length - 1].text, "The folder contains");
 });
 
-test("single busy indicator: status row only when ambient collapsed", () => {
+test("busy label from live tool state, incl. reloaded events", () => {
+  const ev = (kind, name, text, ts=100) => ({kind, name, text, ts});
+  assert.equal(busyStatusText({events:[ev("tool_use","Read","1")], sinceTs:90}), "Reading file…");
+  assert.equal(busyStatusText({events:[ev("tool_use","Edit","1")], sinceTs:90}), "Editing file…");
+  assert.equal(busyStatusText({events:[ev("tool_use","Bash","1")], sinceTs:90}), "Running command…");
+  assert.equal(busyStatusText({events:[ev("tool_use","atlas.agents.delegate","1")], sinceTs:90}), "Delegating…");
+  assert.equal(busyStatusText({events:[ev("tool_use","Read","1"), ev("tool_result","","1")], sinceTs:90, streaming:"hi"}), "Replying…");
+  assert.equal(busyStatusText({events:[], thinking:"Checking the folder carefully"}), "Thinking…");
+  assert.equal(busyStatusText({events:[]}), "Working…");
+  assert.equal(busyStatusText({events:[ev("tool_use","Read","old",10)], sinceTs:90}), "Working…");
+  assert.equal(meaningfulThinking("Working…"), false);
+  assert.equal(meaningfulThinking("Checking the Atlas folder now"), true);
+});
+
+test("room reads live thinking/tool fields", () => {
   const src = readFileSync(
-    join(process.cwd(), "src/pages/chat/Conversation.tsx"), "utf8");
-  assert.match(src, /\{busy && !thinkingOpen && \(/);
-  assert.doesNotMatch(src, /chat-spin[^}]*Thinking/);
+    join(process.cwd(), "src/pages/chat/room/RoomWorkspace.tsx"), "utf8");
+  assert.match(src, /member\.tool/);
+  assert.match(src, /member\.thinking/);
+  assert.match(src, /className="chat-spin"/);
 });

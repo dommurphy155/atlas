@@ -738,13 +738,6 @@
      native touch scrolling when the scroller's content box is a flex
      container (wheel works, touch freezes). Spacing via child margins. */
   display: block;
-  transition: margin-top 0.45s cubic-bezier(0.22, 1, 0.36, 1);
-}
-/* When ambient thinking collapses, the whole live tail glides down
-   into the freed space; reopening glides it back up. Margin equals
-   ambient height + its bottom margin, so the spinner stays put. */
-.chat-messages-inner.ambient-collapsed {
-  margin-top: calc(var(--t-sm) * 1.5 * 2 + 6px);
 }
 .chat-messages-inner > * + * { margin-top: 14px; }
 .chat-msg {
@@ -1042,13 +1035,27 @@
   color: var(--text-3);
   text-transform: uppercase;
 }
+/* Busy block: ambient thinking (real summary only) above an
+   unconditional spinner + activity row. Sticky to the bottom of the
+   scroller so it stays visible while tools/reply stream below it;
+   ambient height transition glides following tool calls. */
+.chat-busy {
+  position: sticky;
+  bottom: 0;
+  z-index: 6;
+  padding: 8px 2px 6px;
+  background: linear-gradient(to bottom, transparent, var(--surface) 34%);
+}
 .chat-thinking {
   display: flex;
   align-items: center;
-  gap: 8px;
-  color: var(--text-3);
+  gap: 9px;
+  color: var(--text-2);
   font-size: var(--t-base);
+  font-weight: 550;
+  min-height: 22px;
 }
+.chat-thinking-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Ambient thinking window: fixed two-line viewport into the live
    reasoning summary. Older lines fade up/out, newest settles in.
    Fixed height = zero layout jump while streaming, any agent. */
@@ -1057,8 +1064,8 @@
   overflow: hidden;
   margin-bottom: 6px;
   opacity: 1;
-  mask-image: linear-gradient(to bottom, transparent, black 38%);
-  -webkit-mask-image: linear-gradient(to bottom, transparent, black 38%);
+  mask-image: linear-gradient(to bottom, transparent, black 18%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, black 18%);
   transition:
     height 0.45s cubic-bezier(0.22, 1, 0.36, 1),
     margin-bottom 0.45s cubic-bezier(0.22, 1, 0.36, 1),
@@ -1092,7 +1099,7 @@
   transition: opacity 0.55s ease;
 }
 .ambient-thinking-line.age-0 { opacity: 1; }
-.ambient-thinking-line.age-1 { opacity: 0.68; }
+.ambient-thinking-line.age-1 { opacity: 0.78; }
 .ambient-thinking-line.age-2 { opacity: 0.3; }
 @keyframes ambient-line-in {
   from { opacity: 0; transform: translateY(7px); }
@@ -1107,8 +1114,9 @@
   }
 }
 .chat-spin {
-  width: 11px;
-  height: 11px;
+  flex: none;
+  width: 14px;
+  height: 14px;
   border: 2px solid var(--border);
   border-top-color: var(--accent);
   border-radius: 999px;

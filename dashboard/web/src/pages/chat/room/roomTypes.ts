@@ -33,6 +33,10 @@ export interface RoomMember {
   verb?: string;
   current_verb?: string;
   activity?: string;
+  thinking?: string;
+  text?: string;
+  tool?: string;
+  tool_detail?: string;
   elapsed_s?: number;
   started_at?: number;
   tokens?: number;

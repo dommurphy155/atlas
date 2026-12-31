@@ -33,7 +33,7 @@ import {
 } from "./pastedText";
 import Greeting from "./Greeting";
 import AmbientThinking from "./AmbientThinking";
-import { humanToolLabel } from "./toolLabels";
+import { busyStatusText, meaningfulThinking } from "./busyStatus";
 import ModelPicker from "./ModelPicker";
 import ActivityRow, { ErrorRow, NoticeRow, Call } from "./ActivityRow";
 import Markdown from "./Markdown";
@@ -678,9 +678,7 @@ export default function Conversation({
      A later thinking delta reopens it. The height transition lets
      tool calls settle into / out of the space smoothly. */
   const [thinkingOpen, setThinkingOpen] = useState(false);
-  const [ambientCollapsed, setAmbientCollapsed] = useState(false);
-  const ambientHadOpen = useRef(false);
-  const thinkingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const thinkingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /* Atlas Operator: panel (board/memory/settings), voice call screen,
      push-to-talk capture and spoken replies. Voice transcripts send as
      normal messages through the same onSend path as typed text. */
@@ -943,12 +941,6 @@ export default function Conversation({
      through the transition so tool calls glide into the freed space
      (or back up when thinking resumes) instead of snapping. */
   useEffect(() => {
-    if (thinkingOpen) {
-      ambientHadOpen.current = true;
-      setAmbientCollapsed(false);
-    } else if (ambientHadOpen.current) {
-      setAmbientCollapsed(true);
-    }
     if (!stick.current) return;
     scheduleBottom();
     const t1 = setTimeout(scheduleBottom, 180);
@@ -1147,46 +1139,33 @@ export default function Conversation({
   }, []);
 
   const busy = session.status === "active";
-  /* Single busy indicator: ambient window while open, status row only
-     once it collapses. Status text comes from the running tool /
-     streaming state, never a repeated generic "Thinking…". */
-  const finishedToolIds = new Set(
-    events.filter((e) => e.kind === "tool_result").map((e) => e.text));
-  const runningTool = [...events].reverse().find(
-    (e) => e.kind === "tool_use" && e.status === "running"
-      && !finishedToolIds.has(e.text));
-  const statusText = runningTool
-    ? humanToolLabel(runningTool.name || "tool", runningTool.arg) + "…"
-    : streaming ? "Replying…"
-    : activity && !/^thinking/i.test(activity) ? activity
-    : "Working…";
-  const thinkingTrimmed = thinking.trim();
-  const ambientText = thinkingTrimmed.length >= 18
-    || /[.!?…]$/.test(thinkingTrimmed)
-    ? thinking : statusText;
+  /* Busy indicator contract (all agents): while busy the spinner +
+     current activity label are ALWAYS visible. The ambient window is
+     separate and only ever shows real reasoning summary text — never
+     a status fallback like a lone italic "Working…". */
+  const lastUser = [...messages].reverse().find((m) => m.role === "user");
+  const statusText = busyStatusText({
+    events,
+    sinceTs: lastUser ? toEpochSeconds(lastUser.ts) || 0 : 0,
+    streaming,
+    thinking,
+    activity,
+  });
+  const ambientText = thinking;
+  const hasAmbient = meaningfulThinking(thinking);
 
   useEffect(() => {
-    if (!busy) {
+    if (!busy || !hasAmbient) {
       setThinkingOpen(false);
       return;
     }
-    if (thinking) {
-      setThinkingOpen(true);
+    setThinkingOpen(true);
+    if (thinkingTimer.current) clearTimeout(thinkingTimer.current);
+    thinkingTimer.current = setTimeout(() => setThinkingOpen(false), 1600);
+    return () => {
       if (thinkingTimer.current) clearTimeout(thinkingTimer.current);
-      thinkingTimer.current = setTimeout(() => setThinkingOpen(false), 1400);
-      return () => {
-        if (thinkingTimer.current) clearTimeout(thinkingTimer.current);
-      };
-    }
-    /* Agents that emit no reasoning summary still get a visible
-       progress window until reply text or a tool call takes over. */
-    const finishedTools = new Set(
-      events.filter((e) => e.kind === "tool_result").map((e) => e.text));
-    const hasRunningTool = events.some(
-      (e) => e.kind === "tool_use" && e.status === "running"
-        && !finishedTools.has(e.text));
-    setThinkingOpen(!streaming && !hasRunningTool);
-  }, [busy, thinking, streaming, events]);
+    };
+  }, [busy, thinking, hasAmbient]);
 
   // Per-session token/cost totals from provider-reported usage stored on
   // done events. Drafts and history rows have no owned usage: the header
@@ -1284,6 +1263,23 @@ export default function Conversation({
     },
     [items, messages, session.agent, canModifyBase, stableEdit, stableRetry],
   );
+  const lastUserItem = (() => {
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (it.kind === "msg" && it.msg.role === "user") return i;
+    }
+    return -1;
+  })();
+  const busyBlock = busy ? (
+    <div className="chat-busy" role="status" aria-label={statusText}
+      data-testid="chat-busy">
+      <AmbientThinking text={ambientText} open={thinkingOpen} />
+      <div className="chat-thinking">
+        <span className="chat-spin" aria-hidden="true" />
+        <span className="chat-thinking-label">{statusText}</span>
+      </div>
+    </div>
+  ) : null;
   return (
     <div className="chat-conv">
       <div className="chat-conv-head">
@@ -1402,7 +1398,7 @@ export default function Conversation({
         {/* Inner flex column: the OUTER box must stay display:block - Chromium
             does not touch-scroll a flex-container scroller (user-confirmed
             frozen swipes; wheel worked, touch did not). */}
-        <div className={`chat-messages-inner${ambientCollapsed ? " ambient-collapsed" : ""}`}>
+        <div className="chat-messages-inner">
         {messages.length === 0 && !streaming && events.length === 0 && (
           <Greeting
             agent={session.agent}
@@ -1434,7 +1430,9 @@ export default function Conversation({
             Show {Math.min(hidden, 40)} earlier messages
           </button>
         )}
-        {rendered}
+        {lastUserItem >= 0 ? rendered.slice(0, lastUserItem + 1) : rendered}
+        {busyBlock}
+        {lastUserItem >= 0 ? rendered.slice(lastUserItem + 1) : null}
         {streaming && (
           <div className="chat-msg assistant" aria-hidden="true">
             <div className="chat-avatar">
@@ -1443,17 +1441,6 @@ export default function Conversation({
             <div className="chat-bubble">
               <Markdown text={streaming} />
             </div>
-          </div>
-        )}
-        {busy && (
-          <AmbientThinking
-            text={ambientText}
-            open={thinkingOpen}
-          />
-        )}
-        {busy && !thinkingOpen && (
-          <div className="chat-thinking">
-            <span className="chat-spin" /> {statusText}
           </div>
         )}
         </div>

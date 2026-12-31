@@ -57,9 +57,9 @@ test("operator labels are human, no raw args", () => {
 
 test("other agents keep human labels; MCP names humanise", () => {
   assert.equal(tl.humanToolLabel("Read", "/root/atlas/x.py"), "Reading file");
-  assert.equal(tl.humanToolLabel("Bash", "ls -la"), "Executing command");
+  assert.equal(tl.humanToolLabel("Bash", "ls -la"), "Running command");
   assert.equal(tl.humanToolLabel("command_execution", "ls"),
-    "Executing command");
+    "Running command");
   assert.equal(tl.humanToolLabel("web_search", "atlas"), "Searching the web");
   assert.equal(tl.humanToolLabel("mcp__github__create_issue", "{}"),
     "Create issue");

@@ -189,15 +189,22 @@ export function useFrameApply(deps: FrameDeps) {
       switch (f.t) {
         case "text_delta":
           next.streaming = cur.streaming + str(f.delta);
+          next.thinking = "";
+          next.activity = "Replying…";
+          next.busy = true;
           break;
         case "thinking_delta":
           // Live reasoning tail (ephemeral, capped): proof of life
           // instead of a bare spinner during long Kilo reasoning.
           next.thinking = (cur.thinking + str(f.delta)).slice(-4000);
+          next.activity = "Thinking…";
+          next.busy = true;
           break;
         case "snapshot":
           break; // handled above (refetch path)
         case "tool_use":
+          next.thinking = "";
+          next.busy = true;
           next.events = [
             ...cur.events,
             {
@@ -213,6 +220,8 @@ export function useFrameApply(deps: FrameDeps) {
           ];
           break;
         case "tool_result":
+          next.busy = true;
+          next.activity = "Working…";
           next.events = [
             ...cur.events,
             {
@@ -296,7 +305,9 @@ export function useFrameApply(deps: FrameDeps) {
         case "status": {
           if (f.status === "active") {
             next.busy = true;
-            next.activity = "Thinking…";
+            next.activity = "Working…";
+            next.thinking = "";
+            next.streaming = "";
           } else {
             next.busy = false;
             next.streaming = "";

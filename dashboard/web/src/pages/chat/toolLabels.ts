@@ -175,6 +175,7 @@ function fillLabel(
     .replace("{agent}", agent ? `${agent} ` : "")
     .replace("{harness}", harness || "harness")
     .replace(/\s+/g, " ")
+    .replace(/\s+to\s*$/, "")
     .trim();
 }
 
@@ -213,7 +214,7 @@ export function humanToolLabel(
     return "Searching code";
   if (n === "bash" || n === "command_execution" || n === "terminal" ||
       n === "execute" || n === "execute_code" || n === "shell")
-    return "Executing command";
+    return "Running command";
   if (n.includes("multiedit") || n === "edit" || n === "patch" ||
       n === "apply_patch" || n === "file_change")
     return "Editing file";
