@@ -201,27 +201,42 @@ export function useSlotOps(d: SlotOpsDeps) {
               : cur;
           }
         const fetched = normaliseMessages(r.messages);
-        // Only the status-triggered refetch (atSeq set) ends the
-        // turn. A snapshot/resync/seq-gap refetch landing mid-turn
-        // must not clear busy/streaming/thinking/activity or drop
-        // live tool events the DB copy lags — that blanked the
-        // thinking tag + tool stream until the turn finished. A
-        // lost terminal status frame is still covered: the list row
-        // goes done and PaneView stops showing Thinking… then.
+        const fetchedEvents = normaliseEvents(r.events);
+        // A snapshot/resync/seq-gap refetch landing mid-turn must not
+        // clear busy/streaming/thinking/activity or drop live tool
+        // events the DB copy lags — that blanked the thinking tag +
+        // tool stream until the turn finished. But when the DB says
+        // the turn is over (terminal status, empty queue, reply or
+        // done/error event persisted) and no optimistic user bubble
+        // is still waiting to land, the turn IS over even if the
+        // terminal status frame was lost: reconcile idle instead of
+        // wedging Working… + stop under a Done sidebar row
+        // (operator "Hi", 2026-12-31). The pending-bubble guard is
+        // what keeps a pre-send snapshot (previous turn done, new
+        // bubble not yet persisted) from clearing a live turn.
         const terminal = atSeq !== undefined;
+        const dbBusy = r.session?.status === "active" || (r.queued || 0) > 0;
+        const pendingUser = cur.messages.some(
+          (m) => m.id.startsWith("u-") &&
+            !fetched.some((f) => f.role === m.role && f.content === m.content));
+        const replyLanded =
+          fetched[fetched.length - 1]?.role === "assistant" ||
+          fetchedEvents.some((e) => e.kind === "done" || e.kind === "error");
+        const reconcileIdle = !dbBusy && !!r.session?.status &&
+          !pendingUser && replyLanded;
+        const settle = terminal || reconcileIdle;
         return {
           ...cur,
           after: Math.max(cur.after, atSeq ?? 0),
           // Truncation refetch replaces: merging would resurrect the
           // rewound messages/tool events it exists to remove.
           messages: replace ? fetched : mergeMessages(fetched, cur.messages),
-          events: replace ? normaliseEvents(r.events) : mergeEvents(normaliseEvents(r.events), cur.events),
-          streaming: terminal ? "" : cur.streaming,
-          thinking: terminal ? "" : cur.thinking,
-          busy: terminal ? (r.session?.status === "active" || (r.queued || 0) > 0) : cur.busy,
+          events: replace ? fetchedEvents : mergeEvents(fetchedEvents, cur.events),
+          streaming: settle ? "" : cur.streaming,
+          thinking: settle ? "" : cur.thinking,
+          busy: settle ? dbBusy : cur.busy,
           queued: typeof r.queued === "number" ? r.queued : cur.queued,
-          activity: terminal ? ((r.session?.status === "active" || (r.queued || 0) > 0) ? "Working…" : "")
-                             : cur.activity,
+          activity: settle ? (dbBusy ? "Working…" : "") : cur.activity,
         };
       });
     } catch {

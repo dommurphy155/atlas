@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { ParsedDiff } from "./diff";
 
-const COLLAPSE_AT = 40;
+const COLLAPSE_AT = 15;
 
 /** Clean diff card: file path, +added/-removed, mono lines, large diffs
  *  collapse behind an explicit expand. */

@@ -219,3 +219,48 @@ test("delegation expanded details are human, populated, redacted", () => {
   assert.match(tl.debugDetails(" ", ""),
     /No raw arguments or output/);
 });
+
+test("health/brain/generic operator details are populated, never blank", () => {
+  const health = tl.humanToolDetails("atlas.health.overview", args({}),
+    JSON.stringify({
+      proxy: { reachable: true, proxy: { status: "ok" },
+        keys: { total: 10, healthy: 9 } },
+      runtime: { running: false, message: "stopped" },
+      provider: "openrouter", default_model: "nemotron:free",
+      busy_sessions: [SID], kill_switch: false,
+      card: { kind: "health", title: "Health", data: {} },
+    }), "ok");
+  const hb = Object.fromEntries(health.map((r) => [r.label, r.value]));
+  assert.match(hb.proxy, /reachable yes/);
+  assert.equal(hb.provider, "openrouter");
+  assert.equal(hb["default model"], "nemotron:free");
+  assert.ok(health.every((r) => r.label && r.value));
+  assert.ok(!JSON.stringify(health).includes(SID));
+
+  const brain = tl.humanToolDetails("atlas.brain.status",
+    args({ lane: "planner" }),
+    JSON.stringify({
+      provider: "kilo", model: "solar-mini:free",
+      cost_label: "Free · no key", lane: "planner",
+      policy: "auto_free", available: true,
+      reason: "tool-calling proven",
+      card: { kind: "brain", title: "Brain", data: {} },
+    }), "ok");
+  const bb = Object.fromEntries(brain.map((r) => [r.label, r.value]));
+  assert.match(bb.model, /kilo\/solar-mini/);
+  assert.equal(bb["cost label"], "Free · no key");
+  assert.equal(bb.lane, "planner");
+  assert.ok(brain.every((r) => r.label && r.value));
+
+  // Unknown shape still summarises; empty output says so in words.
+  const generic = tl.humanToolDetails("atlas.future.thing", args({}),
+    JSON.stringify({ widgets: [{ name: "alpha" }, { name: "beta" }],
+      enabled: true, session_id: SID }), "ok");
+  assert.ok(generic.length > 1);
+  assert.ok(generic.every((r) => r.label && r.value));
+  assert.ok(!JSON.stringify(generic).includes(SID));
+  const empty = tl.humanToolDetails("atlas.health.overview",
+    args({}), "", "ok");
+  assert.ok(empty.length > 1);
+  assert.ok(empty.every((r) => r.label && r.value));
+});

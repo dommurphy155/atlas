@@ -329,6 +329,10 @@ export type OperatorVoice = {
   /** Capture is digital-zero (mic open, no signal) — UI must not
    *  claim "Listening" while this is true. */
   captureSilent: boolean;
+  /** A capture recovery attempt/retry is actually in flight or
+   *  scheduled. False + captureSilent = recovery gave up; the UI
+   *  must say so instead of "reconnecting…" forever. */
+  captureRecovering: boolean;
   muted: boolean;
   micState: MicState;
   startCall: () => Promise<void>;
@@ -674,6 +678,7 @@ export function useOperatorVoice({
   });
   const [callActive, setCallActive] = useState(false);
   const [captureSilent, setCaptureSilent] = useState(false);
+  const [captureRecovering, setCaptureRecovering] = useState(false);
   const [debug, setDebug] = useState<VoiceDebug>({
     phase: "idle", atlasState: "listening", level: 0, floor: 0,
     threshold: 0, lastEvent: "—", interim: "", finalTranscript: "",
@@ -774,6 +779,13 @@ export function useOperatorVoice({
   const captureSilentRef = useRef(false);
   const recovering = useRef(false);
   const lastRecoveryAt = useRef(0);
+  const recoveryRound = useRef(0);
+  const recoveryTimer = useRef(0);
+  const captureNodes = useRef<{
+    source: MediaStreamAudioSourceNode;
+    proc: ScriptProcessorNode | null;
+    sink: GainNode | null;
+  } | null>(null);
   const countedCall = useRef(false);
   const recoverRef = useRef<() => Promise<boolean>>(
     async () => false);
@@ -1142,12 +1154,23 @@ export function useOperatorVoice({
   startDictationRef.current = startDictation;
 
   /* ---- hands-free VAD loop + continuous PCM capture ---- */
-  const stopVadLoop = useCallback(() => {
+  const stopVadLoop = useCallback((keepRunningCtx = false) => {
     cancelAnimationFrame(levelRaf.current);
     pcmAvailable.current = false;
     preRoll.current.clear();
     analyserNode.current = null;
-    if (analyserCtx.current) {
+    if (captureNodes.current) {
+      const { source, proc, sink } = captureNodes.current;
+      captureNodes.current = null;
+      try { source.disconnect(); } catch { /* noop */ }
+      if (proc) {
+        proc.onaudioprocess = null;
+        try { proc.disconnect(); } catch { /* noop */ }
+      }
+      if (sink) { try { sink.disconnect(); } catch { /* noop */ } }
+    }
+    if (analyserCtx.current &&
+        !(keepRunningCtx && analyserCtx.current.state === "running")) {
       void analyserCtx.current.close().catch(() => {});
       analyserCtx.current = null;
     }
@@ -1157,7 +1180,7 @@ export function useOperatorVoice({
   const startVadLoop = useCallback(async (
     stream: MediaStream, prebuiltCtx?: AudioContext | null,
   ): Promise<boolean> => {
-    stopVadLoop();
+    stopVadLoop(true);
     vad.current.reset();
     try {
       const Ctx = window.AudioContext ||
@@ -1169,7 +1192,10 @@ export function useOperatorVoice({
          user activation and iOS leaves it suspended/interrupted,
          reading flat silence under a live track. */
       const ctx = prebuiltCtx && prebuiltCtx.state !== "closed"
-        ? prebuiltCtx : new Ctx!();
+        ? prebuiltCtx
+        : analyserCtx.current && analyserCtx.current.state === "running"
+          ? analyserCtx.current
+          : new Ctx!();
       analyserCtx.current = ctx;
       captureRate.current = ctx.sampleRate;
       /* Await the resume: a context created while wake SR still
@@ -1187,6 +1213,7 @@ export function useOperatorVoice({
       analyser.fftSize = 1024;
       analyserNode.current = analyser;
       source.connect(analyser);
+      captureNodes.current = { source, proc: null, sink: null };
       // Continuous PCM into the pre-roll ring (and the live
       // utterance). ScriptProcessor is deprecated but is the one
       // capture path that works everywhere incl. iPad Safari
@@ -1224,6 +1251,7 @@ export function useOperatorVoice({
         source.connect(proc);
         proc.connect(sink);
         sink.connect(ctx.destination);
+        captureNodes.current = { source, proc, sink };
         pcmAvailable.current = true;
       } catch {
         pcmAvailable.current = false;
@@ -1394,13 +1422,15 @@ export function useOperatorVoice({
      single recreate raced that release and latched silent).
      Cooldown after exhausting attempts stops a recreate loop in
      a genuinely dead-mic state; the next PTT press retries. */
-  const recoverCapture = useCallback(async (): Promise<boolean> => {
+  const recoverCapture = useCallback(async (
+    gestureCtx?: AudioContext | null,
+  ): Promise<boolean> => {
     if (recovering.current || !callRef.current || mutedRef.current)
       return false;
-    if (Date.now() - lastRecoveryAt.current < 8000 &&
-        captureSilentRef.current)
-      return false;
+    window.clearTimeout(recoveryTimer.current);
+    recoveryTimer.current = 0;
     recovering.current = true;
+    setCaptureRecovering(true);
     try {
       discardUtterance();
       for (const wait of [0, 1200, 3000]) {
@@ -1410,12 +1440,18 @@ export function useOperatorVoice({
         const fresh = await openMic(true);
         if (!fresh || !callRef.current) continue;
         captureZeroSince.current = 0;
-        const hearing = await startVadLoop(fresh) &&
+        /* Gesture-born context first (PTT press / call tap), then
+           the reused running context: a context created here,
+           after awaits, is outside user activation and iOS keeps
+           it suspended, so recovery could never succeed. */
+        const hearing = await startVadLoop(fresh, gestureCtx) &&
           await verifyCapture(fresh);
+        gestureCtx = null;
         if (hearing) {
           markCaptureSilent(false);
           setError("");
           lastRecoveryAt.current = 0;
+          recoveryRound.current = 0;
           if (phaseRef.current === "recording")
             setPhase("listening");
           updateDebug({ lastEvent: "capture-recovered" });
@@ -1424,14 +1460,35 @@ export function useOperatorVoice({
       }
       lastRecoveryAt.current = Date.now();
       markCaptureSilent(true);
-      setError(
-        "The mic opened but isn't picking up sound, so Atlas can't " +
-        "hear you. Check nothing else is using the mic, then tap " +
-        "the mic to retry — or type instead.");
-      updateDebug({ lastEvent: "capture-silent" });
+      recoveryRound.current += 1;
+      if (recoveryRound.current < 3 && callRef.current) {
+        /* Bounded retry: wake release / iOS interruption can take
+           longer than one round. "Reconnecting" stays honest only
+           because this timer is actually scheduled. */
+        setError(
+          "The mic opened but isn't picking up sound yet — " +
+          "reconnecting it. If this stays, check nothing else is " +
+          "using the mic, or type instead.");
+        updateDebug({ lastEvent: "capture-silent-retry" });
+        recoveryTimer.current = window.setTimeout(() => {
+          recoveryTimer.current = 0;
+          if (callRef.current && !mutedRef.current)
+            void recoverRef.current();
+          else setCaptureRecovering(false);
+        }, 8000);
+      } else {
+        setCaptureRecovering(false);
+        setError(
+          "The mic opened but isn't picking up sound, so Atlas can't " +
+          "hear you. Check nothing else is using the mic, then hold " +
+          "to talk to retry — or type instead.");
+        updateDebug({ lastEvent: "capture-silent" });
+      }
       return false;
     } finally {
       recovering.current = false;
+      /* Stay "recovering" only while a retry timer is pending. */
+      if (!recoveryTimer.current) setCaptureRecovering(false);
     }
   }, [discardUtterance, markCaptureSilent, openMic, startVadLoop,
       updateDebug, verifyCapture]);
@@ -1455,6 +1512,9 @@ export function useOperatorVoice({
       if (Ctx) { tapCtx = new Ctx(); void tapCtx.resume().catch(() => {}); }
     } catch { tapCtx = null; }
     if (callRef.current) { void tapCtx?.close().catch(() => {}); return; }
+    recoveryRound.current = 0;
+    window.clearTimeout(recoveryTimer.current);
+    recoveryTimer.current = 0;
     setNote("");
     setInterim("");
     // Clean slate each entry: no caption/transcript from before
@@ -1494,7 +1554,7 @@ export function useOperatorVoice({
       const fresh = await openMic(true);
       if (fresh && callRef.current) {
         stream = fresh;
-        hearing = await startVadLoop(stream) &&
+        hearing = await startVadLoop(stream, tapCtx) &&
           await verifyCapture(stream);
       }
     }
@@ -1508,7 +1568,7 @@ export function useOperatorVoice({
         "reconnecting it. If this stays, check nothing else is " +
         "using the mic, or type instead.");
       updateDebug({ lastEvent: "capture-silent" });
-      void recoverCapture();
+      void recoverCapture(tapCtx);
     } else if (hearing) {
       markCaptureSilent(false);
     }
@@ -1518,6 +1578,10 @@ export function useOperatorVoice({
   const endCall = useCallback(() => {
     dictationLoop.current = false;
     callRef.current = false;
+    window.clearTimeout(recoveryTimer.current);
+    recoveryTimer.current = 0;
+    recoveryRound.current = 0;
+    setCaptureRecovering(false);
     if (countedCall.current) {
       countedCall.current = false;
       activeCalls = Math.max(0, activeCalls - 1);
@@ -1570,6 +1634,9 @@ export function useOperatorVoice({
       }
       utteranceHasSpeech.current = false;
       if (phaseRef.current === "recording") setPhase("listening");
+    } else if (callRef.current && captureSilentRef.current) {
+      recoveryRound.current = 0;
+      void recoverRef.current();
     }
   }, [discardUtterance]);
 
@@ -1608,6 +1675,17 @@ export function useOperatorVoice({
     if (phaseRef.current === "recording" || phaseRef.current === "dictating" ||
         phaseRef.current === "transcribing")
       return;
+    /* Synchronous in the hold-to-talk press: a capture context
+       born inside user activation. Recovery after awaits cannot
+       create a running context on iOS, which is why reconnecting
+       never reconnected. */
+    let pressCtx: AudioContext | null = null;
+    try {
+      const Ctx = window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (Ctx) { pressCtx = new Ctx(); void pressCtx.resume().catch(() => {}); }
+    } catch { pressCtx = null; }
     setNote("");
     setInterim("");
     if (!canRecord() || serverSttKnownUnavailable()) {
@@ -1627,12 +1705,15 @@ export function useOperatorVoice({
       /* PTT press is the retry gesture: reconnect capture first,
          never record/send digital silence as an utterance. */
       lastRecoveryAt.current = 0;
-      const hearing = await recoverCapture();
+      recoveryRound.current = 0;
+      const hearing = await recoverCapture(pressCtx);
       if (!hearing) {
         setPhase("listening");
         return;
       }
     }
+    if (pressCtx && analyserCtx.current !== pressCtx)
+      void pressCtx.close().catch(() => {});
     if (callRef.current && pcmAvailable.current) {
       beginUtterance();
       setPhase("recording");
@@ -1794,6 +1875,7 @@ export function useOperatorVoice({
   // Never leave capture/speech running past unmount.
   useEffect(() => () => {
     callRef.current = false;
+    window.clearTimeout(recoveryTimer.current);
     cancelCapture();
     stopSpeaking();
     stopVadLoop();
@@ -1812,6 +1894,7 @@ export function useOperatorVoice({
     setMode,
     callActive,
     captureSilent,
+    captureRecovering,
     muted,
     micState,
     startCall,

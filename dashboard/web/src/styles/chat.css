@@ -1119,14 +1119,17 @@
   text-overflow: ellipsis;
   min-width: 0;
   max-width: 100%;
-  animation: ambient-line-in 0.7s cubic-bezier(0.22, 1, 0.36, 1);
-  transition: opacity 0.7s ease;
+  height: calc(var(--t-sm) * 1.5);
+  flex: none;
+  animation: ambient-line-in 0.5s ease;
+  transition: opacity 0.5s ease;
 }
 .ambient-thinking-line.age-0 { opacity: 1; }
 .ambient-thinking-line.age-1 { opacity: 0.78; }
 .ambient-thinking-line.age-2 { opacity: 0.3; }
 @keyframes ambient-line-in {
-  from { opacity: 0; transform: translateY(7px); }
+  /* Opacity only: translateY on every advance read as twitch. */
+  from { opacity: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .ambient-thinking,

@@ -100,6 +100,24 @@ test("status card parse: pairs, objects, map, non-cards", () => {
   assert.equal(op.parseStatusCard(JSON.stringify({ ok: true })), null);
   assert.equal(op.parseStatusCard(undefined), null);
   assert.equal(op.parseStatusCard(JSON.stringify({ card: { title: "x", rows: [] } })), null);
+  // Health/brain card data (no delegation fields) still renders rows.
+  const health = op.parseStatusCard(JSON.stringify({
+    card: { kind: "health", title: "Health", data: {
+      proxy: { reachable: true, proxy: { status: "ok" } },
+      provider: "openrouter", default_model: "nemotron:free",
+      busy_sessions: ["abc"], kill_switch: false,
+    } },
+  }));
+  assert.ok(health && health.rows.length >= 3, JSON.stringify(health));
+  assert.ok(health.rows.every((r) => r.label && r.value));
+  const brain = op.parseStatusCard(JSON.stringify({
+    card: { kind: "brain", title: "Brain", data: {
+      provider: "kilo", model: "solar-mini:free",
+      cost_label: "Free · no key", lane: "planner", available: true,
+    } },
+  }));
+  assert.ok(brain && brain.rows.length >= 3, JSON.stringify(brain));
+  assert.ok(brain.rows.every((r) => r.label && r.value));
 });
 
 test("brain switch notice", () => {

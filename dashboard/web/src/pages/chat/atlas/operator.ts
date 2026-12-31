@@ -423,6 +423,75 @@ export function parseStatusCard(meta: string | undefined | null): StatusCard | n
         add(str(s.agent) || "Session", s.title || s.cwd, s.status);
       }
     }
+    /* Generic card data (health, brain, providers, folders,
+       memory, rooms, undo, appearance…): these kinds carried
+       data with no delegation/session fields, so the card parsed
+       to null and the row expanded to a blank DETAILS label.
+       Summarise safe fields as label/value rows; ids and secrets
+       never surface. */
+    const skip = /(^id$|_id$|token|secret|password|api_?key|auth|chain)/i;
+    const summarise = (v: unknown, depth = 0): string => {
+      if (typeof v === "boolean") return v ? "yes" : "no";
+      if (typeof v === "number") return String(v);
+      if (typeof v === "string") return v.trim().slice(0, 240);
+      if (Array.isArray(v)) {
+        if (!v.length) return "none";
+        const names = v.slice(0, 3).map((item) => {
+          if (typeof item === "string") return item.slice(0, 80);
+          const o = item && typeof item === "object"
+            ? item as Record<string, unknown> : {};
+          return str(o.title || o.name || o.label || o.agent ||
+            o.path || o.model || o.text || o.key).slice(0, 80);
+        }).filter(Boolean);
+        const count = `${v.length} item${v.length === 1 ? "" : "s"}`;
+        return names.length ? `${count}: ${names.join(", ")}` : count;
+      }
+      if (v && typeof v === "object" && depth < 2) {
+        const o = v as Record<string, unknown>;
+        const parts: string[] = [];
+        for (const key of [
+          "reachable", "status", "message", "running", "provider",
+          "default_model", "model", "healthy", "total", "count",
+          "available", "cost_label", "lane", "title", "name",
+          "label", "agent", "cwd", "path", "enabled", "ok",
+        ]) {
+          if (!(key in o) || skip.test(key)) continue;
+          const s = summarise(o[key], depth + 1);
+          if (s) parts.push(`${key.replace(/[_-]+/g, " ")} ${s}`);
+          if (parts.length >= 4) break;
+        }
+        return parts.join(" · ").slice(0, 320);
+      }
+      return "";
+    };
+    const preferred = [
+      "provider", "default_model", "active_provider", "active_model",
+      "model", "cost_label", "lane", "policy", "available", "reason",
+      "proxy", "runtime", "busy_sessions", "kill_switch",
+      "brain_configured", "usage_today", "brain", "count", "ok",
+      "home", "default", "current_session_cwd", "recents", "matches",
+      "agents", "providers", "models", "pending", "memories",
+      "rooms", "undo", "actions", "changed", "appearance",
+    ];
+    const seen = new Set(["agent", "session", "delegation", "watcher",
+      "sessions"]);
+    const addGeneric = (key: string) => {
+      if (seen.has(key) || skip.test(key) || !(key in data)) return;
+      seen.add(key);
+      const label = key.replace(/[_-]+/g, " ")
+        .replace(/^\w/, (c) => c.toUpperCase());
+      if (rows.some((r) => r.label.toLowerCase() === label.toLowerCase()))
+        return;
+      add(label, summarise(data[key]));
+    };
+    for (const key of preferred) {
+      if (rows.length >= 12) break;
+      addGeneric(key);
+    }
+    for (const key of Object.keys(data)) {
+      if (rows.length >= 12) break;
+      addGeneric(key);
+    }
   }
   const clean = rows.filter((r) => r.label || r.value);
   if (!clean.length) return null;

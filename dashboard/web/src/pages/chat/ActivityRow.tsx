@@ -34,11 +34,14 @@ export type Call = {
 };
 
 export default function ActivityRow({ call }: { call: Call }) {
-  const [open, setOpen] = useState(false);
-  const [debug, setDebug] = useState(false);
   const running = call.status === "running";
   const failed = call.status === "failed";
   const diff = parseDiff(call);
+  /* Editing diffs collapse fully into the tool row: completed
+     edits default to just the row (path + counts), chevron opens
+     the diff body. A running edit starts open so progress shows. */
+  const [open, setOpen] = useState(Boolean(diff && running));
+  const [debug, setDebug] = useState(false);
   // Operator status card: the card IS the result presentation.
   if (call.card) {
     const details = humanToolDetails(
@@ -54,7 +57,7 @@ export default function ActivityRow({ call }: { call: Call }) {
               aria-expanded={debug}
               onClick={() => setDebug((v) => !v)}
             >
-              {debug ? "Hide details" : "Details"}
+              {debug ? "Hide raw details" : "Raw details"}
             </button>
           </div>
           {debug && details.map((d) => (
@@ -108,6 +111,12 @@ export default function ActivityRow({ call }: { call: Call }) {
         </span>
         <span className="chat-act-label">{label}</span>
         {headArg && <span className="chat-act-arg mono">{headArg}</span>}
+        {diff && (
+          <span className="chat-diff-counts mono">
+            <span className="chat-diff-plus">+{diff.added}</span>{" "}
+            <span className="chat-diff-minus">-{diff.removed}</span>
+          </span>
+        )}
         <span
           className="chat-dot"
           style={{
@@ -119,9 +128,9 @@ export default function ActivityRow({ call }: { call: Call }) {
           }}
         />
       </button>
-      {diff && <DiffView diff={diff} />}
       {open && (
         <div className="chat-act-body">
+          {diff && <DiffView diff={diff} />}
           <div className="chat-act-row">
             <span className="chat-act-k">status</span>
             <span
@@ -158,7 +167,7 @@ export default function ActivityRow({ call }: { call: Call }) {
                 aria-expanded={debug}
                 onClick={() => setDebug((v) => !v)}
               >
-                {debug ? "Hide details" : "Details"}
+                {debug ? "Hide raw details" : "Raw details"}
               </button>
             </div>
           )}

@@ -1734,3 +1734,38 @@ a.nav-item { text-decoration: none; box-sizing: border-box; }
 .model-dropdown-model-id { font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .model-dropdown-model-sub { font-size:11px; color:var(--text-3); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .model-dropdown-count { font-size:11px; color:var(--text-3); margin:0; }
+
+/* Global smoothness polish (2026-12-31): opening chats, tabs,
+   panels and menus eases in on transform/opacity only. No width,
+   height or top/left animation, so no layout thrash and no snap.
+   Appearance motion off/reduced and prefers-reduced-motion still
+   win via tokens.css / the media query below. */
+@keyframes atlas-enter {
+  from { opacity: 0; transform: translateY(5px); }
+}
+@keyframes atlas-pop {
+  from { opacity: 0; transform: translateY(-3px) scale(0.985); }
+}
+.chat-conv,
+.chat-act-body,
+.chat-diff {
+  animation: atlas-enter 180ms var(--ease);
+}
+.atlas-panel,
+.model-dropdown-panel,
+.glass-menu,
+.chat-msg-menu,
+.folder-menu,
+.pasted-text-panel {
+  animation: atlas-pop 150ms var(--ease);
+  transform-origin: top center;
+}
+.chat-act-head .chat-act-label,
+.chat-act-head .chat-act-arg {
+  transition: color var(--dur-fast) var(--ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-conv, .chat-act-body, .chat-diff, .atlas-panel,
+  .model-dropdown-panel, .glass-menu, .chat-msg-menu,
+  .folder-menu, .pasted-text-panel { animation: none; }
+}

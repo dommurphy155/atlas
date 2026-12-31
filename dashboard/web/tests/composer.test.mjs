@@ -41,3 +41,15 @@ test("composer height quantised to whole lines, mirror font exact", () => {
     "split-pane resize re-fits");
   assert.ok(auto.includes("quantiseComposerHeight"));
 });
+
+test("diff preview collapses at 15 lines, caret never scroll-reset multi-line", () => {
+  const diff = read("src/pages/chat/DiffView.tsx");
+  assert.ok(diff.includes("const COLLAPSE_AT = 15;"), "15-line preview");
+  assert.ok(diff.includes("Show all"), "expand affordance");
+  const auto = read("src/pages/chat/autosize.ts");
+  assert.ok(auto.includes("Math.ceil"), "fractional line box rounds up");
+  assert.ok(auto.includes("oneLine && el.scrollTop !== 0"),
+    "scroll reset only for one-line content");
+  assert.ok(auto.includes("el.style.overflowY !== overflow"),
+    "overflow touched only on change");
+});

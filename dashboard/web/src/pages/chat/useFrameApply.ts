@@ -67,6 +67,18 @@ export function useFrameApply(deps: FrameDeps) {
       invalidateApiCache(["/chat/sessions"]);
       onSessionsChanged?.(str(f.sid));
       void loadSessions(activeAgentRef.current, true);
+      // A turn ending publishes this even when its terminal status
+      // frame never reached this socket; reload the visible pane so
+      // busy reconciles from DB status instead of wedging Working…
+      // under a Done list row.
+      const changedSid = str(f.sid);
+      if (changedSid) {
+        const row = sessionsRef.current.find((x) => x.id === changedSid);
+        PANE_KEYS.forEach((k) => {
+          if (slotRef.current[k].sid === changedSid)
+            void reload(changedSid, k, row?.agent);
+        });
+      }
       return;
     }
     if (f.t === "notification") {

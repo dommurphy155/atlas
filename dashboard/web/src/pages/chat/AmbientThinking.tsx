@@ -14,8 +14,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
    AMBIENT_COLLAPSE_MS after thinking stops so the window never
    blinks in and out between bursts. */
 
-export const AMBIENT_HOLD_MS = 1100;
-export const AMBIENT_COLLAPSE_MS = 1500;
+export const AMBIENT_HOLD_MS = 1500;
+export const AMBIENT_COLLAPSE_MS = 1800;
 
 export interface AmbientLine {
   key: number;
@@ -58,7 +58,10 @@ export function ambientLines(text: string, keep = 3): AmbientLine[] {
 /** Meaningful phrases only: a real fragment of thought, never a
  *  generic status word or a two-word stub flashing past. */
 export function meaningfulAmbientLines(text: string): AmbientLine[] {
-  return ambientLines(text).filter((line) => {
+  /* Exactly two lines for the fixed two-line viewport: a third
+     line squeezed the stack and shifted both visible lines on
+     every advance, which read as twitching (2026-12-31). */
+  return ambientLines(text, 2).filter((line) => {
     const t = line.text.trim();
     if (/^(thinking|working|active|replying|done|ok)…?\.?$/i.test(t)) {
       return false;
@@ -135,6 +138,13 @@ export default function AmbientThinking({
     closeTimer.current = setTimeout(() => {
       closeTimer.current = null;
       setEffectiveOpen(false);
+      /* Clear after the collapse glide so reopening never flashes
+         the previous burst's lines. */
+      setTimeout(() => {
+        displayedRef.current = [];
+        pendingRef.current = [];
+        setDisplayed([]);
+      }, 700);
     }, AMBIENT_COLLAPSE_MS);
   }, [open, candidate, effectiveOpen]);
 
@@ -157,9 +167,10 @@ export default function AmbientThinking({
           const age = displayed.length - 1 - i;
           return (
             <div
-              /* Newest line remounts per advance so it crossfades in;
-                 older lines keep their key and fade via age opacity. */
-              key={age === 0 ? `${line.key}-${gen}` : line.key}
+              /* Stable key per phrase: a growing tail updates in
+                 place. Remounting the newest line per advance
+                 replayed the entry animation and twitched. */
+              key={line.key}
               className={`ambient-thinking-line age-${age}`}
             >
               {line.text}

@@ -297,6 +297,61 @@ function humanState(v: unknown): string {
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
 }
 
+const SKIP_DETAIL_KEY =
+  /(^id$|_id$|token|secret|password|passwd|api_?key|auth|chain|card|note$)/i;
+
+function humanKey(key: string): string {
+  return key.replace(/[_-]+/g, " ").trim().toLowerCase();
+}
+
+/** One-line human summary of any JSON value: scalars plainly,
+ *  arrays as count + recognisable names, objects as their salient
+ *  scalar fields. Ids/secrets never surface. */
+function summariseValue(v: unknown, depth = 0): string {
+  if (typeof v === "boolean") return v ? "yes" : "no";
+  if (typeof v === "number") return String(v);
+  if (typeof v === "string") return detailValue(v, 240);
+  if (Array.isArray(v)) {
+    if (!v.length) return "none";
+    const names = v.slice(0, 3).map((item) => {
+      if (typeof item === "string") return detailValue(item, 80);
+      const o = obj(item);
+      return detailValue(
+        o.title || o.name || o.label || o.agent || o.path ||
+        o.model || o.text || o.key, 80);
+    }).filter(Boolean);
+    const count = `${v.length} item${v.length === 1 ? "" : "s"}`;
+    return names.length ? `${count}: ${names.join(", ")}` : count;
+  }
+  if (v && typeof v === "object" && depth < 2) {
+    const o = v as Record<string, unknown>;
+    const preferred = [
+      "reachable", "status", "message", "running", "provider",
+      "default_model", "model", "healthy", "total", "count",
+      "available", "cost_label", "lane", "title", "name", "label",
+      "agent", "cwd", "path", "enabled", "ok",
+    ];
+    const parts: string[] = [];
+    for (const key of preferred) {
+      if (!(key in o) || SKIP_DETAIL_KEY.test(key)) continue;
+      const s = summariseValue(o[key], depth + 1);
+      if (s) parts.push(`${humanKey(key)} ${s}`);
+      if (parts.length >= 4) break;
+    }
+    if (!parts.length) {
+      for (const [key, val] of Object.entries(o)) {
+        if (SKIP_DETAIL_KEY.test(key)) continue;
+        if (val && typeof val === "object") continue;
+        const s = summariseValue(val, depth + 1);
+        if (s) parts.push(`${humanKey(key)} ${s}`);
+        if (parts.length >= 4) break;
+      }
+    }
+    return clip(redactIds(parts.join(" · ")), 320);
+  }
+  return "";
+}
+
 /** Human expanded details for a tool row. Delegation/command rows
  *  used to expand to status + a blank DETAILS area because JSON
  *  output was hidden and the delegation card carried data, not
@@ -359,8 +414,56 @@ export function humanToolDetails(
     (str(out.provider) && str(out.model)
       ? `${str(out.provider)}/${str(out.model)}` : "")));
   add("mode", humanState(args.permission_mode || session.permission_mode));
-  if (!rows.length)
-    add("status", status === "running" ? "Running" : "Completed");
+  /* Every operator tool result summarised, not just delegation:
+     health/brain/providers/folders/memory/… expanded to status +
+     a blank DETAILS label because only delegation fields were
+     extracted (Dominic screenshot, 2026-12-31). Walk the result
+     (card data merged under top-level) in a recognisable order,
+     then any remaining safe fields, capped so the row stays a
+     summary rather than a JSON dump. */
+  const source: Record<string, unknown> = { ...cardData, ...out };
+  delete source.card;
+  const preferred = [
+    "provider", "default_model", "active_provider", "active_model",
+    "model", "cost_label", "lane", "policy", "available", "reason",
+    "proxy", "runtime", "busy_sessions", "kill_switch",
+    "brain_configured", "usage_today", "brain", "count", "ok",
+    "home", "default", "current_session_cwd", "recents", "matches",
+    "agents", "providers", "models", "sessions", "results",
+    "pending", "memories", "rooms", "undo", "actions", "lines",
+    "source", "harness", "changed", "appearance", "resolved",
+    "summary_kind", "message_counts", "last_assistant", "tools_used",
+    "recent_errors", "watcher_active", "env_forced",
+  ];
+  const seenKeys = new Set([
+    "agent", "session", "delegation", "watcher", "queued",
+    "permission_mode",
+  ]);
+  const addGeneric = (key: string) => {
+    if (seenKeys.has(key) || SKIP_DETAIL_KEY.test(key)) return;
+    seenKeys.add(key);
+    if (!(key in source)) return;
+    const label = humanKey(key);
+    if (rows.some((r) => r.label === label)) return;
+    add(label, summariseValue(source[key]));
+  };
+  for (const key of preferred) {
+    if (rows.length >= 11) break;
+    addGeneric(key);
+  }
+  for (const key of Object.keys(source)) {
+    if (rows.length >= 11) break;
+    addGeneric(key);
+  }
+  if (rows.length <= 1) {
+    /* No output fields at all: say so in words, never a blank
+       DETAILS area. */
+    add("result", status === "running"
+      ? "Waiting for the result…"
+      : status === "failed"
+        ? "Failed with no result recorded"
+        : "Completed with no output recorded");
+  }
   return rows;
 }
 

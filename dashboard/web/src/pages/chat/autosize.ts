@@ -84,7 +84,11 @@ export function quantiseComposerHeight(
   max: number,
 ): number {
   if (!(lineHeight > 0)) return Math.max(min, Math.min(content, max));
-  const lines = Math.max(1, Math.round((content - padY) / lineHeight));
+  /* Ceil, not round: a fractional second line box (iOS font
+     metrics) rounded down to one line and the caret flashed
+     below the two-line text, clipped by the too-short box. */
+  const lines = Math.max(
+    1, Math.ceil((content - padY) / lineHeight - 0.01));
   const whole = lines * lineHeight + padY;
   return Math.max(min, Math.min(whole, max));
 }
@@ -113,13 +117,23 @@ export function useAutosizeTextarea(
       const content = measureTextareaHeight(el);
       const next = quantiseComposerHeight(
         content, lineHeight, padY, min, max);
+      const grew = next > el.clientHeight + 0.5;
       if (Math.abs(el.clientHeight - next) > 0.5) {
         el.style.height = `${next}px`;
       }
-      el.style.overflowY = content > max ? "auto" : "hidden";
-      // One-line content must never sit scrolled: a stale scrollTop
-      // is the other half of the detached-caret paint on iOS.
-      if (content <= max && el.scrollTop !== 0) el.scrollTop = 0;
+      /* Only touch overflow on change: toggling it reflows the
+         box (scrollbar width) and the caret paint with it. */
+      const overflow = content > max ? "auto" : "hidden";
+      if (el.style.overflowY !== overflow) el.style.overflowY = overflow;
+      /* One-line content must never sit scrolled: a stale scrollTop
+         is the other half of the detached-caret paint on iOS.
+         Multi-line must NOT reset: iOS scrolls to the caret on
+         line two, and resetting every keystroke made the caret
+         flash below the text (2026-12-31 PWA screenshot). */
+      const oneLine = next <= Math.max(min, lineHeight + padY) + 0.5;
+      if (oneLine && el.scrollTop !== 0) el.scrollTop = 0;
+      else if (grew && el.selectionStart === el.value.length)
+        el.scrollTop = el.scrollHeight;
     };
     fit();
     // Re-measure when the box width/font can change under us: keyboard
