@@ -672,6 +672,14 @@ export default function Conversation({
   const recog = useRef<SpeechRecognitionLike | null>(null);
   const voiceBase = useRef("");
   const [usage, setUsage] = useState<SessionUsage | null>(null);
+  /* Ambient thinking visibility: open while reasoning/progress is
+     actively arriving, then collapse completely once it stops.
+     A later thinking delta reopens it. The height transition lets
+     tool calls settle into / out of the space smoothly. */
+  const [thinkingOpen, setThinkingOpen] = useState(false);
+  const [ambientCollapsed, setAmbientCollapsed] = useState(false);
+  const ambientHadOpen = useRef(false);
+  const thinkingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /* Atlas Operator: panel (board/memory/settings), voice call screen,
      push-to-talk capture and spoken replies. Voice transcripts send as
      normal messages through the same onSend path as typed text. */
@@ -930,6 +938,23 @@ export default function Conversation({
     if (stick.current) scheduleBottom();
   }, [messages, streaming, thinking, events, scheduleBottom]);
 
+  /* Ambient collapse/expand animates height; keep the bottom anchor
+     through the transition so tool calls glide into the freed space
+     (or back up when thinking resumes) instead of snapping. */
+  useEffect(() => {
+    if (thinkingOpen) {
+      ambientHadOpen.current = true;
+      setAmbientCollapsed(false);
+    } else if (ambientHadOpen.current) {
+      setAmbientCollapsed(true);
+    }
+    if (!stick.current) return;
+    scheduleBottom();
+    const t1 = setTimeout(scheduleBottom, 180);
+    const t2 = setTimeout(scheduleBottom, 480);
+    return () => { clearTimeout(t1); clearTimeout(t2); };
+  }, [thinkingOpen, scheduleBottom]);
+
   // Approval cards: pending only, pinned above the composer. The
   // instant the user decides (allow/deny/remember) or a card
   // expires it vanishes — no lingering stacked resolved cards —
@@ -1121,6 +1146,29 @@ export default function Conversation({
   }, []);
 
   const busy = session.status === "active";
+
+  useEffect(() => {
+    if (!busy) {
+      setThinkingOpen(false);
+      return;
+    }
+    if (thinking) {
+      setThinkingOpen(true);
+      if (thinkingTimer.current) clearTimeout(thinkingTimer.current);
+      thinkingTimer.current = setTimeout(() => setThinkingOpen(false), 1400);
+      return () => {
+        if (thinkingTimer.current) clearTimeout(thinkingTimer.current);
+      };
+    }
+    /* Agents that emit no reasoning summary still get a visible
+       progress window until reply text or a tool call takes over. */
+    const finishedTools = new Set(
+      events.filter((e) => e.kind === "tool_result").map((e) => e.text));
+    const hasRunningTool = events.some(
+      (e) => e.kind === "tool_use" && e.status === "running"
+        && !finishedTools.has(e.text));
+    setThinkingOpen(!streaming && !hasRunningTool);
+  }, [busy, thinking, streaming, events]);
 
   // Per-session token/cost totals from provider-reported usage stored on
   // done events. Drafts and history rows have no owned usage: the header
@@ -1336,7 +1384,7 @@ export default function Conversation({
         {/* Inner flex column: the OUTER box must stay display:block - Chromium
             does not touch-scroll a flex-container scroller (user-confirmed
             frozen swipes; wheel worked, touch did not). */}
-        <div className="chat-messages-inner">
+        <div className={`chat-messages-inner${ambientCollapsed ? " ambient-collapsed" : ""}`}>
         {messages.length === 0 && !streaming && events.length === 0 && (
           <Greeting
             agent={session.agent}
@@ -1379,7 +1427,12 @@ export default function Conversation({
             </div>
           </div>
         )}
-        {busy && !streaming && <AmbientThinking text={thinking} />}
+        {busy && (
+          <AmbientThinking
+            text={thinking || activity || "Thinking…"}
+            open={thinkingOpen}
+          />
+        )}
         {busy && (
           <div className="chat-thinking">
             <span className="chat-spin" /> {activity || "Thinking…"}

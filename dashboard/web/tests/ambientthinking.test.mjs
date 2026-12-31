@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -33,4 +33,20 @@ test("empty and whitespace give no lines", () => {
 test("long unbroken thought is chunked", () => {
   const lines = ambientLines("word ".repeat(80));
   assert.ok(lines.length >= 2 && lines.length <= 3);
+});
+
+test("solo chat shows ambient while busy even when reply streams", () => {
+  const src = readFileSync(
+    join(process.cwd(), "src/pages/chat/Conversation.tsx"), "utf8");
+  assert.match(src, /\{busy && \(\s*<AmbientThinking/);
+  assert.match(src, /text=\{thinking \|\| activity \|\| "Thinking…"\}/);
+  assert.match(src, /open=\{thinkingOpen\}/);
+  assert.doesNotMatch(src, /busy && !streaming && <AmbientThinking/);
+});
+
+test("ambient collapses completely after thinking stops", () => {
+  const css = readFileSync(
+    join(process.cwd(), "src/styles/chat.css"), "utf8");
+  assert.match(css, /\.ambient-thinking\.is-closed \{\s*height: 0;/);
+  assert.match(css, /transition:\s*height 0\.45s/);
 });
