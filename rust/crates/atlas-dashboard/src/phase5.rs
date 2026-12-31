@@ -822,13 +822,11 @@ async fn room_list(State(app): State<App>, h: HeaderMap, ci: ConnectInfo<SocketA
 pub(crate) fn list_rooms_pub(cfg: &Cfg, owner: &str) -> Vec<Value> {
     list_rooms_impl(cfg, owner, "", false)
 }
-pub(crate) fn post_human_pub(cfg: &Cfg, owner: &str, room_id: &str,
+pub(crate) async fn post_human_pub(cfg: &Cfg, owner: &str, room_id: &str,
                              content: &str, mentions: &[String])
     -> Result<Value, String> {
-    if get_room_row(cfg, owner, room_id).is_none() {
-        return Err("Room not found".into());
-    }
-    Ok(post_human(cfg, room_id, content, mentions, &[], mentions, ""))
+    let room = match get_room_row(cfg, owner, room_id) { Some(v) => v, None => return Err("Room not found".into()) };
+    Ok(post_human(cfg, &room, content, mentions, &[], mentions, "").await)
 }
 pub(crate) fn harness_apply_start(cfg: &Cfg, harness: &str,
                                   install_missing: bool)

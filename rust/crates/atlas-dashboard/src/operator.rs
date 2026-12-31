@@ -1782,7 +1782,7 @@ async fn handler_write(ctx: &ToolCtx, sp: &Spec, args: &Value) -> Result<Value, 
                     .collect())
                 .unwrap_or_default();
             let result = phase5::post_human_pub(c, &ctx.owner(), &room_id,
-                                                 &content, &mentions)?;
+                                                 &content, &mentions).await?;
             Ok(json!({"room_id": room_id, "dispatch": result["dispatch"],
                       "routed_to": result["routed_to"],
                       "chain_id": result["chain_id"]}))
