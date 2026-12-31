@@ -691,7 +691,12 @@ def run_cases(transport, masker, seed: Path):
             "method": case["method"], "client": client,
             "path": masker.text(path),
             "json": masker.value("", json_body) if json_body else None,
-            "raw": case.get("raw"), "headers": headers or None}
+            "raw": case.get("raw"),
+            # Captured etags are mtime-derived; pin presence, not value,
+            # or every re-record churns golden.json spuriously.
+            "headers": ({k: "$MASKED" if k.lower() == "if-none-match"
+                         else v for k, v in headers.items()}
+                        if headers else None)}
         results[cid] = {
             "request": recorded_request,
             "response": {"status": resp.status,

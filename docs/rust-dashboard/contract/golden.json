@@ -628,7 +628,7 @@
       "request": {
         "client": "anon",
         "headers": {
-          "if-none-match": "\"7629f409cf15cec372832303c6a0ad07\""
+          "if-none-match": "$MASKED"
         },
         "json": null,
         "method": "GET",
@@ -2162,7 +2162,7 @@
             "atlas_kokoro_blend_voice": "",
             "atlas_kokoro_blend_weight": "0",
             "atlas_kokoro_voice": "bm_george",
-            "atlas_max_steps": "8",
+            "atlas_max_steps": "100",
             "atlas_moonshine_model": "base",
             "atlas_nvidia_stt_function": "",
             "atlas_nvidia_stt_language": "en-GB",
@@ -2184,6 +2184,7 @@
             "atlas_vault_inbox": "Atlas Inbox.md",
             "atlas_vault_path": "",
             "atlas_voice_filler": "true",
+            "atlas_voice_pitch_hz": "0",
             "atlas_voice_provider": "auto",
             "atlas_voice_speed": "1",
             "atlas_whisper_beam_size": "1",
@@ -2245,7 +2246,7 @@
             "atlas_kokoro_blend_voice": "",
             "atlas_kokoro_blend_weight": "0",
             "atlas_kokoro_voice": "bm_george",
-            "atlas_max_steps": "8",
+            "atlas_max_steps": "100",
             "atlas_moonshine_model": "base",
             "atlas_nvidia_stt_function": "",
             "atlas_nvidia_stt_language": "en-GB",
@@ -2267,6 +2268,7 @@
             "atlas_vault_inbox": "Atlas Inbox.md",
             "atlas_vault_path": "",
             "atlas_voice_filler": "true",
+            "atlas_voice_pitch_hz": "0",
             "atlas_voice_provider": "auto",
             "atlas_voice_speed": "1",
             "atlas_whisper_beam_size": "1",
