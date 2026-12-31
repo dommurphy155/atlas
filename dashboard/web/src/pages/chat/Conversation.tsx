@@ -1733,13 +1733,14 @@ export default function Conversation({
           assistantCaption={callCaptions(
             messages, callFloor?.floorId ?? null, streaming,
             callFloor?.streamingAtEntry ?? false).assistantCaption}
-          taskChip={
-            visibleApprovals.length
-              ? `${visibleApprovals.length} approval${visibleApprovals.length === 1 ? "" : "s"} waiting for your tap`
-              : busy
-                ? activity || "Atlas is working…"
-                : ""
-          }
+          taskChip={busy && !visibleApprovals.length
+            ? activity || "Atlas is working…"
+            : ""}
+          sessionId={session.id}
+          approvals={visibleApprovals}
+          approvalNote={approvalNote}
+          onApprovalResolved={onApprovalResolved}
+          onApprovalResolveFailed={onApprovalResolveFailed}
           pin={session.model || ""}
           onPinChange={onModelChange}
           onInterrupt={() => {

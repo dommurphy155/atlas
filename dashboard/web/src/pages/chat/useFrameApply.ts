@@ -268,6 +268,7 @@ export function useFrameApply(deps: FrameDeps) {
                 detail: str(f.detail),
                 reason: str(f.reason),
                 can_always: Boolean(f.can_always),
+                scope: str(f.scope),
                 expires_at: typeof f.expires_at === "number" ? f.expires_at : 0,
               }),
               ts: Date.now() / 1000,

@@ -201,11 +201,13 @@ export function ApprovalDetail({ detail }: { detail: string }) {
 export default function ApprovalCard({
   sessionId,
   approval,
+  denyLabel = "Deny",
   onResolved,
   onResolveFailed,
 }: {
   sessionId: string;
   approval: Approval;
+  denyLabel?: string;
   /** Called the instant the user decides (or the card expires):
    *  the parent hides the card + updates counts immediately. */
   onResolved?: (approval: Approval, decision: string) => void;
@@ -267,7 +269,7 @@ export default function ApprovalCard({
       aria-atomic="true"
       data-approval-pending="true"
       tabIndex={-1}
-      aria-label={`Approval requested: ${approval.title}. Press Tab to reach Allow once or Deny.`}
+      aria-label={`Approval requested: ${approval.title}. Press Tab to reach Allow once or ${denyLabel}.`}
     >
       <div className="approval-head">
         <span className="approval-ic">
@@ -315,7 +317,7 @@ export default function ApprovalCard({
             disabled={busy}
             onClick={() => decide("deny")}
           >
-            Deny
+            {denyLabel}
           </button>
         </div>
         </>

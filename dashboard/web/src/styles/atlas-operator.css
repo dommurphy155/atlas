@@ -505,6 +505,7 @@ button.atlas-brain-pill:focus-visible,
   letter-spacing: .12em; text-transform: uppercase;
 }
 .atlas-orb-wrap {
+  --pulse: 0;
   position: relative; width: 248px; height: 248px; flex: none;
   margin: 14px auto 4px; padding: 0;
   display: grid; place-items: center;
@@ -516,10 +517,7 @@ button.atlas-brain-pill:focus-visible,
   background: radial-gradient(circle, var(--accent-wash), transparent 68%);
 }
 .atlas-orb-frame {
-  /* The profile-picture barrier: a clean circle the whole logo
-     fits inside. Overflow hidden + centred grid; the img is
-     contained at 76% so even max reactive scale (1.16x = 88%)
-     never touches or crosses the edge. */
+  /* Static circle barrier; logo contained at 76%, never moves. */
   width: 184px; height: 184px; border-radius: 50%;
   display: grid; place-items: center; overflow: hidden;
   background: radial-gradient(circle at 50% 42%, #0b1020, #04060c 72%);
@@ -527,11 +525,35 @@ button.atlas-brain-pill:focus-visible,
   box-shadow: var(--glow-shadow);
 }
 .atlas-orb {
-  --orb-glow: 0;
   width: 76%; height: auto; max-height: 76%;
   object-fit: contain; display: block;
-  filter: drop-shadow(0 0 calc(14px + var(--orb-glow) * 26px) var(--accent-wash));
-  will-change: transform;
+  filter: drop-shadow(0 0 16px rgba(124, 92, 255, .35));
+  transform: none;
+}
+/* Purple/blue pulse wave around the static logo. Amplitude comes
+   from --pulse (0..1, smoothed mic/output level): ring expands,
+   brightens and glows with the beat; echo ring trails wider/fainter. */
+.atlas-orb-pulse {
+  position: absolute; left: 50%; top: 50%;
+  width: 196px; height: 196px; border-radius: 50%;
+  pointer-events: none;
+  border: 2px solid rgba(96, 140, 255, calc(.28 + var(--pulse) * .62));
+  box-shadow:
+    0 0 calc(10px + var(--pulse) * 34px) rgba(124, 92, 255, calc(.18 + var(--pulse) * .5)),
+    inset 0 0 calc(8px + var(--pulse) * 22px) rgba(64, 170, 255, calc(.12 + var(--pulse) * .38));
+  opacity: calc(.45 + var(--pulse) * .55);
+  transform: translate(-50%, -50%) scale(calc(1 + var(--pulse) * .16));
+  will-change: transform, opacity;
+}
+.atlas-orb-pulse.echo {
+  border-color: rgba(168, 92, 255, calc(.16 + var(--pulse) * .4));
+  box-shadow: 0 0 calc(14px + var(--pulse) * 42px)
+    rgba(96, 140, 255, calc(.1 + var(--pulse) * .34));
+  opacity: calc(.3 + var(--pulse) * .45);
+  transform: translate(-50%, -50%) scale(calc(1.07 + var(--pulse) * .24));
+}
+.atlas-orb-glow {
+  opacity: calc(.55 + var(--pulse) * .45);
 }
 .atlas-call-title { margin: 8px 0 0; font-size: var(--t-2xl); }
 .atlas-wave {
@@ -559,6 +581,40 @@ button.atlas-brain-pill:focus-visible,
   border: 1px solid var(--border); background: var(--surface);
   border-radius: var(--r-pill); padding: 9px 14px;
   color: var(--text-2); font-size: var(--t-sm); margin: 16px 0 4px;
+}
+/* Approval card inside the call: full card, tap to decide, call
+   stays live. One at a time, oldest first, rest queued. */
+.atlas-call-approvals {
+  width: min(680px, 100%); margin-top: 16px; text-align: left;
+}
+.atlas-call-approval-head {
+  display: flex; justify-content: space-between; gap: 12px;
+  margin-bottom: 8px; color: var(--text-2);
+  font-size: var(--t-xs); letter-spacing: .1em; text-transform: uppercase;
+}
+.atlas-call-approvals .approval-card {
+  background: color-mix(in srgb, var(--surface-2) 92%, transparent);
+  backdrop-filter: blur(14px);
+}
+.atlas-call-approvals .approval-btn {
+  min-height: 44px; padding: 10px 18px;
+}
+.atlas-call-approval-hint {
+  margin: 9px 2px 0; color: var(--text-3);
+  font-size: var(--t-xs); line-height: 1.5; text-align: center;
+}
+.atlas-call-approval-note {
+  margin-top: 12px; padding: 8px 14px;
+  border: 1px solid var(--border); border-radius: var(--r-pill);
+  background: var(--surface); color: var(--text-2); font-size: var(--t-sm);
+}
+/* Card makes room via wave/captions only — logo stays put. */
+.atlas-call.has-approval .atlas-wave { height: 34px; margin: 6px 0 0; }
+.atlas-call.has-approval .atlas-captions { font-size: var(--t-base); }
+.atlas-call.has-approval .atlas-call-ios { display: none; }
+@media (max-width: 640px) {
+  .atlas-call-approvals .approval-actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .atlas-call-approvals .approval-btn.primary { grid-column: 1 / -1; }
 }
 .atlas-call-note {
   max-width: 640px; margin-top: 12px; padding: 10px 13px;
@@ -625,6 +681,7 @@ button.atlas-brain-pill:focus-visible,
   .atlas-memory-item { flex-direction: column; }
   .atlas-orb-wrap { width: 212px; height: 212px; }
   .atlas-orb-frame { width: 156px; height: 156px; }
+  .atlas-orb-pulse { width: 168px; height: 168px; }
   .atlas-captions { font-size: var(--t-md); }
   .atlas-card-row { flex-direction: column; gap: 2px; }
   .atlas-card-row dd { text-align: left; }
@@ -634,5 +691,10 @@ button.atlas-brain-pill:focus-visible,
   .atlas-fab-wave,
   .atlas-wake-dot { animation: none !important; }
   .atlas-orb { transform: none !important; }
+  .atlas-orb-pulse {
+    transform: translate(-50%, -50%) !important;
+    opacity: .35 !important;
+  }
+  .atlas-orb-pulse.echo { opacity: .2 !important; }
   .atlas-fab.snapping { transition: none; }
 }

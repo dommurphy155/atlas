@@ -781,3 +781,46 @@ test("spoken text: paths/markdown normalised, never slash-read", () => {
   assert.match(chunks.join(" "), /temp folder/);
   assert.doesNotMatch(chunks.join(" "), /\/|~|\*/);
 });
+
+test("approval cards render inside the voice call", () => {
+  const call = readFileSync(
+    join(process.cwd(), "src/pages/chat/atlas/VoiceCall.tsx"), "utf8");
+  const conv = readFileSync(
+    join(process.cwd(), "src/pages/chat/Conversation.tsx"), "utf8");
+  const card = readFileSync(
+    join(process.cwd(), "src/pages/chat/ApprovalCard.tsx"), "utf8");
+  const css = readFileSync(
+    join(process.cwd(), "src/styles/atlas-operator.css"), "utf8");
+  assert.match(call, /<ApprovalCard/);
+  assert.match(call, /approval=\{approvals\[0\]\}/);
+  assert.match(call, /more queued after this/);
+  assert.match(call, /denyLabel="Decline"/);
+  assert.match(call, /saying “yes” won’t approve/);
+  assert.match(call, /Waiting for approval — tap a choice/);
+  assert.match(conv, /approvals=\{visibleApprovals\}/);
+  assert.match(conv, /onApprovalResolved=\{onApprovalResolved\}/);
+  assert.doesNotMatch(conv, /waiting for your tap/);
+  assert.match(card, /Allow once/);
+  assert.match(card, /Don't ask again/);
+  assert.match(card, /denyLabel = "Deny"/);
+  assert.match(css, /\.atlas-call-approvals \.approval-btn \{[^}]*min-height: 44px/);
+});
+
+test("call logo is static, pulse ring carries amplitude", () => {
+  const call = readFileSync(
+    join(process.cwd(), "src/pages/chat/atlas/VoiceCall.tsx"), "utf8");
+  const css = readFileSync(
+    join(process.cwd(), "src/styles/atlas-operator.css"), "utf8");
+  assert.doesNotMatch(call, /logoScale/);
+  assert.doesNotMatch(call, /orb\.style\.transform/);
+  assert.match(call, /setProperty\("--pulse"/);
+  assert.match(call, /atlas-orb-pulse echo/);
+  assert.match(css, /\.atlas-orb \{[^}]*transform: none/);
+  assert.match(css, /\.atlas-orb-pulse \{[^}]*var\(--pulse\)/);
+  assert.match(css, /rgba\(124, 92, 255/);
+  assert.match(css, /rgba\(96, 140, 255/);
+  // Approval card must not shrink/move the logo.
+  assert.doesNotMatch(css, /has-approval \.atlas-orb/);
+  // Reduced motion: still faint ring, no expansion.
+  assert.match(css, /prefers-reduced-motion[\s\S]*\.atlas-orb-pulse/);
+});

@@ -3,9 +3,10 @@ import { createPortal } from "react-dom";
 import { Bug, Mic, MicOff, Phone, PhoneOff } from "lucide-react";
 import atlasLogo from "../../../assets/atlas-logo.png";
 import BrainPill from "./BrainPill";
+import ApprovalCard, { type Approval } from "../ApprovalCard";
 import PushToTalk from "./PushToTalk";
 import { MIC_IOS_NOTE } from "./operator";
-import { logoScale, smoothLevel } from "./speech";
+import { smoothLevel } from "./speech";
 import { isIOS, unlockAudio, unlockSpeech, type OperatorVoice } from "./useOperatorVoice";
 
 /* Hands-free call screen: opening it starts the call (one mic
@@ -23,6 +24,11 @@ export default function VoiceCall({
   userCaption,
   assistantCaption,
   taskChip,
+  sessionId,
+  approvals,
+  approvalNote,
+  onApprovalResolved,
+  onApprovalResolveFailed,
   pin,
   onPinChange,
   onInterrupt,
@@ -34,6 +40,11 @@ export default function VoiceCall({
   userCaption: string;
   assistantCaption: string;
   taskChip: string;
+  sessionId: string;
+  approvals: Approval[];
+  approvalNote: string;
+  onApprovalResolved: (approval: Approval, decision: string) => void;
+  onApprovalResolveFailed: (approval: Approval, error: string) => void;
   pin: string;
   onPinChange: (pin: string) => void;
   onInterrupt: () => void;
@@ -56,13 +67,14 @@ export default function VoiceCall({
   voiceRef.current = voice;
   const busyRef = useRef(busy);
   busyRef.current = busy;
-  const orbRef = useRef<HTMLImageElement>(null);
+  const orbRef = useRef<HTMLButtonElement>(null);
   const [outLevel, setOutLevel] = useState(0);
 
-  /* Reactive logo: mic level while Dominic talks, output level
-   * while Atlas replies, gentle breathing while thinking. Driven
-   * by rAF + smoothing straight onto the element (no re-render per
-   * frame); reduced motion pins it still. */
+  /* Static logo, reactive halo: the logo never scales or moves.
+   * Mic level while Dominic talks / output level while Atlas
+   * replies drives a purple-blue pulse ring around it via a CSS
+   * variable (rAF + smoothing, no re-render per frame). Reduced
+   * motion leaves a faint still ring. */
   useEffect(() => {
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
     let raf = 0;
@@ -85,8 +97,7 @@ export default function VoiceCall({
       level = smoothLevel(level, target, dt);
       const orb = orbRef.current;
       if (orb) {
-        orb.style.transform = `scale(${logoScale(level, mq.matches).toFixed(4)})`;
-        orb.style.setProperty("--orb-glow", level.toFixed(3));
+        orb.style.setProperty("--pulse", level.toFixed(3));
       }
       if (v.phase === "speaking" && Math.abs(level - lastOut) > 0.03) {
         lastOut = level;
@@ -121,7 +132,9 @@ export default function VoiceCall({
     ? voice.micState === "denied"
       ? "Microphone blocked"
       : "Tap Start call"
-    : voice.muted
+    : approvals.length
+      ? "Waiting for approval — tap a choice"
+      : voice.muted
       ? "Muted"
       : voice.phase === "recording" || voice.phase === "dictating"
         ? "Listening — just talk"
@@ -141,7 +154,7 @@ export default function VoiceCall({
   };
 
   return createPortal(
-    <div className="atlas-call" role="dialog" aria-modal="true" aria-label="Atlas voice call">
+    <div className={`atlas-call ${approvals.length ? "has-approval" : ""}`} role="dialog" aria-modal="true" aria-label="Atlas voice call">
       <div className="atlas-call-top">
         <BrainPill lane="voice" pin={pin} onPinChange={onPinChange} />
         <button
@@ -184,6 +197,7 @@ export default function VoiceCall({
           ` · ${voice.seconds}s`}
       </div>
       <button
+        ref={orbRef}
         type="button"
         className={`atlas-orb-wrap ${voice.phase} ${busy ? "busy" : ""}`}
         aria-label={
@@ -200,12 +214,12 @@ export default function VoiceCall({
         }}
       >
         <span className="atlas-orb-glow" aria-hidden="true" />
-        {/* Circle barrier: the logo (360x267) sits CONTAINED with
-            padding inside it — never cover-cropped against the
-            edge. Reactive scale grows the img within the frame. */}
+        <span className="atlas-orb-pulse" aria-hidden="true" />
+        <span className="atlas-orb-pulse echo" aria-hidden="true" />
+        {/* Circle barrier: logo contained, static size/position.
+            Only the pulse rings around the frame react. */}
         <span className="atlas-orb-frame" aria-hidden="true">
           <img
-            ref={orbRef}
             className="atlas-orb agent-logo"
             src={atlasLogo}
             alt=""
@@ -253,7 +267,40 @@ export default function VoiceCall({
         )}
       </div>
 
-      {taskChip && (
+      {approvals.length > 0 && (
+        <section className="atlas-call-approvals" aria-label="Approval needed">
+          <div className="atlas-call-approval-head">
+            <span>Approval needed</span>
+            {approvals.length > 1 && (
+              <span>{approvals.length} waiting — oldest first</span>
+            )}
+          </div>
+          {/* One full card at a time: a decision vanishes it and the
+              next queued approval takes its place. The call, mic and
+              captions stay live underneath — no leaving the call to
+              approve, and a spoken "yes" never decides a card. */}
+          <ApprovalCard
+            key={approvals[0].id}
+            sessionId={sessionId}
+            approval={approvals[0]}
+            denyLabel="Decline"
+            onResolved={onApprovalResolved}
+            onResolveFailed={onApprovalResolveFailed}
+          />
+          <p className="atlas-call-approval-hint">
+            Tap to decide — saying “yes” won’t approve this.
+            {approvals.length > 1
+              ? ` ${approvals.length - 1} more queued after this.`
+              : ""}
+          </p>
+        </section>
+      )}
+      {approvalNote && (
+        <div className="atlas-call-approval-note" role="status">
+          {approvalNote}
+        </div>
+      )}
+      {taskChip && approvals.length === 0 && (
         <div className="atlas-task-chip" role="status">
           <span className="atlas-brain-dot free" aria-hidden="true" />
           {taskChip}
