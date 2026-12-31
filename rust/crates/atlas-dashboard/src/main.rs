@@ -1,4 +1,4 @@
-mod operator; mod phase2; mod phase3; mod phase4; mod phase5; mod phase6;
+mod operator; mod phase2; mod phase3; mod phase4; mod phase5; mod phase6; mod room_dispatch;
 use axum::{body::Body, extract::{ws::{Message, WebSocket, WebSocketUpgrade}, ConnectInfo, Path, State}, http::{header, HeaderMap, Method, Request, StatusCode, Uri}, middleware::{self, Next}, response::{IntoResponse, Response}, routing::{delete, get, post}, Json, Router};
 use argon2::{password_hash::{PasswordHash, PasswordVerifier}, Argon2};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};

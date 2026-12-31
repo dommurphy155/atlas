@@ -9,8 +9,8 @@
 // local_discovery_service) and proxy runtime start/stop/restart
 // (atlas/bin/runtime.py). Room agent dispatch (Hermes/Claude/Codex
 // activation) is NOT reimplemented: human messages, stop/resume/
-// redirect persist real room state and say dispatch is unavailable
-// rather than pretending an agent was woken.
+// redirect wake real agents through crate::room_dispatch (the Rust
+// port of services/room/dispatcher.py + adapters.py).
 use crate::{
     admin, audit, client_ip, conn, cookies, envi, envs, err, hash_token, now, peer,
     require, require_csrf, rows_json, uid, valid_session, App, Cfg,
@@ -44,7 +44,7 @@ use std::{
 // Shared helpers
 // ---------------------------------------------------------------------------
 
-fn hex_id() -> String { hash_token(&format!("{}{}", uid(), uid()))[..32].to_string() }
+pub(crate) fn hex_id() -> String { hash_token(&format!("{}{}", uid(), uid()))[..32].to_string() }
 fn root(cfg: &Cfg) -> PathBuf {
     let r = envs("ATLAS_ROOT", "");
     if !r.is_empty() {
@@ -346,7 +346,7 @@ fn py_json(cfg: &Cfg, script: &str, args: &[String], timeout_s: u64) -> Result<V
 const ROOM_AGENTS: [&str; 3] = ["hermes", "claude", "codex"];
 const PERMISSION_MODES: [&str; 3] = ["ask", "approve_for_me", "full"];
 
-fn room_schema(cfg: &Cfg) {
+pub(crate) fn room_schema(cfg: &Cfg) {
     let x = conn(cfg);
     let _ = x.execute_batch(
         r#"
@@ -386,7 +386,7 @@ END;
     }
 }
 
-fn parse_json_or(v: &Value, fallback: Value) -> Value {
+pub(crate) fn parse_json_or(v: &Value, fallback: Value) -> Value {
     match v {
         Value::String(t) => serde_json::from_str(t).unwrap_or(fallback),
         Value::Null => fallback,
@@ -430,7 +430,7 @@ fn get_room_row(cfg: &Cfg, owner: &str, room_id: &str) -> Option<Value> {
 fn require_room(cfg: &Cfg, owner: &str, room_id: &str) -> Result<Value, Response> {
     get_room_row(cfg, owner, room_id).ok_or_else(|| err(404, "Room not found"))
 }
-fn members_of(cfg: &Cfg, room_id: &str) -> Vec<Value> {
+pub(crate) fn members_of(cfg: &Cfg, room_id: &str) -> Vec<Value> {
     rows_json(cfg, &format!(
         "SELECT * FROM room_member WHERE room_id='{}' ORDER BY created_at, agent", esc(room_id)))
 }
@@ -449,7 +449,7 @@ fn board_column(state: &str) -> &'static str {
         _ => "Failed",
     }
 }
-fn task_dict(mut t: Value) -> Value {
+pub(crate) fn task_dict(mut t: Value) -> Value {
     if let Some(o) = t.as_object_mut() {
         for k in ["envelope", "blocker", "result", "verdict"] {
             let v = parse_json_or(&o.get(k).cloned().unwrap_or(Value::Null), json!({}));
@@ -557,6 +557,41 @@ fn append_room_message(cfg: &Cfg, room_id: &str, author: &str, kind: &str, body:
     rows_json(cfg, &format!("SELECT * FROM room_message WHERE id='{}'", esc(&mid)))
         .into_iter().next().map(message_dict).unwrap_or(json!({"id": mid, "seq": seq}))
 }
+/// Dispatcher message append (service.PersistentRoomStore.append_message):
+/// kind mapping card->system_note / tool->tool_group, meta JSON persisted,
+/// chain id in turn_id. Char-safe body cap.
+pub(crate) fn append_room_message_meta(cfg: &Cfg, room_id: &str, author: &str, kind: &str, body: &str, task_id: &str, chain_id: &str, meta: &Value) -> Value {
+    room_schema(cfg);
+    let kind = match kind {
+        "card" => "system_note",
+        "tool" => "tool_group",
+        "text" | "delegation" | "plan" | "tool_group" | "approval" | "result" | "status" | "system_note" => kind,
+        _ => "system_note",
+    };
+    let mentions: Vec<String> = meta.get("mentions").and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    let mentions_json = json!(mentions.iter().filter(|m| ["dominic", "hermes", "claude", "codex", "system"].contains(&m.as_str())).take(8).collect::<Vec<_>>()).to_string();
+    let reply_to = meta.get("reply_to").and_then(|v| v.as_str()).unwrap_or("");
+    let body: String = body.chars().take(1_000_000).collect();
+    let x = conn(cfg);
+    let ts = now();
+    let seq: i64 = x.query_row(
+        "SELECT COALESCE(MAX(seq),0) FROM room_message WHERE room_id=?", params![room_id], |r| r.get(0),
+    ).unwrap_or(0) + 1;
+    let mid = hex_id();
+    let hash = {
+        let d = Sha256::digest(format!("{author}\0{kind}\0{task_id}\0{body}").as_bytes());
+        d.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    let _ = x.execute(
+        "INSERT INTO room_message(id,room_id,seq,author,kind,body,mentions,task_id,reply_to,session_id,turn_id,idempotency_key,content_hash,ts,meta) VALUES(?,?,?,?,?,?,?,?,?,'',?,'',?,?,?)",
+        params![mid, room_id, seq, author, kind, body, mentions_json, task_id, reply_to, chain_id, hash, ts, meta.to_string()],
+    );
+    let _ = x.execute("UPDATE room SET updated_at=? WHERE id=?", params![ts, room_id]);
+    rows_json(cfg, &format!("SELECT * FROM room_message WHERE id='{}'", esc(&mid)))
+        .into_iter().next().map(message_dict).unwrap_or(json!({"id": mid, "seq": seq}))
+}
 fn message_dict(mut m: Value) -> Value {
     if let Some(o) = m.as_object_mut() {
         let mentions = parse_json_or(&o.get("mentions").cloned().unwrap_or(Value::Null), json!([]));
@@ -575,7 +610,7 @@ fn checkpoint_dict(mut c: Value) -> Value {
     }
     c
 }
-fn checkpoints_of(cfg: &Cfg, room_id: &str) -> Vec<Value> {
+pub(crate) fn checkpoints_of(cfg: &Cfg, room_id: &str) -> Vec<Value> {
     rows_json(cfg, &format!(
         "SELECT * FROM room_checkpoint WHERE room_id='{}' ORDER BY created_at ASC, rowid ASC", esc(room_id)))
         .into_iter().map(checkpoint_dict).collect()
@@ -732,7 +767,7 @@ fn check_agent(agent: Option<&str>, required: bool) -> Result<Option<String>, Re
 }
 fn room_snapshot(cfg: &Cfg, owner: &str, room_id: &str) -> Result<Value, Response> {
     let room = require_room(cfg, owner, room_id)?;
-    let members = members_of(cfg, room_id);
+    let members = crate::room_dispatch::merge_live_members(cfg, room_id, members_of(cfg, room_id));
     let agg = ledger_aggregate(cfg, room_id);
     let budgets = room.get("budgets").cloned().unwrap_or(json!({}));
     let (_, board) = board_of(cfg, room_id);
@@ -1022,18 +1057,10 @@ async fn room_restore(State(app): State<App>, Path(room_id): Path<String>, h: He
     );
     ok_json(json!({"room": get_room_row(&app.cfg, &owner, &room_id)}))
 }
-/// Persist a human message. Agent activation (dispatcher) is not
-/// reimplemented in Rust yet: say so in the timeline + response, the
-/// same honest shape StoreAdapter used before the dispatcher landed.
-fn post_human(cfg: &Cfg, room_id: &str, content: &str, mentions: &[String], unknown: &[String], routed: &[String], reply_to: &str) -> Value {
-    let message = append_room_message(cfg, room_id, "dominic", "text", content, routed, reply_to, "");
-    append_room_message(
-        cfg, room_id, "system", "system_note",
-        &format!("Dispatcher not available in the Rust dashboard yet — message saved, no agent woken (would route to {}).", routed.join(", ")),
-        &[], "", "",
-    );
-    json!({"message": message, "mentions": mentions, "unknown_mentions": unknown,
-           "routed_to": routed, "dispatch": "unavailable"})
+/// Persist + route a human message through the room dispatcher, which
+/// wakes the routed agents (service.post_human_message shape).
+async fn post_human(cfg: &Cfg, room: &Value, content: &str, mentions: &[String], unknown: &[String], routed: &[String], reply_to: &str) -> Value {
+    crate::room_dispatch::human_message(cfg, room, content, mentions, unknown, routed, reply_to).await
 }
 async fn room_post_message(State(app): State<App>, Path(room_id): Path<String>, h: HeaderMap, ci: ConnectInfo<SocketAddr>, b: Bytes) -> Response {
     let (_ip, owner) = match auth(&app, &h, ci, true, 60, 60, "/api/room/rooms/{room_id}/messages") { Ok(v) => v, Err(r) => return r };
@@ -1045,9 +1072,7 @@ async fn room_post_message(State(app): State<App>, Path(room_id): Path<String>, 
     if content.chars().count() > 100_000 {
         return err(422, "content too long");
     }
-    if let Err(r) = require_room(&app.cfg, &owner, &room_id) {
-        return r;
-    }
+    let room = match require_room(&app.cfg, &owner, &room_id) { Ok(v) => v, Err(r) => return r };
     let (mut mentions, unknown, mut routed) = parse_mentions(&content);
     let reply_agent = match check_agent(body.get("reply_to_agent").and_then(|v| v.as_str()), false) {
         Ok(v) => v,
@@ -1060,7 +1085,7 @@ async fn room_post_message(State(app): State<App>, Path(room_id): Path<String>, 
         }
     }
     let reply_to = body.get("reply_to").and_then(|v| v.as_str()).unwrap_or("");
-    ok_json(post_human(&app.cfg, &room_id, &content, &mentions, &unknown, &routed, reply_to))
+    ok_json(post_human(&app.cfg, &room, &content, &mentions, &unknown, &routed, reply_to).await)
 }
 async fn room_timeline(State(app): State<App>, Path(room_id): Path<String>, h: HeaderMap, ci: ConnectInfo<SocketAddr>, Query(q): Query<HashMap<String, String>>) -> Response {
     let (_ip, owner) = match auth(&app, &h, ci, false, 120, 60, "/api/room/rooms/{room_id}/timeline") { Ok(v) => v, Err(r) => return r };
@@ -1125,7 +1150,7 @@ async fn room_task_get(State(app): State<App>, Path((room_id, task_id)): Path<(S
     ok_json(json!({"task": task, "handover": {"envelope": envelope, "events": events,
         "checkpoints": checkpoints, "messages": messages}}))
 }
-fn approvals_of(cfg: &Cfg, room_id: &str) -> Vec<Value> {
+pub(crate) fn approvals_of(cfg: &Cfg, room_id: &str) -> Vec<Value> {
     room_schema(cfg);
     rows_json(cfg, &format!("SELECT data, decision FROM room_approval WHERE room_id='{}'", esc(room_id)))
         .into_iter().filter_map(|r| {
@@ -1166,30 +1191,17 @@ async fn room_resolve_approval(State(app): State<App>, Path((room_id, approval_i
     if !["allow_once", "always", "deny"].contains(&decision.as_str()) {
         return err(400, &format!("Unknown decision: {decision}"));
     }
-    if let Err(r) = require_room(&app.cfg, &owner, &room_id) {
-        return r;
-    }
     let choice = match decision.as_str() { "always" => "dont_ask_again", other => other };
-    let existing = approvals_of(&app.cfg, &room_id).into_iter()
-        .find(|a| a.get("id").and_then(|v| v.as_str()) == Some(approval_id.as_str()));
-    let Some(mut rec) = existing else { return err(404, "Room not found") };
-    if rec.get("decision").and_then(|v| v.as_str()) != Some("pending") {
-        // Python: no live future for a resolved card -> 404.
+    let room = match require_room(&app.cfg, &owner, &room_id) { Ok(v) => v, Err(r) => return r };
+    // Live card: wake the waiting activation. Rollback card: execute.
+    // Unknown or already-resolved: Python 404s (no live future).
+    let Some(result) = crate::room_dispatch::resolve_approval(&app.cfg, &room, &approval_id, choice).await else {
         return err(404, "Room not found");
-    }
-    if let Some(o) = rec.as_object_mut() {
-        o.insert("decision".into(), json!(choice));
-    }
-    let _ = conn(&app.cfg).execute(
-        "UPDATE room_approval SET data=?, decision=? WHERE id=? AND room_id=?",
-        params![rec.to_string(), choice, approval_id, room_id],
-    );
+    };
     audit(&app.cfg, "room_approval", "", &ip, &format!("room={room_id} approval={approval_id} decision={decision}"));
-    // No dispatcher future is waiting in this process, so nothing is
-    // executed here (rollback included); the decision is the record.
-    ok_json(json!({"ok": true, "approval_id": approval_id, "decision": choice, "approval": rec}))
+    ok_json(result)
 }
-fn set_member_status(cfg: &Cfg, room_id: &str, agent: &str, status: &str) {
+pub(crate) fn set_member_status(cfg: &Cfg, room_id: &str, agent: &str, status: &str) {
     let _ = conn(cfg).execute(
         "UPDATE room_member SET status=?, updated_at=? WHERE room_id=? AND agent=?",
         params![status, now(), room_id, agent],
@@ -1203,28 +1215,18 @@ async fn room_stop(State(app): State<App>, Path(room_id): Path<String>, h: Heade
         Ok(None) => return err(400, "agent is required"),
         Err(r) => return r,
     };
-    if let Err(r) = require_room(&app.cfg, &owner, &room_id) {
-        return r;
-    }
-    set_member_status(&app.cfg, &room_id, &agent, "idle");
-    append_room_message(&app.cfg, &room_id, "system", "system_note",
-        &format!("Stop requested for {agent}. No agent run is owned by the Rust dashboard, so nothing was interrupted."), &[], "", "");
+    let room = match require_room(&app.cfg, &owner, &room_id) { Ok(v) => v, Err(r) => return r };
+    let result = crate::room_dispatch::stop_agent(&app.cfg, &room, &agent).await;
     audit(&app.cfg, "room_stop_agent", "", &ip, &format!("room={room_id} agent={agent}"));
-    ok_json(json!({"ok": true, "agent": agent, "dispatch": "unavailable"}))
+    ok_json(result)
 }
 async fn room_stop_all(State(app): State<App>, Path(room_id): Path<String>, h: HeaderMap, ci: ConnectInfo<SocketAddr>, b: Bytes) -> Response {
     let (ip, owner) = match auth(&app, &h, ci, true, 60, 60, "/api/room/rooms/{room_id}/stop-all") { Ok(v) => v, Err(r) => return r };
     let _ = b;
-    if let Err(r) = require_room(&app.cfg, &owner, &room_id) {
-        return r;
-    }
-    for a in ROOM_AGENTS {
-        set_member_status(&app.cfg, &room_id, a, "idle");
-    }
-    append_room_message(&app.cfg, &room_id, "system", "system_note",
-        "Stop-all requested. No agent run is owned by the Rust dashboard, so nothing was interrupted.", &[], "", "");
+    let room = match require_room(&app.cfg, &owner, &room_id) { Ok(v) => v, Err(r) => return r };
+    let result = crate::room_dispatch::stop_all(&app.cfg, &room).await;
     audit(&app.cfg, "room_stop_all", "", &ip, &format!("room={room_id}"));
-    ok_json(json!({"ok": true, "dispatch": "unavailable"}))
+    ok_json(result)
 }
 async fn room_resume(State(app): State<App>, Path(room_id): Path<String>, h: HeaderMap, ci: ConnectInfo<SocketAddr>, b: Bytes) -> Response {
     let (_ip, owner) = match auth(&app, &h, ci, true, 60, 60, "/api/room/rooms/{room_id}/resume") { Ok(v) => v, Err(r) => return r };
@@ -1243,9 +1245,9 @@ async fn room_resume(State(app): State<App>, Path(room_id): Path<String>, h: Hea
             "UPDATE room SET status='active', updated_at=? WHERE id=? AND owner=?",
             params![now(), room_id, owner]);
     }
-    append_room_message(&app.cfg, &room_id, "system", "system_note",
-        "Resume requested. The Rust dashboard has no room dispatcher yet, so no agent was woken.", &[], "", "");
-    ok_json(json!({"ok": true, "chain_id": Value::Null, "dispatch": "unavailable"}))
+    let agent = body.get("agent").and_then(|v| v.as_str()).filter(|a| !a.is_empty());
+    let raise = body.get("budget_raise").and_then(|v| v.as_i64()).unwrap_or(0);
+    ok_json(crate::room_dispatch::resume(&app.cfg, &room, agent, raise).await)
 }
 async fn room_redirect(State(app): State<App>, Path(room_id): Path<String>, h: HeaderMap, ci: ConnectInfo<SocketAddr>, b: Bytes) -> Response {
     let (ip, owner) = match auth(&app, &h, ci, true, 60, 60, "/api/room/rooms/{room_id}/redirect") { Ok(v) => v, Err(r) => return r };
@@ -1254,9 +1256,7 @@ async fn room_redirect(State(app): State<App>, Path(room_id): Path<String>, h: H
     if content.is_empty() {
         return err(400, "message is empty");
     }
-    if let Err(r) = require_room(&app.cfg, &owner, &room_id) {
-        return r;
-    }
+    let room = match require_room(&app.cfg, &owner, &room_id) { Ok(v) => v, Err(r) => return r };
     let (mut mentions, unknown, mut routed) = parse_mentions(&content);
     let agent = match check_agent(body.get("agent").and_then(|v| v.as_str()), false) {
         Ok(v) => v,
@@ -1268,7 +1268,7 @@ async fn room_redirect(State(app): State<App>, Path(room_id): Path<String>, h: H
             routed = vec![a];
         }
     }
-    let result = post_human(&app.cfg, &room_id, &content, &mentions, &unknown, &routed, "");
+    let result = post_human(&app.cfg, &room, &content, &mentions, &unknown, &routed, "").await;
     audit(&app.cfg, "room_redirect", "", &ip, &format!("room={room_id} routed={}", routed.join(",")));
     ok_json(result)
 }

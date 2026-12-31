@@ -1825,7 +1825,7 @@ fn set_yaml_block_value(text: &str, block: &str, key: &str, value: &str) -> Stri
     lines.insert(start + 1, format!("  {key}: {value}"));
     lines.join("\n") + "\n"
 }
-fn child_env(c: &Cfg, agent: &str, mode: &str, effort: &str, model: &str, cwd: &str)
+pub(crate) fn child_env(c: &Cfg, agent: &str, mode: &str, effort: &str, model: &str, cwd: &str)
     -> Vec<(String, String)> {
     let mut env: BTreeMap<String, String> = std::env::vars().collect();
     if cwd.is_empty() { env.remove("PWD"); } else { env.insert("PWD".into(), cwd.into()); }
@@ -1957,7 +1957,7 @@ fn opencode_relocate_session(ref_id: &str, cwd: &str) {
 }
 /// Argv for one turn. `transport` selects codex app-server vs exec and
 /// hermes ACP vs one-shot; empty = the agent's primary transport.
-fn turn_argv(agent: &str, turn: &Turn, transport: &str) -> Option<Vec<String>> {
+pub(crate) fn turn_argv(agent: &str, turn: &Turn, transport: &str) -> Option<Vec<String>> {
     let exe = adapter_exe(agent)?;
     if !turn.ref_id.is_empty() && !safe_arg(&turn.ref_id) { return None; }
     if !turn.model.is_empty() && !safe_arg(&turn.model) { return None; }
@@ -2148,7 +2148,7 @@ fn codex_turn_params(turn: &Turn, mode: &str, thread_id: &str) -> Value {
     if !turn.model.is_empty() && safe_arg(&turn.model) { p["model"] = json!(turn.model); }
     p
 }
-fn codex_approval_result(payload: &Value, decision: &str) -> Value {
+pub(crate) fn codex_approval_result(payload: &Value, decision: &str) -> Value {
     let method = payload["method"].as_str().unwrap_or("");
     let allow = decision == "allow" || decision == "always";
     if method == "item/permissions/requestApproval" {
@@ -2230,7 +2230,7 @@ fn parse_json_line(line: &str) -> Option<Value> {
 fn blocks(content: &Value) -> Vec<Value> {
     content.as_array().map(|a| a.iter().filter(|b| b.is_object()).cloned().collect()).unwrap_or_default()
 }
-fn parse_claude(line: &str) -> Vec<Ev> {
+pub(crate) fn parse_claude(line: &str) -> Vec<Ev> {
     let Some(obj) = parse_json_line(line) else {
         let text = line.trim_end_matches('\n');
         if text.trim().is_empty() { return vec![]; }
@@ -2447,7 +2447,7 @@ fn codex_item_events(item: &Value, completed: bool, ref_id: &str,
         }
     }
 }
-fn parse_codex(line: &str, file_changes: &mut HashMap<String, String>) -> Vec<Ev> {
+pub(crate) fn parse_codex(line: &str, file_changes: &mut HashMap<String, String>) -> Vec<Ev> {
     let Some(obj) = parse_json_line(line) else {
         return vec![Ev::text("raw", line.trim_end_matches('\n').to_string())];
     };
@@ -3611,7 +3611,7 @@ async fn close_stdin(sid: &str) {
         let _ = stdin.shutdown().await;
     }
 }
-fn claude_user_record(prompt: &str, attachments: &[Value]) -> String {
+pub(crate) fn claude_user_record(prompt: &str, attachments: &[Value]) -> String {
     let mut content: Vec<Value> = vec![];
     if !prompt.is_empty() { content.push(json!({"type": "text", "text": prompt})); }
     for att in attachments {
