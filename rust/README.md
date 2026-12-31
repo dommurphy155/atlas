@@ -1,8 +1,10 @@
 # Rust in Atlas — selective sidecars, not a rewrite
 
-Status: **checkpoint 1 (voice sidecar), branch `feat/rust-reimplementation`.**
-Nothing here is in the live call path. The flag defaults off, Python
-is the reference implementation and the automatic fallback, and
+Status: **checkpoint 2 (voice conditioning wired), branch
+`feat/rust-reimplementation`.** `voice.py` conditioning delegates to
+the sidecar client, but the flag defaults off: with it unset the
+live call path is pure Python and opens no socket. Python remains
+the reference implementation and the automatic fallback, and
 rollback at every phase is "flag off".
 
 ## Why selective
@@ -29,44 +31,77 @@ sub-millisecond. Rust buys CPU headroom, concurrency, lower RAM and
 faster CLI startup. That justifies sidecars at the hot edges; it does
 not justify a big-bang rewrite of a working dashboard/proxy.
 
-## Phase 1 — voice sidecar (this checkpoint)
+## Phase 1 — voice sidecar (checkpoint 2: conditioning wired)
 
 - `rust/crates/atlas-voice-sidecar/` — stdlib-only TCP sidecar.
   Protocol: `HEALTH` → `OK …`; `AUDIO <n>` + n i16-LE 48 kHz stereo
   samples → `AUDIO frames=F speech=S mean_rms=R` (16 kHz mono downmix,
-  20 ms frames, VAD at RMS > 500). Input capped at 2 minutes of audio.
+  20 ms frames, VAD at RMS > 500; input capped at 2 minutes);
+  `CONDITION <n>` + n f32-LE 16 kHz mono samples → `CONDITION <m>` +
+  m f32-LE samples, m = n + 8000. Conditioning is the `voice.py`
+  algorithm exactly: DC removal, 250 ms silence pads, FFT highpass
+  with a 50–90 Hz ramp (f64 mixed-radix FFT for smooth lengths,
+  Bluestein for arbitrary lengths, radix-2 for powers of two),
+  clipping attenuation, and capped-gain
+  quiet peak normalisation. Conditioning input is capped at 60 s;
+  longer, empty or non-finite input stays on Python. Conditioning
+  jobs are serialised in the sidecar so concurrent partial/final
+  passes cannot multiply FFT memory/CPU.
 - `dashboard/api/services/atlas/rust_sidecar.py` — Python client.
   `ATLAS_RUST_VOICE_SIDECAR=1` enables it (default **off**);
   `ATLAS_RUST_VOICE_SIDECAR_ADDR=host:port` overrides
-  `127.0.0.1:8799`. Every call is health-checked first; flag off,
-  sidecar down, timeout or malformed reply all fall back to the
-  identical Python implementation. Only the `via` field differs.
-- `voice.py` does **not** import the client yet (a test guards this).
-  Wiring it into conditioning/VAD is the next checkpoint, after the
-  binary is built and dogfooded standalone.
+  `127.0.0.1:8799`. Every Rust call is health-checked first; flag
+  off, sidecar down, timeout, malformed/wrong-length/non-finite
+  reply all fall back to the Python reference. The summary's core
+  fields match exactly (only `via` differs); conditioned samples
+  match to float32 FFT rounding error (fuzz-asserted at 2e-6,
+  measured worst case ~7e-7; silence is exact).
+- `voice.py` `_condition_audio` delegates to the client with
+  `_condition_audio_python` as the fallback, so the API, output
+  shape/dtype and non-array/empty pass-through are identical either
+  way. Flag off opens no socket (a test guards this).
 - `scripts/build_rust_sidecars.sh` — installer hook: builds the
   workspace if cargo is present, otherwise prints that the Python
   path stays and exits 0. It never fails an install. Stdlib-only
   means the build works offline (`cargo build --offline`).
 - `tests/test_rust_voice_sidecar.py` — compatibility: flag-off opens
-  no socket, healthy sidecar matches Python exactly, dead/unhealthy/
-  garbage sidecar falls back, no-cargo build keeps Python.
+  no socket, healthy sidecar matches Python, dead/unhealthy/garbage/
+  wrong-length/non-finite sidecar falls back, no-cargo build keeps
+  Python, plus a real-binary parity fuzz (built when cargo is
+  available, skipped otherwise) over silence, clipping rails,
+  negative-heavy and seeded random audio for both the AUDIO
+  summary/VAD fields (exact) and CONDITION output (2e-6). The fuzz
+  rigs the Python fallback to explode, so a silent fallback cannot
+  masquerade as Rust parity.
 
 Integer parity detail: mono downmix is floor((l+r)/2). Python `//`
 floors; Rust uses `div_euclid` so negative odd sums match bit-for-bit.
 
-### Phase 1 exit criteria (before any live wiring)
+Latency honesty: conditioning is NumPy pocketfft's home turf, and
+the stdlib-only scalar f64 FFT here does not beat it. Measured on
+the VPS (release build, health check + IPC included): 1 s of audio
+conditions in ~14 ms via Rust vs ~1.4 ms via Python; 5 s in ~67 ms
+vs ~4 ms. The AUDIO summary/VAD integer path is where Rust wins
+CPU; conditioning parity is proven and wired, but that latency gap
+is a default-on blocker until the FFT is optimised (real-input
+packing / f32 / radix-4) or dogfooding shows it does not matter
+next to STT latency. Flag off remains the live default either way.
 
-1. `cargo test` green in `rust/` on a machine with cargo (the VPS and
-   the Muse VM currently have no cargo/rustc — Python tests are the
-   gate until then, and the prototype binary already proved the
-   protocol end-to-end).
-2. Real binary vs Python fuzz comparison over recorded/synthetic
-   audio, including silence, clipping and negative-heavy samples.
-3. Dogfood with flag on outside the call path; then wire into
-   `voice.py` conditioning behind the same flag, default off.
-4. Default-on only after a dogfood period with zero fallbacks that
-   weren't deliberate; auto-fallback stays forever.
+### Phase 1 exit criteria
+
+1. ~~`cargo test` green in `rust/`~~ — done (8 tests: summary,
+   clipping/negative extremes, FFT vs naive DFT, conditioning).
+2. ~~Real binary vs Python fuzz over silence, clipping and
+   negative-heavy samples~~ — done, seeded random included, in
+   `tests/test_rust_voice_sidecar.py`.
+3. ~~Wire into `voice.py` conditioning behind the same flag,
+   default off~~ — done in this checkpoint.
+4. Dogfood with the flag on (non-live first, then live) and watch
+   for fallbacks and conditioning latency (see above); default-on
+   only after a dogfood period with zero fallbacks that weren't
+   deliberate and latency that is proven acceptable or optimised
+   away. Auto-fallback stays forever, and rollback is still just
+   flag off.
 
 ## Phase 2 — proxy SSE streaming sidecar (planned, not started)
 
