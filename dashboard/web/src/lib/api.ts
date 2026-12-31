@@ -251,7 +251,7 @@ interface CacheEntry { data: unknown; etag: string | null; at: number }
 function cacheRule(path: string): CacheRule | null {
   if (path === "/auth/status" || path === "/auth/me")
     return { ttl: 0, stale: 0 };
-  if (path === "/overview") return { ttl: 2_000, stale: 2_000 };
+  if (path === "/overview") return { ttl: 2_000, stale: 60_000 };
   if (path === "/live" || path === "/live/errors")
     return { ttl: 1_500, stale: 1_500 };
   if (path === "/logs" || path.startsWith("/logs?"))
@@ -270,6 +270,11 @@ function cacheRule(path: string): CacheRule | null {
   if (path === "/models/local") return { ttl: 10_000, stale: 120_000 };
   if (path === "/chat/agents")
     return { ttl: 5_000, stale: 60_000 };
+  // Harness detection shells out per agent; a remount must paint the
+  // last result instantly and revalidate behind it. deep=true is an
+  // explicit "Run tests" and always goes to the network.
+  if (path === "/harness?deep=false")
+    return { ttl: 15_000, stale: 120_000 };
   if (path === "/chat/commands")
     return { ttl: 60_000, stale: 300_000 };
   if (/^\/chat\/sessions(\?|$)/.test(path))
@@ -281,6 +286,34 @@ function cacheRule(path: string): CacheRule | null {
 
 const apiCache = new Map<string, CacheEntry>();
 const apiInflight = new Map<string, Promise<CacheEntry>>();
+/* Hard bound (lane I): per-session detail + per-query variants made
+   this grow for the life of the PWA. 64 entries covers every hot
+   endpoint plus a working set of sessions; oldest evicted first. */
+export const API_CACHE_MAX_ENTRIES = 64;
+
+function cacheSet(path: string, entry: CacheEntry): void {
+  apiCache.delete(path);
+  apiCache.set(path, entry);
+  while (apiCache.size > API_CACHE_MAX_ENTRIES) {
+    const oldest = apiCache.keys().next().value as string;
+    apiCache.delete(oldest);
+  }
+}
+
+function cacheGet(path: string): CacheEntry | undefined {
+  const entry = apiCache.get(path);
+  if (entry) {
+    // Recency refresh: a hit makes this the newest entry.
+    apiCache.delete(path);
+    apiCache.set(path, entry);
+  }
+  return entry;
+}
+
+/** Test/diagnostic view of the bound. */
+export function apiCacheSize(): number {
+  return apiCache.size;
+}
 
 function cloneCached<T>(data: T): T {
   try {
@@ -323,7 +356,7 @@ function revalidate<T>(path: string, opts: RequestInit,
                        timeoutMs: number): Promise<CacheEntry> {
   const existing = apiInflight.get(path);
   if (existing) return existing;
-  const entry = apiCache.get(path);
+  const entry = cacheGet(path);
   const headers: Record<string, string> = {};
   if (entry?.etag) headers["if-none-match"] = entry.etag;
   const promise = (async (): Promise<CacheEntry> => {
@@ -337,7 +370,7 @@ function revalidate<T>(path: string, opts: RequestInit,
       const fresh: CacheEntry = {
         data: raw.data, etag: raw.etag, at: Date.now(),
       };
-      apiCache.set(path, fresh);
+      cacheSet(path, fresh);
       return fresh;
     } catch (e) {
       if (asApiError(e).status === 401) invalidateApiCache();
@@ -359,7 +392,7 @@ async function req<T>(path: string, opts: RequestInit = {},
     if (method !== "GET") invalidateForMutation(path);
     return raw.data;
   }
-  const entry = apiCache.get(path);
+  const entry = cacheGet(path);
   const age = entry ? Date.now() - entry.at : Infinity;
   if (entry && age < rule.ttl) return cloneCached(entry.data) as T;
   if (entry && rule.ttl > 0 && age < rule.ttl + rule.stale) {
@@ -487,7 +520,7 @@ export interface OverviewModel { model: string; requests: number; errors: number
 export interface AuditEvent { ts: number; event: string; actor?: string; ip?: string; detail?: string }
 export interface OverviewError { id?: string; detail?: string; status?: number | string; kind?: string; ts?: number }
 export interface Overview {
-  live: LiveData["proxy"] & { service?: string; checked_at?: number; proxy_error?: string | null };
+  live: NonNullable<LiveData["proxy"]> & { service?: string };
   keypool?: { total: number; enabled: number; disabled: number; keyless?: boolean };
   runtime: { running?: boolean; message?: string; mode?: string; session?: string };
   config: {
@@ -534,7 +567,7 @@ export interface LiveError { id?: string; ts?: number; status?: number | string;
 export interface LiveData {
   requests: LiveRequest[];
   summary: { total?: number; failed?: number; avg_latency_ms?: number | null; window?: string };
-  proxy: { reachable: boolean; keys?: { in_flight: number; healthy: number; total: number; cooling?: number; suspended?: number }; [k: string]: unknown };
+  proxy?: { reachable: boolean; stale?: boolean; proxy_error?: string | null; checked_at?: number; keys?: { in_flight: number; healthy: number; total: number; cooling?: number; suspended?: number }; [k: string]: unknown };
 }
 export interface LogLine { ts: number; level: string; msg: string; count?: number; first_ts?: number }
 export interface LogsResult { lines: LogLine[]; levels: string[] }
@@ -669,6 +702,8 @@ export interface SecuritySession { id: string; ip?: string; last_seen?: number; 
 export interface SecurityResult {
   sessions: SecuritySession[]; audit: AuditEvent[]; current: string;
   audit_chain_ok: boolean; audit_chain_state: string; audit_chain_broken_at?: number | null;
+  audit_chain_verified_from?: number | null; audit_chain_legacy_until?: number | null;
+  audit_chain_unkeyed_count?: number;
 }
 export interface AuditVerifyResult { ok: boolean; rows?: number; [k: string]: unknown }
 export interface HarnessInfo {
@@ -679,8 +714,10 @@ export interface HarnessInfo {
 }
 export interface HarnessesResult {
   harnesses: HarnessInfo[];
-  proxy: { reachable: boolean; running?: boolean; status: string; listen: string };
+  proxy: { reachable: boolean; stale?: boolean; running?: boolean; status: string; listen: string };
   deep: boolean;
+  stale?: boolean;
+  checked_at?: number;
   summary: { total: number; installed: number; configured: number; active: number };
 }
 export interface ChatAgentsResult {

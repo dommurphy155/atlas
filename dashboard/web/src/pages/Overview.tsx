@@ -2,7 +2,6 @@ import { useState } from "react";
 import {
   Activity,
   ArrowLeftRight,
-  ArrowUpRight,
   BookOpen,
   Boxes,
   Gauge,
@@ -65,8 +64,6 @@ import {
    (there is no per-provider health probe and no CPU-usage figure in
    the API, so idle providers say "no traffic" and CPU shows the chip
    and cores, never an invented percentage). */
-
-const DOCS_URL = "https://improving-scuba-silver.ngrok-free.dev/docs";
 
 /* Real provider logos, paths and fills verbatim from the published
    marks (same set as the onboarding front door; sources recorded
@@ -227,9 +224,11 @@ export default function Overview({ go }: { go: (p: string) => void }) {
     ? runtime.running
       ? "Atlas isn't working — the proxy process is running but not answering"
       : "Atlas isn't working — the proxy is stopped"
-    : healthOk
-      ? "Atlas is working"
-      : "Atlas is working, but degraded";
+    : live.stale
+      ? "Atlas was working — re-checking the proxy"
+      : healthOk
+        ? "Atlas is working"
+        : "Atlas is working, but degraded";
   const statusMeta = !live.reachable
     ? `${configured?.keyless ? "keyless provider" : `${fmt(configured?.total)} keys configured (${fmt(configured?.enabled)} enabled)`} · health unknown until the proxy is up${checked ? ` · checked ${checked}` : ""}`
     : `${fmt(k.healthy)}/${fmt(k.total)} keys healthy${checked ? ` · checked ${checked}` : ""}`;
@@ -409,10 +408,9 @@ export default function Overview({ go }: { go: (p: string) => void }) {
           <button type="button" className="ov2-action" onClick={() => go("system")}>
             <Server size={14} aria-hidden="true" /> Services
           </button>
-          <a className="ov2-action" href={DOCS_URL} target="_blank" rel="noreferrer">
+          <button type="button" className="ov2-action" onClick={() => go("docs")}>
             <BookOpen size={14} aria-hidden="true" /> Docs
-            <ArrowUpRight size={12} aria-hidden="true" />
-          </a>
+          </button>
         </div>
       </section>
 

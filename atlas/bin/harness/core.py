@@ -317,27 +317,41 @@ class HarnessAdapter:
 
     # -- status ------------------------------------------------------------
     _detect_cache: dict = {}
+    _detect_locks: dict = {}
+    _detect_locks_guard = _threading.Lock()
 
-    def _detect_cached(self, ttl: float = 30.0) -> tuple[bool, str]:
-        """detect() with a short TTL cache.
+    def _detect_cached(self, ttl: float = 300.0) -> tuple[bool, str]:
+        """detect() with a TTL cache + per-harness single-flight.
 
         Status is polled every few seconds (Overview 5s) but detection
-        shells out to `<agent> --version` — Hermes takes ~40s to answer
-        (plugin/skill loading), so uncached probes stack unboundedly in
-        the dashboard threadpool and pin every poll. Install state does
-        not change at poll frequency; 30s staleness is honest. The CLI
-        setup path calls detect() directly (never cached).
+        shells out to `<agent> --version` — Hermes takes seconds to
+        answer (plugin/skill loading), so uncached probes stack in the
+        dashboard threadpool and pin every poll. Install state does
+        not change at poll frequency; the dashboard invalidates its
+        own overview cache after install/verify, and 5min staleness
+        here is honest for a version string. Concurrent callers for
+        the same harness coalesce on one probe instead of stampeding
+        (lane I: parallel status() made the stampede the common case).
+        The CLI setup path calls detect() directly (never cached).
         """
         import time as _time
         key = self.name
         ent = HarnessAdapter._detect_cache.get(key)
         if ent is not None and _time.monotonic() - ent[2] < ttl:
             return ent[0], ent[1]
-        result = self.detect()
-        # Stamp AFTER the probe: a slow hermes probe (~42s) must not make
-        # its own result instantly stale against a 30s TTL.
-        HarnessAdapter._detect_cache[key] = (result[0], result[1], _time.monotonic())
-        return result
+        with HarnessAdapter._detect_locks_guard:
+            lock = HarnessAdapter._detect_locks.setdefault(
+                key, _threading.Lock())
+        with lock:
+            ent = HarnessAdapter._detect_cache.get(key)
+            if ent is not None and _time.monotonic() - ent[2] < ttl:
+                return ent[0], ent[1]
+            result = self.detect()
+            # Stamp AFTER the probe: a slow probe must not make its
+            # own result instantly stale against the TTL.
+            HarnessAdapter._detect_cache[key] = (
+                result[0], result[1], _time.monotonic())
+            return result
 
     def status(self, deep: bool = False) -> dict:
         """Report this harness's real state. Never writes, never raises.

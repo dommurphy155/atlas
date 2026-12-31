@@ -136,11 +136,11 @@ export function destinationForPage(page: string): Destination {
   );
 }
 
-/* Docs lives on the onboarding site (chat redesign): the sidebar entry
-   opens it in a new tab instead of the in-dashboard Docs page. The
-   destination/route data above stays, so #/docs and palette search
-   keep working for anyone who lands there directly. */
-export const DOCS_URL = "https://improving-scuba-silver.ngrok-free.dev/docs";
+/* Docs is the in-dashboard page (#/docs), relative to wherever this
+   install is served — never a hard-coded external tunnel, which sent
+   every user's Docs click to one person's onboarding site. Kept as an
+   exported constant so other surfaces link the same route. */
+export const DOCS_URL = "#/docs";
 export const KOFI_URL = "https://ko-fi.com/O5B82DCUO1";
 
 export function sectionForPage(page: string): NavSection {
@@ -308,20 +308,7 @@ export default function Sidebar({
                   />
                 </button>
               )}
-              {isGroupOpen && d.id === "docs" ? (
-                <a
-                  className="nav-item"
-                  href={DOCS_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  tabIndex={(navFocus || current.id) === d.id ? 0 : -1}
-                  onFocus={() => setNavFocus(d.id)}
-                >
-                  <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
-                  <span className="nav-label">{d.label}</span>
-                  <span className="nav-ext" aria-hidden="true">↗</span>
-                </a>
-              ) : isGroupOpen ? (
+              {isGroupOpen ? (
               <>
               {!grouped && (
               <button

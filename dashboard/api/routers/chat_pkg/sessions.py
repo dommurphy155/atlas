@@ -203,7 +203,7 @@ def sessions(request: Request, agent: str = "", limit: int = 20,
     Adopted history rows carry an agent_ref and stay listed.
     """
     require_session(request)
-    rate_limit_memory(request, 120, window=60)
+    rate_limit_memory(request, 600, window=60)  # 4 split panes + prefetch/switch bursts
     _prune_empty_throttled()
     if agent and agent not in RUNNABLE_AGENTS:
         raise HTTPException(400, f"unknown agent {agent!r}")
@@ -437,7 +437,7 @@ def new_session(body: NewSession, request: Request) -> dict:
 @router.get("/sessions/{sid}")
 def get_session(sid: str, request: Request, agent: str = ""):
     require_session(request)
-    rate_limit_memory(request, 120, window=60)
+    rate_limit_memory(request, 600, window=60)  # per-IP, shared by up to 4 panes
     if agent and agent not in RUNNABLE_AGENTS:
         raise HTTPException(400, f"unknown agent {agent!r}")
     if len(sid) > 256:

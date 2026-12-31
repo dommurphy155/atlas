@@ -18,10 +18,13 @@ Two rules the UI depends on:
 """
 from __future__ import annotations
 
+import copy
 import os
 import subprocess
 import sys
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from ..config import ATLAS_ROOT
@@ -71,27 +74,39 @@ def status(harness: str, deep: bool = False) -> dict[str, Any]:
         }
 
 
-def overview(deep: bool = False) -> dict[str, Any]:
-    """Every harness, plus the proxy reachability the adapters will report on.
+# Shallow detection cache (lane I): status() shells out to each
+# agent's --version (Hermes is seconds on a cold start), and the page
+# paid that serially on every visit past the adapter's 30s detect
+# cache — the long "detecting…" skeleton. Detection results change
+# when an install/configure runs, not at poll frequency, so: fresh
+# for 30s, then served stale (marked) while one background refresh
+# runs, for up to 10 minutes. Deep verify always runs live and
+# refreshes the cache. Install/verify invalidate. The proxy block is
+# composed fresh on every serve so reachability is never stale.
+_OVERVIEW_FRESH_SECONDS = 30.0
+_OVERVIEW_STALE_SECONDS = 600.0
+_overview_lock = threading.Lock()
+_overview_cache: dict[str, Any] | None = None
+_overview_refreshing = False
 
-    ``deep`` runs each adapter's verify() — that shells out to the harness and
-    costs seconds, so the UI asks for it only on an explicit refresh.
-    """
-    from . import proxy_client, runtime_service
 
-    items = [status(h, deep=deep) for h in list_harnesses()]
-    health = proxy_client.health()
-    return {
+def _detect_all(deep: bool) -> list[dict[str, Any]]:
+    names = list_harnesses()
+    if len(names) <= 1:
+        return [status(h, deep=deep) for h in names]
+    # Parallel: serial detection cost the SUM of five --version
+    # probes; the page should wait for the slowest, not all of them.
+    with ThreadPoolExecutor(max_workers=len(names),
+                            thread_name_prefix="harness-detect") as ex:
+        return list(ex.map(lambda h: status(h, deep=deep), names))
+
+
+def _store_overview(items: list[dict[str, Any]]) -> dict[str, Any]:
+    global _overview_cache
+    entry = {
+        "at": time.monotonic(),
+        "checked_at": int(time.time()),
         "harnesses": items,
-        "proxy": {
-            "reachable": health is not None,
-            # Lets Integrations offer Start vs Restart where the
-            # "proxy unreachable" complaint actually is.
-            "running": bool(runtime_service.status().get("running")),
-            "status": (health or {}).get("status", "unreachable"),
-            "listen": (health or {}).get("listen", ""),
-        },
-        "deep": deep,
         "summary": {
             "total": len(items),
             "installed": sum(1 for i in items if i["installed"]),
@@ -99,7 +114,75 @@ def overview(deep: bool = False) -> dict[str, Any]:
             "active": sum(1 for i in items if i["active"]),
         },
     }
+    with _overview_lock:
+        _overview_cache = entry
+    return entry
 
+
+def _refresh_overview_bg() -> None:
+    global _overview_refreshing
+    try:
+        _store_overview(_detect_all(deep=False))
+    except Exception:  # noqa: BLE001 — stale copy keeps serving
+        pass
+    finally:
+        with _overview_lock:
+            _overview_refreshing = False
+
+
+def invalidate_overview() -> None:
+    """Drop the detection cache (install/verify changed reality)."""
+    global _overview_cache
+    with _overview_lock:
+        _overview_cache = None
+
+
+def overview(deep: bool = False) -> dict[str, Any]:
+    """Every harness, plus the proxy reachability the adapters will report on.
+
+    ``deep`` runs each adapter's verify() — that shells out to the harness and
+    costs seconds, so the UI asks for it only on an explicit refresh.
+    Shallow results are cache-served stale-while-revalidate (above).
+    """
+    from . import proxy_client, runtime_service
+
+    global _overview_refreshing
+    stale = False
+    if deep:
+        entry = _store_overview(_detect_all(deep=True))
+    else:
+        with _overview_lock:
+            entry = _overview_cache
+            age = time.monotonic() - entry["at"] if entry else None
+            if entry is not None and age is not None \
+                    and _OVERVIEW_FRESH_SECONDS <= age < _OVERVIEW_STALE_SECONDS \
+                    and not _overview_refreshing:
+                _overview_refreshing = True
+                threading.Thread(target=_refresh_overview_bg,
+                                 name="harness-detect-refresh",
+                                 daemon=True).start()
+        if entry is None or age is None or age >= _OVERVIEW_STALE_SECONDS:
+            entry = _store_overview(_detect_all(deep=False))
+            stale = False
+        else:
+            stale = age >= _OVERVIEW_FRESH_SECONDS
+    live = proxy_client.live_summary()
+    return {
+        "harnesses": copy.deepcopy(entry["harnesses"]),
+        "proxy": {
+            "reachable": bool(live.get("reachable")),
+            "stale": bool(live.get("stale")),
+            # Lets Integrations offer Start vs Restart where the
+            # "proxy unreachable" complaint actually is.
+            "running": bool(runtime_service.status().get("running")),
+            "status": (live.get("proxy") or {}).get("status", "unreachable"),
+            "listen": (live.get("proxy") or {}).get("listen", ""),
+        },
+        "deep": deep,
+        "stale": stale,
+        "checked_at": entry["checked_at"],
+        "summary": dict(entry["summary"]),
+    }
 
 def plan(harness: str) -> dict[str, Any]:
     """What ``atlas setup <harness>`` would change, without changing it."""
@@ -223,6 +306,7 @@ def start_install(harness: str, install_missing: bool = True) -> dict[str, Any]:
     def _worker() -> None:
         import time
         res = apply(harness, install_missing=install_missing)
+        invalidate_overview()
         _INSTALL_STATE.update({
             "running": False, "ok": res.get("ok"),
             "log": res.get("log", ""), "finished": time.time(),
@@ -236,6 +320,7 @@ def start_install(harness: str, install_missing: bool = True) -> dict[str, Any]:
 
 def verify(harness: str) -> dict[str, Any]:
     """Run the adapter's own post-config check. Read-only."""
+    invalidate_overview()
     try:
         ok, msg = _adapter(harness).verify()
         return {"ok": bool(ok), "message": msg, "harness": harness}

@@ -153,9 +153,37 @@ def init_db() -> None:
 def connect() -> Iterator[sqlite3.Connection]:
     conn = sqlite3.connect(str(DB_PATH), timeout=10)
     conn.row_factory = sqlite3.Row
+    # timeout= only sets the busy handler for lock waits; state it (and
+    # FK enforcement, previously only in the init script's connection)
+    # on every connection so behaviour does not depend on which
+    # connection happened to create the file.
+    conn.execute("PRAGMA busy_timeout = 10000")
+    conn.execute("PRAGMA foreign_keys = ON")
     try:
         yield conn
         conn.commit()
+    finally:
+        conn.close()
+
+
+@contextmanager
+def read_connect() -> Iterator[sqlite3.Connection]:
+    """Read-only connection for hot GET paths.
+
+    query_only makes accidental writes fail loudly instead of silently
+    upgrading a read snapshot to a write transaction — the upgrade is
+    what raised "database is locked" (SQLITE_BUSY_SNAPSHOT ignores
+    busy_timeout) when a streaming writer committed between a GET's
+    SELECT and its incidental UPDATE. No commit on exit: a read
+    transaction has nothing to commit, and ending it promptly frees
+    the WAL snapshot for checkpointing.
+    """
+    conn = sqlite3.connect(str(DB_PATH), timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 10000")
+    conn.execute("PRAGMA query_only = ON")
+    try:
+        yield conn
     finally:
         conn.close()
 
@@ -171,6 +199,8 @@ def write_lock() -> Iterator[sqlite3.Connection]:
     """
     conn = sqlite3.connect(str(DB_PATH), timeout=10, isolation_level=None)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 10000")
+    conn.execute("PRAGMA foreign_keys = ON")
     try:
         conn.execute("BEGIN IMMEDIATE")
         yield conn

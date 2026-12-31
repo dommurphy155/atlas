@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Request
 
-from ..deps import rate_limit, require_session
+from ..deps import rate_limit_memory, require_session
 from ..http_cache import cached_json
 from ..services import log_service, proxy_client
 
@@ -24,6 +24,10 @@ def _push_live() -> None:
             "requests": log_service.TAIL.requests(limit=120),
             "summary": log_service.TAIL.summary(),
             "errors": log_service.TAIL.recent_errors(30),
+            # Same shape as GET /live: omitting proxy here overwrote
+            # the page's REST proxy state with undefined every tick,
+            # which read as a false "proxy down" (lane I QA).
+            "proxy": proxy_client.live_summary(),
         })
     except Exception:  # noqa: BLE001
         pass
@@ -32,7 +36,7 @@ def _push_live() -> None:
 @router.get("/live")
 def live(request: Request):
     require_session(request)
-    rate_limit(request, 60, window=60)  # 60 req/min (polling every 3s = 20/min)
+    rate_limit_memory(request, 300, window=60)  # split panes + Overview traffic poll
     log_service.poll()
     return cached_json(request, {
         "requests": log_service.TAIL.requests(limit=120),
@@ -44,7 +48,7 @@ def live(request: Request):
 @router.get("/live/errors")
 def live_errors(request: Request):
     require_session(request)
-    rate_limit(request, 60, window=60)
+    rate_limit_memory(request, 300, window=60)
     log_service.poll()
     return cached_json(
         request, {"errors": log_service.TAIL.recent_errors(30)},
@@ -67,7 +71,7 @@ def _push_logs() -> None:
 @router.get("/logs")
 def logs(request: Request, level: str = "", q: str = "", limit: int = 200):
     require_session(request)
-    rate_limit(request, 45, window=60)  # live poll is 2s (=30/min); headroom above the gate
+    rate_limit_memory(request, 300, window=60)  # split panes share one per-IP budget
     log_service.poll()
     limit = max(10, min(int(limit), 500))
     return cached_json(request, {

@@ -524,7 +524,17 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   // per-agent; the open pane is not.
   const sessionCache = useRef(new Map<string, Session>());
   useEffect(() => {
-    for (const s of sessions) sessionCache.current.set(s.id, s);
+    for (const s of sessions) {
+      sessionCache.current.delete(s.id);
+      sessionCache.current.set(s.id, s);
+    }
+    // Bounded (lane I): this grew by every session ever listed in a
+    // long-lived PWA. 200 rows is far past any pane/tab working set;
+    // an evicted row simply refetches on open.
+    while (sessionCache.current.size > 200) {
+      const oldest = sessionCache.current.keys().next().value as string;
+      sessionCache.current.delete(oldest);
+    }
   }, [sessions]);
 
   // Small first page: recent sessions only. Older past sessions

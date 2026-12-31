@@ -71,6 +71,11 @@ export default function Security() {
   const chainOk = d.audit_chain_ok !== false;
   const chainUnconfigured = d.audit_chain_state === "unconfigured";
   const chainAnchorInvalid = d.audit_chain_state === "anchor_invalid";
+  // Entries written before the sealing key was configured: recorded
+  // but unverifiable. The sealed segment since verifies — that is a
+  // plain-English caveat, not a tampering alarm.
+  const chainLegacy = d.audit_chain_state === "legacy_unkeyed";
+  const chainBroken = !chainOk && !chainUnconfigured && !chainLegacy;
 
   return (
     <>
@@ -102,7 +107,7 @@ export default function Security() {
 
       {/* P0-3: a failed audit seal is a top-of-page alert, not a table
           row below the fold. Unconfigured is not an alarm. */}
-      {((!chainOk && !chainUnconfigured) || chainAnchorInvalid) && (
+      {(chainBroken || chainAnchorInvalid) && (
         <div className="form-error" style={{ marginBottom: 12 }} role="alert">
           <AlertTriangle size={15} strokeWidth={1.75} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }} />
           <strong>{chainAnchorInvalid ? "Audit anchor unreadable." : "Audit chain check failed."}</strong>{" "}
@@ -196,9 +201,11 @@ export default function Security() {
                   ? "not set up (optional)"
                   : chainAnchorInvalid
                     ? "anchor file unreadable"
-                    : chainOk
-                      ? "verified"
-                      : "check failed — see below",
+                    : chainLegacy
+                      ? `sealed entries verified; ${d.audit_chain_unkeyed_count ?? "early"} pre-key entr${d.audit_chain_unkeyed_count === 1 ? "y" : "ies"} unverifiable`
+                      : chainOk
+                        ? "verified"
+                        : "check failed — see below",
               ],
               ["Setup", "closed (admin exists)"],
             ]}
@@ -229,7 +236,7 @@ export default function Security() {
         )}
         {/* Unconfigured chain reports ok=false (fail-closed backend)
             but that is "not set up", never a tampering alarm. */}
-        {((!chainOk && !chainUnconfigured) || chainAnchorInvalid) && (
+        {(chainBroken || chainAnchorInvalid) && (
           <div className="form-error" style={{ marginBottom: 12 }} role="alert">
             <AlertTriangle size={14} strokeWidth={1.75} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 6 }} />
             {chainAnchorInvalid
@@ -237,7 +244,22 @@ export default function Security() {
               : "The audit history no longer seals correctly: an entry was edited, deleted, or restored from an older backup. Treat the trail below as unreliable until you know which. Check for recent restores first; if none, assume someone with disk access changed it and rotate your password."}
           </div>
         )}
-        {chainOk && !chainUnconfigured && !chainAnchorInvalid && (
+        {chainLegacy && (
+          <div className="hint" style={{ marginBottom: 12 }}>
+            Entries written before the audit sealing key was configured
+            {d.audit_chain_legacy_until
+              ? ` (up to #${d.audit_chain_legacy_until})`
+              : ""}{" "}
+            cannot be verified — they were recorded unsealed, so Atlas
+            cannot prove they were not edited.{" "}
+            {d.audit_chain_verified_from
+              ? `Entries from #${d.audit_chain_verified_from} onward are sealed and verify correctly, and nothing has been cut off the end.`
+              : "No sealed entries yet; new entries seal from now on."}{" "}
+            This is expected after turning sealing on for an existing
+            install, not evidence of tampering.
+          </div>
+        )}
+        {chainOk && !chainUnconfigured && !chainAnchorInvalid && !chainLegacy && (
           <div className="hint" style={{ marginBottom: 8 }}>
             <Check size={13} strokeWidth={1.75} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 4 }} />
             Audit chain verified — history seals correctly, nothing edited or removed.

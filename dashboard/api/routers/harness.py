@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from .. import security
-from ..deps import client_ip, rate_limit, require_csrf, require_session
+from ..deps import client_ip, rate_limit, rate_limit_memory, require_csrf, require_session
 from ..services import harness_service
 
 router = APIRouter(prefix="/api", tags=["harness"])
@@ -32,7 +32,11 @@ def list_harness(request: Request, deep: bool = False) -> dict:
     alongside the page's own load; two open tabs must not trip the limiter.
     """
     require_session(request)
-    rate_limit(request, 60, window=60)
+    # Shallow detection is cache-served (harness_service) and polled
+    # from split panes; deep verify shells out per agent and stays
+    # tight. The limit is part of the bucket key, so the two budgets
+    # are independent.
+    rate_limit_memory(request, 10 if deep else 300, window=60)
     return harness_service.overview(deep=deep)
 
 

@@ -124,6 +124,42 @@ app = FastAPI(
     lifespan=_lifespan,
 )
 
+
+class _HeadMiddleware:
+    """HEAD = GET without a body (RFC 9110), for every GET route.
+
+    FastAPI/Starlette here registers GET routes as methods={"GET"} with
+    no automatic HEAD, so probes 405'd. Rewriting the method at the
+    ASGI edge covers current and future routes in one place; response
+    headers (ETag, Content-Length, cache) pass through untouched and
+    only body chunks are dropped. Non-HTTP scopes pass through.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http" or scope.get("method") != "HEAD":
+            await self.app(scope, receive, send)
+            return
+        scope = {**scope, "method": "GET"}
+
+        async def send_no_body(message):
+            if message["type"] == "http.response.body":
+                message = {**message, "body": b"", "more_body": False}
+                # A streaming GET may emit several body messages; the
+                # first one terminates the HEAD response. Later chunks
+                # are swallowed by the flag below.
+                if getattr(send_no_body, "_done", False):
+                    return
+                send_no_body._done = True
+            await send(message)
+
+        await self.app(scope, receive, send_no_body)
+
+
+app.add_middleware(_HeadMiddleware)
+
 # ---------------------------------------------------------------------------
 # CORS — explicitly disabled. Same-origin only. No cross-origin API access.
 # The CSRF middleware + Host allowlist are the enforcement layer.
@@ -698,8 +734,12 @@ if WEB_DIST.exists() and (WEB_DIST / "index.html").exists():
 
     @app.get("/{full_path:path}")
     def spa(full_path: str, request: Request):
-        # API paths fall through to 404 handler (not SPA)
-        if full_path.startswith("api/"):
+        # API paths are a JSON 404, never the SPA shell. Bare "api"
+        # (no trailing slash) slipped past startswith("api/") and
+        # served index.html 200; the /atlas mount prefix is the same
+        # namespace behind the subpath reverse proxy.
+        if full_path in ("api", "atlas/api") or full_path.startswith(
+                ("api/", "atlas/api/")):
             return _error_response(404)
         target = (WEB_DIST / full_path).resolve()
         if (
