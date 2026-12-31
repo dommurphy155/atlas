@@ -1105,8 +1105,9 @@ export default function Conversation({
   const voiceReason = voiceUnavailableReason();
 
   function stopVoice() {
-    try { recog.current?.stop(); } catch { /* already stopped */ }
+    const rec = recog.current;
     recog.current = null;
+    try { (rec?.abort ?? rec?.stop)?.call(rec); } catch { /* stopped */ }
     setListening(false);
   }
 
@@ -1115,6 +1116,7 @@ export default function Conversation({
       stopVoice();
       return;
     }
+    if (document.hidden) return;
     const Ctor = speechCtor();
     if (!Ctor) return; // button is disabled with the reason instead
     setVoiceError("");
@@ -1157,9 +1159,31 @@ export default function Conversation({
     }
   }
 
+  /* Leaving the PWA stops composer dictation immediately; return
+     does not reopen it, the mic button tap starts it again. */
+  useEffect(() => {
+    const stopOnExit = () => {
+      const rec = recog.current;
+      recog.current = null;
+      try { (rec?.abort ?? rec?.stop)?.call(rec); } catch { /* noop */ }
+      setListening(false);
+    };
+    const onVisibility = () => { if (document.hidden) stopOnExit(); };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", stopOnExit);
+    document.addEventListener("freeze", stopOnExit);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", stopOnExit);
+      document.removeEventListener("freeze", stopOnExit);
+    };
+  }, []);
+
   // Never leave the mic running past unmount/session switch.
   useEffect(() => () => {
-    try { recog.current?.stop(); } catch { /* noop */ }
+    const rec = recog.current;
+    recog.current = null;
+    try { (rec?.abort ?? rec?.stop)?.call(rec); } catch { /* noop */ }
   }, []);
 
   const busy = session.status === "active";

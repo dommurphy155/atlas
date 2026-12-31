@@ -108,6 +108,8 @@ export function useWakeWord(
     let everListened = false;
     let voiceBusy = false; // call / recording / speaking (phase event)
     let wakeHold = false;  // call join took the mic (atlas:wake-stop)
+    let pageAway = document.hidden;
+    let needsGestureAfterAway = false;
     const phaseBySource = new Map<string, { phase: string; at: number }>();
     let guardUntil = 0;    // TTS echo tail + post-command cooldown
     let capturing = false; // heard "Atlas", awaiting the command
@@ -162,7 +164,7 @@ export function useWakeWord(
       onStopped?.();
     };
     const schedule = (ms: number) => {
-      if (stopped) return;
+      if (stopped || pageAway || document.hidden) return;
       window.clearTimeout(restartTimer);
       restartTimer = window.setTimeout(start, ms);
     };
@@ -218,7 +220,7 @@ export function useWakeWord(
     };
 
     const start = (ignoreGuard = false) => {
-      if (stopped || rec || document.hidden) return;
+      if (stopped || rec || pageAway || document.hidden) return;
       if (blocked) { setState("blocked"); return; }
       if (!gestured) { setState("armed"); return; }
       if (voiceBusy || wakeHold) { setState("paused"); return; }
@@ -325,7 +327,8 @@ export function useWakeWord(
       const t = e.target as Element | null;
       if (t?.closest?.("[data-atlas-call]")) { gestured = true; return; }
       gestured = true;
-      if (rec || voiceBusy || wakeHold || document.hidden) return;
+      if (rec || voiceBusy || wakeHold || pageAway || document.hidden) return;
+      needsGestureAfterAway = false;
       blocked = false;
       window.clearTimeout(restartTimer);
       start();
@@ -343,9 +346,11 @@ export function useWakeWord(
         ?.query({ name: "microphone" } as Parameters<typeof navigator.permissions.query>[0])
         .then((st) => {
           if (stopped) return;
-          if (st.state === "granted") { gestured = true; start(); }
+          if (st.state === "granted" && !needsGestureAfterAway) {
+            gestured = true; start();
+          }
           st.onchange = () => {
-            if (st.state === "granted") {
+            if (st.state === "granted" && !needsGestureAfterAway) {
               blocked = false; gestured = true; start();
             }
           };
@@ -353,14 +358,35 @@ export function useWakeWord(
         .catch(() => { /* gesture path */ });
     } catch { /* gesture path */ }
 
+    /* Leaving the PWA must release the microphone immediately.
+       abort() (not graceful stop()) drops Safari's mic hold now;
+       timers/capture state are cleared so nothing can restart in
+       the background. Returning only re-arms: iOS needs a fresh
+       tap before recognition may open the mic again. */
+    const onPageExit = () => {
+      pageAway = true;
+      needsGestureAfterAway = true;
+      gestured = false;
+      recent = [];
+      endCapture();
+      window.clearTimeout(restartTimer);
+      stopRec(true);
+      setState("paused");
+    };
+    const onPageReturn = () => {
+      if (document.hidden) return;
+      pageAway = false;
+      if (!voiceBusy && !wakeHold) setState("armed");
+    };
     const onVisibility = () => {
-      if (document.hidden) {
-        endCapture();
-        stopRec();
-        if (gestured) setState("paused");
-      } else start();
+      if (document.hidden) onPageExit();
+      else onPageReturn();
     };
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageExit);
+    document.addEventListener("freeze", onPageExit);
+    window.addEventListener("pageshow", onPageReturn);
+    document.addEventListener("resume", onPageReturn);
 
     /* Atlas's own voice: pause recognition through any non-idle
        voice phase, hold the guard past the end of speech for the
@@ -430,7 +456,7 @@ export function useWakeWord(
         return; // another pane still speaking/recording: phase
                 // going idle resumes wake via applyPhases
       }
-      if (stopped || document.hidden) return;
+      if (stopped || pageAway || document.hidden) return;
       if (!gestured) { setState("armed"); return; }
       blocked = false;
       window.clearTimeout(restartTimer);
@@ -451,10 +477,14 @@ export function useWakeWord(
       window.removeEventListener("pointerdown", onGesture);
       window.removeEventListener("keydown", onGesture);
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageExit);
+      document.removeEventListener("freeze", onPageExit);
+      window.removeEventListener("pageshow", onPageReturn);
+      document.removeEventListener("resume", onPageReturn);
       window.removeEventListener("atlas:voice-phase", onPhase);
       window.removeEventListener("atlas:wake-stop", onWakeStop);
       window.removeEventListener("atlas:wake-resume", onWakeResume);
-      stopRec();
+      stopRec(true);
     };
   }, [enabled]);
 

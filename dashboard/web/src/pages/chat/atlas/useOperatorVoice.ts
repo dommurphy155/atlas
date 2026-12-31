@@ -56,8 +56,11 @@ import {
  * dictation/speechSynthesis (labelled honestly) -> text.
  *
  * iOS: mic permission lasts one PWA launch (WebKit 327237), so the
- * stream is kept open for the whole launch once granted, and
+ * stream is kept for the launch while Atlas is on screen, and
  * speechSynthesis is unlocked synchronously inside the tap handler.
+ * Leaving the app (visibility hidden/pagehide/freeze) stops every
+ * mic track and recognizer; returning never reopens it silently —
+ * the next call/dictation tap reacquires it.
  */
 
 export type VoicePhase =
@@ -89,6 +92,17 @@ const MIC_CONSTRAINTS = {
 };
 
 let sharedStream: MediaStream | null = null;
+/** Fully release the shared mic (not merely disable tracks), so
+ *  the OS microphone indicator goes out when Atlas leaves screen. */
+function stopSharedMic(): void {
+  const stream = sharedStream;
+  sharedStream = null;
+  stream?.getTracks().forEach((t) => {
+    t.onmute = null;
+    t.onended = null;
+    try { t.stop(); } catch { /* noop */ }
+  });
+}
 /* Panes share the stream: one pane ending its call must not
    disable tracks under another pane's live call (that handed
    the survivor exact-zero PCM). */
@@ -131,10 +145,8 @@ export function resumeWake(force = false): void {
 }
 
 async function micStream(forceNew = false): Promise<MediaStream> {
-  if (forceNew && sharedStream) {
-    sharedStream.getTracks().forEach((t) => { try { t.stop(); } catch { /* noop */ } });
-    sharedStream = null;
-  }
+  if (document.hidden) throw new DOMException("Atlas is off screen", "AbortError");
+  if (forceNew) stopSharedMic();
   if (sharedStream && sharedStream.getAudioTracks().some(
         (t) => t.readyState === "live" && t.enabled && !t.muted)) {
     // A stream opened by an older build/launch may still carry
@@ -143,9 +155,14 @@ async function micStream(forceNew = false): Promise<MediaStream> {
       t.applyConstraints(MIC_CONSTRAINTS).catch(() => {})));
     return sharedStream;
   }
-  sharedStream = await navigator.mediaDevices.getUserMedia({
+  const stream = await navigator.mediaDevices.getUserMedia({
     audio: MIC_CONSTRAINTS,
   });
+  if (document.hidden) {
+    stream.getTracks().forEach((t) => { try { t.stop(); } catch { /* noop */ } });
+    throw new DOMException("Atlas is off screen", "AbortError");
+  }
+  sharedStream = stream;
   return sharedStream;
 }
 
@@ -263,6 +280,14 @@ export function unlockAudio(): HTMLAudioElement | null {
   } catch {
     return null;
   }
+}
+
+/** Stop spoken output and suspend its context on app exit. The
+ *  element/context are reused after the next user tap unlocks them. */
+function suspendOutputAudio(): void {
+  stopAllSpeech();
+  if (outputCtx && outputCtx.state === "running")
+    void outputCtx.suspend().catch(() => {});
 }
 
 /** Human mic-failure message per DOMException / platform state. */
@@ -744,6 +769,7 @@ export function useOperatorVoice({
   const busyRef = useRef(busy);
   busyRef.current = busy;
   const callRef = useRef(false);
+  const pageAwayRef = useRef(document.hidden);
   const mutedRef = useRef(false);
   const modeRef = useRef(mode);
   modeRef.current = mode;
@@ -1067,6 +1093,7 @@ export function useOperatorVoice({
 
   /* ---- browser dictation fallback ---- */
   const startDictation = useCallback((handsFree: boolean) => {
+    if (document.hidden || pageAwayRef.current) return;
     void stopWakeForCall(); // one SR at a time: wake aborts + acks
     const Ctor = speechCtor();
     if (!Ctor) {
@@ -1118,7 +1145,8 @@ export function useOperatorVoice({
         return;
       }
       if (handsFree && callRef.current && e.error === "no-speech") {
-        if (!busyRef.current && phaseRef.current !== "speaking")
+        if (!busyRef.current && phaseRef.current !== "speaking" &&
+            !document.hidden && !pageAwayRef.current)
           startDictationRef.current(true);
         return;
       }
@@ -1387,9 +1415,11 @@ export function useOperatorVoice({
     /* Wake SR must RELEASE the mic before getUserMedia, or Safari
        hands this call a silent capture. Await the abort ack
        (bounded); unlocks stay synchronous in the tap. */
+    if (document.hidden || pageAwayRef.current) return null;
     unlockSpeech();
     unlockAudio();
     await stopWakeForCall();
+    if (document.hidden || pageAwayRef.current) return null;
     setError("");
     if (!window.isSecureContext) {
       setMicState("unavailable");
@@ -1429,7 +1459,8 @@ export function useOperatorVoice({
   const recoverCapture = useCallback(async (
     gestureCtx?: AudioContext | null,
   ): Promise<boolean> => {
-    if (recovering.current || !callRef.current || mutedRef.current)
+    if (recovering.current || !callRef.current || mutedRef.current ||
+        document.hidden || pageAwayRef.current)
       return false;
     window.clearTimeout(recoveryTimer.current);
     recoveryTimer.current = 0;
@@ -1438,9 +1469,11 @@ export function useOperatorVoice({
     try {
       discardUtterance();
       for (const wait of [0, 1200, 3000]) {
-        if (!callRef.current) return false;
+        if (!callRef.current || document.hidden || pageAwayRef.current)
+          return false;
         if (wait) await new Promise((r) => window.setTimeout(r, wait));
-        if (!callRef.current) return false;
+        if (!callRef.current || document.hidden || pageAwayRef.current)
+          return false;
         const fresh = await openMic(true);
         if (!fresh || !callRef.current) continue;
         captureZeroSince.current = 0;
@@ -1476,7 +1509,8 @@ export function useOperatorVoice({
         updateDebug({ lastEvent: "capture-silent-retry" });
         recoveryTimer.current = window.setTimeout(() => {
           recoveryTimer.current = 0;
-          if (callRef.current && !mutedRef.current)
+          if (callRef.current && !mutedRef.current &&
+              !document.hidden && !pageAwayRef.current)
             void recoverRef.current();
           else setCaptureRecovering(false);
         }, 8000);
@@ -1499,6 +1533,7 @@ export function useOperatorVoice({
   recoverRef.current = recoverCapture;
 
   const startCall = useCallback(async () => {
+    if (document.hidden || pageAwayRef.current) return;
     // Synchronous in the tap handler: wake releases the mic and
     // TTS audio + synth unlock before any await, or iOS refuses
     // the first spoken reply / hands over silent capture.
@@ -1537,7 +1572,11 @@ export function useOperatorVoice({
       return;
     }
     let stream = await openMic();
-    if (!stream) { resumeWake(); return; }
+    if (!stream) { if (!document.hidden) resumeWake(); return; }
+    if (document.hidden || pageAwayRef.current) {
+      stopSharedMic();
+      return;
+    }
     callRef.current = true;
     if (!countedCall.current) {
       countedCall.current = true;
@@ -1551,6 +1590,18 @@ export function useOperatorVoice({
     // pre-roll + partial captions as hands-free ones.
     let hearing = await startVadLoop(stream, tapCtx) &&
       await verifyCapture(stream);
+    if (document.hidden || pageAwayRef.current) {
+      callRef.current = false;
+      if (countedCall.current) {
+        countedCall.current = false;
+        activeCalls = Math.max(0, activeCalls - 1);
+      }
+      setCallActive(false);
+      setPhase("idle");
+      stopVadLoop();
+      stopSharedMic();
+      return;
+    }
     if (!hearing && callRef.current) {
       /* Silent join (wake race / suspended context / dead track):
          one full recreate — fresh stream, fresh context — before
@@ -1701,7 +1752,14 @@ export function useOperatorVoice({
       return;
     }
     const stream = await openMic();
-    if (!stream) { if (!callRef.current) resumeWake(); return; }
+    if (!stream) {
+      if (!callRef.current && !document.hidden) resumeWake();
+      return;
+    }
+    if (document.hidden || pageAwayRef.current) {
+      stopSharedMic();
+      return;
+    }
     if (callRef.current &&
         (captureSilentRef.current ||
          (captureZeroSince.current &&
@@ -1795,6 +1853,7 @@ export function useOperatorVoice({
   const enqueueSpeech = useCallback((
     text: string, opts: EnqueueSpeechOpts = {},
   ) => {
+    if (document.hidden) return;
     if (text.trim() !== "One moment.")
       window.clearTimeout(fillerTimer.current);
     enqueueSpeechItems(text, opts);
@@ -1808,7 +1867,7 @@ export function useOperatorVoice({
   const speak = useCallback(async (
     text: string, opts: EnqueueSpeechOpts = {},
   ) => {
-    if (!text.trim()) return;
+    if (!text.trim() || document.hidden) return;
     window.clearTimeout(fillerTimer.current);
     enqueueSpeechItems(text, { kind: "announce", ...opts });
   }, []);
@@ -1838,7 +1897,8 @@ export function useOperatorVoice({
   // Dictation-fallback call: resume listening only once Atlas has
   // finished thinking and speaking (echo guard, see armSilence).
   useEffect(() => {
-    if (!callActive || !dictationLoop.current || busy || muted) return;
+    if (!callActive || !dictationLoop.current || busy || muted ||
+        document.hidden || pageAwayRef.current) return;
     if (phase === "speaking" || phase === "dictating" ||
         phase === "transcribing" || recog.current) return;
     startDictation(true);
@@ -1849,7 +1909,8 @@ export function useOperatorVoice({
   // up when switching back to hands-free.
   useEffect(() => {
     if (!callRef.current) return;
-    if (mode === "handsfree" && sharedStream && !analyserCtx.current) {
+    if (mode === "handsfree" && sharedStream && !analyserCtx.current &&
+        !document.hidden && !pageAwayRef.current) {
       setPhase((p) => (p === "idle" ? "listening" : p));
       void startVadLoop(sharedStream);
     }
@@ -1876,14 +1937,90 @@ export function useOperatorVoice({
     return () => { cancelled = true; };
   }, []);
 
+  /* App-exit privacy: hidden/pagehide/freeze ends capture in
+     every pane, stops shared tracks (not just disables them),
+     aborts dictation, closes capture context and suspends output.
+     Return deliberately does not reopen the mic: wake re-arms for
+     a tap and a call/PTT tap reacquires capture, which is also
+     what iOS user-activation rules require. */
+  useEffect(() => {
+    const suspendForPageExit = () => {
+      const wasActive = callRef.current || recorder.current ||
+        recog.current || phaseRef.current === "recording" ||
+        phaseRef.current === "dictating" ||
+        phaseRef.current === "listening";
+      pageAwayRef.current = true;
+      dictationLoop.current = false;
+      callRef.current = false;
+      window.clearTimeout(recoveryTimer.current);
+      recoveryTimer.current = 0;
+      window.clearTimeout(fillerTimer.current);
+      recoveryRound.current = 0;
+      setCaptureRecovering(false);
+      markCaptureSilent(false);
+      captureZeroSince.current = 0;
+      if (countedCall.current) {
+        countedCall.current = false;
+        activeCalls = Math.max(0, activeCalls - 1);
+      }
+      discardUtterance();
+      stopVadLoop();
+      const rec = recorder.current;
+      recorder.current = null;
+      if (rec && rec.state !== "inactive") {
+        rec.onstop = null;
+        rec.ondataavailable = null;
+        try { rec.stop(); } catch { /* noop */ }
+      }
+      const sr = recog.current;
+      recog.current = null;
+      try { (sr?.abort ?? sr?.stop)?.call(sr); } catch { /* noop */ }
+      stopSpeakingRef.current();
+      suspendOutputAudio();
+      stopLevelMeter();
+      setInterim("");
+      setCallActive(false);
+      setPhase("idle");
+      stopSharedMic();
+      if (wasActive)
+        setNote(
+          "Microphone stopped because Atlas left the screen. " +
+          "Tap Start call when you are back to reconnect it.");
+    };
+    const onVisibility = () => {
+      if (document.hidden) suspendForPageExit();
+      else pageAwayRef.current = false;
+    };
+    const onReturn = () => {
+      if (!document.hidden) pageAwayRef.current = false;
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", suspendForPageExit);
+    document.addEventListener("freeze", suspendForPageExit);
+    window.addEventListener("pageshow", onReturn);
+    document.addEventListener("resume", onReturn);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", suspendForPageExit);
+      document.removeEventListener("freeze", suspendForPageExit);
+      window.removeEventListener("pageshow", onReturn);
+      document.removeEventListener("resume", onReturn);
+    };
+  }, [discardUtterance, markCaptureSilent, stopLevelMeter, stopVadLoop]);
+
   // Never leave capture/speech running past unmount.
   useEffect(() => () => {
     callRef.current = false;
     window.clearTimeout(recoveryTimer.current);
+    if (countedCall.current) {
+      countedCall.current = false;
+      activeCalls = Math.max(0, activeCalls - 1);
+    }
     cancelCapture();
     stopSpeaking();
     stopVadLoop();
-    resumeWake();
+    if (activeCalls === 0) stopSharedMic();
+    if (!document.hidden) resumeWake();
   }, [cancelCapture, stopSpeaking, stopVadLoop]);
 
   return {

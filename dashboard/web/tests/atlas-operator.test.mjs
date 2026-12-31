@@ -1000,3 +1000,29 @@ test("minimised call PiP: drag/snap/persist, controls, call stays mounted", () =
   assert.match(conv, /callSpeakerOn/);
   assert.match(conv, /if \(!on\) voice\.stopSpeaking\(\)/);
 });
+
+test("PWA exit stops mic; return requires tap, never auto-reopens", () => {
+  const wake = read("src/pages/chat/atlas/wake.ts");
+  const voice = read("src/pages/chat/atlas/useOperatorVoice.ts");
+  const conv = read("src/pages/chat/Conversation.tsx");
+  for (const src of [wake, voice, conv]) {
+    assert.match(src, /visibilitychange/);
+    assert.match(src, /pagehide/);
+    assert.match(src, /freeze/);
+  }
+  // Wake abort releases Safari's mic hold; return only re-arms.
+  assert.match(wake, /onPageExit[\s\S]*stopRec\(true\)/);
+  assert.match(wake, /needsGestureAfterAway = true/);
+  assert.match(wake, /onPageReturn[\s\S]*setState\("armed"\)/);
+  assert.doesNotMatch(wake, /else start\(\);/);
+  // Call capture fully stops tracks and suspends output context.
+  assert.match(voice, /function stopSharedMic\(\)/);
+  assert.match(voice, /stream\?\.getTracks\(\)\.forEach[\s\S]*t\.stop\(\)/);
+  assert.match(voice, /suspendForPageExit[\s\S]*stopSharedMic\(\)/);
+  assert.match(voice, /outputCtx\.suspend\(\)/);
+  assert.match(voice, /Microphone stopped because Atlas left the screen/);
+  // Async mic opens racing app exit are discarded, not retained.
+  assert.match(voice, /if \(document\.hidden\) \{[\s\S]*stream\.getTracks\(\)/);
+  // Composer dictation aborts on exit too.
+  assert.match(conv, /stopOnExit[\s\S]*rec\?\.abort/);
+});
