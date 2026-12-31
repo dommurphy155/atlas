@@ -1,62 +1,73 @@
 #!/usr/bin/env python3
-"""Generate Atlas PWA icons: ember-orange geometric 'A' on matte black.
+"""Generate Atlas PWA icons from the real ribbon-A logo.
 
-No brand raster exists (the in-app mark is a CSS square with an 'A'), so
-this draws the same idea geometrically: two thick A-frame strokes and a
-crossbar, accent #c9712e on --bg #050303. Supersampled, then downscaled.
+Source: src/assets/atlas-logo.png (360x267 RGBA cutout, glow fading to
+transparent at the edges). It is composited whole — never cropped — on
+the manifest background #04060f, so the glow is not clipped.
 
-Run: python3 scripts/make-icons.py   (writes public/icons/*.png)
+Fill fractions are the placed logo width as a fraction of the square
+canvas. The logo is wide and short (~1.35:1), so width is the limit:
+
+  - any/apple-touch 0.86: home-screen tiles from other apps fill most
+    of the tile; at the old 0.64 (any) / 0.72 (apple) the mark read
+    small next to them. 0.86 leaves a 7% margin each side; the
+    artwork's top/bottom sit ~18%/82% down the tile, well clear of
+    the iOS squircle corner cut.
+  - maskable 0.60: maskable safe zone is the central circle of 80%
+    diameter. The placed rect's corner radius is
+    0.60 * sqrt(1 + (267/360)**2) / 2 = 37% of canvas, inside the
+    40% safe radius with buffer for the glow. (Old: 0.45.)
+  - favicons 0.96: tab glyphs are tiny; near-full-bleed width keeps
+    the ring tips just off the edge.
+
+The 512px outputs upscale the 360px source ~1.2x; a mild unsharp
+mask keeps the ribbon edges crisp. Everything else downscales.
+
+Run: python3 scripts/make-icons.py
+  (writes public/icons/*.png and public/favicon.ico)
+After regenerating, bump the ?v= cache-bust in index.html,
+public/manifest.webmanifest and the sw.js PRECACHE list together.
 """
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageFilter
 
-BG = (5, 3, 3)          # --bg #050303
-ACCENT = (201, 113, 46)  # --accent #c9712e
-SS = 4                   # supersample factor
-OUT = Path(__file__).resolve().parent.parent / "public" / "icons"
+WEB = Path(__file__).resolve().parent.parent
+SRC = WEB / "src" / "assets" / "atlas-logo.png"
+OUT = WEB / "public" / "icons"
+BG = (4, 6, 15)  # #04060f — manifest theme/background colour
 
 
-def draw(size: int, mark_scale: float) -> Image.Image:
-    """mark_scale = fraction of the canvas the A-frame spans (maskable
-    icons keep the mark inside the central 80% safe zone)."""
-    s = size * SS
-    img = Image.new("RGB", (s, s), BG)
-    d = ImageDraw.Draw(img)
-    span = s * mark_scale
-    x0, x1 = (s - span) / 2, (s + span) / 2
-    apex_y, base_y = (s - span) / 2, (s + span) / 2
-    apex_x = s / 2
-    stroke = span * 0.16
-    # A-frame legs (round caps via end circles).
-    for foot_x in (x0, x1):
-        d.line([(apex_x, apex_y), (foot_x, base_y)], fill=ACCENT, width=int(stroke))
-        for cx, cy in ((apex_x, apex_y), (foot_x, base_y)):
-            r = stroke / 2
-            d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=ACCENT)
-    # Crossbar, punched out of the legs in background colour with an
-    # ember core: reads as a horizon line through the A.
-    bar_y = apex_y + span * 0.68
-    # x-extent of the legs at bar_y
-    t = (bar_y - apex_y) / span
-    lx, rx = apex_x - t * span / 2, apex_x + t * span / 2
-    d.line([(lx, bar_y), (rx, bar_y)], fill=BG, width=int(stroke * 0.72))
-    d.line([(lx, bar_y), (rx, bar_y)], fill=ACCENT, width=int(stroke * 0.30))
-    return img.resize((size, size), Image.LANCZOS)
+def render(size: int, fill: float, logo: Image.Image) -> Image.Image:
+    w = round(size * fill)
+    h = round(w * logo.height / logo.width)
+    mark = logo.resize((w, h), Image.LANCZOS)
+    if w > logo.width:  # upscaled (512s): restore a little edge bite
+        mark = mark.filter(ImageFilter.UnsharpMask(2, 60, 2))
+    img = Image.new("RGB", (size, size), BG)
+    img.paste(mark, ((size - w) // 2, (size - h) // 2), mark)
+    return img
 
 
 def main() -> None:
+    logo = Image.open(SRC).convert("RGBA")
     OUT.mkdir(parents=True, exist_ok=True)
     jobs = [
-        ("icon-192.png", 192, 0.62),
-        ("icon-512.png", 512, 0.62),
-        ("maskable-512.png", 512, 0.46),   # inside maskable safe zone
-        ("apple-touch-icon.png", 180, 0.62),
-        ("favicon-32.png", 32, 0.72),
+        ("icon-192.png", 192, 0.86),
+        ("icon-512.png", 512, 0.86),
+        ("maskable-512.png", 512, 0.60),
+        ("apple-touch-icon.png", 180, 0.86),
+        ("favicon-32.png", 32, 0.96),
+        ("favicon-16.png", 16, 0.96),
     ]
-    for name, size, scale in jobs:
-        draw(size, scale).save(OUT / name, optimize=True)
-        print(name, size)
+    for name, size, fill in jobs:
+        render(size, fill, logo).save(OUT / name, optimize=True)
+        print(name, size, fill)
+    # Multi-size .ico for Safari tabs (16/32/48), same near-full bleed.
+    ico = render(48, 0.96, logo)
+    ico.save(WEB / "public" / "favicon.ico",
+             sizes=[(16, 16), (32, 32), (48, 48)])
+    print("favicon.ico 16/32/48 0.96")
 
 
 if __name__ == "__main__":
