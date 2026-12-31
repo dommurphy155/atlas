@@ -274,12 +274,103 @@ function clip(s: string, max = 160): string {
   return one.length > max ? `${one.slice(0, max - 1)}…` : one;
 }
 
+export type HumanToolDetail = { label: string; value: string };
+
+function jsonObject(text?: string): Record<string, unknown> | null {
+  if (!text || !isJsonLike(text)) return null;
+  try {
+    const p = JSON.parse(text) as unknown;
+    return p && typeof p === "object" && !Array.isArray(p)
+      ? p as Record<string, unknown> : null;
+  } catch { return null; }
+}
+function obj(v: unknown): Record<string, unknown> {
+  return v && typeof v === "object" && !Array.isArray(v)
+    ? v as Record<string, unknown> : {};
+}
+function detailValue(v: unknown, max = 320): string {
+  const s = str(v);
+  return s ? clip(redactIds(s), max) : "";
+}
+function humanState(v: unknown): string {
+  const s = str(v).replace(/[_-]+/g, " ").trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
+}
+
+/** Human expanded details for a tool row. Delegation/command rows
+ *  used to expand to status + a blank DETAILS area because JSON
+ *  output was hidden and the delegation card carried data, not
+ *  rows. Show result/session/folder/task/status in plain English,
+ *  redacted; raw args stay behind the explicit Details toggle. */
+export function humanToolDetails(
+  _name: string,
+  arg?: string,
+  output?: string,
+  status?: string,
+): HumanToolDetail[] {
+  const args = parseToolArgs(arg) || {};
+  const out = jsonObject(output) || {};
+  const card = obj(out.card);
+  const cardData = obj(card.data);
+  const session = {
+    ...obj(cardData.session),
+    ...obj(out.session),
+  };
+  const delegation = {
+    ...obj(cardData.delegation),
+    ...obj(out.delegation),
+  };
+  const watcher = {
+    ...obj(cardData.watcher),
+    ...obj(out.watcher),
+  };
+  const rows: HumanToolDetail[] = [];
+  const add = (label: string, value: string) => {
+    if (value && !rows.some((r) => r.label === label && r.value === value))
+      rows.push({ label, value });
+  };
+
+  const state = humanState(delegation.state) ||
+    (status === "running" ? "Running"
+      : status === "failed" ? "Failed"
+      : status === "ok" ? "Completed" : humanState(status));
+  add("status", state);
+  add("agent", agentPretty(
+    args.agent || delegation.agent || cardData.agent ||
+    session.agent || out.agent));
+  add("session", detailValue(session.title || args.title));
+  add("folder", detailValue(args.cwd || session.cwd || args.folder));
+  add("task", detailValue(
+    args.prompt || args.task || args.instruction, 420));
+  add("query", detailValue(args.query));
+  add("path", detailValue(args.path || args.file_path));
+  add("command", detailValue(args.command));
+  const result = detailValue(
+    delegation.reply || delegation.error || out.reply || out.error ||
+    out.message || out.result, 700);
+  add(delegation.error || out.error ? "error" : "result", result);
+  if (out.queued === true) add("queued", "Yes — sends when the agent is free");
+  if (watcher.registered === true)
+    add("follow-up", humanState(watcher.status) || "Watcher registered");
+  else if (watcher.registered === false && Object.keys(delegation).length)
+    add("follow-up", "No watcher registered");
+  add("model", detailValue(
+    args.model || session.model ||
+    (str(out.provider) && str(out.model)
+      ? `${str(out.provider)}/${str(out.model)}` : "")));
+  add("mode", humanState(args.permission_mode || session.permission_mode));
+  if (!rows.length)
+    add("status", status === "running" ? "Running" : "Completed");
+  return rows;
+}
+
 /** Redacted debug text for the explicit Details toggle. */
 export function debugDetails(arg?: string, output?: string): string {
   const parts: string[] = [];
-  if (arg) parts.push(`arguments\n${pretty(arg)}`);
-  if (output) parts.push(`output\n${pretty(output)}`);
-  return redactIds(parts.join("\n\n"));
+  if (arg?.trim()) parts.push(`arguments\n${pretty(arg)}`);
+  if (output?.trim()) parts.push(`output\n${pretty(output)}`);
+  return redactIds(parts.join("\n\n")) ||
+    "No raw arguments or output were recorded for this call.";
 }
 
 function pretty(text: string): string {

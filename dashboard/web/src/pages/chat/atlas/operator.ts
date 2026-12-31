@@ -396,6 +396,34 @@ export function parseStatusCard(meta: string | undefined | null): StatusCard | n
       rows.push({ label: k, value: str(v) });
     }
   }
+  if (!rows.length && cardRaw.data && typeof cardRaw.data === "object") {
+    const data = cardRaw.data as Record<string, unknown>;
+    const session = data.session && typeof data.session === "object"
+      ? data.session as Record<string, unknown> : {};
+    const delegation = data.delegation && typeof data.delegation === "object"
+      ? data.delegation as Record<string, unknown> : {};
+    const watcher = data.watcher && typeof data.watcher === "object"
+      ? data.watcher as Record<string, unknown> : {};
+    const add = (label: string, value: unknown, status?: unknown) => {
+      const v = str(value);
+      if (v) rows.push({ label, value: v, status: str(status) || undefined });
+    };
+    add("Agent", data.agent || session.agent || delegation.agent);
+    add("Session", session.title);
+    add("Folder", session.cwd);
+    add("Status", delegation.state || session.status);
+    add("Result", delegation.reply || delegation.error);
+    add("Follow-up", watcher.registered === true
+      ? str(watcher.status) || "Watcher registered"
+      : watcher.registered === false ? "No watcher registered" : "");
+    if (Array.isArray(data.sessions)) {
+      for (const raw of data.sessions.slice(0, 12)) {
+        if (!raw || typeof raw !== "object") continue;
+        const s = raw as Record<string, unknown>;
+        add(str(s.agent) || "Session", s.title || s.cwd, s.status);
+      }
+    }
+  }
   const clean = rows.filter((r) => r.label || r.value);
   if (!clean.length) return null;
   return { title, rows: clean.slice(0, 24), agent: str(cardRaw.agent) || undefined };

@@ -209,7 +209,11 @@ export default function App() {
     try {
       sessionStorage.setItem("atlas.operator.pendingVoiceCommand", text);
     } catch { /* noop */ }
-    if (!ws.visited.includes("chat")) ws.open("chat");
+    let callOpen = false;
+    try {
+      callOpen = !!sessionStorage.getItem("atlas.operator.callOpenSid");
+    } catch { /* noop */ }
+    if (!callOpen && !ws.visited.includes("chat")) ws.open("chat");
     window.dispatchEvent(
       new window.CustomEvent<string>("atlas:operator-voice-command", {
         detail: text,

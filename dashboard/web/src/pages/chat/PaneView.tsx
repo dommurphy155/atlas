@@ -8,6 +8,8 @@ import type { Agent, PermissionMode, Session, Tab } from "./types";
 import type { PaneKey, Slot } from "./slotState";
 
 export type PaneViewProps = {
+  /* Stable across draft->real id swaps (see Chat identityFor). */
+  conversationKey?: string;
   slot: PaneKey;
   session: Session | null;
   tab: Tab | undefined;
@@ -159,7 +161,7 @@ export default function PaneView(p: PaneViewProps) {
   }
   return (
     <Conversation
-      key={s.id}
+      key={p.conversationKey || s.id}
       session={{ ...s, status: data.busy
         // Slot is the authority on busy, both ways: a stale list row
         // still saying done/failed from the PREVIOUS turn must not

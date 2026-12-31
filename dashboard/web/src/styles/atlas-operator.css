@@ -698,3 +698,93 @@ button.atlas-brain-pill:focus-visible,
   .atlas-orb-pulse.echo { opacity: .2 !important; }
   .atlas-fab.snapping { transition: none; }
 }
+
+/* Minimised call PiP: edge-docked, draggable like the Atlas FAB
+   (direct transform, snap to nearest edge, persisted dock). The
+   call component stays mounted, so browsing never ends it. */
+.atlas-call-minimise, .atlas-call-speaker {
+  position: absolute; top: 50%; transform: translateY(-50%);
+  width: 38px; height: 38px; border-radius: 50%;
+  border: 1px solid var(--border); background: var(--surface);
+  color: var(--text); cursor: pointer; display: grid; place-items: center;
+}
+.atlas-call-minimise { left: 0; }
+.atlas-call-speaker { right: 44px; }
+.atlas-call-speaker.off { color: var(--bad); border-color: var(--bad); }
+.atlas-call-pip {
+  position: fixed; left: 0; top: 0; z-index: 96;
+  width: 156px; height: 232px; box-sizing: border-box;
+  display: flex; flex-direction: column; align-items: center;
+  padding: 14px 12px 12px; text-align: center; color: var(--text);
+  border: 1px solid var(--accent-line); border-radius: 30px;
+  background:
+    radial-gradient(420px 300px at 50% 0%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 68%),
+    color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 18px 50px rgba(0,0,0,.5), var(--glow-shadow);
+  touch-action: none; user-select: none; -webkit-user-select: none;
+  will-change: transform;
+}
+.atlas-call-pip.snapping { transition: transform 280ms var(--ease); }
+.atlas-call-pip.dragging { transition: none; backdrop-filter: none; }
+.atlas-call-pip-logo {
+  --pulse: 0;
+  position: relative; width: 82px; height: 82px; flex: none;
+  padding: 0; border: 1px solid var(--accent-line); border-radius: 50%;
+  background: radial-gradient(circle at 50% 42%, #0b1020, #04060c 72%);
+  display: grid; place-items: center; cursor: grab;
+}
+.atlas-call-pip.dragging .atlas-call-pip-logo { cursor: grabbing; }
+.atlas-call-pip-logo img {
+  width: 76%; height: auto; max-height: 76%; object-fit: contain;
+  pointer-events: none;
+  filter: drop-shadow(0 0 12px rgba(124, 92, 255, .4));
+}
+.atlas-call-pip-pulse {
+  position: absolute; inset: -5px; border-radius: 50%; pointer-events: none;
+  border: 2px solid rgba(96, 140, 255, calc(.3 + var(--pulse) * .6));
+  box-shadow: 0 0 calc(8px + var(--pulse) * 26px)
+    rgba(124, 92, 255, calc(.2 + var(--pulse) * .5));
+  opacity: calc(.5 + var(--pulse) * .5);
+  transform: scale(calc(1 + var(--pulse) * .1));
+}
+.atlas-call-pip-badge {
+  position: absolute; right: -2px; top: -2px; min-width: 22px; height: 22px;
+  padding: 0 6px; box-sizing: border-box; border-radius: 99px;
+  display: grid; place-items: center;
+  background: #e11d48; color: #fff; font-size: var(--t-xs); font-weight: 700;
+}
+.atlas-call-pip-state {
+  width: 100%; margin-top: 10px; min-height: 28px;
+  color: var(--text-2); font-size: var(--t-xs); line-height: 1.35;
+  overflow: hidden; display: -webkit-box;
+  -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.atlas-call-pip-btns {
+  display: flex; gap: 10px; justify-content: center; margin-top: 8px;
+}
+.atlas-call-pip-btn {
+  width: 40px; height: 40px; flex: none; border-radius: 50%;
+  border: 1px solid var(--border); background: var(--surface);
+  color: var(--text); cursor: pointer; display: grid; place-items: center;
+}
+.atlas-call-pip-btn.off { color: var(--bad); border-color: var(--bad); }
+.atlas-call-pip-btn.end {
+  background: #e11d48; border-color: #e11d48; color: #fff;
+}
+.atlas-call-pip-btn:disabled { opacity: .45; cursor: default; }
+.atlas-call-pip-expand {
+  margin-top: 9px; min-height: 28px; padding: 4px 10px;
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 0; border-radius: var(--r-pill); background: none;
+  color: var(--text-3); font: inherit; font-size: var(--t-xs); cursor: pointer;
+}
+.atlas-call-pip-logo:focus-visible, .atlas-call-pip-btn:focus-visible,
+.atlas-call-pip-expand:focus-visible, .atlas-call-minimise:focus-visible,
+.atlas-call-speaker:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .atlas-call-pip.snapping { transition: none; }
+  .atlas-call-pip-pulse { transform: none; opacity: .35; }
+}

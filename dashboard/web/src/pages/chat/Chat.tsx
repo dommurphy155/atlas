@@ -336,6 +336,17 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   useEffect(() => { activeAgentRef.current = activeAgent; }, [activeAgent]);
   useEffect(() => { tabsRef.current = tabs; }, [tabs]);
   const lastMutationAt = useRef(0);
+  /* Conversation identity survives session-id swaps. A draft has no
+     backend row until first send; materialising it swaps draft id ->
+     real id in place. Keying Conversation by session id remounted it
+     at exactly that moment, resetting callOpen and ejecting Dominic
+     from a live Atlas call to chat after saying "hello"
+     (2026-12-31). The lineage id stays the draft/history id, so the
+     same Conversation (call, voice state, composer) keeps running;
+     intentional session switches still get their own identity. */
+  const conversationIdentity = useRef(new Map<string, string>());
+  const identityFor = (id: string) =>
+    conversationIdentity.current.get(id) || id;
   const termSinks = useRef<Map<string, (d: string) => void>>(new Map());
   const subscribeRef = useRef<(sid: string, after: number) => void>(() => {});
   const reloadRef = useRef<(sid: string, key: PaneKey, atSeqOrAgent?: number | string, maybeAgent?: string, replace?: boolean) => Promise<void>>(async () => {});
@@ -496,8 +507,11 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   const { sendInto } = useSend({
     slotRef, setSlot, sessions, setSessions, setTabs,
     setActiveTab,
-    onIdSwap: (oldId, newId) =>
-      setExtraPanes((prev) => prev.map((id) => (id === oldId ? newId : id))),
+    onIdSwap: (oldId, newId) => {
+      conversationIdentity.current.set(
+        newId, conversationIdentity.current.get(oldId) || oldId);
+      setExtraPanes((prev) => prev.map((id) => (id === oldId ? newId : id)));
+    },
     displayOf, subscribe, unsubscribe, loadInto, loadSessions,
     activeAgent, lastMutationAt, toast,
   });
@@ -869,6 +883,18 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
      the reply is spoken like a call reply. */
   const voiceCommand = async (text: string) => {
     if (!text.trim()) return;
+    /* A wake transcript must never navigate/select away while a
+       call is open: route it into the call's own session and let
+       the reply land in the call. */
+    try {
+      const callSid = sessionStorage.getItem("atlas.operator.callOpenSid");
+      if (callSid) {
+        window.dispatchEvent(
+          new window.CustomEvent<{ text: string; sid: string }>(
+            "atlas:operator-voice-send", { detail: { text, sid: callSid } }));
+        return;
+      }
+    } catch { /* fall through to normal routing */ }
     const send = (sid = "") => window.dispatchEvent(
       new window.CustomEvent<{ text: string; sid: string }>(
         "atlas:operator-voice-send", { detail: { text, sid } }));
@@ -964,6 +990,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     const s = sessionFor(paneId);
     return (
       <PaneView
+        conversationKey={identityFor(paneId)}
         slot={slot}
         session={s ?? null}
         tab={t ?? undefined}

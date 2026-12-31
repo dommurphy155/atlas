@@ -687,6 +687,7 @@ export default function Conversation({
   const isAtlas = session.agent === "atlas";
   const [operatorView, setOperatorView] = useState<OperatorView | null>(null);
   const [callOpen, setCallOpen] = useState(false);
+  const [callSpeakerOn, setCallSpeakerOn] = useState(true);
   /* Clean slate per call: captions only from messages after this
      floor (last message at entry) — never seeded from history. */
   const [callFloor, setCallFloor] = useState<
@@ -783,6 +784,7 @@ export default function Conversation({
      TTS first, speechSynthesis fallback — useOperatorVoice owns it. */
   useEffect(() => {
     if (!isAtlas || voiceTurnAfter.current === null ||
+        (callOpen && !callSpeakerOn) ||
         (!voiceReplies && !callOpen && !wakeTurn.current)) return;
     const group =
       `${session.id}:turn${voiceTurnSeq.current}:${voiceMountNonce.current}`;
@@ -818,7 +820,7 @@ export default function Conversation({
         dedupeKey: `${group}@final${offset}`,
         group,
       });
-  }, [isAtlas, messages, session.id, session.status, streaming, voiceReplies, callOpen]);
+  }, [isAtlas, messages, session.id, session.status, streaming, voiceReplies, callOpen, callSpeakerOn]);
   /* Delegation watcher outcomes: speak them when a voice call is
      open (or voice replies are on), deduped per watch+state so a
      replayed frame never speaks twice. The message itself is already
@@ -840,7 +842,26 @@ export default function Conversation({
     return () => window.removeEventListener("atlas:operator-open-call", open);
   }, [isAtlas]);
   const callOpenRef = useRef(false);
-  useEffect(() => { callOpenRef.current = callOpen; }, [callOpen]);
+  useEffect(() => {
+    callOpenRef.current = callOpen;
+    /* Wake routing reads this: while a call is open a wake
+       transcript goes to this session in place, never navigating
+       or selecting another conversation out from under the call. */
+    try {
+      if (callOpen && isAtlas)
+        sessionStorage.setItem("atlas.operator.callOpenSid", session.id);
+      else if (sessionStorage.getItem("atlas.operator.callOpenSid") === session.id)
+        sessionStorage.removeItem("atlas.operator.callOpenSid");
+    } catch { /* best-effort */ }
+    return () => {
+      try {
+        if (sessionStorage.getItem("atlas.operator.callOpenSid") === session.id)
+          sessionStorage.removeItem("atlas.operator.callOpenSid");
+      } catch { /* best-effort */ }
+    };
+  }, [callOpen, isAtlas, session.id]);
+  const callSpeakerRef = useRef(callSpeakerOn);
+  useEffect(() => { callSpeakerRef.current = callSpeakerOn; }, [callSpeakerOn]);
   const voiceRepliesRef = useRef(voiceReplies);
   useEffect(() => { voiceRepliesRef.current = voiceReplies; }, [voiceReplies]);
   const spokenDelegations = useRef<Set<string>>(new Set());
@@ -852,6 +873,7 @@ export default function Conversation({
                    speakText?: string };
       }).detail;
       if (!detail || detail.sid !== session.id || !detail.speakText) return;
+      if (callOpenRef.current && !callSpeakerRef.current) return;
       if (!callOpenRef.current && !voiceRepliesRef.current) return;
       const key = `${detail.watchId || ""}:${detail.state || ""}`;
       if (spokenDelegations.current.has(key)) return;
@@ -1743,6 +1765,11 @@ export default function Conversation({
           onApprovalResolveFailed={onApprovalResolveFailed}
           pin={session.model || ""}
           onPinChange={onModelChange}
+          speakerOn={callSpeakerOn}
+          onSpeakerChange={(on) => {
+            setCallSpeakerOn(on);
+            if (!on) voice.stopSpeaking();
+          }}
           onInterrupt={() => {
             voiceTurnAfter.current = null;
             spokenUpTo.current = 0;

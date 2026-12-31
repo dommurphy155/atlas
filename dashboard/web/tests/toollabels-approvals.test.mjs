@@ -186,3 +186,36 @@ test("rendering: no resolved-card branch, details behind toggle", () => {
   assert.match(roomSrc, /dedupeRoomApprovals\(approvals\)/);
   assert.match(roomSrc, /setResolvedApprovalIds/);
 });
+
+test("delegation expanded details are human, populated, redacted", () => {
+  const output = JSON.stringify({
+    session: { id: SID, agent: "claude", title: "Audit ~/atlas folder",
+      cwd: "/root/atlas", status: "idle" },
+    delegation: { state: "running", agent: "claude",
+      target_session_id: SID },
+    watcher: { registered: true, status: "watching" },
+    queued: true,
+    card: { kind: "delegation", title: "Delegated", data: {
+      session: { id: SID, agent: "claude",
+        title: "Audit ~/atlas folder", cwd: "/root/atlas" },
+      delegation: { state: "running", agent: "claude" },
+      watcher: { registered: true, status: "watching" },
+    } },
+  });
+  const rows = tl.humanToolDetails(
+    "atlas.agents.delegate",
+    args({ agent: "claude", cwd: "/root/atlas",
+      prompt: `Inspect Atlas, session ${SID}` }),
+    output, "ok");
+  const by = Object.fromEntries(rows.map((r) => [r.label, r.value]));
+  assert.equal(by.status, "Running");
+  assert.equal(by.agent, "Claude");
+  assert.equal(by.session, "Audit ~/atlas folder");
+  assert.equal(by.folder, "/root/atlas");
+  assert.match(by.task, /Inspect Atlas/);
+  assert.match(by["follow-up"], /Watching/);
+  assert.ok(!JSON.stringify(rows).includes(SID));
+  assert.ok(!JSON.stringify(rows).includes('"args"'));
+  assert.match(tl.debugDetails(" ", ""),
+    /No raw arguments or output/);
+});

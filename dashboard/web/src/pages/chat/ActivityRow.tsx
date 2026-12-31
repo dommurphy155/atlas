@@ -14,7 +14,8 @@ import { parseDiff } from "./diff";
 import DiffView from "./DiffView";
 import StatusCard from "./atlas/StatusCard";
 import {
-  debugDetails, humanArgSummary, humanToolLabel, isJsonLike, redactIds,
+  debugDetails, humanArgSummary, humanToolDetails, humanToolLabel,
+  isJsonLike, redactIds,
 } from "./toolLabels";
 import type { StatusCard as StatusCardData } from "./atlas/operator";
 
@@ -40,9 +41,36 @@ export default function ActivityRow({ call }: { call: Call }) {
   const diff = parseDiff(call);
   // Operator status card: the card IS the result presentation.
   if (call.card) {
+    const details = humanToolDetails(
+      call.name, call.arg, call.output, call.status);
     return (
       <div className={`chat-act-card ${failed ? "bad" : ""}`}>
         <StatusCard card={call.card} />
+        <div className="chat-act-body">
+          <div className="chat-act-row">
+            <button
+              type="button"
+              className="chat-act-debug-btn"
+              aria-expanded={debug}
+              onClick={() => setDebug((v) => !v)}
+            >
+              {debug ? "Hide details" : "Details"}
+            </button>
+          </div>
+          {debug && details.map((d) => (
+            <div className="chat-act-row" key={`${d.label}-${d.value}`}>
+              <span className="chat-act-k">{d.label}</span>
+              <pre className="chat-act-v">{d.value}</pre>
+            </div>
+          ))}
+          {debug && (
+            <div className="chat-act-row">
+              <pre className="chat-act-v mono">
+                {debugDetails(call.arg, call.output)}
+              </pre>
+            </div>
+          )}
+        </div>
         {failed && (
           <div className="chat-act-body" role="alert">
             <span className="chat-act-v" style={{ color: "var(--bad)" }}>
@@ -63,7 +91,9 @@ export default function ActivityRow({ call }: { call: Call }) {
   // expanding; JSON output is debug material, not conversation.
   const plainOutput =
     call.output && !isJsonLike(call.output) ? redactIds(call.output) : "";
-  const hasDebug = Boolean(call.arg || call.output);
+  const hasDebug = Boolean(call.arg?.trim() || call.output?.trim());
+  const details = humanToolDetails(
+    call.name, call.arg, call.output, call.status);
 
   return (
     <div className={`chat-act ${open ? "open" : ""} ${failed ? "bad" : ""} ${running ? "run" : ""}`}>
@@ -101,7 +131,14 @@ export default function ActivityRow({ call }: { call: Call }) {
               {running ? "running…" : failed ? "failed" : "completed"}
             </span>
           </div>
-          {headArg && !diff && (
+          {details.filter((d) => d.label !== "status").map((d) => (
+            <div className="chat-act-row" key={`${d.label}-${d.value}`}>
+              <span className="chat-act-k">{d.label}</span>
+              <pre className="chat-act-v">{d.value}</pre>
+            </div>
+          ))}
+          {headArg && !diff && !details.some((d) =>
+            ["query", "path", "command"].includes(d.label)) && (
             <div className="chat-act-row">
               <span className="chat-act-k">detail</span>
               <pre className="chat-act-v mono">{headArg}</pre>

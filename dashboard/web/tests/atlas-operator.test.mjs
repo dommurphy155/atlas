@@ -898,3 +898,45 @@ test("call mic handoff: wake aborts and acks before capture opens", () => {
   assert.match(wake, /data-atlas-call/);
   assert.match(read("src/pages/chat/Conversation.tsx"), /data-atlas-call/);
 });
+
+test("call stays open when first voice send materialises draft", () => {
+  // Dominic 2026-12-31: joined call on a draft, said "hello", first
+  // send created the real session and the id swap remounted
+  // Conversation (key=session.id), resetting callOpen -> chat.
+  const chat = read("src/pages/chat/Chat.tsx");
+  const pane = read("src/pages/chat/PaneView.tsx");
+  const conv = read("src/pages/chat/Conversation.tsx");
+  const app = read("src/App.tsx");
+  assert.match(chat, /conversationIdentity/);
+  assert.match(chat, /conversationKey=\{identityFor\(paneId\)\}/);
+  assert.match(pane, /key=\{p\.conversationKey \|\| s\.id\}/);
+  assert.doesNotMatch(pane, /<Conversation\s+key=\{s\.id\}/);
+  // Wake transcript while call open: in-place, no navigate/select.
+  assert.match(conv, /atlas\.operator\.callOpenSid/);
+  assert.match(chat, /callOpenSid[\s\S]*atlas:operator-voice-send/);
+  assert.match(app, /callOpen[\s\S]*!ws\.visited\.includes\("chat"\)/);
+});
+
+test("minimised call PiP: drag/snap/persist, controls, call stays mounted", () => {
+  const call = read("src/pages/chat/atlas/VoiceCall.tsx");
+  const conv = read("src/pages/chat/Conversation.tsx");
+  const css = read("src/styles/atlas-operator.css");
+  assert.match(call, /atlas-call-pip/);
+  assert.match(call, /Minimise call/);
+  assert.match(call, /Expand Atlas call/);
+  assert.match(call, /Turn speaker off/);
+  assert.match(call, /Mute microphone/);
+  assert.match(call, /End voice call/);
+  // FAB-style drag: coalesced point, direct transform, threshold,
+  // click suppression, nearest-edge snap, persisted dock.
+  assert.match(call, /getCoalescedEvents/);
+  assert.match(call, /isFabDrag\(dx, dy\)/);
+  assert.match(call, /suppressPipClickUntil/);
+  assert.match(call, /edge: d\.x \+ PIP_W \/ 2/);
+  assert.match(call, /atlas\.operator\.callPip\.v1/);
+  assert.match(css, /\.atlas-call-pip\.dragging/);
+  assert.match(css, /touch-action: none/);
+  // Speaker off silences current + future call speech.
+  assert.match(conv, /callSpeakerOn/);
+  assert.match(conv, /if \(!on\) voice\.stopSpeaking\(\)/);
+});
