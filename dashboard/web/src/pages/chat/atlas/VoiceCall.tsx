@@ -163,6 +163,15 @@ export default function VoiceCall({
             threshold {dbg.threshold.toFixed(3)}
           </div>
           <div>last VAD {dbg.lastEvent} · capture {dbg.capture}</div>
+          <div>
+            endpoint {dbg.endpointReason} · silence {dbg.endpointSilenceMs}/
+            {dbg.endpointRequiredMs}ms · speech {dbg.endpointSpeechMs}ms ·
+            pauses {dbg.pauses}
+          </div>
+          <div>
+            partial age {dbg.partialAgeMs < 0 ? "—" : `${dbg.partialAgeMs}ms`} ·
+            stable {dbg.partialStableMs < 0 ? "—" : `${dbg.partialStableMs}ms`}
+          </div>
           <div>mic {dbg.micSettings || "?"} · {dbg.sampleRate || "?"}Hz</div>
           <div>interim “{dbg.interim || voice.interim || "—"}”</div>
           <div>final “{dbg.finalTranscript || "—"}”</div>

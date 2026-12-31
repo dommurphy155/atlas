@@ -11,9 +11,12 @@
 // * Adaptive noise floor: threshold tracks the room, so a quiet
 //   room is sensitive and a noisy one does not false-trigger.
 // * Onset needs ~120ms above threshold (a cough/click is not a turn).
-// * End needs 400ms of silence (500ms after long utterances) after at least 350ms of speech —
-//   natural pauses mid-sentence do not chop the turn, short
-//   commands ("stop", "yes") still count.
+// * Endpointing is adaptive, not one flat silence timer: a stable,
+//   complete-looking partial ends after ~450ms; no partial waits
+//   ~650ms; a partial ending mid-thought ("...and", "...to the")
+//   or still changing waits up to ~1.4s. Brief noise blips during
+//   the silence do not reset the clock, sustained quiet speech
+//   does. Short commands ("stop", "yes") still count.
 // * While Atlas speaks OR thinks, sustained speech barges in: the
 //   bar is a bit higher than plain listening while speaking
 //   (echoCancellation should remove Atlas's own voice, but speaker
@@ -31,6 +34,24 @@ export type VadMode = "handsfree" | "ptt";
 export type VadAtlasState = "listening" | "thinking" | "speaking" | "muted";
 export type VadEvent = "speech-start" | "speech-end" | "barge-in" | null;
 
+export type EndpointDebug = {
+  reason: string;
+  requiredSilenceMs: number;
+  silenceMs: number;
+  speechMs: number;
+  partialAgeMs: number;
+  partialStableMs: number;
+  pauses: number;
+};
+
+const INCOMPLETE_TAIL = new Set([
+  "a", "an", "and", "are", "as", "at", "because", "but", "by",
+  "can", "could", "for", "from", "if", "in", "into", "is", "it",
+  "my", "of", "on", "or", "should", "so", "that", "the", "then",
+  "to", "was", "were", "when", "while", "will", "with", "would",
+  "your",
+]);
+
 export type VadConfig = {
   onsetMs: number;
   silenceMs: number;
@@ -47,7 +68,7 @@ export type VadConfig = {
 
 export const DEFAULT_VAD: VadConfig = {
   onsetMs: 120,
-  silenceMs: 400,
+  silenceMs: 650,
   minSpeechMs: 350,
   maxUtteranceMs: 30_000,
   bargeInMs: 180,
@@ -75,6 +96,16 @@ export class Vad {
   private threshold = 0;
   private event: VadEvent = null;
   private eventAt = 0;
+  private partialText = "";
+  private partialUpdatedAt = 0;
+  private partialStableSince = 0;
+  private voicedMs = 0;
+  private lastFrameAt = 0;
+  private resumeAboveSince = 0;
+  private pauses = 0;
+  private endpointReason = "waiting";
+  private requiredSilenceMs = 0;
+  private silenceElapsedMs = 0;
 
   constructor(cfg: Partial<VadConfig> = {}) {
     this.cfg = { ...DEFAULT_VAD, ...cfg };
@@ -87,6 +118,79 @@ export class Vad {
     this.speechStartedAt = 0;
     this.atlasSpeakingSince = 0;
     this.wasSpeaking = false;
+    this.partialText = "";
+    this.partialUpdatedAt = 0;
+    this.partialStableSince = 0;
+    this.voicedMs = 0;
+    this.lastFrameAt = 0;
+    this.resumeAboveSince = 0;
+    this.pauses = 0;
+    this.endpointReason = "waiting";
+    this.requiredSilenceMs = 0;
+    this.silenceElapsedMs = 0;
+  }
+
+  /** Latest partial transcript: semantic endpointing input. A
+   *  changed partial restarts its stability clock; the same text
+   *  re-delivered does not. */
+  setPartialTranscript(text: string, now: number): void {
+    const clean = (text || "").trim().replace(/\s+/g, " ");
+    if (clean !== this.partialText) {
+      this.partialText = clean;
+      this.partialStableSince = now;
+    }
+    this.partialUpdatedAt = now;
+  }
+
+  get endpointDebug(): EndpointDebug {
+    const now = this.lastFrameAt;
+    return {
+      reason: this.endpointReason,
+      requiredSilenceMs: Math.round(this.requiredSilenceMs),
+      silenceMs: Math.round(this.silenceElapsedMs),
+      speechMs: Math.round(this.voicedMs),
+      partialAgeMs: this.partialUpdatedAt
+        ? Math.max(0, Math.round(now - this.partialUpdatedAt)) : -1,
+      partialStableMs: this.partialStableSince
+        ? Math.max(0, Math.round(now - this.partialStableSince)) : -1,
+      pauses: this.pauses,
+    };
+  }
+
+  private endpointPlan(now: number, speechWallMs: number): {
+    requiredMs: number; reason: string;
+  } {
+    const text = this.partialText;
+    const words = text ? text.split(/\s+/).filter(Boolean) : [];
+    const tail = words.length
+      ? words[words.length - 1].toLowerCase().replace(/[^a-z']/g, "")
+      : "";
+    const stableMs = this.partialStableSince
+      ? now - this.partialStableSince : 0;
+    let requiredMs = this.cfg.silenceMs;
+    let reason = "no partial yet";
+    if (text && INCOMPLETE_TAIL.has(tail)) {
+      requiredMs = 1400;
+      reason = `partial ends mid-thought ("${tail}")`;
+    } else if (text && stableMs < 700) {
+      requiredMs = 900;
+      reason = "partial still changing";
+    } else if (text && (/[.!?]["')\]]?$/.test(text) || words.length <= 4)) {
+      requiredMs = 450;
+      reason = words.length <= 4
+        ? "short complete partial" : "sentence-final partial";
+    } else if (text) {
+      requiredMs = 600;
+      reason = "stable partial";
+    }
+    if (speechWallMs > 8000) {
+      requiredMs += 200;
+      reason += " + long utterance";
+    } else if (speechWallMs > 4000 && requiredMs < 800) {
+      requiredMs += 100;
+      reason += " + longer utterance";
+    }
+    return { requiredMs: Math.min(1600, requiredMs), reason };
   }
 
   get userSpeaking(): boolean {
@@ -129,6 +233,8 @@ export class Vad {
   /** Feed one frame. ``level`` is RMS 0..1, ``now`` is ms. */
   feed(level: number, now: number, atlas: VadAtlasState): VadEvent {
     const lvl = Math.max(0, Math.min(1, level || 0));
+    const prevFrameAt = this.lastFrameAt;
+    this.lastFrameAt = now;
     if (atlas === "muted") {
       this.reset();
       this.threshold = 0;
@@ -154,24 +260,51 @@ export class Vad {
     // while Atlas is still winding down): end on held silence or
     // the cap, whatever Atlas is doing now.
     if (this.speaking) {
+      const frameMs = prevFrameAt
+        ? Math.min(100, Math.max(0, now - prevFrameAt)) : 16;
       const endThreshold = this.thresholdFor("listening") * 0.7;
       if (now - this.speechStartedAt >= this.cfg.maxUtteranceMs) {
         this.speaking = false;
         this.belowSince = 0;
+        this.endpointReason = "utterance cap";
         return this.emit("speech-end", now);
       }
       if (lvl > endThreshold) {
-        this.belowSince = 0;
+        this.voicedMs += frameMs;
+        if (!this.belowSince) {
+          this.resumeAboveSince = 0;
+          this.silenceElapsedMs = 0;
+          return null;
+        }
+        // Inside the endpoint silence: a brief blip (click, room
+        // noise, breath) must not reset the clock and make Atlas
+        // wait forever; sustained sound is the user resuming —
+        // including quiet trailing words above the lower
+        // hysteresis threshold.
+        if (!this.resumeAboveSince) this.resumeAboveSince = now;
+        if (now - this.resumeAboveSince >= 90) {
+          this.belowSince = 0;
+          this.resumeAboveSince = 0;
+          this.silenceElapsedMs = 0;
+          this.pauses += 1;
+          this.endpointReason = "resumed after pause";
+        }
         return null;
       }
+      this.resumeAboveSince = 0;
       if (!this.belowSince) this.belowSince = now;
-      const speechMs = this.belowSince - this.speechStartedAt;
+      this.silenceElapsedMs = now - this.belowSince;
+      const speechWallMs = this.belowSince - this.speechStartedAt;
+      const plan = this.endpointPlan(now, speechWallMs);
+      this.requiredSilenceMs = plan.requiredMs;
+      this.endpointReason = plan.reason;
       if (
-        now - this.belowSince >= this.cfg.silenceMs + (speechMs > 4000 ? 100 : 0) &&
-        speechMs >= this.cfg.minSpeechMs
+        this.silenceElapsedMs >= plan.requiredMs &&
+        this.voicedMs >= this.cfg.minSpeechMs
       ) {
         this.speaking = false;
         this.belowSince = 0;
+        this.endpointReason = `ended: ${plan.reason}`;
         return this.emit("speech-end", now);
       }
       return null;
@@ -194,6 +327,11 @@ export class Vad {
           this.speechStartedAt = this.aboveSince;
           this.aboveSince = 0;
           this.speaking = true;
+          this.voicedMs = now - this.speechStartedAt;
+          this.pauses = 0;
+          this.partialText = "";
+          this.partialUpdatedAt = 0;
+          this.partialStableSince = 0;
           this.belowSince = 0;
           return this.emit("barge-in", now);
         }
@@ -209,6 +347,11 @@ export class Vad {
       if (now - this.aboveSince >= this.cfg.onsetMs) {
         this.speaking = true;
         this.speechStartedAt = this.aboveSince;
+        this.voicedMs = now - this.speechStartedAt;
+        this.pauses = 0;
+        this.partialText = "";
+        this.partialUpdatedAt = 0;
+        this.partialStableSince = 0;
         this.aboveSince = 0;
         this.belowSince = 0;
         return this.emit("speech-start", now);

@@ -187,6 +187,57 @@ test("VAD: silence stays silent, speech starts, held silence ends turn", () => {
   assert.equal(vad.userSpeaking, false);
 });
 
+test("VAD endpointing: incomplete partial survives a thinking pause", () => {
+  const vad = new vadMod.Vad();
+  feed(vad, 0.002, 0, 1000);
+  feed(vad, 0.09, 1050, 2200);
+  vad.setPartialTranscript("go and ask Claude to read the", 2200);
+  // 900ms silence would have ended the old flat-400ms turn.
+  assert.deepEqual(feed(vad, 0.002, 2250, 3150), []);
+  assert.match(vad.endpointDebug.reason, /mid-thought/);
+  assert.equal(vad.endpointDebug.requiredSilenceMs, 1400);
+  // Dominic resumes; pause counted, turn continues.
+  assert.deepEqual(feed(vad, 0.09, 3200, 3900), []);
+  assert.equal(vad.endpointDebug.pauses, 1);
+  vad.setPartialTranscript("go and ask Claude to read the Atlas folder.", 3900);
+  const end = feed(vad, 0.002, 3950, 5000);
+  assert.equal(end[0][0], "speech-end");
+  assert.ok(end[0][1] - 3950 <= 1000, `complete end took ${end[0][1] - 3950}ms`);
+});
+
+test("VAD endpointing: short complete command ends promptly", () => {
+  const vad = new vadMod.Vad();
+  feed(vad, 0.002, 0, 1000);
+  feed(vad, 0.09, 1050, 1700);
+  vad.setPartialTranscript("stop", 1000); // stable before silence
+  const end = feed(vad, 0.002, 1750, 2800);
+  assert.equal(end[0][0], "speech-end");
+  assert.ok(end[0][1] - 1750 <= 550, `short end took ${end[0][1] - 1750}ms`);
+  assert.match(vad.endpointDebug.reason, /short complete/);
+});
+
+test("VAD endpointing: no partial waits longer, noise blip does not reset", () => {
+  const vad = new vadMod.Vad();
+  feed(vad, 0.002, 0, 1000);
+  feed(vad, 0.09, 1050, 2200);
+  assert.deepEqual(feed(vad, 0.002, 2250, 2600), []); // 350ms: old code ended ~400
+  feed(vad, 0.12, 2650, 2650); // one-frame click
+  const end = feed(vad, 0.002, 2700, 3600);
+  assert.equal(end[0][0], "speech-end");
+  assert.ok(end[0][1] <= 3000, `noise blip delayed end to ${end[0][1]}`);
+});
+
+test("VAD endpointing: quiet trailing speech resumes the turn", () => {
+  const vad = new vadMod.Vad();
+  feed(vad, 0.002, 0, 1000);
+  feed(vad, 0.09, 1050, 2200);
+  feed(vad, 0.002, 2250, 2600);
+  // Sustained quiet tail above hysteresis threshold = still talking.
+  assert.deepEqual(feed(vad, 0.02, 2650, 3200), []);
+  assert.equal(vad.userSpeaking, true);
+  assert.equal(vad.endpointDebug.pauses, 1);
+});
+
 test("VAD: cough-length blip is not a turn", () => {
   const vad = new vadMod.Vad();
   feed(vad, 0.002, 0, 1000);

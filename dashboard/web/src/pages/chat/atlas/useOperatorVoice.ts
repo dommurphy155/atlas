@@ -46,7 +46,8 @@ import {
  * (ScriptProcessor; MediaRecorder is the fallback where PCM capture
  * is unavailable), so utterances keep their first word. While the
  * user talks, cumulative PCM16 goes to the partial endpoint every
- * ~900ms for a live interim caption; speech-end sends the final.
+ * ~500ms for a live interim caption + semantic endpointing;
+ * speech-end sends the final.
  * Barge-in (speaking or thinking) stops TTS and fires onBargeIn so
  * the caller cancels the busy turn — the new utterance is a
  * redirect, and the old reply never speaks.
@@ -250,6 +251,13 @@ export type VoiceDebug = {
   micSettings: string;
   sampleRate: number;
   capture: string; // "pcm16+preroll" | "mediarecorder" | "dictation"
+  endpointReason: string;
+  endpointRequiredMs: number;
+  endpointSilenceMs: number;
+  endpointSpeechMs: number;
+  partialAgeMs: number;
+  partialStableMs: number;
+  pauses: number;
 };
 
 export type EnqueueSpeechOpts = {
@@ -620,6 +628,9 @@ export function useOperatorVoice({
     phase: "idle", atlasState: "listening", level: 0, floor: 0,
     threshold: 0, lastEvent: "—", interim: "", finalTranscript: "",
     micSettings: "", sampleRate: 0, capture: "—",
+    endpointReason: "waiting", endpointRequiredMs: 0,
+    endpointSilenceMs: 0, endpointSpeechMs: 0,
+    partialAgeMs: -1, partialStableMs: -1, pauses: 0,
   });
   const [muted, setMutedState] = useState(false);
   const [micState, setMicState] = useState<MicState>("unknown");
@@ -696,6 +707,13 @@ export function useOperatorVoice({
       sampleRate: captureRate.current || micRateRef.current,
       capture: dictationLoop.current ? "dictation"
         : pcmAvailable.current ? "pcm16+preroll" : "mediarecorder",
+      endpointReason: vad.current.endpointDebug.reason,
+      endpointRequiredMs: vad.current.endpointDebug.requiredSilenceMs,
+      endpointSilenceMs: vad.current.endpointDebug.silenceMs,
+      endpointSpeechMs: vad.current.endpointDebug.speechMs,
+      partialAgeMs: vad.current.endpointDebug.partialAgeMs,
+      partialStableMs: vad.current.endpointDebug.partialStableMs,
+      pauses: vad.current.endpointDebug.pauses,
       ...over,
     });
   }, []);
@@ -855,6 +873,9 @@ export function useOperatorVoice({
       if (r.busy === true) return; // skipped tick: keep preview
       const text = transcriptOf(r);
       if (text) {
+        // Semantic endpointing: VAD silence requirement adapts to
+        // whether this partial looks finished or mid-thought.
+        vad.current.setPartialTranscript(text, window.performance.now());
         setInterim(text);
         updateDebug({ interim: text });
       }
@@ -876,8 +897,10 @@ export function useOperatorVoice({
     utteranceActive.current = true;
     setInterim("");
     window.clearInterval(partialTimer.current);
+    // 500ms partials: endpointing needs a fresh stability signal,
+    // not a 900ms-old guess at whether Dominic finished.
     partialTimer.current = window.setInterval(
-      () => void sendPartial(id), 900);
+      () => void sendPartial(id), 500);
   }, [sendPartial]);
 
   const discardUtterance = useCallback(() => {
