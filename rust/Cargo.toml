@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["crates/atlas-voice-sidecar"]
+
+# Selective sidecars only. No big-bang rewrite: Python stays the
+# reference implementation and the automatic fallback for every
+# Rust component (see rust/README.md for the phase plan).
+[profile.release]
+opt-level = 3
+strip = true
