@@ -65,12 +65,12 @@ function viewRect(): ViewRect {
 
 const WAKE_COPY: Record<WakeState, string> = {
   off: "Wake word off — tap the logo any time.",
-  armed: "Wake word on — starts listening after your first tap (browser mic rule). Then say “Atlas” and your command anywhere in the dashboard — the logo pulses while it listens, no menu opens.",
+  armed: "Wake word on, but not listening yet — tap anywhere in the dashboard to start it (browser mic rule; Safari needs a fresh tap after it goes quiet). Then say “Atlas” and your command — the logo pulses while it listens, no menu opens.",
   listening: "Listening silently — say “Atlas” then your command, anywhere in the dashboard. Click the logo for the menu.",
   capturing: "Listening — say your command.",
   speaking: "Atlas is replying.",
-  paused: "Wake word on — paused while Atlas talks or the app is hidden.",
-  blocked: "Mic blocked — allow microphone access for Atlas, then toggle wake off and on.",
+  paused: "Wake word on — paused while Atlas talks, a call is open, or the app is hidden. It resumes on its own; a tap restarts it if Safari has gone quiet.",
+  blocked: "Mic blocked — Atlas can't hear the wake word. Allow microphone access for this site, then tap anywhere to retry.",
   unsupported: "This browser has no speech recognition, so no wake word here. Tap the logo instead.",
 };
 

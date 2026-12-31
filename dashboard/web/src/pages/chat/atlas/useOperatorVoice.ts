@@ -89,7 +89,31 @@ const MIC_CONSTRAINTS = {
 };
 
 let sharedStream: MediaStream | null = null;
-async function micStream(): Promise<MediaStream> {
+
+/* Wake/call mic handoff, synchronous events (wake.ts listens):
+   stop wake SR BEFORE getUserMedia/dictation opens capture —
+   Safari hands a silent stream/context to whoever asks second —
+   and resume it the moment the call ends, inside the End tap so
+   the restart carries user activation. force=true (endCall)
+   clears stale phase holds; a plain resume still respects a
+   speaking/recording phase from another pane. */
+export function stopWakeForCall(): void {
+  try { window.dispatchEvent(new window.CustomEvent("atlas:wake-stop")); }
+  catch { /* wake is best-effort */ }
+}
+export function resumeWake(force = false): void {
+  try {
+    window.dispatchEvent(new window.CustomEvent("atlas:wake-resume", {
+      detail: { force },
+    }));
+  } catch { /* wake is best-effort */ }
+}
+
+async function micStream(forceNew = false): Promise<MediaStream> {
+  if (forceNew && sharedStream) {
+    sharedStream.getTracks().forEach((t) => { try { t.stop(); } catch { /* noop */ } });
+    sharedStream = null;
+  }
   if (sharedStream && sharedStream.getAudioTracks().some((t) => t.readyState === "live")) {
     // A stream opened by an older build/launch may still carry
     // NS/AGC; re-apply the current constraints best-effort.
@@ -658,6 +682,28 @@ export function useOperatorVoice({
       }),
     );
   }, [phase]);
+  /* Heartbeat + unmount idle: wake prunes phase sources silent
+     >45s, so a live pane re-broadcasts every 15s and an unmounting
+     pane explicitly releases its hold — a stale "speaking" from a
+     closed pane must never wedge wake paused forever. */
+  useEffect(() => {
+    const beat = window.setInterval(() => {
+      window.dispatchEvent(
+        new window.CustomEvent("atlas:voice-phase", {
+          detail: { phase: phaseRef.current, source: voiceSource.current },
+        }),
+      );
+    }, 15_000);
+    return () => {
+      window.clearInterval(beat);
+      window.dispatchEvent(
+        new window.CustomEvent("atlas:voice-phase", {
+          detail: { phase: "idle", source: voiceSource.current },
+        }),
+      );
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const onTranscriptRef = useRef(onTranscript);
   onTranscriptRef.current = onTranscript;
   const busyRef = useRef(busy);
@@ -668,6 +714,7 @@ export function useOperatorVoice({
   modeRef.current = mode;
   const vad = useRef(new Vad());
   const analyserCtx = useRef<AudioContext | null>(null);
+  const analyserNode = useRef<AnalyserNode | null>(null);
   const utteranceHasSpeech = useRef(false);
   const dictationLoop = useRef(false);
   const fillerTimer = useRef(0);
@@ -926,6 +973,7 @@ export function useOperatorVoice({
 
   /* ---- browser dictation fallback ---- */
   const startDictation = useCallback((handsFree: boolean) => {
+    stopWakeForCall(); // one SR at a time: wake yields synchronously
     const Ctor = speechCtor();
     if (!Ctor) {
       setError(
@@ -1020,6 +1068,7 @@ export function useOperatorVoice({
     cancelAnimationFrame(levelRaf.current);
     pcmAvailable.current = false;
     preRoll.current.clear();
+    analyserNode.current = null;
     if (analyserCtx.current) {
       void analyserCtx.current.close().catch(() => {});
       analyserCtx.current = null;
@@ -1027,21 +1076,31 @@ export function useOperatorVoice({
     setLevel(0);
   }, []);
 
-  const startVadLoop = useCallback((stream: MediaStream) => {
+  const startVadLoop = useCallback(async (stream: MediaStream): Promise<boolean> => {
     stopVadLoop();
     vad.current.reset();
     try {
       const Ctx = window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext })
           .webkitAudioContext;
-      if (!Ctx) return;
+      if (!Ctx) return false;
       const ctx = new Ctx();
       analyserCtx.current = ctx;
       captureRate.current = ctx.sampleRate;
-      void ctx.resume();
+      /* Await the resume: a context created while wake SR still
+         held the mic (or before the gesture settled) sits
+         "suspended" and the analyser reads flat silence while
+         the call claims to listen. Bounded — a hung resume is
+         a failed capture, retried by the caller. */
+      await Promise.race([
+        ctx.resume().catch(() => {}),
+        new Promise((r) => window.setTimeout(r, 900)),
+      ]);
+      if (ctx.state !== "running") return false;
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
+      analyserNode.current = analyser;
       source.connect(analyser);
       // Continuous PCM into the pre-roll ring (and the live
       // utterance). ScriptProcessor is deprecated but is the one
@@ -1131,15 +1190,48 @@ export function useOperatorVoice({
         levelRaf.current = requestAnimationFrame(tick);
       };
       levelRaf.current = requestAnimationFrame(tick);
-    } catch { /* VAD loop is the call; failure surfaces as no listening */ }
+      return true;
+    } catch {
+      return false; // caller retries with a fresh stream/context
+    }
   }, [beginRecording, beginUtterance, finishRecording, finishUtterance,
       stopVadLoop, transcribeBlob, updateDebug]);
+
+  /* Is capture actually hearing? Track live+enabled+unmuted,
+     context running, and the analyser not bit-flat (every byte
+     exactly 128 = the silent-context signature; a real mic in a
+     quiet room still dithers). ~0.8s of samples while the VAD
+     loop already runs, so no speech is lost to the check. */
+  const verifyCapture = useCallback(async (stream: MediaStream): Promise<boolean> => {
+    if (mutedRef.current) return true; // user muted: silence is honest
+    const track = stream.getAudioTracks()[0];
+    if (!track || track.readyState !== "live" || !track.enabled || track.muted)
+      return false;
+    const analyser = analyserNode.current;
+    if (!analyser || analyserCtx.current?.state !== "running") return false;
+    const data = new Uint8Array(analyser.fftSize);
+    for (let i = 0; i < 8; i++) {
+      if (!callRef.current) return true; // ended mid-check
+      analyser.getByteTimeDomainData(data);
+      let dev = 0;
+      for (let j = 0; j < data.length; j++)
+        dev = Math.max(dev, Math.abs(data[j] - 128));
+      if (dev > 0) return true;
+      await new Promise((r) => window.setTimeout(r, 100));
+    }
+    return false;
+  }, []);
 
   const canRecord = () =>
     typeof navigator.mediaDevices?.getUserMedia === "function" &&
     typeof MediaRecorder !== "undefined";
 
-  const openMic = useCallback(async (): Promise<MediaStream | null> => {
+  const openMic = useCallback(async (
+    forceNew = false,
+  ): Promise<MediaStream | null> => {
+    /* Synchronous, before any await: wake SR releases the mic
+       first or Safari may hand this call a silent capture. */
+    stopWakeForCall();
     unlockSpeech();
     unlockAudio();
     setError("");
@@ -1153,7 +1245,7 @@ export function useOperatorVoice({
       return null;
     }
     try {
-      const stream = await micStream();
+      const stream = await micStream(forceNew);
       stream.getAudioTracks().forEach((t) => { t.enabled = !mutedRef.current; });
       const settings = stream.getAudioTracks()[0]?.getSettings?.() || {};
       micRateRef.current = settings.sampleRate || 0;
@@ -1174,8 +1266,10 @@ export function useOperatorVoice({
   }, []);
 
   const startCall = useCallback(async () => {
-    // Synchronous in the tap handler: unlock TTS audio + synth
-    // before any await, or iOS refuses the first spoken reply.
+    // Synchronous in the tap handler: wake releases the mic and
+    // TTS audio + synth unlock before any await, or iOS refuses
+    // the first spoken reply / hands over silent capture.
+    stopWakeForCall();
     unlockSpeech();
     unlockAudio();
     if (callRef.current) return;
@@ -1196,8 +1290,8 @@ export function useOperatorVoice({
       startDictation(true);
       return;
     }
-    const stream = await openMic();
-    if (!stream) return;
+    let stream = await openMic();
+    if (!stream) { resumeWake(); return; }
     callRef.current = true;
     setCallActive(true);
     // Warm local STT + filler cache while Dominic starts talking.
@@ -1205,8 +1299,27 @@ export function useOperatorVoice({
     setPhase("listening");
     // Capture loop runs in both modes: PTT utterances get the same
     // pre-roll + partial captions as hands-free ones.
-    startVadLoop(stream);
-  }, [openMic, startDictation, startVadLoop, updateDebug]);
+    let hearing = await startVadLoop(stream) &&
+      await verifyCapture(stream);
+    if (!hearing && callRef.current) {
+      /* Silent join (wake race / suspended context / dead track):
+         one full recreate — fresh stream, fresh context — before
+         telling the user anything is wrong. */
+      const fresh = await openMic(true);
+      if (fresh && callRef.current) {
+        stream = fresh;
+        hearing = await startVadLoop(stream) &&
+          await verifyCapture(stream);
+      }
+    }
+    if (!hearing && callRef.current) {
+      setError(
+        "The mic opened but isn't picking up sound, so Atlas can't " +
+        "hear you. Check nothing else is using the mic, then End " +
+        "and Start call again — or type instead.");
+      updateDebug({ lastEvent: "capture-silent" });
+    }
+  }, [openMic, startDictation, startVadLoop, updateDebug, verifyCapture]);
 
   const endCall = useCallback(() => {
     dictationLoop.current = false;
@@ -1231,6 +1344,9 @@ export function useOperatorVoice({
     // Keep the stream itself for the launch (iOS permission), but
     // silence the tracks so the OS mic indicator goes out.
     sharedStream?.getAudioTracks().forEach((t) => { t.enabled = false; });
+    /* Synchronous in the End tap: wake restarts inside the user
+       activation instead of whenever the idle phase effect lands. */
+    resumeWake(true);
   }, [discardUtterance, stopLevelMeter, stopVadLoop]);
 
   const setMuted = useCallback((next: boolean) => {
@@ -1298,7 +1414,7 @@ export function useOperatorVoice({
       return;
     }
     const stream = await openMic();
-    if (!stream) return;
+    if (!stream) { if (!callRef.current) resumeWake(); return; }
     if (callRef.current && pcmAvailable.current) {
       beginUtterance();
       setPhase("recording");
@@ -1323,6 +1439,7 @@ export function useOperatorVoice({
       recog.current = null;
       stopLevelMeter();
       try { rec?.stop(); } catch { /* already stopped */ }
+      if (!callRef.current) resumeWake();
       deliver(dictationFinal.current || interim);
       return;
     }
@@ -1356,6 +1473,7 @@ export function useOperatorVoice({
     try { sr?.stop(); } catch { /* noop */ }
     stopLevelMeter();
     setInterim("");
+    if (!callRef.current) resumeWake();
     if (phaseRef.current !== "speaking")
       setPhase(callRef.current ? "listening" : "idle");
   }, [discardUtterance, stopLevelMeter]);
@@ -1429,7 +1547,7 @@ export function useOperatorVoice({
     if (!callRef.current) return;
     if (mode === "handsfree" && sharedStream && !analyserCtx.current) {
       setPhase((p) => (p === "idle" ? "listening" : p));
-      startVadLoop(sharedStream);
+      void startVadLoop(sharedStream);
     }
     if (mode === "ptt") vad.current.reset();
   }, [mode, startVadLoop]);
@@ -1460,6 +1578,7 @@ export function useOperatorVoice({
     cancelCapture();
     stopSpeaking();
     stopVadLoop();
+    resumeWake();
   }, [cancelCapture, stopSpeaking, stopVadLoop]);
 
   return {

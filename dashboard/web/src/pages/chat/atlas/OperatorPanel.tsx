@@ -517,15 +517,28 @@ function Settings() {
       const audio = new Audio(url);
       previewAudio.current = audio;
       /* Preview says "this is Atlas" — hold the wake guard while it
-         plays so Atlas cannot wake itself. */
-      const phase = (detail: string) =>
-        window.dispatchEvent(new window.CustomEvent<string>(
-          "atlas:voice-phase", { detail }));
+         plays so Atlas cannot wake itself. Source-tagged, and
+         idle is broadcast on EVERY exit (ended/pause/error/play
+         rejection): a preview that failed after "speaking" used
+         to wedge wake paused with no idle ever coming. */
+      const phase = (ph: string) =>
+        window.dispatchEvent(new window.CustomEvent(
+          "atlas:voice-phase",
+          { detail: { phase: ph, source: "voice-preview" } }));
       audio.onended = () => { URL.revokeObjectURL(url); phase("idle"); };
       audio.onpause = () => phase("idle");
+      audio.onerror = () => phase("idle");
       phase("speaking");
-      await audio.play();
+      try {
+        await audio.play();
+      } catch (e) {
+        phase("idle");
+        throw e;
+      }
     } catch (e) {
+      window.dispatchEvent(new window.CustomEvent(
+        "atlas:voice-phase",
+        { detail: { phase: "idle", source: "voice-preview" } }));
       setError(`Voice preview failed: ${errorMessage(e)}`);
     } finally {
       setPreviewing(false);
