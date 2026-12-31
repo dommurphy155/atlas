@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from .. import security
+from ..http_cache import cached_json
 from ..deps import (
     client_ip,
     rate_limit,
@@ -18,25 +19,29 @@ router = APIRouter(prefix="/api", tags=["models"])
 
 
 @router.get("/models/providers")
-def providers(request: Request) -> dict:
+def providers(request: Request):
     require_session(request)
     rate_limit(request, 60, window=60)
-    return {
+    return cached_json(request, {
         "providers": model_service.providers(),
         "active": config_service.read_runtime_provider(),
         "resolved": config_service.resolved(),
         "claude_classifier_available":
             config_service.claude_classifier_available(),
-    }
+    }, max_age=10, swr=120)
 
 
 @router.get("/models/catalogue")
 def catalogue(request: Request, provider: str = "openrouter",
-              refresh: bool = False, free_only: bool = True) -> dict:
+              refresh: bool = False, free_only: bool = True):
     require_session(request)
     rate_limit(request, 30, window=60)
-    return model_service.catalogue(provider, refresh=refresh,
-                                   free_only=free_only)
+    payload = model_service.catalogue(provider, refresh=refresh,
+                                      free_only=free_only)
+    # An explicit refresh must never be answered from a cache layer.
+    if refresh:
+        return payload
+    return cached_json(request, payload, max_age=60, swr=600)
 
 
 class LocalBody(BaseModel):
@@ -47,10 +52,11 @@ class LocalBody(BaseModel):
 
 
 @router.get("/models/local")
-def get_local(request: Request) -> dict:
+def get_local(request: Request):
     require_session(request)
     rate_limit(request, 60, window=60)
-    return {"local": config_service.local_settings()}
+    return cached_json(request, {"local": config_service.local_settings()},
+                       max_age=10, swr=120)
 
 
 @router.post("/models/local/test")
@@ -152,30 +158,35 @@ def _run(request: Request, event: str, detail: str, fn) -> dict:
 
 
 @router.get("/models/local/hardware")
-def local_hardware(request: Request, refresh: bool = False) -> dict:
+def local_hardware(request: Request, refresh: bool = False):
     require_session(request)
     rate_limit(request, 30, window=60)
-    return local_discovery_service.hardware(refresh=refresh)
+    payload = local_discovery_service.hardware(refresh=refresh)
+    if refresh:
+        return payload
+    return cached_json(request, payload, max_age=60, swr=600)
 
 
 @router.get("/models/local/catalogue")
 def local_catalogue(request: Request, show_all: bool = False,
-                    context: int = 32768, kv_quant: str = "q8_0") -> dict:
+                    context: int = 32768, kv_quant: str = "q8_0"):
     require_session(request)
     rate_limit(request, 30, window=60)
     if not 1024 <= context <= 1_048_576:
         raise HTTPException(400, "context must be between 1024 and 1048576")
     if kv_quant not in _KV_QUANTS:
         raise HTTPException(400, f"kv_quant must be one of {sorted(_KV_QUANTS)}")
-    return local_discovery_service.catalogue(
-        show_all=show_all, context=context, kv_quant=kv_quant)
+    return cached_json(request, local_discovery_service.catalogue(
+        show_all=show_all, context=context, kv_quant=kv_quant),
+        max_age=60, swr=600)
 
 
 @router.get("/models/local/installed")
-def local_installed(request: Request) -> dict:
+def local_installed(request: Request):
     require_session(request)
     rate_limit(request, 60, window=60)
-    return local_discovery_service.installed()
+    return cached_json(request, local_discovery_service.installed(),
+                       max_age=10, swr=60)
 
 
 class PasswordBody(BaseModel):

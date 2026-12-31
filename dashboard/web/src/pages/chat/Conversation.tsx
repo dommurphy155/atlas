@@ -1248,18 +1248,18 @@ export default function Conversation({
         if (it.kind === "stack") return <ToolStack key={it.key} calls={it.calls} />;
         if (it.kind === "notice")
           return (
-            <div key={it.key}>
+            <div key={it.key} className="chat-trail-row">
               <NoticeRow ev={it.ev} />
             </div>
           );
         if (it.kind === "error")
           return (
-            <div key={it.key}>
+            <div key={it.key} className="chat-trail-row">
               <ErrorRow ev={it.ev} />
             </div>
           );
         return (
-          <div key={it.key}>
+          <div key={it.key} className="chat-trail-row">
             <ActivityRow call={it.call} />
           </div>
         );
@@ -1400,7 +1400,7 @@ export default function Conversation({
         {/* Inner flex column: the OUTER box must stay display:block - Chromium
             does not touch-scroll a flex-container scroller (user-confirmed
             frozen swipes; wheel worked, touch did not). */}
-        <div className="chat-messages-inner">
+        <div className={`chat-messages-inner${rendered.length > 60 ? " virtualised" : ""}`}>
         {messages.length === 0 && !streaming && events.length === 0 && (
           <Greeting
             agent={session.agent}

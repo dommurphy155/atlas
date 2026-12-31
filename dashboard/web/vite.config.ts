@@ -1,8 +1,9 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
 /* Stamp dist/sw.js with a per-build id. The worker's VERSION used to
    be bumped by hand, so most deploys shipped a byte-identical sw.js:
@@ -51,12 +52,68 @@ function stampServiceWorker(): Plugin {
   };
 }
 
+
+/* Precompress text assets at build time (.br + .gz siblings); the
+   dashboard server negotiates Accept-Encoding and serves the variant
+   (dashboard/api/main.py _static_file). Brotli-11 once here beats
+   gzip-on-every-request both on bytes (~15% smaller on the index
+   bundle) and on server CPU. sw.js is excluded: worker update checks
+   are byte-compared and stay identity. Only variants that actually
+   shrink the file are written. */
+function precompress(): Plugin {
+  let outDir = "dist";
+  return {
+    name: "atlas-precompress",
+    apply: "build",
+    configResolved(config) {
+      outDir = config.build.outDir;
+    },
+    closeBundle() {
+      const walk = (dir: string): string[] =>
+        readdirSync(dir).flatMap((name) => {
+          const path = join(dir, name);
+          return statSync(path).isDirectory() ? walk(path) : [path];
+        });
+      for (const path of walk(outDir)) {
+        if (!/\.(?:js|css|html|svg|json)$/.test(path)) continue;
+        if (path.endsWith("sw.js")) continue;
+        const body = readFileSync(path);
+        if (body.length < 1024) continue;
+        const br = brotliCompressSync(body, {
+          params: { [constants.BROTLI_PARAM_QUALITY]: 11 },
+        });
+        if (br.length < body.length) writeFileSync(`${path}.br`, br);
+        const gz = gzipSync(body, { level: 9 });
+        if (gz.length < body.length) writeFileSync(`${path}.gz`, gz);
+      }
+    },
+  };
+}
+
 // Relative base so the same bundle works at the domain root (direct :8080)
 // and under a reverse-proxy subpath (/atlas/). Absolute "/assets/..." would
 // 404 in one of those two placements.
 export default defineConfig({
   base: "./",
-  plugins: [react(), stampServiceWorker()],
+  plugins: [react(), stampServiceWorker(), precompress()],
+  build: {
+    rollupOptions: {
+      output: {
+        /* Vendor split: react/react-dom change only on a dependency
+           bump, so their immutable hashed chunk survives app deploys
+           in the browser/PWA cache instead of riding inside the
+           index chunk that changes every build. (Lucide stays
+           per-chunk tree-shaken: a shared icons chunk pulled every
+           lazy page's icons into first load.) Page chunks stay lazy
+           exactly as before. */
+        manualChunks(id) {
+          if (/node_modules\/(?:react|react-dom|scheduler)\//.test(id))
+            return "vendor-react";
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     proxy: {

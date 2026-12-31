@@ -8,25 +8,79 @@ import TopBar from "./components/TopBar";
 import PaneBoundary from "./components/PaneBoundary";
 import Overview from "./pages/Overview";
 /* Every non-landing page is its own chunk, loaded on first visit.
-   Overview stays eager: it is the landing page. */
-const Keypool = safeLazy(() => import("./pages/Keypool"));
-const Models = safeLazy(() => import("./pages/Models"));
-const Live = safeLazy(() => import("./pages/Live"));
-const Analytics = safeLazy(() => import("./pages/Analytics"));
-const Config = safeLazy(() => import("./pages/Config"));
-const Appearance = safeLazy(() => import("./pages/Appearance"));
-const System = safeLazy(() => import("./pages/System"));
-const Logs = safeLazy(() => import("./pages/Logs"));
-const Security = safeLazy(() => import("./pages/Security"));
-const Setup = safeLazy(() => import("./pages/Setup"));
-const Login = safeLazy(() => import("./pages/Login"));
-const Harnesses = safeLazy(() => import("./pages/Harnesses"));
-const Git = safeLazy(() => import("./pages/Git"));
-/* Chat (xterm + markdown) is the heavy chunk: load it on first visit. */
-const Chat = safeLazy(() => import("./pages/chat/Chat"));
+   Overview stays eager: it is the landing page. Loaders are named so
+   route prefetch (hover/focus/touch on nav, idle for Chat) can warm
+   the exact same dynamic import React.lazy will use — the module
+   system dedupes, so a prefetched route mounts with no fetch wait. */
+const loadKeypool = () => import("./pages/Keypool");
+const loadModels = () => import("./pages/Models");
+const loadLive = () => import("./pages/Live");
+const loadAnalytics = () => import("./pages/Analytics");
+const loadConfig = () => import("./pages/Config");
+const loadAppearance = () => import("./pages/Appearance");
+const loadSystem = () => import("./pages/System");
+const loadLogs = () => import("./pages/Logs");
+const loadSecurity = () => import("./pages/Security");
+const loadSetup = () => import("./pages/Setup");
+const loadLogin = () => import("./pages/Login");
+const loadHarnesses = () => import("./pages/Harnesses");
+const loadGit = () => import("./pages/Git");
+/* Chat (markdown + room) is the heavy chunk: load it on first visit. */
+const loadChat = () => import("./pages/chat/Chat");
 /* Docs is a big static text page: load it on first visit too. */
-const DocsPage = safeLazy(() => import("./pages/DocsPage"));
-const Palette = safeLazy(() => import("./components/Palette"));
+const loadDocs = () => import("./pages/DocsPage");
+const loadPalette = () => import("./components/Palette");
+const Keypool = safeLazy(loadKeypool);
+const Models = safeLazy(loadModels);
+const Live = safeLazy(loadLive);
+const Analytics = safeLazy(loadAnalytics);
+const Config = safeLazy(loadConfig);
+const Appearance = safeLazy(loadAppearance);
+const System = safeLazy(loadSystem);
+const Logs = safeLazy(loadLogs);
+const Security = safeLazy(loadSecurity);
+const Setup = safeLazy(loadSetup);
+const Login = safeLazy(loadLogin);
+const Harnesses = safeLazy(loadHarnesses);
+const Git = safeLazy(loadGit);
+const Chat = safeLazy(loadChat);
+const DocsPage = safeLazy(loadDocs);
+const Palette = safeLazy(loadPalette);
+
+const ROUTE_LOADERS: Record<string, () => Promise<unknown>> = {
+  keypool: loadKeypool, models: loadModels, live: loadLive,
+  analytics: loadAnalytics, config: loadConfig,
+  appearance: loadAppearance, system: loadSystem, logs: loadLogs,
+  security: loadSecurity, harnesses: loadHarnesses, git: loadGit,
+  chat: loadChat, docs: loadDocs,
+};
+/* Data each route asks for on mount, warmed into the SWR cache
+   (lib/api.ts) alongside its chunk so first paint has both. Only
+   cacheable reads: prefetching an uncached endpoint would just be a
+   wasted request the page then repeats. */
+const ROUTE_DATA: Record<string, () => Promise<unknown>> = {
+  overview: () => api.overview(),
+  models: () => api.modelProviders(),
+  logs: () => api.logs("", "", 250),
+  live: () => api.live(),
+  /* chat: chunk only — its session list is per-agent and App does not
+     know the active agent; guessing would warm the wrong cache key. */
+};
+const prefetchedRoutes = new Set<string>();
+function prefetchRoute(page: string): void {
+  if (prefetchedRoutes.has(page)) return;
+  prefetchedRoutes.add(page);
+  const load = ROUTE_LOADERS[page];
+  if (load)
+    void load().catch(() => {
+      // A failed prefetch must not poison the real navigation (or
+      // trip the stale-chunk reload): forget it and let the click
+      // fetch — and fail — through the normal lazy path.
+      prefetchedRoutes.delete(page);
+    });
+  const data = ROUTE_DATA[page];
+  if (data) void data().catch(() => undefined);
+}
 
 function Lazy({ children }: { children: React.ReactNode }) {
   return (
@@ -154,10 +208,16 @@ export default function App() {
   // interval each time (interval churn / delayed checks).
   const boot = useCallback(async () => {
     try {
-      const s = await api.status();
+      // status + me in parallel: they were two serial round trips on
+      // every cold load. me 401s harmlessly when signed out (auth
+      // paths never trigger the session-ended reload).
+      const [s, me] = await Promise.all([
+        api.status(),
+        api.me().catch(() => null),
+      ]);
       if (!s.configured) setPhase("setup");
-      else if (s.authenticated) {
-        setUser((await api.me()).username || "admin");
+      else if (s.authenticated && me) {
+        setUser(me.username || "admin");
         setPhase("app");
       } else setPhase("login");
     } catch {
@@ -167,6 +227,31 @@ export default function App() {
   useEffect(() => {
     void boot();
   }, [boot]);
+
+  /* Idle-warm Chat (the primary destination and heaviest chunk) once
+     the shell is up, so the first tap into it does not wait on the
+     fetch+parse. Skipped on save-data / 2g — hover prefetch still
+     applies there, it is an explicit intent signal. */
+  useEffect(() => {
+    if (phase !== "app" || ws.visited.includes("chat")) return;
+    const conn = (navigator as typeof navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string };
+    }).connection;
+    if (conn?.saveData || /(^|-)2g$/.test(conn?.effectiveType || ""))
+      return;
+    const idle = window.requestIdleCallback
+      ? window.requestIdleCallback(() => prefetchRoute("chat"),
+                                   { timeout: 4000 })
+      : window.setTimeout(() => prefetchRoute("chat"), 1500);
+    return () => {
+      if (window.cancelIdleCallback && typeof idle === "number")
+        window.cancelIdleCallback(idle);
+      else window.clearTimeout(idle as number);
+    };
+    // visited is read once at app entry; re-running per navigation
+    // would re-arm the timer for no benefit (prefetch dedupes).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
 
   const go = useCallback((p: string) => ws.open(p), [ws]);
   const operatorAsk = useCallback((text: string) => {
@@ -315,6 +400,7 @@ export default function App() {
           <div className="scrim" onClick={() => setSidebarOpen(false)} />
         )}
         <Sidebar
+          onPrefetch={prefetchRoute}
           page={ws.page}
           setPage={(p) => {
             go(p);
@@ -361,6 +447,7 @@ export default function App() {
         </Suspense>
       )}
       <PhoneNav
+        onPrefetch={prefetchRoute}
         page={ws.page}
         multi={multi}
         go={go}
@@ -378,7 +465,7 @@ export default function App() {
           go("chat");
         }}
       />
-      {palette && (<Lazy><Palette open={palette} onClose={() => setPalette(false)} onGo={go} /></Lazy>)}
+      {palette && (<Lazy><Palette open={palette} onClose={() => setPalette(false)} onGo={go} onPrefetch={prefetchRoute} /></Lazy>)}
     </ToastProvider>
   );
 }

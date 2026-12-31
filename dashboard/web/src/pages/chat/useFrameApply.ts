@@ -3,6 +3,7 @@ import { Frame } from "./useChatSocket";
 import { Session, Notification, Tab } from "./types";
 import { PANE_KEYS, PaneKey, Slot } from "./slotState";
 import { turnStarted, turnFinished, approvalNeeded } from "./notify";
+import { invalidateApiCache } from "../../lib/api";
 
 type FrameDeps = {
   termSinks: { current: Map<string, (d: string, meta?: { seq?: number; offset?: number; snapshot?: boolean }) => void> };
@@ -59,6 +60,9 @@ export function useFrameApply(deps: FrameDeps) {
       // session was created/deleted, or an adoption landed. Refetch the
       // current agent's first page quietly; the 60s poll below is only a
       // safety net for CLI-created sessions with no WS presence.
+      // The push means the SWR session-list copy is known-stale:
+      // drop it so this reload revalidates instead of serving stale.
+      invalidateApiCache(["/chat/sessions"]);
       void loadSessions(activeAgentRef.current, true);
       return;
     }

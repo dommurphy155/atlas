@@ -24,12 +24,14 @@ export default function PhoneNav({
   go,
   onMulti,
   onPalette,
+  onPrefetch,
 }: {
   page: string;
   multi: boolean;
   go: (p: string) => void;
   onMulti: (v: boolean) => void;
   onPalette: () => void;
+  onPrefetch?: (page: string) => void;
 }) {
   const [adminOpen, setAdminOpen] = useState(false);
   const inChat = page === "chat";
@@ -62,11 +64,14 @@ export default function PhoneNav({
     Icon: typeof MessageSquare,
     active: boolean,
     onClick: () => void,
+    prefetchPage?: string,
   ) => (
     <button
       type="button"
       className={`phone-nav-item ${active ? "active" : ""}`}
       aria-current={active ? "page" : undefined}
+      onTouchStart={() => prefetchPage && onPrefetch?.(prefetchPage)}
+      onMouseEnter={() => prefetchPage && onPrefetch?.(prefetchPage)}
       onClick={onClick}
     >
       <Icon size={20} strokeWidth={1.75} aria-hidden="true" />
@@ -118,6 +123,9 @@ export default function PhoneNav({
                         page === s.id ? "active" : ""
                       }`}
                       aria-current={page === s.id ? "page" : undefined}
+                      onTouchStart={() => onPrefetch?.(s.id)}
+                      onMouseEnter={() => onPrefetch?.(s.id)}
+                      onFocus={() => onPrefetch?.(s.id)}
                       onClick={() => {
                         setAdminOpen(false);
                         go(s.id);
@@ -139,7 +147,7 @@ export default function PhoneNav({
         const next = rovingIndex(e.key, idx, items.length, "horizontal");
         if (next >= 0) { e.preventDefault(); items[next]?.focus(); }
       }}>
-        {item("Chat", MessageSquare, inChat && !multi, () => onMulti(false))}
+        {item("Chat", MessageSquare, inChat && !multi, () => onMulti(false), "chat")}
         <button
           type="button"
           className={`phone-nav-item ${inChat && multi ? "active" : ""}`}
@@ -150,7 +158,7 @@ export default function PhoneNav({
           <span>Multi</span>
         </button>
         {item("Status", LayoutDashboard, page === "overview", () =>
-          go("overview"),
+          go("overview"), "overview",
         )}
         {item("Admin", Settings2, inAdmin || adminOpen, () =>
           setAdminOpen((v) => !v),

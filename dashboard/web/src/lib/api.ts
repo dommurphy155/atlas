@@ -109,8 +109,14 @@ function toApiError(e: unknown): ApiError {
   return new ApiError("Unexpected error");
 }
 
-async function req<T>(path: string, opts: RequestInit = {},
-                      timeoutMs = REQUEST_TIMEOUT): Promise<T> {
+interface RawResult<T> {
+  data: T;
+  etag: string | null;
+  notModified: boolean;
+}
+
+async function reqWithCsrf<T>(path: string, opts: RequestInit = {},
+                      timeoutMs = REQUEST_TIMEOUT): Promise<RawResult<T>> {
   try {
     return await reqOnce<T>(path, opts, timeoutMs);
   } catch (e) {
@@ -135,7 +141,7 @@ async function req<T>(path: string, opts: RequestInit = {},
 }
 
 async function reqOnce<T>(path: string, opts: RequestInit = {},
-                      timeoutMs = REQUEST_TIMEOUT): Promise<T> {
+                      timeoutMs = REQUEST_TIMEOUT): Promise<RawResult<T>> {
   const method = (opts.method || "GET").toUpperCase();
   const headers: Record<string, string> = {};
   if (opts.headers instanceof Headers) {
@@ -159,8 +165,13 @@ async function reqOnce<T>(path: string, opts: RequestInit = {},
       signal: controller.signal,
     });
 
+    // ETag revalidation hit: the caller's cached copy is current.
+    if (res.status === 304)
+      return { data: undefined as T, etag: res.headers.get("etag"),
+               notModified: true };
     // A 204/empty success has no body and no content-type — it is not an error.
-    if (res.ok && (res.status === 204 || res.status === 205)) return undefined as T;
+    if (res.ok && (res.status === 204 || res.status === 205))
+      return { data: undefined as T, etag: null, notModified: false };
     const raw = await res.text();
     // Validate content-type is JSON (defense against unexpected HTML error pages)
     const ct = res.headers.get("content-type") || "";
@@ -203,7 +214,8 @@ async function reqOnce<T>(path: string, opts: RequestInit = {},
         Number.isFinite(ra) && ra > 0 ? ra : undefined);
     }
     try {
-      return (raw ? JSON.parse(raw) : undefined) as T;
+      return { data: (raw ? JSON.parse(raw) : undefined) as T,
+               etag: res.headers.get("etag"), notModified: false };
     } catch {
       throw new Error("The server returned an unreadable response.");
     }
@@ -214,6 +226,157 @@ async function reqOnce<T>(path: string, opts: RequestInit = {},
   }
 }
 
+
+
+/* ------------------------------------------------------------------ */
+/* In-memory SWR cache for the hot read endpoints.                     */
+/*                                                                     */
+/* Overview/Logs poll, Models + the model pickers all ask for         */
+/* /models/providers on mount, and every page remount re-asks for     */
+/* payloads it just had. Cacheable GETs are deduped while in flight,  */
+/* served fresh inside their TTL, then served stale while a           */
+/* background revalidation (If-None-Match; a 304 costs no body)       */
+/* refreshes the copy for the next reader — pollers and remounts      */
+/* pick the update up on their next tick, so the UI never blocks on   */
+/* a payload it already has. Auth + transcript reads are etag-only    */
+/* (ttl 0): always revalidated in the foreground, never served        */
+/* stale, but an unchanged answer is still a bodyless 304.            */
+/* Mutations invalidate the reads they can affect (below); a 401      */
+/* clears everything. Copies are cloned on the way out so a caller    */
+/* mutating its result cannot poison the cache.                       */
+/* ------------------------------------------------------------------ */
+interface CacheRule { ttl: number; stale: number }
+interface CacheEntry { data: unknown; etag: string | null; at: number }
+
+function cacheRule(path: string): CacheRule | null {
+  if (path === "/auth/status" || path === "/auth/me")
+    return { ttl: 0, stale: 0 };
+  if (path === "/overview") return { ttl: 2_000, stale: 2_000 };
+  if (path === "/live" || path === "/live/errors")
+    return { ttl: 1_500, stale: 1_500 };
+  if (path === "/logs" || path.startsWith("/logs?"))
+    return { ttl: 1_500, stale: 1_500 };
+  if (path === "/models/providers") return { ttl: 15_000, stale: 60_000 };
+  if (path.startsWith("/models/catalogue?"))
+    return path.includes("refresh=true") ? null
+      : { ttl: 60_000, stale: 600_000 };
+  if (path.startsWith("/models/local/catalogue"))
+    return { ttl: 60_000, stale: 600_000 };
+  if (path.startsWith("/models/local/hardware"))
+    return path.includes("refresh=true") ? null
+      : { ttl: 60_000, stale: 600_000 };
+  if (path === "/models/local/installed")
+    return { ttl: 10_000, stale: 60_000 };
+  if (path === "/models/local") return { ttl: 10_000, stale: 120_000 };
+  if (/^\/chat\/sessions(\?|$)/.test(path))
+    return { ttl: 2_500, stale: 2_500 };
+  if (/^\/chat\/sessions\/[^/?]+(\?|$)/.test(path))
+    return { ttl: 0, stale: 0 };
+  return null;
+}
+
+const apiCache = new Map<string, CacheEntry>();
+const apiInflight = new Map<string, Promise<CacheEntry>>();
+
+function cloneCached<T>(data: T): T {
+  try {
+    return globalThis.structuredClone(data);
+  } catch {
+    return data;
+  }
+}
+
+/** Drop cached reads whose path starts with any prefix (all when
+ *  omitted). Exported for explicit invalidation + tests. */
+export function invalidateApiCache(prefixes?: string[]): void {
+  if (!prefixes) {
+    apiCache.clear();
+    return;
+  }
+  for (const key of [...apiCache.keys()])
+    if (prefixes.some((prefix) => key.startsWith(prefix)))
+      apiCache.delete(key);
+}
+
+function invalidateForMutation(path: string): void {
+  if (path.startsWith("/auth/")) {
+    invalidateApiCache();
+  } else if (
+    path.startsWith("/models/") || path.startsWith("/config") ||
+    path.startsWith("/keys") || path.startsWith("/harness")
+  ) {
+    invalidateApiCache(["/overview", "/models/", "/live"]);
+  } else if (path.startsWith("/chat/") || path.startsWith("/room/")) {
+    invalidateApiCache(["/chat/sessions"]);
+  } else if (path.startsWith("/security/")) {
+    invalidateApiCache(["/overview", "/auth/"]);
+  } else {
+    invalidateApiCache(["/overview", "/logs", "/live"]);
+  }
+}
+
+function revalidate<T>(path: string, opts: RequestInit,
+                       timeoutMs: number): Promise<CacheEntry> {
+  const existing = apiInflight.get(path);
+  if (existing) return existing;
+  const entry = apiCache.get(path);
+  const headers: Record<string, string> = {};
+  if (entry?.etag) headers["if-none-match"] = entry.etag;
+  const promise = (async (): Promise<CacheEntry> => {
+    try {
+      const raw = await reqWithCsrf<T>(path, { ...opts, headers }, timeoutMs);
+      if (raw.notModified && entry) {
+        entry.at = Date.now();
+        if (raw.etag) entry.etag = raw.etag;
+        return entry;
+      }
+      const fresh: CacheEntry = {
+        data: raw.data, etag: raw.etag, at: Date.now(),
+      };
+      apiCache.set(path, fresh);
+      return fresh;
+    } catch (e) {
+      if (asApiError(e).status === 401) invalidateApiCache();
+      throw e;
+    } finally {
+      apiInflight.delete(path);
+    }
+  })();
+  apiInflight.set(path, promise);
+  return promise;
+}
+
+async function req<T>(path: string, opts: RequestInit = {},
+                      timeoutMs = REQUEST_TIMEOUT): Promise<T> {
+  const method = (opts.method || "GET").toUpperCase();
+  const rule = method === "GET" && !opts.body ? cacheRule(path) : null;
+  if (!rule) {
+    const raw = await reqWithCsrf<T>(path, opts, timeoutMs);
+    if (method !== "GET") invalidateForMutation(path);
+    return raw.data;
+  }
+  const entry = apiCache.get(path);
+  const age = entry ? Date.now() - entry.at : Infinity;
+  if (entry && age < rule.ttl) return cloneCached(entry.data) as T;
+  if (entry && rule.ttl > 0 && age < rule.ttl + rule.stale) {
+    // Stale-while-revalidate: answer now, refresh for the next reader.
+    void revalidate<T>(path, opts, timeoutMs).catch(() => undefined);
+    return cloneCached(entry.data) as T;
+  }
+  try {
+    const fresh = await revalidate<T>(path, opts, timeoutMs);
+    return cloneCached(fresh.data) as T;
+  } catch (e) {
+    // A transient failure must not blank a page that already has data;
+    // auth failures still propagate (and cleared the cache above).
+    // Bounded: past the grace window the error surfaces, so a real
+    // outage is never masked by an ever-older copy.
+    if (entry && rule.ttl > 0 && asApiError(e).status !== 401 &&
+        age < rule.ttl + rule.stale + 120_000)
+      return cloneCached(entry.data) as T;
+    throw e;
+  }
+}
 
 /* Binary variant (Atlas TTS audio). Same auth/CSRF/timeout discipline;
    non-2xx throws ApiError with status so callers can fall back on

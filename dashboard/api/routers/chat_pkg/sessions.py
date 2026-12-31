@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from ... import security
 from ...config import SESSION_COOKIE
+from ...http_cache import cached_json
 from ...deps import (
     rate_limit,
     require_csrf,
@@ -159,7 +160,7 @@ class DeleteBody(BaseModel):
 # ---------------------------------------------------------------------------
 @router.get("/sessions")
 def sessions(request: Request, agent: str = "", limit: int = 20,
-             offset: int = 0) -> dict:
+             offset: int = 0):
     """Session list: owned rows ∪ materialised discovery index, one query.
 
     Stage 4.5: previously every request re-merged disk discovery in
@@ -304,12 +305,14 @@ def sessions(request: Request, agent: str = "", limit: int = 20,
                 reverse=True)
     total = len(merged)
     page = merged[offset:offset + limit]
-    return {"sessions": page, "discovered": len(disc_rows),
+    return cached_json(request, {"sessions": page,
+            "discovered": len(disc_rows),
             "owned": len(owned_rows), "total": total,
             "has_more": offset + limit < total,
             "offset": offset, "limit": limit,
             "discovery_error": discovery_error,
-            "stale": stale, "busy": agent_svc.busy_ids()}
+            "stale": stale, "busy": agent_svc.busy_ids()},
+            max_age=2, swr=30)
 
 
 @router.post("/sessions")
@@ -364,7 +367,7 @@ def new_session(body: NewSession, request: Request) -> dict:
 
 
 @router.get("/sessions/{sid}")
-def get_session(sid: str, request: Request, agent: str = "") -> dict:
+def get_session(sid: str, request: Request, agent: str = ""):
     require_session(request)
     rate_limit(request, 120, window=60)
     if agent and agent not in RUNNABLE_AGENTS:
@@ -375,22 +378,25 @@ def get_session(sid: str, request: Request, agent: str = "") -> dict:
                              owner=_owner_of(request))
     if sess:
         sess["permission_mode"] = store.session_permission_mode(sess)
-        return {"session": sess,
+        # Transcript revalidation: must-revalidate (never serve a
+        # stale transcript from an HTTP cache), ETag still turns an
+        # unchanged reopen/prefetch into a bodyless 304.
+        return cached_json(request, {"session": sess,
                 "messages": store.list_messages(sid, limit=400),
                 "events": store.list_events(sid, limit=1000),
-                "queued": agent_svc.queued_count(sid)}
+                "queued": agent_svc.queued_count(sid)}, max_age=0)
     # Not one of ours — try to read it as a discovered harness transcript.
     if agent:
         try:
             from ...services.chat import discovery
             hist = discovery.read_history(agent, sid)[:2000]
-            return {
+            return cached_json(request, {
                 "session": {"id": sid, "agent": agent, "title": "",
                             "model": "", "status": "done", "history": True,
                             "resumable": True},
                 "messages": hist,
                 "events": [],
-            }
+            }, max_age=0)
         except Exception:  # noqa: BLE001
             pass
     raise HTTPException(404, "unknown session")

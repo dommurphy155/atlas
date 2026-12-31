@@ -11,6 +11,7 @@ from ..config import (
     SESSION_ABSOLUTE_SECONDS,
     SESSION_COOKIE,
 )
+from ..http_cache import cached_json
 from ..deps import (
     CSRF_COOKIE,
     client_ip,
@@ -29,7 +30,7 @@ COOKIE_SECURE = PUBLIC_TLS  # Secure flag when served over TLS
 # Status (public — used to determine setup vs login vs app)
 # ---------------------------------------------------------------------------
 @router.get("/auth/status")
-def auth_status(request: Request) -> dict:
+def auth_status(request: Request):
     admin = security.admin_exists()
     sess = None
     if admin:
@@ -47,11 +48,11 @@ def auth_status(request: Request) -> dict:
                              route_key="/api/auth/login")
         retry = max(security.lockout_remaining(client_ip(request)),
                     security.rate_limit_peek(bucket, RATE_LIMIT_LOGIN, 60))
-    return {
+    return cached_json(request, {
         "configured": admin,
         "authenticated": bool(sess),
         "login_retry_after": retry,
-    }
+    }, max_age=0)
 
 
 # ---------------------------------------------------------------------------
@@ -210,7 +211,7 @@ def logout(request: Request, response: Response) -> dict:
 
 
 @router.get("/auth/me")
-def me(request: Request, response: Response) -> dict:
+def me(request: Request):
     sess = require_session(request)
     admin = security.get_admin() or {}
     # Heal CSRF desync: return the token bound to THIS session (minting
@@ -223,12 +224,18 @@ def me(request: Request, response: Response) -> dict:
     # this response.
     csrf = security.csrf_for_session(
         request.cookies.get(SESSION_COOKIE, ""))
+    # The healed cookie rides the 304 too (cached_json merges headers
+    # into both) — a revalidation must not lose the CSRF heal.
+    headers = {}
     if csrf:
-        response.set_cookie(
+        from starlette.responses import Response as _Resp
+        _probe = _Resp()
+        _probe.set_cookie(
             CSRF_COOKIE, csrf, httponly=False, secure=COOKIE_SECURE,
             samesite="strict", max_age=SESSION_ABSOLUTE_SECONDS, path="/",
         )
-    return {
+        headers["set-cookie"] = _probe.headers["set-cookie"]
+    return cached_json(request, {
         "username": admin.get("username", "admin"),
         "email": admin.get("email") or "",
         # session_id intentionally omitted — no info leak to frontend
@@ -236,7 +243,7 @@ def me(request: Request, response: Response) -> dict:
             k: sess[k] for k in ("created_at", "expires_at", "ip") if k in sess
         },
         "csrf_token": csrf,
-    }
+    }, max_age=0, headers=headers)
 
 
 def _set_cookies(response: Response, sid: str, csrf: str,

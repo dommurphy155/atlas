@@ -588,23 +588,116 @@ def api_health() -> dict:
 
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
+def _accepted_encodings(header: str) -> dict:
+    """Accept-Encoding -> {coding: q}. Malformed q reads as 0 (refused),
+    never as accepted — serving br to a client that cannot decode it
+    would blank the dashboard."""
+    out = {}
+    for part in (header or "").split(","):
+        bits = [b.strip() for b in part.split(";")]
+        if not bits or not bits[0]:
+            continue
+        q = 1.0
+        for param in bits[1:]:
+            if param.startswith("q="):
+                try:
+                    q = float(param[2:])
+                except ValueError:
+                    q = 0.0
+        out[bits[0].lower()] = q
+    return out
+
+
+_STATIC_MEDIA_TYPES = {
+    ".js": "text/javascript",
+    ".css": "text/css",
+    ".html": "text/html",
+    ".json": "application/json",
+    ".svg": "image/svg+xml",
+    ".webmanifest": "application/manifest+json",
+}
+
+
+def _static_file(request: Request, target, headers: dict,
+                 precompress: bool = True):
+    """Static file with build-time precompression + ETag revalidation.
+
+    Serves the .br/.gz sibling of ``target`` when the client accepts
+    it (vite.config precompress plugin). Brotli first: on the index
+    bundle it is ~15% smaller than gzip-9, and because it is
+    compressed once at build time the per-request CPU of the old
+    GZipMiddleware pass disappears too. Identity otherwise —
+    including Range requests, whose offsets are defined over the
+    selected representation and must not be answered from a
+    compressed file the client asked to slice (GZipMiddleware still
+    covers identity statics + API JSON).
+
+    Starlette's FileResponse sets an ETag but never answers
+    If-None-Match, so the no-cache shell (and manifest/offline page)
+    re-downloaded in full on every load. The ETag here is computed
+    with Starlette's own formula over the SELECTED variant file, so
+    identity/br/gz each revalidate against their own tag and a match
+    is a bodyless 304.
+    """
+    import hashlib
+    import mimetypes
+    from pathlib import Path as _P
+
+    from fastapi.responses import Response as _Response
+
+    selected = _P(str(target))
+    encoding = None
+    if precompress and not request.headers.get("range"):
+        accepted = _accepted_encodings(
+            request.headers.get("accept-encoding", ""))
+        for coding, suffix in (("br", ".br"), ("gzip", ".gz")):
+            if accepted.get(coding, accepted.get("*", 0)) <= 0:
+                continue
+            variant = _P(str(target) + suffix)
+            if variant.is_file():
+                selected, encoding = variant, coding
+                break
+    try:
+        stat = selected.stat()
+    except OSError:
+        return _error_response(404)
+    etag = '"' + hashlib.md5(
+        f"{stat.st_mtime}-{stat.st_size}".encode(),
+        usedforsecurity=False).hexdigest() + '"'
+    out = {**headers, "ETag": etag, "Vary": "Accept-Encoding"}
+    if encoding:
+        out["Content-Encoding"] = encoding
+    if_none_match = request.headers.get("if-none-match", "")
+    candidates = [c.strip().removeprefix("W/")
+                  for c in if_none_match.split(",")]
+    if etag in candidates or "*" in candidates:
+        return _Response(status_code=304, headers=out)
+    media_type = _STATIC_MEDIA_TYPES.get(
+        _P(str(target)).suffix.lower())
+    if media_type is None:
+        media_type, _ = mimetypes.guess_type(str(target))
+    return FileResponse(
+        str(selected),
+        media_type=media_type or "application/octet-stream",
+        headers=out,
+    )
+
 if WEB_DIST.exists() and (WEB_DIST / "index.html").exists():
     # ONE asset path: a route with immutable caching for Vite's hashed
     # filenames (the old StaticFiles mount shadowed/duplicated it).
     @app.get("/assets/{asset_path:path}")
-    async def _serve_asset(asset_path: str):
+    async def _serve_asset(asset_path: str, request: Request):
         from pathlib import Path as _P
-
-        from fastapi.responses import FileResponse as _FR
 
         target = (_P(str(WEB_DIST / "assets")) / asset_path).resolve()
         base = _P(str(WEB_DIST / "assets")).resolve()
         if not target.is_relative_to(base) or not target.is_file():
             return _error_response(404)
-        return _FR(str(target), headers={"Cache-Control": "public, max-age=31536000, immutable"})
+        headers = {"Cache-Control": "public, max-age=31536000, immutable"}
+        return _static_file(request, target, headers)
 
     @app.get("/{full_path:path}")
-    def spa(full_path: str):
+    def spa(full_path: str, request: Request):
         # API paths fall through to 404 handler (not SPA)
         if full_path.startswith("api/"):
             return _error_response(404)
@@ -626,16 +719,19 @@ if WEB_DIST.exists() and (WEB_DIST / "index.html").exists():
                 headers = {"Cache-Control": "no-cache, must-revalidate"}
                 if full_path == "sw.js":
                     headers["Service-Worker-Allowed"] = "/"
-                return FileResponse(str(target), headers=headers)
-            return FileResponse(str(target))
+                    # sw.js always identity: worker update checks are
+                    # byte-compared, keep that path exactly as before
+                    # (ETag revalidation still applies).
+                    return _static_file(request, target, headers,
+                                        precompress=False)
+                return _static_file(request, target, headers)
+            return _static_file(request, target, {})
         # The HTML shell must revalidate every load: it references the
         # current hashed bundles. Without this, a long-lived phone tab can
         # keep running a stale JS bundle forever (assets are immutable,
         # the shell must not be). User-confirmed: stale bundle = frozen chat.
-        return FileResponse(
-            str(WEB_DIST / "index.html"),
-            headers={"Cache-Control": "no-cache, must-revalidate"},
-        )
+        shell_headers = {"Cache-Control": "no-cache, must-revalidate"}
+        return _static_file(request, WEB_DIST / "index.html", shell_headers)
 
 
 def main() -> None:
