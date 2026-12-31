@@ -25,3 +25,4 @@ agent wake is room-dispatcher lane; health overview shapes reduced;
 harness_configured/folder-search approximations; delegation busy-check race
 (dispatch queues instead of erroring in that window); cancel checked between
 steps, not instant mid-stream.
+Lane C (lane/rust-native, see LANE-C-NATIVE-OPS.md): sampler thread, catalogue fetch refresh + per-provider parsers, native proxy runtime, harness verify, local load/unload/select/delete/runtime/probe/catalogue-update/get_job, piper/edge/openai voice legs + filler warm, warm Claude/Codex/Hermes processes. Cargo tests 11/11; sampler smoke row on startup. Remaining gaps: operator loop, room dispatcher, harness apply/install, local install/benchmark jobs, Moonshine/Whisper/Kokoro/NVIDIA voice + undo bridge, terminal PTY, atlas update, launchd/Windows runtime, real harness/push/Playwright/iPad soak, quiet-box bench. Cutover gated on Dominic.

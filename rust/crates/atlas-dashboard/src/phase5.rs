@@ -2,12 +2,11 @@
 // keys / harness / local models / security writes.
 //
 // Native Rust against the same SQLite DB, .env, key files and git repos
-// the Python dashboard uses. Three surfaces still delegate to the
-// existing Python service layer in a subprocess, exactly as the Python
-// dashboard itself delegates to the CLI modules: harness verify/apply
-// (atlas/bin/harness), local-model manager ops (localmodels via
-// local_discovery_service) and proxy runtime start/stop/restart
-// (atlas/bin/runtime.py). Room agent dispatch (Hermes/Claude/Codex
+// the Python dashboard uses. Lane C made proxy runtime, harness verify
+// and the local-model ops below native (see crate::native). Remaining
+// Python delegation in this file: harness apply/install orchestration,
+// local install_runtime/install_model/benchmark jobs, terminal PTY
+// helper and `atlas update`. Room agent dispatch (Hermes/Claude/Codex
 // activation) is NOT reimplemented: human messages, stop/resume/
 // redirect wake real agents through crate::room_dispatch (the Rust
 // port of services/room/dispatcher.py + adapters.py).
@@ -2961,25 +2960,13 @@ async fn git_pull(State(app): State<App>, h: HeaderMap, ci: ConnectInfo<SocketAd
 
 // ---------------------------------------------------------------------------
 // System writes (routers/system.py + config.py restart, system_service,
-// runtime_service). Proxy lifecycle delegates to atlas/bin/runtime.py
-// via the Python service layer; dashboard unit via systemctl directly.
+// runtime_service). Proxy lifecycle is native (crate::native runtime
+// engine, runtime_pkg parity); dashboard unit via systemctl directly.
 // ---------------------------------------------------------------------------
 
-const PY_RUNTIME: &str = r#"
-import sys
-sys.path.insert(0, sys.argv[1])
-from dashboard.api.services import runtime_service
-import json
-print(json.dumps(runtime_service.action(sys.argv[2])))
-"#;
 pub(crate) fn runtime_action(cfg: &Cfg, action: &str) -> Value {
-    if !["start", "stop", "restart"].contains(&action) {
-        return json!({"ok": false, "message": format!("action not allowed: {action}")});
-    }
-    match py_json(cfg, PY_RUNTIME, &[root(cfg).to_string_lossy().into_owned(), action.into()], 120) {
-        Ok(v) => v,
-        Err(_) => json!({"ok": false, "message": "runtime error: python helper failed"}),
-    }
+    let spec = crate::native::proxy_spec(cfg, &root(cfg), &data_dir(cfg), &env_file(cfg));
+    crate::native::runtime_action(&spec, action)
 }
 async fn system_restart(State(app): State<App>, h: HeaderMap, ci: ConnectInfo<SocketAddr>, b: Bytes) -> Response {
     let (ip, _owner) = match auth(&app, &h, ci, true, 3, 60, "/api/system/restart") { Ok(v) => v, Err(r) => return r };
@@ -3193,9 +3180,11 @@ async fn system_backup(State(app): State<App>, h: HeaderMap, ci: ConnectInfo<Soc
 }
 
 // ---------------------------------------------------------------------------
-// Harness verify/apply (routers/harness.py + harness_service). The
-// adapter layer is the CLI's own (atlas/bin/harness); verify/apply run
-// it in a subprocess, as the Python service does for apply.
+// Harness verify/apply (routers/harness.py + harness_service). Verify
+// is native (phase2::harness_verify_native, adapter probe+static
+// parity). Apply still runs the CLI adapter layer in a subprocess:
+// installers + per-adapter config orchestration/rollback for five
+// harnesses is a remaining gap, not silently approximated here.
 // ---------------------------------------------------------------------------
 
 const HARNESSES: [&str; 5] = ["claude", "codex", "hermes", "opencode", "pi"];
@@ -3224,13 +3213,11 @@ async fn harness_verify(State(app): State<App>, Path(harness): Path<String>, h: 
     if !HARNESSES.contains(&harness.as_str()) {
         return err(404, "Unknown harness");
     }
+    let app2 = app.clone();
     let cfg = app.cfg.clone();
     blocking(move || {
-        let res = match py_json(&cfg, PY_HARNESS,
-            &[root(&cfg).to_string_lossy().into_owned(), "verify".into(), harness.clone()], 300) {
-            Ok(v) => v,
-            Err(r) => return r,
-        };
+        let (ok, message) = crate::phase2::harness_verify_native(&app2, &harness);
+        let res = json!({"ok": ok, "message": message, "harness": harness});
         audit(&cfg, "harness_verified", "", &ip,
             &format!("{harness}: {}", res.get("message").and_then(|v| v.as_str()).unwrap_or("").chars().take(120).collect::<String>()));
         ok_json(res)
@@ -3280,41 +3267,13 @@ async fn harness_apply(State(app): State<App>, Path(harness): Path<String>, h: H
 
 // ---------------------------------------------------------------------------
 // Local models (routers/models.py local section +
-// local_discovery_service). Manager ops delegate to the Python service
-// layer in a subprocess; long work runs as Rust-tracked jobs whose
-// child prints progress JSON lines (cancel kills the child).
+// local_discovery_service). Load/unload/select/delete/runtime/probe/
+// catalogue-update/get_job are native (below). Long install/benchmark
+// work still runs as Rust-tracked jobs whose Python child prints
+// progress JSON lines (cancel kills the child): downloads, hardware
+// detection and the estimator are a remaining gap.
 // ---------------------------------------------------------------------------
 
-const PY_LOCAL: &str = r#"
-import sys, json
-sys.path.insert(0, sys.argv[1])
-from dashboard.api.services import local_discovery_service as s
-op = sys.argv[2]
-try:
-    if op == "load":
-        res = s.load_model(sys.argv[3], True)
-    elif op == "unload":
-        res = s.load_model(sys.argv[3], False)
-    elif op == "select":
-        res = s.select_model(sys.argv[3])
-    elif op == "delete":
-        res = s.delete_model(sys.argv[3])
-    elif op == "runtime":
-        res = s.runtime_action(sys.argv[3])
-    elif op == "probe":
-        res = s.probe_model(sys.argv[3])
-    elif op == "catalogue-update":
-        res = s.catalogue_update(sys.argv[3])
-    elif op == "get_job":
-        res = {"job": s.get_job(sys.argv[3])}
-    else:
-        res = {"__status": 400, "__error": "unknown op"}
-    print(json.dumps(res, default=str))
-except s.LocalDiscoveryError as exc:
-    print(json.dumps({"__status": exc.status, "__error": str(exc)}))
-except Exception as exc:
-    print(json.dumps({"__status": 502, "__error": str(exc)}))
-"#;
 const PY_LOCAL_JOB: &str = r#"
 import sys, json
 sys.path.insert(0, sys.argv[1])
@@ -3557,14 +3516,11 @@ async fn local_job_get(State(app): State<App>, Path(job_id): Path<String>, h: He
     if let Some(view) = job_view(&job_id) {
         return ok_json(json!({"job": view}));
     }
-    // Manager-persisted job fallback (survives dashboard restart).
+    // Manager-persisted job fallback (registry jobs; survives restart).
     let cfg = app.cfg.clone();
-    blocking(move || {
-        match py_json(&cfg, PY_LOCAL,
-            &[root(&cfg).to_string_lossy().into_owned(), "get_job".into(), job_id], 60) {
-            Ok(v) => ok_json(v),
-            Err(r) => r,
-        }
+    blocking(move || match local_get_job_native(&cfg, &job_id) {
+        Ok(v) => ok_json(v),
+        Err(r) => r,
     }).await
 }
 async fn local_job_cancel(State(app): State<App>, Path(job_id): Path<String>, h: HeaderMap, ci: ConnectInfo<SocketAddr>, b: Bytes) -> Response {
@@ -3592,6 +3548,791 @@ async fn local_job_cancel(State(app): State<App>, Path(job_id): Path<String>, h:
             Ok(json!({"job": view}))
         }).await
 }
+
+// ---- Native local-model ops (RuntimeManager + service parity) ----
+// Registry/preset/router/service semantics mirror
+// atlas/bin/localmodels/runtime_manager.py and
+// local_discovery_service.py. Install/benchmark jobs stay Python
+// (downloads, hardware detection, estimator); everything else here
+// no longer spawns a Python helper.
+fn local_dir(cfg: &Cfg) -> PathBuf { data_dir(cfg).join("local_data") }
+fn local_registry(cfg: &Cfg) -> Value {
+    let raw = std::fs::read_to_string(local_dir(cfg).join("installed.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or(json!({}));
+    let mut reg = raw;
+    if reg.get("schema_version").is_none() { reg["schema_version"] = json!(1); }
+    if reg.get("runtime").is_none() { reg["runtime"] = Value::Null; }
+    if !reg["models"].is_array() { reg["models"] = json!([]); }
+    if !reg["jobs"].is_array() { reg["jobs"] = json!([]); }
+    reg
+}
+fn save_local_registry(cfg: &Cfg, reg: &Value) -> Result<(), String> {
+    crate::native::write_json_atomic(&local_dir(cfg).join("installed.json"), reg)
+        .map_err(|e| e.to_string())
+}
+fn safe_preset_id(v: &str) -> Result<String, String> {
+    let ok = !v.is_empty() && v.len() <= 128 && !v.contains("..")
+        && v.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false)
+        && v.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    if ok { Ok(v.to_string()) } else {
+        Err(format!("unsafe preset_name: '{v}'"))
+    }
+}
+fn local_preset_or_err(cfg: &Cfg, preset: &str) -> Result<Value, String> {
+    let preset = safe_preset_id(preset)?;
+    local_registry(cfg)["models"].as_array().cloned().unwrap_or_default()
+        .into_iter()
+        .find(|m| s(m, "preset_name") == preset)
+        .ok_or_else(|| format!("model not installed: {preset}"))
+}
+fn local_port(cfg: &Cfg) -> i64 {
+    let mut reg = local_registry(cfg);
+    let port = reg["runtime"]["port"].as_i64().filter(|n| *n > 0)
+        .or_else(|| reg["port"].as_i64().filter(|n| *n > 0));
+    if let Some(p) = port { return p; }
+    let p = std::net::TcpListener::bind("127.0.0.1:0")
+        .ok()
+        .and_then(|l| l.local_addr().ok())
+        .map(|a| a.port() as i64)
+        .unwrap_or(0);
+    if p > 0 {
+        reg["port"] = json!(p);
+        if reg["runtime"].is_object() { reg["runtime"]["port"] = json!(p); }
+        let _ = save_local_registry(cfg, &reg);
+    }
+    p
+}
+fn local_base_url(cfg: &Cfg) -> String {
+    format!("http://127.0.0.1:{}/v1", local_port(cfg))
+}
+fn local_api_key(cfg: &Cfg) -> String {
+    std::fs::read_to_string(local_dir(cfg).join("api_keys.txt"))
+        .unwrap_or_default().lines().next().unwrap_or("").trim().to_string()
+}
+fn ensure_local_api_key(cfg: &Cfg) -> Result<PathBuf, String> {
+    let dir = local_dir(cfg);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("api_keys.txt");
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    if existing.trim().is_empty() {
+        let key = format!("{}-{}", uid(), uid());
+        std::fs::write(&path, format!("{key}\n")).map_err(|e| e.to_string())?;
+    }
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    Ok(path)
+}
+fn write_local_preset(cfg: &Cfg) -> Result<PathBuf, String> {
+    let reg = local_registry(cfg);
+    let models_root = local_dir(cfg).join("models");
+    let models_root_canon = models_root.canonicalize()
+        .unwrap_or_else(|_| models_root.clone());
+    let mut lines: Vec<String> = Vec::new();
+    for m in reg["models"].as_array().cloned().unwrap_or_default() {
+        let preset = safe_preset_id(&s(&m, "preset_name"))?;
+        let files = m["files"].as_array().cloned().unwrap_or_default();
+        if files.is_empty() { continue; }
+        let model_path = if !s(&m, "external_path").is_empty() {
+            PathBuf::from(s(&m, "external_path"))
+        } else {
+            let rel = files[0].as_str().unwrap_or("");
+            let cand = local_dir(cfg).join(rel);
+            let canon = cand.canonicalize().unwrap_or(cand);
+            if !canon.starts_with(&models_root_canon) {
+                return Err(format!("model path escapes models dir: {rel}"));
+            }
+            canon
+        };
+        if model_path.to_string_lossy().contains(['\r', '\n']) {
+            return Err("model path contains a newline; refusing to write preset INI".into());
+        }
+        let ctx = m["context"].as_i64().filter(|n| *n != 0).unwrap_or(32768)
+            .clamp(512, 1_048_576);
+        let adv = &m["advanced"];
+        let kv_raw = if !s(adv, "kv_quant").is_empty() { s(adv, "kv_quant") }
+            else if !s(&m, "kv_quant").is_empty() { s(&m, "kv_quant") }
+            else { "q8_0".into() };
+        let kv = kv_raw.to_lowercase();
+        if !["f16", "q8_0", "q5_0", "q5_1", "q4_0", "q4_1"].contains(&kv.as_str()) {
+            return Err(format!("bad kv_quant in registry: '{kv}'"));
+        }
+        lines.push(format!("[{preset}]"));
+        lines.push(format!("model = {}", model_path.display()));
+        lines.push(format!("ctx-size = {ctx}"));
+        let ngl = adv.get("gpu_layers").cloned()
+            .unwrap_or_else(|| m.get("n_gpu_layers").cloned().unwrap_or(json!(999)));
+        if ngl.as_str() != Some("auto") {
+            lines.push(format!("n-gpu-layers = {}",
+                ngl.as_i64().unwrap_or(999).clamp(0, 999)));
+        }
+        lines.push(format!("cache-type-k = {kv}"));
+        lines.push(format!("cache-type-v = {kv}"));
+        if let Some(th) = adv["cpu_threads"].as_i64().filter(|n| *n != 0) {
+            lines.push(format!("threads = {}", th.clamp(1, 256)));
+        }
+        if let Some(bs) = adv["batch_size"].as_i64().filter(|n| *n != 0) {
+            lines.push(format!("batch-size = {}", bs.clamp(32, 8192)));
+        }
+        let flash = {
+            let f = s(adv, "flash_attention");
+            if f.is_empty() { "auto".into() } else { f.to_lowercase() }
+        };
+        if !["auto", "on", "off"].contains(&flash.as_str()) {
+            return Err(format!("bad flash_attention in registry: '{flash}'"));
+        }
+        if flash != "auto" {
+            lines.push(format!("flash-attn = {flash}"));
+        }
+        lines.push("parallel = 1".into());
+        let mmproj = s(&m, "mmproj_file");
+        if !mmproj.is_empty() {
+            let cand = local_dir(cfg).join(&mmproj);
+            let canon = cand.canonicalize().unwrap_or(cand);
+            if !canon.starts_with(&models_root_canon) {
+                return Err(format!("mmproj path escapes models dir: {mmproj}"));
+            }
+            if canon.to_string_lossy().contains(['\r', '\n']) {
+                return Err("mmproj path contains a newline; refusing to write preset INI".into());
+            }
+            lines.push(format!("mmproj = {}", canon.display()));
+        }
+        lines.push(String::new());
+    }
+    std::fs::create_dir_all(local_dir(cfg)).map_err(|e| e.to_string())?;
+    let path = local_dir(cfg).join("models-preset.ini");
+    std::fs::write(&path, lines.join("\n")).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+fn llama_spec(cfg: &Cfg) -> Result<crate::native::ServiceSpec, String> {
+    let reg = local_registry(cfg);
+    let runtime = &reg["runtime"];
+    let binary = s(runtime, "binary");
+    if binary.is_empty() {
+        return Err("llama.cpp runtime not installed — install_runtime() first".into());
+    }
+    let preset_file = write_local_preset(cfg)?;
+    let key_file = ensure_local_api_key(cfg)?;
+    let port = local_port(cfg);
+    let argv = vec![binary, "--host".into(), "127.0.0.1".into(),
+        "--port".into(), port.to_string(),
+        "--models-preset".into(), preset_file.to_string_lossy().into_owned(),
+        "--models-max".into(), "1".into(),
+        "--api-key-file".into(), key_file.to_string_lossy().into_owned()];
+    let cwd = {
+        let p = s(runtime, "path");
+        if p.is_empty() { local_dir(cfg) } else { PathBuf::from(p) }
+    };
+    Ok(crate::native::ServiceSpec {
+        name: "atlas-local-llama".into(),
+        argv: argv.clone(),
+        cwd,
+        env: vec![],
+        pid_file: Some(local_dir(cfg).join("run.pid")),
+        log_file: Some(local_dir(cfg).join("logs/llama-server.log")),
+        session_name: "atlas-local-llama".into(),
+        unit_name: "atlas-local-llama.service".into(),
+        identity_markers: vec!["llama-server".into()],
+        choice_file: Some(local_dir(cfg).join("runtime_choice.json")),
+        manual_hint: format!("Run llama-server manually: {}", argv.join(" ")),
+        env_file_port: None,
+    })
+}
+fn local_health(cfg: &Cfg, timeout_s: f64) -> (bool, String) {
+    let port = local_port(cfg);
+    if port == 0 { return (false, "no port".into()); }
+    crate::native::check_health(&format!("http://127.0.0.1:{port}/health"), timeout_s)
+}
+fn local_log_excerpt(cfg: &Cfg) -> String {
+    let text = std::fs::read_to_string(
+        local_dir(cfg).join("logs/llama-server.log")).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    let tail = &lines[lines.len().saturating_sub(50)..];
+    let joined = tail.join("\n");
+    joined.chars().rev().take(4000).collect::<String>()
+        .chars().rev().collect()
+}
+fn local_runtime_status(cfg: &Cfg) -> Value {
+    let reg = local_registry(cfg);
+    let runtime = reg["runtime"].clone();
+    let mut out = json!({"runtime": runtime,
+        "models": reg["models"], "active_preset": reg["active_preset"],
+        "jobs": reg["jobs"], "running": false, "healthy": false,
+        "base_url": Value::Null, "port": Value::Null});
+    if !runtime.is_object() {
+        out["message"] = json!("runtime not installed");
+        return out;
+    }
+    let port = local_port(cfg);
+    out["port"] = json!(port);
+    out["base_url"] = json!(local_base_url(cfg));
+    match llama_spec(cfg) {
+        Ok(spec) => {
+            let (running, message, _mode, _session) =
+                crate::native::runtime_status(&spec);
+            out["running"] = json!(running);
+            out["message"] = json!(message);
+        }
+        Err(e) => { out["message"] = json!(e); }
+    }
+    let healthy = local_health(cfg, 0.6).0;
+    out["healthy"] = json!(healthy);
+    if healthy {
+        if let Ok(v) = local_router(cfg, "GET", "/models", None) {
+            out["router_models"] = v;
+        }
+    }
+    out
+}
+fn local_router(cfg: &Cfg, method: &str, path: &str, body: Option<Value>)
+    -> Result<Value, String> {
+    let port = local_port(cfg);
+    let url = format!("http://127.0.0.1:{port}{path}");
+    let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
+    let key = local_api_key(cfg);
+    if !key.is_empty() {
+        headers.push(("Authorization".to_string(), format!("Bearer {key}")));
+    }
+    let bytes = body.as_ref().map(|b| serde_json::to_vec(b).unwrap_or_default());
+    let (status, _h, raw) = crate::native::http_request(
+        method, &url, &headers, bytes.as_deref(), 120, 4_000_000)?;
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status}: {}",
+            String::from_utf8_lossy(&raw).chars().take(300).collect::<String>()));
+    }
+    if raw.is_empty() { return Ok(json!({})); }
+    serde_json::from_slice(&raw).map_err(|e| e.to_string())
+}
+fn local_load_native(cfg: &Cfg, preset: &str, load: bool) -> Result<Value, Response> {
+    let result = (|| -> Result<Value, String> {
+        local_preset_or_err(cfg, preset)?;
+        local_router(cfg, "POST",
+            if load { "/models/load" } else { "/models/unload" },
+            Some(json!({"model": preset})))
+    })();
+    match result {
+        Ok(mut v) => {
+            if !v.is_object() { v = json!({}); }
+            let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(true);
+            v["ok"] = json!(ok);
+            v["preset_name"] = json!(preset);
+            Ok(v)
+        }
+        Err(e) => Ok(json!({"ok": false, "preset_name": preset,
+            "error": e, "log_excerpt": local_log_excerpt(cfg)})),
+    }
+}
+fn local_start_native(cfg: &Cfg) -> Result<Value, String> {
+    let spec = llama_spec(cfg)?;
+    let port = local_port(cfg);
+    let health = format!("http://127.0.0.1:{port}/health");
+    let (mode, ok, message) = crate::native::install_service(&spec, Some(&health));
+    Ok(json!({"ok": ok, "mode": mode, "message": message,
+        "base_url": local_base_url(cfg), "port": port}))
+}
+fn local_runtime_native(cfg: &Cfg, action: &str) -> Result<Value, Response> {
+    let result: Result<Value, String> = match action {
+        "start" => local_start_native(cfg),
+        "stop" => llama_spec(cfg).map(|spec| {
+            let v = crate::native::runtime_action(&spec, "stop");
+            json!({"ok": v["ok"], "message": v["message"]})
+        }),
+        "restart" => {
+            let _ = llama_spec(cfg).map(|spec| {
+                crate::native::runtime_action(&spec, "stop")
+            });
+            local_start_native(cfg)
+        }
+        _ => return Err(err(400, &format!("Unknown runtime action: {action}"))),
+    };
+    match result {
+        Ok(mut v) => {
+            let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(true);
+            v["ok"] = json!(ok);
+            v["action"] = json!(action);
+            v["runtime"] = local_runtime_status(cfg);
+            if !ok {
+                v["log_excerpt"] = json!(local_log_excerpt(cfg));
+            }
+            Ok(v)
+        }
+        Err(e) => Ok(json!({"ok": false, "action": action, "error": e,
+            "runtime": local_runtime_status(cfg),
+            "log_excerpt": local_log_excerpt(cfg)})),
+    }
+}
+fn local_config_raw(cfg: &Cfg) -> Value {
+    std::fs::read_to_string(local_dir(cfg).join("config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or(json!({}))
+}
+fn save_local_config(cfg: &Cfg, v: &Value) -> Result<(), String> {
+    crate::native::write_json_atomic(&local_dir(cfg).join("config.json"), v)
+        .map_err(|e| e.to_string())
+}
+fn local_env_overrides() -> Value {
+    let mut vars = Map::new();
+    for name in ["ATLAS_LOCAL_BASE_URL", "ATLAS_LOCAL_MODEL", "ATLAS_LOCAL_API_KEY"] {
+        let v = envs(name, "");
+        if !v.is_empty() {
+            vars.insert(name.into(),
+                if name.ends_with("API_KEY") { json!(true) } else { json!(v) });
+        }
+    }
+    let active = !vars.is_empty();
+    let warning = if active {
+        let mut names: Vec<String> = vars.keys().cloned().collect();
+        names.sort();
+        format!("Env override active: {} — stored local config is ignored until the env var is unset.",
+            names.join(", "))
+    } else { String::new() };
+    json!({"active": active, "vars": vars, "warning": warning})
+}
+fn local_installed_view(cfg: &Cfg) -> Value {
+    let reg = local_registry(cfg);
+    let models: Vec<Value> = reg["models"].as_array().cloned().unwrap_or_default()
+        .into_iter()
+        .filter(|m| {
+            let p = s(m, "preset_name");
+            !p.is_empty() && p != "default"
+        })
+        .collect();
+    let disk: i64 = models.iter()
+        .map(|m| m["size_bytes"].as_i64().unwrap_or(0)).sum();
+    let raw_cfg = local_config_raw(cfg);
+    let (active_source, custom, managed) =
+        if raw_cfg.get("custom").is_some() || raw_cfg.get("managed").is_some()
+            || raw_cfg.get("active_source").is_some() {
+            let a = s(&raw_cfg, "active_source");
+            (if a == "managed" { a } else { "custom".into() },
+             raw_cfg["custom"].clone(), raw_cfg["managed"].clone())
+        } else {
+            ("custom".into(), raw_cfg.clone(), json!({}))
+        };
+    let slot = |v: &Value| json!({
+        "base_url": s(v, "base_url"), "model": s(v, "model"),
+        "has_api_key": !s(v, "api_key").is_empty()
+            || (!s(v, "base_url").is_empty() && !s(v, "api_key_ref").is_empty()),
+        "runtime_version": v.get("runtime_version").cloned().unwrap_or(Value::Null)});
+    let (c, m) = (slot(&custom), slot(&managed));
+    let act = if active_source == "managed" { &m } else { &c };
+    json!({"ok": true, "available": true, "error": "",
+        "models": models, "count": models.len(),
+        "disk_total_bytes": disk,
+        "runtime": local_runtime_status(cfg),
+        "config": {"active_source": active_source, "custom": c, "managed": m,
+            "base_url": act["base_url"], "model": act["model"],
+            "has_api_key": act["has_api_key"],
+            "env_overrides": local_env_overrides()},
+        "env_overrides": local_env_overrides()})
+}
+fn local_delete_native(cfg: &Cfg, preset: &str) -> Result<Value, Response> {
+    let result = (|| -> Result<Value, String> {
+        let record = local_preset_or_err(cfg, preset)?;
+        let _ = local_router(cfg, "POST", "/models/unload",
+            Some(json!({"model": preset})));
+        let external = !s(&record, "external_path").is_empty();
+        let mut reclaimed: i64 = 0;
+        if !external {
+            let mut all_files: Vec<String> = record["files"].as_array()
+                .cloned().unwrap_or_default().iter()
+                .filter_map(|v| v.as_str().map(|x| x.to_string())).collect();
+            if !s(&record, "mmproj_file").is_empty() {
+                all_files.push(s(&record, "mmproj_file"));
+            }
+            let mut shared: HashSet<String> = HashSet::new();
+            for m in local_registry(cfg)["models"].as_array()
+                .cloned().unwrap_or_default() {
+                if s(&m, "preset_name") == preset { continue; }
+                for f in m["files"].as_array().cloned().unwrap_or_default() {
+                    if let Some(x) = f.as_str() { shared.insert(x.to_string()); }
+                }
+                if !s(&m, "mmproj_file").is_empty() {
+                    shared.insert(s(&m, "mmproj_file"));
+                }
+            }
+            let models_root = local_dir(cfg).join("models");
+            let root_canon = models_root.canonicalize()
+                .unwrap_or_else(|_| models_root.clone());
+            for rel in all_files.iter().filter(|r| !shared.contains(*r)) {
+                let cand = local_dir(cfg).join(rel);
+                let canon = cand.canonicalize().unwrap_or(cand.clone());
+                if !canon.starts_with(&root_canon) {
+                    return Err(format!("refusing delete outside models dir: {rel}"));
+                }
+                for victim in [canon.clone(),
+                    canon.with_file_name(format!("{}.part",
+                        canon.file_name().unwrap_or_default().to_string_lossy()))] {
+                    if victim.exists() {
+                        reclaimed += victim.metadata().map(|m| m.len() as i64)
+                            .unwrap_or(0);
+                        std::fs::remove_file(&victim)
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+        }
+        let mut reg = local_registry(cfg);
+        let was_active = s(&reg, "active_preset") == preset;
+        reg["models"] = json!(reg["models"].as_array().cloned()
+            .unwrap_or_default().into_iter()
+            .filter(|m| s(m, "preset_name") != preset).collect::<Vec<_>>());
+        if was_active { reg["active_preset"] = Value::Null; }
+        save_local_registry(cfg, &reg)?;
+        write_local_preset(cfg)?;
+        let mut cleared = false;
+        if was_active {
+            let mut raw = local_config_raw(cfg);
+            if s(&raw["managed"], "model") == preset {
+                let base = s(&raw["managed"], "base_url");
+                raw["managed"]["base_url"] = json!(base);
+                raw["managed"]["model"] = json!("");
+                if s(&raw, "active_source") == "managed" {
+                    raw["active_source"] = json!("custom");
+                }
+                save_local_config(cfg, &raw)?;
+                cleared = true;
+            }
+        }
+        Ok(json!({"removed": preset, "reclaimed_bytes": reclaimed,
+            "external_file_kept": external, "was_active": was_active,
+            "managed_slot_cleared": cleared}))
+    })();
+    match result {
+        Ok(v) => Ok(json!({"ok": true, "preset_name": preset,
+            "result": v, "installed": local_installed_view(cfg)})),
+        Err(e) => Err(err(502, &format!("Could not delete {preset}: {e}"))),
+    }
+}
+fn model_switch_native(cfg: &Cfg, provider: &str, model: &str) -> Value {
+    // model_service.switch parity: merge-write runtime_provider.json,
+    // poll proxy root for hot switch (12s), restart only as fallback.
+    let file = root(cfg).join("data/proxy_data/runtime_provider.json");
+    let mut existing = std::fs::read_to_string(&file).ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(|v| v.is_object()).unwrap_or(json!({}));
+    existing["provider"] = json!(provider);
+    existing["model"] = json!(model);
+    existing["selected_at"] = json!(now());
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = atomic_write(&file,
+        &format!("{}\n", serde_json::to_string_pretty(&existing)
+            .unwrap_or_default()), 0o600);
+    let port = crate::native::env_file_port(&env_file(cfg), "LISTEN_PORT")
+        .unwrap_or(8788);
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut hot = false;
+    loop {
+        match crate::native::http_request("GET",
+            &format!("http://127.0.0.1:{port}/"), &[], None, 3, 262_144) {
+            Ok((200, _h, raw)) => {
+                let info: Value = serde_json::from_slice(&raw)
+                    .unwrap_or(json!({}));
+                if s(&info, "provider") == provider
+                    && (model.is_empty() || s(&info, "default_model") == model) {
+                    hot = true;
+                    break;
+                }
+            }
+            _ => break, // unreachable: restart fallback immediately
+        }
+        if Instant::now() >= deadline { break; }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    if hot {
+        return json!({"ok": true, "provider": provider, "model": model,
+            "written": existing, "hot_switched": true, "restart": "",
+            "note": "switched live, no proxy restart"});
+    }
+    let restart = runtime_action(cfg, "restart");
+    json!({"ok": restart["ok"].as_bool().unwrap_or(false),
+        "provider": provider, "model": model, "written": existing,
+        "hot_switched": false,
+        "restart": restart["message"].as_str().unwrap_or(""),
+        "note": "runtime_provider.json written; proxy restarted"})
+}
+fn local_select_native(cfg: &Cfg, preset: &str) -> Result<Value, Response> {
+    let reg = local_registry(cfg);
+    let found = reg["models"].as_array().cloned().unwrap_or_default()
+        .iter().any(|m| s(m, "preset_name") == preset);
+    if !found {
+        return Err(err(404,
+            &format!("{preset} is not installed as a managed model.")));
+    }
+    let runtime = local_runtime_status(cfg);
+    let mut base_url = s(&runtime, "base_url");
+    if base_url.is_empty() {
+        if let Some(p) = runtime["port"].as_i64().filter(|n| *n > 0) {
+            base_url = format!("http://127.0.0.1:{p}/v1");
+        }
+    }
+    if base_url.is_empty() {
+        base_url = s(&local_config_raw(cfg)["managed"], "base_url");
+    }
+    if base_url.is_empty() {
+        return Err(err(502,
+            "Managed runtime has no known port yet — install/start the runtime first, then select the model."));
+    }
+    // Manager select: start if unhealthy, load, register managed slot.
+    let mut load_note = String::new();
+    if !local_health(cfg, 0.6).0 {
+        if let Err(e) = local_start_native(cfg) {
+            load_note = format!("Load failed: {e}");
+        }
+    }
+    if load_note.is_empty() {
+        if let Err(e) = local_router(cfg, "POST", "/models/load",
+            Some(json!({"model": preset}))) {
+            load_note = format!("Load failed: {e}");
+        }
+    }
+    let _ = ensure_local_api_key(cfg);
+    let mut raw = local_config_raw(cfg);
+    if raw.get("custom").is_none() && raw.get("managed").is_none()
+        && raw.get("active_source").is_none() && !raw.as_object().map(|o| o.is_empty()).unwrap_or(true) {
+        // Legacy flat shape: preserve as custom slot.
+        let legacy = raw.clone();
+        raw = json!({"custom": legacy, "managed": {},
+                     "active_source": "custom"});
+    }
+    raw["managed"] = json!({"base_url": base_url, "model": preset,
+        "api_key_ref": "api_keys.txt",
+        "runtime_version": reg["runtime"]["version"].clone()});
+    raw["active_source"] = json!("managed");
+    if let Err(e) = save_local_config(cfg, &raw) {
+        return Err(err(502, &e));
+    }
+    let mut reg2 = local_registry(cfg);
+    reg2["active_preset"] = json!(preset);
+    let _ = save_local_registry(cfg, &reg2);
+    let switch = model_switch_native(cfg, "local", preset);
+    let env = local_env_overrides();
+    let warning = {
+        let w = s(&env, "warning");
+        if w.is_empty() { load_note } else { w }
+    };
+    Ok(json!({"ok": switch["ok"].as_bool().unwrap_or(false),
+        "preset_name": preset, "active_source": "managed",
+        "base_url": base_url, "switch": switch,
+        "env_overrides": env, "warning": warning}))
+}
+fn local_probe_native(cfg: &Cfg, preset: &str) -> Result<Value, Response> {
+    if let Err(e) = local_preset_or_err(cfg, preset) {
+        return Ok(json!({"ok": false, "preset_name": preset,
+            "passed": false, "error": e,
+            "log_excerpt": local_log_excerpt(cfg)}));
+    }
+    if !local_health(cfg, 0.6).0 {
+        match local_start_native(cfg) {
+            Ok(v) if v["ok"].as_bool() == Some(true) => {}
+            Ok(v) => return Ok(json!({"ok": false, "preset_name": preset,
+                "passed": false,
+                "error": format!("runtime failed to start: {v}")})),
+            Err(e) => return Ok(json!({"ok": false, "preset_name": preset,
+                "passed": false,
+                "error": format!("runtime failed to start: {e}")})),
+        }
+    }
+    let _ = local_router(cfg, "POST", "/models/load",
+        Some(json!({"model": preset})));
+    let mut result = tool_call_probe(&local_base_url(cfg), preset,
+        &local_api_key(cfg));
+    result["preset_name"] = json!(preset);
+    result["ok"] = json!(result["passed"].as_bool().unwrap_or(false));
+    Ok(result)
+}
+/// probes.run_tool_call_probe (OpenAI shape) parity: 4 checks, only a
+/// full pass upgrades verification.
+fn tool_call_probe(base_url: &str, model: &str, api_key: &str) -> Value {
+    let root = base_url.trim_end_matches('/')
+        .strip_suffix("/v1").unwrap_or(base_url.trim_end_matches('/'))
+        .to_string();
+    let url = format!("{root}/v1/chat/completions");
+    let tool = json!({"type": "function", "function": {
+        "name": "get_weather",
+        "description": "Get the current weather for a city.",
+        "parameters": {"type": "object",
+            "properties": {"city": {"type": "string"},
+                "units": {"type": "string",
+                          "enum": ["celsius", "fahrenheit"]}},
+            "required": ["city"], "additionalProperties": false}}});
+    let prompt = "Use the get_weather tool to check the weather in Paris in celsius. You must call the tool, do not answer from memory.";
+    let started_all = Instant::now();
+    let mut checks: Vec<Value> = Vec::new();
+    let mut error: Value = Value::Null;
+    let post = |body: &Value| -> Result<(u16, Value), String> {
+        let mut headers = vec![("Accept".to_string(), "application/json".to_string()),
+            ("Content-Type".to_string(), "application/json".to_string())];
+        if !api_key.is_empty() {
+            headers.push(("Authorization".to_string(),
+                format!("Bearer {api_key}")));
+        }
+        let bytes = serde_json::to_vec(body).unwrap_or_default();
+        let (status, _h, raw) = crate::native::http_request(
+            "POST", &url, &headers, Some(&bytes), 300, 4_000_000)?;
+        let v = serde_json::from_slice::<Value>(&raw)
+            .unwrap_or_else(|_| json!(String::from_utf8_lossy(&raw).into_owned()));
+        Ok((status, v))
+    };
+    let check = |checks: &mut Vec<Value>, name: &str, passed: bool,
+                 detail: String, t: Instant| {
+        checks.push(json!({"name": name, "passed": passed,
+            "detail": detail,
+            "latency_ms": ((t.elapsed().as_secs_f64() * 10000.0).round() / 10.0)}));
+    };
+    let finish = |checks: &Vec<Value>, error: &Value| -> Value {
+        let passed = checks.len() == 4
+            && checks.iter().all(|c| c["passed"].as_bool() == Some(true));
+        let t = now();
+        let (y, mo, d) = civil_from_days(t.div_euclid(86400));
+        let secs = t.rem_euclid(86400);
+        json!({"passed": passed, "checks": checks,
+            "latency_ms": ((started_all.elapsed().as_secs_f64() * 10000.0).round() / 10.0),
+            "verification_level": if passed { "probe_verified" } else { "unverified" },
+            "verification_upgraded": passed,
+            "shape": "openai", "model": model,
+            "base_url": format!("{root}/v1"),
+            "checked_at": format!("{y:04}-{mo:02}-{d:02}T{:02}:{:02}:{:02}Z",
+                secs / 3600, (secs % 3600) / 60, secs % 60),
+            "error": error})
+    };
+    let t = Instant::now();
+    let body1 = json!({"model": model, "temperature": 0, "max_tokens": 512,
+        "messages": [{"role": "user", "content": prompt}],
+        "tools": [tool.clone()], "tool_choice": "auto"});
+    let (status, resp) = match post(&body1) {
+        Ok(v) => v,
+        Err(e) => {
+            error = json!(e.clone());
+            check(&mut checks, "structured_tool_call", false, e, t);
+            return finish(&checks, &error);
+        }
+    };
+    if status != 200 {
+        let e = format!("HTTP {status}: {}",
+            resp.to_string().chars().take(300).collect::<String>());
+        error = json!(e.clone());
+        check(&mut checks, "structured_tool_call", false, e, t);
+        return finish(&checks, &error);
+    }
+    let msg = resp["choices"][0]["message"].clone();
+    let calls = msg["tool_calls"].as_array().cloned().unwrap_or_default();
+    if msg.is_null() || calls.is_empty() {
+        check(&mut checks, "structured_tool_call", false,
+            if msg.is_null() { "response has no choices[0].message".into() }
+            else { "no structured tool_calls in response (text/legacy only)".into() }, t);
+        return finish(&checks, &error);
+    }
+    let fn_name = s(&calls[0]["function"], "name");
+    if fn_name != "get_weather" {
+        check(&mut checks, "structured_tool_call", false,
+            format!("tool call name '{fn_name}' != 'get_weather'"), t);
+        return finish(&checks, &error);
+    }
+    check(&mut checks, "structured_tool_call", true,
+        "structured tool call emitted".into(), t);
+    let call_id = {
+        let id = s(&calls[0], "id");
+        if id.is_empty() { "call_probe".into() } else { id }
+    };
+    // Args schema.
+    let t = Instant::now();
+    let args_raw = calls[0]["function"]["arguments"].clone();
+    let args: Value = if let Some(text) = args_raw.as_str() {
+        match serde_json::from_str::<Value>(text) {
+            Ok(v) => v,
+            Err(_) => {
+                check(&mut checks, "args_valid_json_schema", false,
+                    "tool arguments are not valid JSON".into(), t);
+                return finish(&checks, &error);
+            }
+        }
+    } else { args_raw };
+    let city = s(&args, "city");
+    let args_ok = args.is_object() && !city.trim().is_empty()
+        && args.get("units").map(|u| ["celsius", "fahrenheit"]
+            .contains(&u.as_str().unwrap_or(""))).unwrap_or(true)
+        && args.as_object().map(|o| o.keys()
+            .all(|k| k == "city" || k == "units")).unwrap_or(false);
+    check(&mut checks, "args_valid_json_schema", args_ok,
+        if args_ok { format!("arguments valid: city='{city}'") }
+        else { "tool arguments failed schema validation".into() }, t);
+    if !args_ok { return finish(&checks, &error); }
+    // Tool-result round trip.
+    let mut msgs = vec![
+        json!({"role": "user", "content": prompt}),
+        msg.clone(),
+        json!({"role": "tool", "tool_call_id": call_id,
+            "content": "{\"city\": \"Paris\", \"temperature_c\": 21, \"condition\": \"clear\"}"}),
+        json!({"role": "user",
+            "content": "What is the temperature in the tool result? Answer with the number."}),
+    ];
+    let t = Instant::now();
+    let body2 = json!({"model": model, "temperature": 0, "max_tokens": 256,
+        "messages": msgs, "tools": [tool.clone()]});
+    let (status, resp2) = match post(&body2) {
+        Ok(v) => v,
+        Err(e) => {
+            error = json!(e.clone());
+            check(&mut checks, "tool_result_round_trip", false, e, t);
+            return finish(&checks, &error);
+        }
+    };
+    let text2 = if status == 200 {
+        s(&resp2["choices"][0]["message"], "content")
+    } else { String::new() };
+    let ok2 = status == 200 && text2.contains("21");
+    check(&mut checks, "tool_result_round_trip", ok2,
+        format!("HTTP {status}, reply='{}'",
+            text2.chars().take(200).collect::<String>()), t);
+    if !ok2 { return finish(&checks, &error); }
+    msgs.push(json!({"role": "assistant", "content": text2}));
+    msgs.push(json!({"role": "user",
+        "content": "Which city did you just check the weather for? One word."}));
+    let t = Instant::now();
+    let body3 = json!({"model": model, "temperature": 0, "max_tokens": 128,
+        "messages": msgs, "tools": [tool]});
+    let (status, resp3) = match post(&body3) {
+        Ok(v) => v,
+        Err(e) => {
+            error = json!(e.clone());
+            check(&mut checks, "multi_turn", false, e, t);
+            return finish(&checks, &error);
+        }
+    };
+    let text3 = if status == 200 {
+        s(&resp3["choices"][0]["message"], "content")
+    } else { String::new() };
+    check(&mut checks, "multi_turn",
+        status == 200 && text3.to_lowercase().contains("paris"),
+        format!("HTTP {status}, reply='{}'",
+            text3.chars().take(200).collect::<String>()), t);
+    finish(&checks, &error)
+}
+fn local_catalogue_update_native(cfg: &Cfg, url: &str) -> Result<Value, Response> {
+    let shipped = root(cfg).join("atlas/bin/localmodels/catalogue.json");
+    let mut view = crate::native::catalogue_update_native(
+        url, &data_dir(cfg), &shipped);
+    let ok = ["updated", "not_modified", "cache_fresh", "kept_shipped_newer"]
+        .contains(&view["status"].as_str().unwrap_or(""));
+    view["ok"] = json!(ok);
+    Ok(view)
+}
+fn local_get_job_native(cfg: &Cfg, job_id: &str) -> Result<Value, Response> {
+    for j in local_registry(cfg)["jobs"].as_array().cloned().unwrap_or_default() {
+        if s(&j, "id") == job_id {
+            let mut job = j.clone();
+            job["id"] = json!(job_id);
+            return Ok(json!({"job": job}));
+        }
+    }
+    Err(err(404, &format!("Unknown job: {job_id}")))
+}
 macro_rules! local_preset_route {
     ($name:ident, $route:literal, $limit:expr, $event:literal, $op:literal) => {
         async fn $name(State(app): State<App>, h: HeaderMap, ci: ConnectInfo<SocketAddr>, b: Bytes) -> Response {
@@ -3605,8 +4346,13 @@ macro_rules! local_preset_route {
             };
             let detail = preset.clone();
             local_mutation(app, h, ci, $route, $limit, $event, detail, move |cfg| {
-                py_json(cfg, PY_LOCAL,
-                    &[root(cfg).to_string_lossy().into_owned(), $op.into(), preset], 600)
+                match $op {
+                    "load" => local_load_native(cfg, &preset, true),
+                    "unload" => local_load_native(cfg, &preset, false),
+                    "select" => local_select_native(cfg, &preset),
+                    "probe" => local_probe_native(cfg, &preset),
+                    _ => Err(err(400, "unknown op")),
+                }
             }).await
         }
     };
@@ -3625,8 +4371,7 @@ async fn local_delete(State(app): State<App>, Path(preset_name): Path<String>, h
     let detail = preset.clone();
     local_mutation(app, h, ci, "/api/models/local/installed/{preset_name}", 5,
         "local_model_deleted", detail, move |cfg| {
-            py_json(cfg, PY_LOCAL,
-                &[root(cfg).to_string_lossy().into_owned(), "delete".into(), preset], 600)
+            local_delete_native(cfg, &preset)
         }).await
 }
 async fn local_runtime_action(State(app): State<App>, Path(action): Path<String>, h: HeaderMap, ci: ConnectInfo<SocketAddr>, b: Bytes) -> Response {
@@ -3642,8 +4387,7 @@ async fn local_runtime_action(State(app): State<App>, Path(action): Path<String>
     };
     local_mutation(app, h, ci, "/api/models/local/runtime/{action}", 10,
         event, "llama.cpp".into(), move |cfg| {
-            py_json(cfg, PY_LOCAL,
-                &[root(cfg).to_string_lossy().into_owned(), "runtime".into(), action], 600)
+            local_runtime_native(cfg, &action)
         }).await
 }
 async fn local_benchmark(State(app): State<App>, h: HeaderMap, ci: ConnectInfo<SocketAddr>, b: Bytes) -> Response {
@@ -3672,8 +4416,7 @@ async fn local_catalogue_update(State(app): State<App>, h: HeaderMap, ci: Connec
     let detail = url.clone();
     local_mutation(app, h, ci, "/api/models/local/catalogue-update", 5,
         "local_catalogue_update", detail, move |cfg| {
-            py_json(cfg, PY_LOCAL,
-                &[root(cfg).to_string_lossy().into_owned(), "catalogue-update".into(), url], 300)
+            local_catalogue_update_native(cfg, &url)
         }).await
 }
 

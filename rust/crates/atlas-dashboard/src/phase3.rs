@@ -37,11 +37,12 @@
 //     harness agents; approvals use atlas_approve below.
 //
 // Deliberate deviations from Python, all surfaced rather than silent:
-//   * Harness processes are spawned per turn and resumed via the persisted
-//     agent_ref (Claude --resume, Codex thread/resume, Hermes ACP
-//     session/resume) instead of kept alive between turns. Conversation
-//     state is preserved; Codex acceptForSession cache and warm-process
-//     latency are not. Atlas remembered rules still cover approvals.
+//   * Lane C: Claude stream-json, Codex app-server and Hermes ACP
+//     processes are kept warm between turns (fingerprint + ref matched,
+//     idle-reaped after ATLAS_HARNESS_IDLE_SECONDS, default 2700, as
+//     Python), so acceptForSession cache and warm latency survive.
+//     OpenCode/Pi remain per-turn one-shot transports (no persistent
+//     protocol to keep alive). A failed/cancelled turn is never parked.
 //   * Web Push crypto (P-256 ECDSA/ECDH, AES-128-GCM, HKDF) is implemented
 //     in-file because Cargo.toml is out of this lane's edit scope; the
 //     HTTPS POST goes through the system `curl` when present. VAPID keys
@@ -3200,6 +3201,7 @@ fn kill_group(pid: u32, sig: &str) {
         .stderr(std::process::Stdio::null()).status();
 }
 pub(crate) async fn cancel_turn(c: &Cfg, sid: &str) -> bool {
+    evict_warm(sid);
     let Some(l) = live_existing(sid) else { return false };
     for request_id in pending_approvals(sid) {
         resolve_approval(c, sid, &request_id, "deny").await;
@@ -3230,6 +3232,7 @@ pub(crate) async fn cancel_and_wait(c: &Cfg, sid: &str, timeout_s: u64) -> bool 
     !is_busy(sid)
 }
 pub(crate) async fn forget_session(c: &Cfg, sid: &str) {
+    evict_warm(sid);
     cancel_and_wait(c, sid, 30).await;
     registry().lock().unwrap().remove(sid);
     let mut h = hub().lock().unwrap();
@@ -3635,6 +3638,117 @@ pub(crate) fn claude_user_record(prompt: &str, attachments: &[Value]) -> String 
     if content.is_empty() { content.push(json!({"type": "text", "text": prompt})); }
     json!({"type": "user", "message": {"role": "user", "content": content}}).to_string()
 }
+
+// ---------------------------------------------------------------------------
+// Warm harness processes (lane C): Claude/Codex/Hermes kept alive
+// between turns, fingerprint+ref matched, idle reaped. Python parity:
+// ATLAS_HARNESS_IDLE_SECONDS default 2700.
+// ---------------------------------------------------------------------------
+struct Warm {
+    agent: String,
+    transport: String,
+    fingerprint: String,
+    ref_id: String,
+    spawned: Spawned,
+    stdin: Option<tokio::process::ChildStdin>,
+    acp: Option<AcpCtx>,
+    codex_thread: String,
+    codex_seq: i64,
+    last_used: i64,
+}
+fn warm_registry() -> &'static Mutex<HashMap<String, Warm>> {
+    static REG: OnceLock<Mutex<HashMap<String, Warm>>> = OnceLock::new();
+    REG.get_or_init(|| Mutex::new(HashMap::new()))
+}
+fn warm_fingerprint(agent: &str, transport: &str, turn: &Turn, mode: &str) -> String {
+    format!("{agent}|{transport}|{mode}|{}|{}|{}|fork={}|classifier={}",
+        turn.effort, turn.model, turn.cwd, turn.fork,
+        claude_classifier_available())
+}
+fn warm_idle_seconds() -> i64 {
+    envi("ATLAS_HARNESS_IDLE_SECONDS", 2700).max(0)
+}
+fn warm_expired(last_used: i64, now_ts: i64, idle_s: i64) -> bool {
+    idle_s >= 0 && now_ts - last_used > idle_s
+}
+fn kill_warm(mut warm: Warm) {
+    if let Some(pid) = warm.spawned.child.id() {
+        kill_group(pid, "TERM");
+    }
+    drop(warm.stdin.take());
+    tokio::spawn(async move {
+        if tokio::time::timeout(std::time::Duration::from_secs(2),
+            warm.spawned.child.wait()).await.is_err() {
+            if let Some(pid) = warm.spawned.child.id() {
+                kill_group(pid, "KILL");
+            }
+            let _ = warm.spawned.child.wait().await;
+        }
+    });
+}
+fn evict_warm(sid: &str) {
+    if let Some(warm) = warm_registry().lock().unwrap().remove(sid) {
+        kill_warm(warm);
+    }
+}
+fn start_warm_reaper() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    if STARTED.set(()).is_err() { return; }
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            let idle = warm_idle_seconds();
+            let now_ts = now();
+            let expired: Vec<String> = warm_registry().lock().unwrap().iter()
+                .filter(|(sid, w)| warm_expired(w.last_used, now_ts, idle)
+                    && !is_busy(sid))
+                .map(|(sid, _)| sid.clone()).collect();
+            for sid in expired {
+                evict_warm(&sid);
+                if let Some(l) = live_existing(&sid) {
+                    *l.pid.lock().unwrap() = None;
+                }
+            }
+        }
+    });
+}
+/// Take a matching warm process for this turn, evicting a mismatched or
+/// dead one. Never crosses session/agent/transport/fingerprint/ref.
+fn take_warm(sid: &str, agent: &str, transport: &str, turn: &Turn,
+             mode: &str) -> Option<Warm> {
+    let warm = warm_registry().lock().unwrap().remove(sid)?;
+    let fingerprint = warm_fingerprint(agent, transport, turn, mode);
+    let ref_ok = warm.ref_id == turn.ref_id
+        || (!turn.session_id.is_empty() && warm.ref_id == turn.session_id)
+        || (turn.ref_id.is_empty() && agent == "claude");
+    let mut warm = warm;
+    let alive = warm.spawned.child.try_wait()
+        .map(|s| s.is_none()).unwrap_or(false);
+    if warm.agent != agent || warm.transport != transport
+        || warm.fingerprint != fingerprint || !ref_ok || !alive
+        || warm_expired(warm.last_used, now(), warm_idle_seconds()) {
+        kill_warm(warm);
+        return None;
+    }
+    // Drain stale idle output so it cannot contaminate this turn.
+    while warm.spawned.lines.try_recv().is_ok() {}
+    Some(warm)
+}
+async fn park_warm(sid: &str, warm: Warm) {
+    start_warm_reaper();
+    let stdin = {
+        let l = live(sid);
+        let mut guard = l.stdin.lock().await;
+        guard.take()
+    };
+    let mut warm = warm;
+    warm.stdin = stdin;
+    warm.last_used = now();
+    if let Some(old) = warm_registry().lock().unwrap()
+        .insert(sid.to_string(), warm) {
+        kill_warm(old);
+    }
+}
 struct Outcome {
     status: String,
     error_text: String,
@@ -3650,7 +3764,7 @@ async fn recv_line(lines: &mut tokio::sync::mpsc::Receiver<String>, budget_s: f6
 }
 async fn codex_begin(sid: &str, spawned: &mut Spawned, turn: &Turn, mode: &str,
                      ctx: &mut TurnCtx, file_changes: &mut HashMap<String, String>)
-    -> Result<String, String> {
+    -> Result<(String, i64), String> {
     let mut seq = 0i64;
     let mut rpc = |method: &str, params: Value| {
         seq += 1;
@@ -3691,7 +3805,14 @@ async fn codex_begin(sid: &str, spawned: &mut Spawned, turn: &Turn, mode: &str,
     ctx.ref_seen = tid.clone();
     let (_rid, record) = rpc("turn/start", codex_turn_params(turn, mode, &tid));
     write_stdin(sid, &record).await;
-    Ok(tid)
+    Ok((tid, seq))
+}
+async fn codex_begin_warm(sid: &str, turn: &Turn, mode: &str,
+                          thread: &str, seq: &mut i64) {
+    *seq += 1;
+    let record = json!({"id": *seq, "method": "turn/start",
+        "params": codex_turn_params(turn, mode, thread)}).to_string();
+    write_stdin(sid, &record).await;
 }
 async fn codex_rpc_wait(spawned: &mut Spawned, rid: i64, ctx: &mut TurnCtx,
                         file_changes: &mut HashMap<String, String>) -> Result<Value, String> {
@@ -3752,15 +3873,55 @@ async fn run_harness_turn(c: &Cfg, sid: &str, agent: &str, turn: &Turn,
         })
         .ok_or_else(|| format!("{} binary not found — install it in Agent setup (or run `atlas setup {agent}`), then retry",
                                display_name(agent)))?;
-    let mut spawned = spawn_agent(c, sid, agent, &argv, turn, transport != "acp")
-        .map_err(|e| format!("{} failed to start: {e}", display_name(agent)))?;
-    set_stdin(sid, spawned.child.stdin.take()).await;
+    let warmable = matches!((agent, transport),
+        ("claude", _) | ("codex", "app-server") | ("hermes", "acp"));
+    let warm = if warmable {
+        take_warm(sid, agent, transport, turn, &mode)
+    } else {
+        evict_warm(sid);
+        None
+    };
+    let reused = warm.is_some();
+    let mut codex_thread = String::new();
+    let mut codex_seq: i64 = 0;
+    let (mut spawned, warm_acp, warm_stdin) = match warm {
+        Some(w) => {
+            codex_thread = w.codex_thread.clone();
+            codex_seq = w.codex_seq;
+            (w.spawned, w.acp, w.stdin)
+        }
+        None => (spawn_agent(c, sid, agent, &argv, turn, transport != "acp")
+            .map_err(|e| format!("{} failed to start: {e}", display_name(agent)))?,
+            None, None),
+    };
+    if reused {
+        if let Some(pid) = spawned.child.id() {
+            *live(sid).pid.lock().unwrap() = Some(pid);
+        }
+        set_stdin(sid, warm_stdin).await;
+    } else {
+        set_stdin(sid, spawned.child.stdin.take()).await;
+    }
     let mut file_changes: HashMap<String, String> = HashMap::new();
-    let mut acp: Option<AcpCtx> = None;
+    let mut acp: Option<AcpCtx> = warm_acp;
     let mut handshake_error: Option<String> = None;
-    if agent == "codex" && transport == "app-server" {
-        if let Err(e) = codex_begin(sid, &mut spawned, turn, &mode, ctx, &mut file_changes).await {
-            handshake_error = Some(e);
+    if reused && agent == "codex" {
+        codex_begin_warm(sid, turn, &mode, &codex_thread, &mut codex_seq).await;
+    } else if reused && agent == "hermes" {
+        if let Some(a) = acp.as_mut() {
+            a.prompt = turn.prompt.clone();
+            a.attachments = turn.attachments.clone();
+            a.replay = false;
+            a.queue_prompt();
+            for record in a.drain() { write_stdin(sid, &record).await; }
+        }
+    } else if agent == "codex" && transport == "app-server" {
+        match codex_begin(sid, &mut spawned, turn, &mode, ctx, &mut file_changes).await {
+            Ok((tid, seq)) => {
+                codex_thread = tid;
+                codex_seq = seq;
+            }
+            Err(e) => handshake_error = Some(e),
         }
     } else if agent == "hermes" && transport == "acp" {
         let mut a = AcpCtx::new(turn, &mode);
@@ -3781,6 +3942,7 @@ async fn run_harness_turn(c: &Cfg, sid: &str, agent: &str, turn: &Turn,
         if let Some(pid) = spawned.child.id() { kill_group(pid, "TERM"); }
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), spawned.child.wait()).await;
         transport = if agent == "codex" { "exec" } else { "hermes-oneshot" };
+        acp = None;
         let argv = turn_argv(agent, turn, transport)
             .ok_or_else(|| format!("{} binary not found — install it in Agent setup (or run `atlas setup {agent}`), then retry",
                                    display_name(agent)))?;
@@ -3855,7 +4017,36 @@ async fn run_harness_turn(c: &Cfg, sid: &str, agent: &str, turn: &Turn,
             ctx.handle(ev);
         }
     }
-    // Per-turn spawn (see header): close stdin, reap, escalate if needed.
+    // Warm park: clean terminal done on a persistent transport keeps
+    // the process for the next turn (stdin stays open, pid stays
+    // registered so cancel/delete still reach it).
+    let cancelled = live_existing(sid)
+        .map(|l| l.cancel.load(Ordering::SeqCst)).unwrap_or(false);
+    let parkable = warmable && saw_done && status == "done" && !cancelled
+        && matches!((agent, transport), ("claude", _) | ("codex", "app-server") | ("hermes", "acp"))
+        && spawned.child.try_wait().map(|s| s.is_none()).unwrap_or(false);
+    if parkable {
+        let ref_id = if !ctx.ref_seen.is_empty() {
+            ctx.ref_seen.clone()
+        } else if !turn.ref_id.is_empty() {
+            turn.ref_id.clone()
+        } else {
+            turn.session_id.clone()
+        };
+        park_warm(sid, Warm {
+            agent: agent.to_string(),
+            transport: transport.to_string(),
+            fingerprint: warm_fingerprint(agent, transport, turn, &mode),
+            ref_id,
+            spawned,
+            stdin: None,
+            acp,
+            codex_thread,
+            codex_seq,
+            last_used: now(),
+        }).await;
+        return Ok(Outcome { status, error_text, rc: None, saw_done });
+    }
     close_stdin(sid).await;
     let mut rc: Option<i64> = None;
     match tokio::time::timeout(std::time::Duration::from_secs(5), spawned.child.wait()).await {
@@ -5674,6 +5865,21 @@ pub(crate) fn routes() -> Router<App> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn warm_expiry_and_fingerprint() {
+        assert!(!super::warm_expired(1000, 1000 + 2700, 2700));
+        assert!(super::warm_expired(1000, 1000 + 2701, 2700));
+        let turn = super::Turn {
+            prompt: "x".into(), model: "m".into(), ref_id: "r".into(),
+            session_id: "s".into(), cwd: "/tmp".into(), fork: false,
+            mode: "ask".into(), effort: "low".into(),
+            attachments: vec![], session_file: String::new(),
+        };
+        let a = super::warm_fingerprint("claude", "", &turn, "ask");
+        let b = super::warm_fingerprint("claude", "", &turn, "full");
+        assert_ne!(a, b);
+        assert_eq!(a, super::warm_fingerprint("claude", "", &turn, "ask"));
+    }
     use super::*;
 
     #[test]

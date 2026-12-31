@@ -1191,9 +1191,10 @@ fn log_raw_lines(app: &App, limit: usize, level: &str, query: &str) -> Vec<Value
 
 // ---------- analytics ----------
 // Python analytics_service.Sampler ticks sample_now() immediately at
-// startup then every 30s; it is the only writer of metric_samples. The
-// Rust daemon has no sampler thread yet, so take the same sample lazily
-// on analytics read when the newest row is at least one interval old.
+// startup then every 30s; it is the only writer of metric_samples.
+// Lane C: a native sampler thread (start_sampler, hooked in main)
+// ticks the same sample; the lazy on-read call stays as a belt-and-
+// braces top-up when the newest row is at least one interval old.
 // Row values mirror sample_now() exactly (dead proxy -> zeroes, latency
 // NULL, throughput = tail total / 5).
 fn analytics_sample_now(app: &App) {
@@ -1227,6 +1228,21 @@ fn analytics_sample_now(app: &App) {
                 inum(&live["keys"]["healthy"]), avg_latency, error_rate, throughput]);
     let _ = x.execute("DELETE FROM metric_samples WHERE ts < ?",
                       params![ts - 60 * 24 * 3600]);
+}
+pub(crate) fn start_sampler(app: App) {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    if STARTED.set(()).is_err() {
+        return;
+    }
+    std::thread::Builder::new()
+        .name("atlas-sampler".into())
+        .spawn(move || loop {
+            // sample_now() itself de-dupes rows younger than 30s, so a
+            // restart inside the interval does not double-write.
+            analytics_sample_now(&app);
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        })
+        .ok();
 }
 fn analytics_series(app: &App, hours: i64, bucket: i64) -> Vec<Value> {
     analytics_sample_now(app);
@@ -1608,12 +1624,223 @@ fn curl_json(url: &str, headers: &[(&str, String)], timeout_s: u64) -> Result<Va
     }
     serde_json::from_slice(&out).map_err(|e| e.to_string())
 }
+
+// Per-provider catalogue parsers (atlas/bin/models.py parity). The
+// generic OpenAI /models shape used to flatten kilo/dahl/nvidia/paid
+// rows to text/conversational with no free inference, which poisoned
+// the brain catalogue (paid rows looking free, embed heads looking
+// chat-usable). These ports keep pricing/modalities/tasks honest.
+fn infer_or_tasks(item: &Value) -> Vec<String> {
+    let blob = format!("{} {} {} {}", s(&item["description"]), s(&item["name"]),
+        s(&item["id"]), s(&item["canonical_slug"])).to_lowercase();
+    let mut tasks: Vec<&str> = Vec::new();
+    if ["coding","code","programming","developer","codex"].iter().any(|k| blob.contains(k)) { tasks.push("coding"); }
+    if ["agentic","agent","tool use","tool calling"].iter().any(|k| blob.contains(k)) { tasks.push("agentic"); }
+    if ["reasoning","reason","deep","math","logic","thinking"].iter().any(|k| blob.contains(k)) { tasks.push("reasoning"); }
+    if blob.contains("instruct") || blob.contains("chat") { tasks.push("conversational"); }
+    if tasks.is_empty() { tasks.push("conversational"); }
+    tasks.sort();
+    tasks.iter().map(|x| x.to_string()).collect()
+}
+fn arch_modalities(item: &Value) -> (Vec<Value>, Vec<Value>) {
+    let arch = &item["architecture"];
+    let mut modalities: Vec<Value> = arch["input_modalities"].as_array().cloned().unwrap_or_default();
+    let mut output: Vec<Value> = arch["output_modalities"].as_array().cloned().unwrap_or_default();
+    let mod_str = s(&arch["modality"]);
+    if modalities.is_empty() && mod_str.contains("->") {
+        modalities = mod_str.split("->").next().unwrap_or("").split('+')
+            .map(|x| json!(x.trim())).filter(|x| s(x) != "").collect();
+    }
+    if output.is_empty() && mod_str.contains("->") {
+        output = mod_str.rsplit("->").next().unwrap_or("").split('+')
+            .map(|x| json!(x.trim())).filter(|x| s(x) != "").collect();
+    }
+    (modalities, output)
+}
+fn kilo_is_free(item: &Value) -> bool {
+    if item["isFree"].as_bool() == Some(true) { return true; }
+    let mid = s(&item["id"]);
+    mid.ends_with(":free") || mid == "kilo-auto/free" || mid == "openrouter/free"
+}
+fn parse_kilo(item: &Value) -> Value {
+    let (mut modalities, output) = arch_modalities(item);
+    if modalities.is_empty() { modalities = vec![json!("text")]; }
+    let mut pricing = if item["pricing"].is_object() { item["pricing"].clone() } else { json!({}) };
+    if kilo_is_free(item) {
+        pricing["prompt"] = json!("0");
+        pricing["completion"] = json!("0");
+    }
+    json!({"id": s(&item["id"]),
+        "name": if s(&item["name"]).is_empty() { s(&item["id"]) } else { s(&item["name"]) },
+        "provider": "kilo", "pricing": pricing,
+        "context_length": inum(&item["context_length"]),
+        "modalities": modalities, "output_modalities": output,
+        "tasks": infer_or_tasks(item),
+        "architecture": s(&item["architecture"]["modality"]),
+        "benchmarks": {}, "score_hint": 0.0, "raw": item})
+}
+fn parse_dahl(item: &Value) -> Value {
+    let mid = s(&item["id"]);
+    let ctx = {
+        let c = inum(&item["context_length"]);
+        if c != 0 { c } else {
+            match mid.as_str() {
+                "deepseek-ai/DeepSeek-V4-Flash-0731" => 380_000,
+                "zai-org/GLM-5.3-Flash" => 390_000,
+                "MiniMaxAI/MiniMax-M2.7" => 180_000,
+                _ => 0,
+            }
+        }
+    };
+    let mut tasks = infer_or_tasks(item);
+    for extra in ["coding", "conversational", "reasoning"] {
+        if !tasks.iter().any(|x| x == extra) { tasks.push(extra.into()); }
+    }
+    tasks.sort();
+    json!({"id": mid,
+        "name": mid.split('/').nth(1).unwrap_or(&mid).to_string(),
+        "provider": "dahl",
+        "pricing": {"prompt": "0", "completion": "0"},
+        "context_length": ctx,
+        "modalities": ["text"], "output_modalities": ["text"],
+        "tasks": tasks, "architecture": "", "benchmarks": {},
+        "score_hint": 0.0, "raw": item})
+}
+fn parse_nvidia(item: &Value) -> Value {
+    let mid = s(&item["id"]);
+    let name = mid.rsplit('/').next().unwrap_or(&mid).to_string();
+    let lower = mid.to_lowercase();
+    let (modalities, output, mut tasks): (Vec<&str>, Vec<&str>, Vec<&str>) =
+        if lower.contains("embed") {
+            (vec!["embeddings"], vec!["embeddings"], vec![])
+        } else if lower.contains("rerank") {
+            (vec!["rerank"], vec!["rerank"], vec![])
+        } else if ["asr","parakeet","canary","whisper"].iter().any(|k| lower.contains(k)) {
+            (vec!["audio"], vec!["text"], vec![])
+        } else if lower.contains("tts") || lower.contains("speech") {
+            (vec!["text"], vec!["speech"], vec![])
+        } else if ["detect","detector","guard","safety"].iter().any(|k| lower.contains(k)) {
+            (vec!["text"], vec!["text"], vec![])
+        } else if lower.contains("vision") || lower.rsplit('/').next().unwrap_or("").contains("vl")
+            || lower.contains("omni") {
+            (vec!["text", "image"], vec!["text"], vec![])
+        } else {
+            (vec!["text"], vec!["text"], vec![])
+        };
+    if output == ["text"] && modalities.contains(&"text") && tasks.is_empty() {
+        if lower.contains("coder") || lower.contains("code") { tasks.push("coding"); }
+        let last = lower.rsplit('/').next().unwrap_or("");
+        let reasoning_name = last.contains("reasoning") || last.contains("thinking")
+            || last.ends_with("-r1");
+        if lower.contains("instruct") || lower.contains("chat") || lower.contains("-it")
+            || !reasoning_name {
+            tasks.push("conversational");
+        }
+    }
+    json!({"id": mid, "name": name, "provider": "nvidia", "pricing": {},
+        "context_length": 0, "modalities": modalities,
+        "output_modalities": output, "tasks": tasks, "architecture": "",
+        "benchmarks": {}, "score_hint": 0.0, "raw": item})
+}
+fn parse_paid(item: &Value, slug: &str) -> Option<Value> {
+    let mut mid = {
+        let a = s(&item["id"]);
+        if a.trim().is_empty() { s(&item["name"]) } else { a }
+    }.trim().to_string();
+    if let Some(rest) = mid.strip_prefix("models/") { mid = rest.to_string(); }
+    let lower = mid.to_lowercase();
+    if mid.is_empty()
+        || ["embedding","embed-","whisper","tts","audio","image","video",
+            "moderation","rerank","transcribe","speech"]
+            .iter().any(|x| lower.contains(x)) {
+        return None;
+    }
+    let mut ctx = 0i64;
+    for field in ["context_length","context_window","max_input_tokens",
+                  "input_token_limit","max_context_length"] {
+        ctx = inum(&item[field]);
+        if ctx != 0 { break; }
+    }
+    let mut raw = item.clone();
+    raw["paid"] = json!(true);
+    let name = {
+        let a = s(&item["display_name"]);
+        let b = s(&item["name"]);
+        if !a.is_empty() { a } else if !b.is_empty() { b } else { mid.clone() }
+    };
+    Some(json!({"id": mid, "name": name, "provider": slug,
+        "pricing": if item["pricing"].is_object() { item["pricing"].clone() } else { json!({}) },
+        "context_length": ctx,
+        "modalities": if ["openai","anthropic","google","xai","moonshot","alibaba"].contains(&slug) {
+            json!(["text", "image"]) } else { json!(["text"]) },
+        "output_modalities": ["text"],
+        "tasks": ["coding", "conversational", "reasoning"],
+        "architecture": "", "benchmarks": {}, "score_hint": 0.0, "raw": raw}))
+}
+fn inferaft_catalogue() -> Vec<Value> {
+    vec![json!({"id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash",
+        "provider": "inferaft",
+        "pricing": {"prompt": "0", "completion": "0"},
+        "context_length": 1_000_000,
+        "modalities": ["text"], "output_modalities": ["text"],
+        "tasks": ["coding", "conversational", "reasoning"],
+        "architecture": "", "benchmarks": {}, "score_hint": 0.0,
+        "raw": {"id": "deepseek-v4.1-flash", "free_daily_tokens": 5_000_000}})]
+}
+/// Brain-lane catalogue refresh: fetch + filter + rank + save cache
+/// when the on-disk cache is stale/missing (or forced). Returns the
+/// fresh rows, or None when the fetch failed (caller keeps stale).
+/// Paid lanes with no fetchable rows fall back to the registry default
+/// as a single PAID entry, exactly like models.paid_models.
+pub(crate) fn refresh_catalogue(app: &App, slug: &str, force: bool) -> Option<Vec<Value>> {
+    let p = prov(slug)?;
+    if !force {
+        if let Some(cached) = catalogue_cache(app, p.name) {
+            return Some(cached);
+        }
+    }
+    if p.name == "inferaft" {
+        let models = inferaft_catalogue();
+        save_catalogue_cache(app, p.name, &models);
+        return Some(models);
+    }
+    match fetch_catalogue(app, p) {
+        Ok(mut fetched) => {
+            if p.name != "dahl" {
+                fetched.retain(chat_usable);
+            }
+            rank_models(&mut fetched);
+            if p.name != "local" {
+                save_catalogue_cache(app, p.name, &fetched);
+            }
+            Some(fetched)
+        }
+        Err(_) => {
+            if p.cat == "paid" {
+                let models = vec![json!({
+                    "id": p.def_model, "name": p.def_model, "provider": p.name,
+                    "pricing": {}, "context_length": 0,
+                    "modalities": ["text"], "output_modalities": ["text"],
+                    "tasks": ["coding", "conversational", "reasoning"],
+                    "architecture": "", "benchmarks": {}, "score_hint": 0.0,
+                    "raw": {"id": p.def_model, "paid": true,
+                            "fallback_default": true}})];
+                save_catalogue_cache(app, p.name, &models);
+                Some(models)
+            } else {
+                None
+            }
+        }
+    }
+}
 fn fetch_catalogue(app: &App, p: &Prov) -> Result<Vec<Value>, String> {
-    // Simplified live fetch (cache is the primary path): OpenRouter-shaped
-    // rows parsed fully; other providers generic OpenAI /models rows.
-    // TODO(parity): per-provider parsers in atlas/bin/models.py (kilo/dahl/
-    // inferaft/paid task inference + free filtering nuances).
+    // Live fetch with per-provider parsers (models.py parity): kilo
+    // free inference, dahl context/task union, nvidia slug inference,
+    // paid non-chat filtering + paid flag, inferaft verified lane.
     let mut models: Vec<Value> = Vec::new();
+    if p.name == "inferaft" {
+        return Ok(inferaft_catalogue());
+    }
     if p.name == "openrouter" {
         let mut by_id: BTreeMap<String, Value> = BTreeMap::new();
         for sort in ["agentic-high-to-low","coding-high-to-low","intelligence-high-to-low","top-weekly","most-popular"] {
@@ -1653,12 +1880,23 @@ fn fetch_catalogue(app: &App, p: &Prov) -> Result<Vec<Value>, String> {
             .map_err(|e| format!("Local endpoint unreachable at {} — is your local model server running? ({})", base, e))?;
         for item in v["data"].as_array().cloned().unwrap_or_default() {
             let mid = s(&item["id"]);
-            if mid.is_empty() { continue; }
-            models.push(json!({"id": mid, "name": if s(&item["name"]).is_empty() { mid.clone() } else { s(&item["name"]) },
+            if mid.is_empty() || mid == "default" { continue; }
+            // Phantom router entries carry an empty path (models.py).
+            if ["path", "model_path", "preset_path"].iter().any(|k| {
+                item.get(*k).map(|v| s(v).trim().is_empty()).unwrap_or(false)
+            }) { continue; }
+            let mut ctx = 0i64;
+            for k in ["context_length", "max_model_len", "context_window"] {
+                ctx = inum(&item[k]);
+                if ctx != 0 { break; }
+            }
+            models.push(json!({"id": mid,
+                "name": mid.rsplit('/').next().unwrap_or(&mid).to_string(),
                 "provider": "local", "pricing": {"prompt": "0", "completion": "0"},
-                "context_length": inum(&item["context_length"]),
+                "context_length": ctx,
                 "modalities": ["text"], "output_modalities": ["text"],
-                "tasks": ["conversational"], "architecture": "", "benchmarks": {},
+                "tasks": ["coding", "conversational", "reasoning"],
+                "architecture": "", "benchmarks": {},
                 "score_hint": 0.0, "raw": item}));
         }
         return Ok(models);
@@ -1679,18 +1917,22 @@ fn fetch_catalogue(app: &App, p: &Prov) -> Result<Vec<Value>, String> {
         let rows = v["data"].as_array().cloned()
             .or_else(|| v["models"].as_array().cloned()).unwrap_or_default();
         for item in rows {
-            let mid = s(&item["id"]);
-            if mid.is_empty() { continue; }
-            let pricing = if item["pricing"].is_object() { item["pricing"].clone() } else { json!({}) };
-            let mut raw = item.clone();
-            if p.cat == "paid" { raw["paid"] = json!(true); }
-            models.push(json!({"id": mid,
-                "name": if s(&item["name"]).is_empty() { mid.clone() } else { s(&item["name"]) },
-                "provider": p.name, "pricing": pricing,
-                "context_length": inum(&item["context_length"]),
-                "modalities": ["text"], "output_modalities": ["text"],
-                "tasks": ["conversational"], "architecture": "", "benchmarks": {},
-                "score_hint": 0.0, "raw": raw}));
+            if s(&item["id"]).is_empty() && p.cat != "paid" { continue; }
+            let parsed = match p.name {
+                "kilo" => Some(parse_kilo(&item)),
+                "dahl" => Some(parse_dahl(&item)),
+                "nvidia" => Some(parse_nvidia(&item)),
+                _ if p.cat == "paid" => parse_paid(&item, p.name),
+                _ => Some(json!({"id": s(&item["id"]),
+                    "name": if s(&item["name"]).is_empty() { s(&item["id"]) } else { s(&item["name"]) },
+                    "provider": p.name,
+                    "pricing": if item["pricing"].is_object() { item["pricing"].clone() } else { json!({}) },
+                    "context_length": inum(&item["context_length"]),
+                    "modalities": ["text"], "output_modalities": ["text"],
+                    "tasks": ["conversational"], "architecture": "", "benchmarks": {},
+                    "score_hint": 0.0, "raw": item})),
+            };
+            if let Some(m) = parsed { models.push(m); }
         }
         if models.is_empty() { return Err(format!("{} catalogue fetch returned no models", p.label)); }
     }
@@ -2230,50 +2472,13 @@ fn parse_host_port(url: &str) -> Option<(String, u16)> {
 
 // ---------- overview / system ----------
 fn runtime_status(app: &App) -> Value {
-    let choice = read_json(&data_dir(app).join("runtime.json")).unwrap_or(json!({}));
-    let mode = s(&choice["mode"]);
-    let info = &choice["info"];
-    let session = s(&info["session"]);
-    let label = {
-        let l = s(&info["label"]);
-        if !l.is_empty() { l } else {
-            match mode.as_str() {
-                "systemd" => "systemd".into(), "systemd-user" => "systemd --user".into(),
-                "tmux" => "tmux".into(), "nohup" => "nohup (user process)".into(),
-                "manual" => "manual (foreground)".into(), "launchd" => "launchd (LaunchAgent)".into(),
-                "" => "unknown".into(), other => other.into(),
-            }
-        }
-    };
-    let (running, message) = match mode.as_str() {
-        "tmux" => {
-            let sess = if session.is_empty() { "atlas-proxy".into() } else { session.clone() };
-            let (rc, _) = run_text(&["tmux", "has-session", "-t", &sess], None, 5);
-            (rc == 0, if rc == 0 { format!("tmux session {} running", sess) }
-                      else { format!("tmux session {} not running", sess) })
-        }
-        "systemd" | "systemd-user" => {
-            let unit = unit_status("atlas-proxy.service");
-            let active = s(&unit["active"]) == "active";
-            (active, format!("atlas-proxy.service {}", s(&unit["active"])))
-        }
-        "nohup" | "manual" | "" => {
-            let pidfile = data_dir(app).join("run.pid");
-            let pid: i64 = std::fs::read_to_string(&pidfile).unwrap_or_default()
-                .trim().parse().unwrap_or(0);
-            if pid > 0 && Path::new(&format!("/proc/{}", pid)).exists() {
-                (true, format!("proxy process {} running", pid))
-            } else {
-                let reachable = proxy_get(app, "/health", 1000).is_ok();
-                (reachable, if reachable { "proxy reachable".into() } else { "proxy not running".into() })
-            }
-        }
-        _ => {
-            let reachable = proxy_get(app, "/health", 1000).is_ok();
-            (reachable, if reachable { "proxy reachable".into() } else { "proxy not running".into() })
-        }
-    };
-    json!({"running": running, "message": message, "mode": label, "session": session})
+    // Native runtime_pkg parity (lane C): mode selection + status
+    // without spawning the Python runtime_service helper.
+    let spec = crate::native::proxy_spec(
+        &app.cfg, &app.cfg.root, &data_dir(app), &env_file(app));
+    let (running, message, mode, session) = crate::native::runtime_status(&spec);
+    json!({"running": running, "message": message, "mode": mode,
+           "session": session})
 }
 fn unit_status(unit: &str) -> Value {
     let scope: Vec<&str> = {
@@ -3431,14 +3636,128 @@ fn harness_status(app: &App, hz: &Harness, deep: bool) -> Value {
         out["routing"]["model"] = json!(model);
     }
     if deep {
-        // Static verify only (no live agent probe): config points at Atlas.
-        // TODO(parity): adapter _probe_verify live checks.
-        out["active"] = json!(points);
-        out["verify_detail"] = json!(if points {
-            "config points at the Atlas proxy".to_string()
-        } else { "config does not point at the Atlas proxy".to_string() });
+        // Adapter verify(): live probe first, static config check as
+        // fallback (harness/*.py _probe_verify/_verify_static parity).
+        let (ok, msg) = harness_verify_native(app, hz.name);
+        out["active"] = json!(ok);
+        out["verify_detail"] = json!(msg);
     }
     out
+}
+
+/// Native harness verify (adapters' verify() parity): probe command
+/// first where the adapter has one, else the static config check.
+/// Returns (ok, message) exactly as harness_service.verify shapes it.
+pub(crate) fn harness_verify_native(app: &App, name: &str) -> (bool, String) {
+    let Some(hz) = HARNESSES.iter().find(|x| x.name == name) else {
+        return (false, format!("verification error: unknown harness '{name}'"));
+    };
+    let bin = binary_path(hz.exe).map(|p| p.to_string_lossy().into_owned());
+    let base = atlas_base_url(app);
+    let openai_base = format!("{base}/v1");
+    let probe = |argv: &[&str], timeout_s: u64| -> Option<String> {
+        let (rc, out, errb, _) = run_cmd(argv, None, timeout_s, 1_000_000);
+        let _ = rc;
+        let text = format!("{}{}", String::from_utf8_lossy(&out),
+                           String::from_utf8_lossy(&errb));
+        if text.trim().is_empty() { None } else { Some(text) }
+    };
+    // Live probes (only a positive probe short-circuits, as in Python).
+    if let Some(bin) = &bin {
+        match name {
+            "claude" => {
+                if let Some(out) = probe(&[bin, "auth", "status", "--text"], 20) {
+                    if out.contains(&base) {
+                        return (true, "claude auth status shows the Atlas base URL".into());
+                    }
+                }
+            }
+            "codex" => {
+                // CodexAdapter.verify is probe-only (no static fallback).
+                return match probe(&[bin, "doctor"], 20) {
+                    Some(out) => {
+                        let lower = out.to_lowercase();
+                        if lower.contains("could not be loaded")
+                            || lower.contains("invalid data") {
+                            (false, "config failed to load — run `codex doctor`".into())
+                        } else if out.contains("atlas") && lower.contains("responses") {
+                            (true, "doctor shows the atlas provider + responses wire api".into())
+                        } else {
+                            (false, "run `codex doctor` to confirm routing".into())
+                        }
+                    }
+                    None => (false, "run `codex doctor` to confirm routing".into()),
+                };
+            }
+            "hermes" => {
+                if let Some(out) = probe(&[bin, "config", "get", "model", "--json"], 60) {
+                    if out.contains(&openai_base) && out.contains("custom") {
+                        return (true, "hermes resolves provider=custom + Atlas base_url".into());
+                    }
+                }
+            }
+            "pi" => {
+                let (rc, out, errb, _) = run_cmd(
+                    &[bin, "--offline", "--list-models", "atlas"], None, 30, 1_000_000);
+                let text = format!("{}{}", String::from_utf8_lossy(&out),
+                                   String::from_utf8_lossy(&errb));
+                if rc == 0 && text.contains("atlas") {
+                    return (true, "pi lists the atlas/atlas model".into());
+                }
+            }
+            _ => {}
+        }
+    } else if name == "codex" {
+        return (false, "codex not on PATH; run `codex doctor` manually".into());
+    }
+    // Static checks.
+    let cfg = harness_config_path(name);
+    match name {
+        "claude" => {
+            let text = match std::fs::read_to_string(&cfg) {
+                Ok(t) => t,
+                Err(e) => return (false, format!("could not read settings.json: {e}")),
+            };
+            let v: Value = serde_json::from_str(&text).unwrap_or(json!({}));
+            if s(&v["env"]["ANTHROPIC_BASE_URL"]) == base
+                && s(&v["env"]["ANTHROPIC_AUTH_TOKEN"]) == "atlas-local-dummy" {
+                (true, "settings.json has the Atlas base URL + token".into())
+            } else {
+                (false, "settings.json does not contain the Atlas values".into())
+            }
+        }
+        "hermes" => {
+            let text = match std::fs::read_to_string(&cfg) {
+                Ok(t) => t,
+                Err(e) => return (false, format!("could not read config.yaml: {e}")),
+            };
+            if text.contains(&openai_base) && text.contains("provider: custom")
+                && text.contains("api_key: atlas") {
+                (true, "config.yaml has Atlas base_url + literal key".into())
+            } else {
+                (false, "config.yaml does not contain the Atlas values".into())
+            }
+        }
+        "opencode" => {
+            let (endpoint, _) = harness_endpoint(app, name);
+            if !endpoint.is_empty() && same_base(&endpoint, &openai_base) {
+                (true, format!("opencode.json provider.atlas → {endpoint}"))
+            } else {
+                (false, "opencode.json does not point provider.atlas at Atlas".into())
+            }
+        }
+        "pi" => {
+            let (endpoint, warnings) = harness_endpoint(app, name);
+            if !endpoint.is_empty() && same_base(&endpoint, &openai_base) {
+                (true, "models.json providers.atlas points at the Atlas proxy".into())
+            } else if !warnings.is_empty() {
+                (false, warnings.join("; "))
+            } else {
+                (false, "models.json not routed to Atlas".into())
+            }
+        }
+        _ => (false, "no static verification available".into()),
+    }
 }
 async fn harness_list(State(app): State<App>, uri: Uri, h: HeaderMap, ci: ConnectInfo<SocketAddr>) -> Response {
     let q = qmap(&uri);
@@ -3497,10 +3816,8 @@ async fn harness_plan(State(app): State<App>, AxPath(harness): AxPath<String>, h
 }
 async fn harness_install_state(State(app): State<App>, h: HeaderMap, ci: ConnectInfo<SocketAddr>) -> Response {
     guard!(&app, &h, ci, "harness_install", 120);
-    // Install state lives in the Python process; the Rust daemon has no
-    // in-flight install slot yet (apply is a later phase).
-    jresp(json!({"running": false, "harness": "", "log": "",
-                 "ok": Value::Null, "started": 0.0, "finished": 0.0}))
+    // The apply slot lives in phase5 (same process now).
+    jresp(crate::phase5::harness_state_json())
 }
 
 // ---------- keys routes ----------

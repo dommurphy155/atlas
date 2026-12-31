@@ -4,15 +4,17 @@
 // services/atlas/{store,brain,voice,tools}.py.
 //
 // Honest scope notes:
-// * Brain candidates come from the on-disk catalogue cache
+// * Brain candidates come from the catalogue cache
 //   (.cache/{provider}_models.json, 6h TTL as in atlas/bin/models.py)
-//   plus key-file enabled counts. A stale/missing cache reads as
-//   "catalogue empty or unavailable" instead of fetching: catalogue
-//   refresh stays with the Python/CLI lane (TODO at cutover).
-// * Voice legs shell to the existing Python voice service
-//   (.venv/bin/python, dashboard.api.services.atlas.voice), which
-//   itself uses the Rust voice sidecar with Python fallback. No new
-//   speech provider is introduced; failure maps to the same
+//   plus key-file enabled counts. Lane C: a stale/missing cache now
+//   triggers a native fetch refresh (phase2::refresh_catalogue, with
+//   failure backoff) instead of reading as unavailable; a configured
+//   local base URL with no model name is probed natively too.
+// * Voice: piper/edge CLI legs and the OpenAI HTTP legs run natively
+//   (no Python bridge); filler generation/warm use the same legs and
+//   write the same disk cache. Moonshine/Whisper/Kokoro/NVIDIA model
+//   legs still shell to the Python voice service (ONNX/CTranslate2/
+//   NVCF), as does config/provider undo. Failure maps to the same
 //   501 {fallback:"browser"} / 502 contract as Python.
 // * Operator tool-execution loop lives in operator.rs (native).
 //   Undo kinds config/provider from THIS route still delegate to the
@@ -861,6 +863,21 @@ fn cand_from_item(c: &Cfg, provider: &str, tier: &str, item: &Value, rank: usize
         reason: String::new(), excluded: String::new(),
     }
 }
+
+fn catalogue_refresh_due(slug: &str) -> bool {
+    catalogue_failure_map().lock().unwrap()
+        .get(slug).map(|at| now() - *at > 600).unwrap_or(true)
+}
+fn note_catalogue_refresh_failure(slug: &str) {
+    catalogue_failure_map().lock().unwrap().insert(slug.to_string(), now());
+}
+fn catalogue_failure_map()
+    -> &'static std::sync::Mutex<std::collections::HashMap<String, i64>> {
+    static MAP: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, i64>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
 fn gather(c: &Cfg) -> (Vec<Cand>, Vec<Cand>) {
     let mut candidates = Vec::new();
     let mut excluded = Vec::new();
@@ -877,7 +894,24 @@ fn gather(c: &Cfg) -> (Vec<Cand>, Vec<Cand>) {
                                 "no enabled key configured"));
             continue;
         }
-        let items = catalogue_items(c, slug);
+        let mut items = catalogue_items(c, slug);
+        if items.is_empty() {
+            // Native catalogue fetch refresh (lane C): stale/missing
+            // cache fetches instead of excluding the provider. Failure
+            // backs off 10 minutes per provider so a dead upstream is
+            // not re-hit on every brain request.
+            if catalogue_refresh_due(slug) {
+                let app = App { cfg: c.clone(),
+                    rates: std::sync::Arc::new(std::sync::Mutex::new(
+                        std::collections::HashMap::new())) };
+                match crate::phase2::refresh_catalogue(&app, slug, true) {
+                    Some(_fresh) => {
+                        items = catalogue_items(c, slug);
+                    }
+                    None => note_catalogue_refresh_failure(slug),
+                }
+            }
+        }
         if items.is_empty() {
             excluded.push(blank(slug, tier, if *tier == "paid" { "paid" } else { "unknown" },
                                 "model catalogue empty or unavailable"));
@@ -892,8 +926,28 @@ fn gather(c: &Cfg) -> (Vec<Cand>, Vec<Cand>) {
     if base.is_empty() && model.is_empty() {
         excluded.push(blank("local", "local", "local", "no local model configured"));
     } else if model.is_empty() {
-        // Python probes the endpoint catalogue; Rust lane does not yet.
-        excluded.push(blank("local", "local", "local", "local endpoint unreachable"));
+        // Probe the endpoint catalogue natively (models.local_models):
+        // phantom `default` rows filtered in phase2's local parser.
+        let app = App { cfg: c.clone(),
+            rates: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new())) };
+        let probed = if catalogue_refresh_due("local") {
+            match crate::phase2::refresh_catalogue(&app, "local", true) {
+                Some(rows) => rows,
+                None => {
+                    note_catalogue_refresh_failure("local");
+                    vec![]
+                }
+            }
+        } else { vec![] };
+        if probed.is_empty() {
+            excluded.push(blank("local", "local", "local", "local endpoint unreachable"));
+        } else {
+            for (rank, item) in probed.iter().enumerate() {
+                if item["id"].as_str().unwrap_or("").is_empty() { continue; }
+                candidates.push(cand_from_item(c, "local", "local", item, rank));
+            }
+        }
     } else {
         candidates.push(Cand {
             provider: "local".into(), model, tier: "local".into(),
@@ -1393,6 +1447,250 @@ fn voice_status(c: &Cfg, settings: &Map<String, Value>) -> Value {
     })
 }
 
+
+// ---- Native voice legs (lane C) ----
+// Piper/Edge run their installed CLIs directly (the same entry points
+// the Python service imported); OpenAI legs are plain HTTPS via curl
+// with the key in stdin config, never argv. Moonshine/Whisper/Kokoro/
+// NVIDIA stay on the Python bridge (model runtimes), reported as gaps.
+fn voice_speed(settings: &Map<String, Value>) -> f64 {
+    sget(settings, "atlas_voice_speed").parse::<f64>()
+        .unwrap_or(1.0).clamp(0.5, 2.0)
+}
+fn openai_voice_key(c: &Cfg) -> String {
+    let env = envs("OPENAI_API_KEY", "");
+    if !env.trim().is_empty() {
+        return env.trim().to_string();
+    }
+    // key_service.server_side_key("openai"): first enabled pool key.
+    let path = if !envs("ATLAS_OPENAI_KEYS_FILE", "").is_empty() {
+        PathBuf::from(envs("ATLAS_OPENAI_KEYS_FILE", ""))
+    } else {
+        data_root(c).join("openai_data/keys.txt")
+    };
+    std::fs::read_to_string(path).unwrap_or_default().lines()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty() && !l.starts_with('#') && l.starts_with("sk-"))
+        .unwrap_or("")
+        .to_string()
+}
+fn openai_base() -> String {
+    let b = envs("ATLAS_OPENAI_BASE", "");
+    if b.is_empty() { "https://api.openai.com/v1".into() }
+    else { b.trim_end_matches('/').to_string() }
+}
+fn venv_bin(c: &Cfg, name: &str) -> Option<String> {
+    let p = c.root.join(".venv/bin").join(name);
+    if crate::native::is_exec(&p) {
+        return Some(p.to_string_lossy().into_owned());
+    }
+    crate::native::which(name).map(|p| p.to_string_lossy().into_owned())
+}
+fn tts_piper_native(c: &Cfg, settings: &Map<String, Value>, text: &str,
+                    speed: f64) -> Result<Vec<u8>, String> {
+    let voice_path = piper_voice_path(c, settings);
+    if voice_path.is_empty() {
+        return Err("piper voice not installed".into());
+    }
+    let bin = venv_bin(c, "piper").ok_or("piper not installed")?;
+    let argv = vec![bin, "-m".into(), voice_path,
+        "--length-scale".into(), format!("{}", 1.0 / speed)];
+    let out = crate::native::run_cmd(&argv, None, 60, 32 * 1024 * 1024,
+        &[], Some(text.as_bytes()))?;
+    if out.rc != 0 || out.out.is_empty() {
+        return Err(format!("piper exit {}: {}", out.rc,
+            String::from_utf8_lossy(&out.err).trim()
+                .chars().take(200).collect::<String>()));
+    }
+    Ok(out.out)
+}
+fn tts_edge_native(c: &Cfg, settings: &Map<String, Value>, text: &str,
+                   speed: f64) -> Result<Vec<u8>, String> {
+    let bin = venv_bin(c, "edge-tts").ok_or("edge-tts not installed")?;
+    let voice = {
+        let v = sget(settings, "atlas_edge_voice");
+        if v.is_empty() { "en-GB-RyanNeural".into() } else { v }
+    };
+    let pct = ((speed - 1.0) * 100.0).round() as i64;
+    let rate = if pct >= 0 { format!("+{pct}%") } else { format!("{pct}%") };
+    // Text via temp file (-f): no argv length/escaping surprises.
+    let tmp = std::env::temp_dir().join(format!(
+        "atlas-edge-{}-{}.txt", std::process::id(), now()));
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    let argv = vec![bin, "-f".into(), tmp.to_string_lossy().into_owned(),
+        "-v".into(), voice, "--rate".into(), rate];
+    let res = crate::native::run_cmd(&argv, None, 30, 32 * 1024 * 1024,
+        &[], None);
+    let _ = std::fs::remove_file(&tmp);
+    let out = res?;
+    if out.rc != 0 || out.out.is_empty() {
+        return Err(format!("edge-tts exit {}: {}", out.rc,
+            String::from_utf8_lossy(&out.err).trim()
+                .chars().take(200).collect::<String>()));
+    }
+    Ok(out.out)
+}
+fn tts_openai_native(c: &Cfg, settings: &Map<String, Value>, text: &str,
+                     speed: f64) -> Result<Vec<u8>, String> {
+    let key = openai_voice_key(c);
+    if key.is_empty() {
+        return Err("no OpenAI key configured for voice".into());
+    }
+    let model = {
+        let m = sget(settings, "atlas_tts_model");
+        if m.is_empty() { "gpt-4o-mini-tts".into() } else { m }
+    };
+    let voice = {
+        let v = sget(settings, "atlas_tts_voice");
+        if v.is_empty() { "alloy".into() } else { v }
+    };
+    let body = serde_json::to_vec(&json!({"model": model, "voice": voice,
+        "input": text, "response_format": "mp3", "speed": speed}))
+        .unwrap_or_default();
+    let (status, _h, raw) = crate::native::http_request(
+        "POST", &format!("{}/audio/speech", openai_base()),
+        &[("Authorization".into(), format!("Bearer {key}")),
+          ("Content-Type".into(), "application/json".into())],
+        Some(&body), 60, 32 * 1024 * 1024)
+        .map_err(|e| format!("tts request failed: {e}"))?;
+    if status >= 400 {
+        return Err(format!("tts upstream returned {status}"));
+    }
+    if raw.is_empty() {
+        return Err("tts upstream returned no audio".into());
+    }
+    Ok(raw)
+}
+/// Native TTS chain. Returns None when the configured chain needs a
+/// Python-only leg (nvidia/kokoro pin) so the caller uses the bridge;
+/// Some(Err((code,msg))) mirrors VoiceNotConfigured=501 /
+/// VoiceUpstreamError=502.
+fn tts_native(c: &Cfg, settings: &Map<String, Value>, text: &str)
+    -> Option<Result<(Vec<u8>, String, String, i64), (u16, String)>> {
+    let text: String = text.trim().chars().take(4000).collect();
+    if text.is_empty() {
+        return Some(Err((502, "empty text".into())));
+    }
+    let provider = {
+        let p = sget(settings, "atlas_voice_provider");
+        if p.is_empty() { "auto".into() } else { p }
+    };
+    let chain: Vec<&str> = match provider.as_str() {
+        "edge" => vec!["edge"], "piper" => vec!["piper"],
+        "openai" => vec!["openai"], "browser" => vec![],
+        "nvidia" | "kokoro" => return None,
+        _ => vec!["piper", "edge"],
+    };
+    let speed = voice_speed(settings);
+    let started = std::time::Instant::now();
+    let mut errors: Vec<String> = Vec::new();
+    let mut attempted = false;
+    for leg in chain {
+        let configured = match leg {
+            "piper" => !piper_voice_path(c, settings).is_empty()
+                && venv_bin(c, "piper").is_some(),
+            "edge" => venv_bin(c, "edge-tts").is_some(),
+            "openai" => !openai_voice_key(c).is_empty(),
+            _ => false,
+        };
+        if !configured {
+            errors.push(match leg {
+                "piper" => "piper voice not installed".into(),
+                "edge" => "edge-tts not installed".into(),
+                _ => "no OpenAI key configured for voice".into(),
+            });
+            continue;
+        }
+        attempted = true;
+        let res = match leg {
+            "piper" => tts_piper_native(c, settings, &text, speed),
+            "edge" => tts_edge_native(c, settings, &text, speed),
+            _ => tts_openai_native(c, settings, &text, speed),
+        };
+        match res {
+            Ok(audio) => {
+                let ct = if leg == "piper" { "audio/wav" } else { "audio/mpeg" };
+                return Some(Ok((audio, ct.into(), leg.into(),
+                    started.elapsed().as_millis() as i64)));
+            }
+            Err(e) => errors.push(format!("{leg}: {e}")),
+        }
+    }
+    if attempted {
+        Some(Err((502, format!("server tts failed ({})", errors.join("; ")))))
+    } else {
+        Some(Err((501, format!("server tts not configured ({})",
+            errors.join("; ")))))
+    }
+}
+fn filler_store_native(c: &Cfg, key: &str, audio: &[u8],
+                       content_type: &str, provider: &str) {
+    let dir = filler_dir(c);
+    if std::fs::create_dir_all(&dir).is_err() { return; }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir,
+            std::fs::Permissions::from_mode(0o700));
+    }
+    let ext = if content_type == "audio/wav" { "wav" } else { "mp3" };
+    let target = dir.join(format!("{key}-{provider}.{ext}"));
+    let tmp = dir.join(format!("{key}-{provider}.{ext}.tmp"));
+    if std::fs::write(&tmp, audio).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp,
+                std::fs::Permissions::from_mode(0o600));
+        }
+        let _ = std::fs::rename(&tmp, &target);
+    }
+}
+fn transcribe_openai_native(c: &Cfg, settings: &Map<String, Value>,
+                            audio: &[u8], filename: &str, mime: &str)
+    -> Result<Value, (u16, String)> {
+    let key = openai_voice_key(c);
+    if key.is_empty() {
+        return Err((501, "no OpenAI key configured for voice".into()));
+    }
+    let model = {
+        let m = sget(settings, "atlas_stt_model");
+        if m.is_empty() { "whisper-1".into() } else { m }
+    };
+    // Multipart body built directly; key rides curl stdin config.
+    let boundary = format!("atlas{}", uid());
+    let mut body: Vec<u8> = Vec::new();
+    let field = |body: &mut Vec<u8>, name: &str, value: &str| {
+        body.extend_from_slice(format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+            .as_bytes());
+    };
+    field(&mut body, "model", &model);
+    field(&mut body, "response_format", "json");
+    let fname = if filename.is_empty() { "audio.webm" } else { filename };
+    let ctype = if mime.is_empty() { "audio/webm" } else { mime };
+    body.extend_from_slice(format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n",
+        fname.replace('"', ""), ctype).as_bytes());
+    body.extend_from_slice(audio);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let (status, _h, raw) = crate::native::http_request(
+        "POST", &format!("{}/audio/transcriptions", openai_base()),
+        &[("Authorization".into(), format!("Bearer {key}")),
+          ("Content-Type".into(),
+           format!("multipart/form-data; boundary={boundary}"))],
+        Some(&body), 60, 4 * 1024 * 1024)
+        .map_err(|e| (502u16, format!("transcription request failed: {e}")))?;
+    if status >= 400 {
+        return Err((502,
+            format!("transcription upstream returned {status}")));
+    }
+    let data: Value = serde_json::from_slice(&raw)
+        .map_err(|_| (502u16,
+            "transcription upstream returned bad JSON".to_string()))?;
+    Ok(json!({"text": data["text"].as_str().unwrap_or("").trim(),
+        "provider": "openai", "model": model}))
+}
 // Python bridge: existing voice service (Rust sidecar + Python fallback
 // inside it) and, for config/provider undo, the tool executor.
 const PY_BRIDGE: &str = r#"
@@ -1963,6 +2261,28 @@ async fn transcribe_h(State(app): State<App>, h: HeaderMap, ci: ConnectInfo<Sock
     let (audio, filename, part_type, audio_format) = match read_audio_upload(&h, &body) {
         Ok(v) => v, Err(r) => return r,
     };
+    if !partial {
+        let settings = get_settings(&app.cfg);
+        if sget(&settings, "atlas_stt_provider") == "openai" {
+            let cfg = app.cfg.clone();
+            let started = std::time::Instant::now();
+            let (audio2, filename2, part_type2) =
+                (audio.clone(), filename.clone(), part_type.clone());
+            return match tokio::task::spawn_blocking(move || {
+                transcribe_openai_native(&cfg, &settings, &audio2,
+                    &filename2, &part_type2)
+            }).await {
+                Ok(Ok(mut v)) => {
+                    v["partial"] = json!(false);
+                    v["final"] = json!(true);
+                    v["latency_ms"] = json!(started.elapsed().as_millis() as i64);
+                    Json(v).into_response()
+                }
+                Ok(Err((code, e))) => voice_fallback(code, &e),
+                Err(_) => voice_fallback(502, "voice service task failed"),
+            };
+        }
+    }
     let req = json!({"op": "transcribe", "audio_b64": STANDARD.encode(&audio),
                      "filename": filename, "mime_type": part_type,
                      "partial": partial, "audio_format": audio_format});
@@ -1982,8 +2302,42 @@ async fn voice_warm_h(State(app): State<App>, h: HeaderMap, ci: ConnectInfo<Sock
     if let Err(r) = authed_csrf(&app, &h, ci, "atlas_voice_warm", 20) { return r; }
     let b = match body_json(&body) { Ok(v) => v, Err(r) => return r };
     let force = b["force"].as_bool().unwrap_or(false);
+    // Native filler warm (same disk cache Python writes); STT model
+    // warmup still needs the Python bridge when a local leg is in play.
+    let cfg = app.cfg.clone();
+    let filler_warm = tokio::task::spawn_blocking(move || {
+        let settings = get_settings(&cfg);
+        for phrase in FILLER_PHRASES {
+            let key = filler_key(phrase, &settings);
+            if filler_disk_lookup(&cfg, &key).is_some() { continue; }
+            match tts_native(&cfg, &settings, phrase) {
+                Some(Ok((audio, ct, provider, _))) => {
+                    filler_store_native(&cfg, &key, &audio, &ct, &provider);
+                }
+                _ => break,
+            }
+        }
+        filler_status(&cfg, &settings)
+    }).await.unwrap_or(json!({}));
+    let settings = get_settings(&app.cfg);
+    let stt_provider = sget(&settings, "atlas_stt_provider");
+    if matches!(stt_provider.as_str(), "openai" | "browser") {
+        let model_name = sget(&settings, "atlas_whisper_model");
+        return Json(json!({"state": "skipped", "model": model_name,
+            "moonshine": {"model": format!("moonshine-{}",
+                sget(&settings, "atlas_moonshine_model")),
+                "state": "skipped", "cached": false},
+            "reason": "stt provider pinned away from local whisper",
+            "fillers": filler_warm})).into_response();
+    }
     match bridge_async(app.cfg.clone(), json!({"op": "warm", "force": force}), 300).await {
-        Ok(v) => Json(v["result"].clone()).into_response(),
+        Ok(v) => {
+            let mut result = v["result"].clone();
+            if result.is_object() {
+                result["fillers"] = filler_warm;
+            }
+            Json(result).into_response()
+        }
         Err((code, e)) => voice_fallback(code, &e),
     }
 }
@@ -2031,6 +2385,28 @@ async fn voice_filler_h(State(app): State<App>, Path(index): Path<String>, h: He
             ("cache-control", "private, max-age=86400".into()),
         ]);
     }
+    {
+        let cfg = app.cfg.clone();
+        let settings2 = settings.clone();
+        let native = tokio::task::spawn_blocking(move || {
+            tts_native(&cfg, &settings2, FILLER_PHRASES[index])
+                .map(|r| r.map(|(audio, ct, provider, _)| {
+                    let key = filler_key(FILLER_PHRASES[index], &settings2);
+                    filler_store_native(&cfg, &key, &audio, &ct, &provider);
+                    (audio, ct, provider)
+                }))
+        }).await.ok().flatten();
+        if let Some(res) = native {
+            return match res {
+                Ok((audio, ct, provider)) => audio_response(audio, &ct, vec![
+                    ("x-atlas-voice-provider", provider),
+                    ("x-atlas-filler-cache", "miss".into()),
+                    ("cache-control", "private, max-age=86400".into()),
+                ]),
+                Err((code, e)) => voice_fallback(code, &e),
+            };
+        }
+    }
     match bridge_async(app.cfg.clone(), json!({"op": "filler", "index": index}), 120).await {
         Ok(v) => {
             let audio = STANDARD.decode(v["audio_b64"].as_str().unwrap_or("")).unwrap_or_default();
@@ -2059,6 +2435,30 @@ async fn voice_tts_h(State(app): State<App>, h: HeaderMap, ci: ConnectInfo<Socke
         },
         _ => None,
     };
+    {
+        let mut settings = get_settings(&app.cfg);
+        if let Some(o) = &overrides {
+            for (k, v) in o {
+                settings.insert(k.clone(), v.clone());
+            }
+        }
+        let cfg = app.cfg.clone();
+        let text_owned = text.to_string();
+        let native = tokio::task::spawn_blocking(move || {
+            tts_native(&cfg, &settings, &text_owned)
+        }).await.ok().flatten();
+        if let Some(res) = native {
+            return match res {
+                Ok((audio, ct, provider, latency)) => {
+                    audio_response(audio, &ct, vec![
+                        ("x-atlas-voice-provider", provider),
+                        ("x-atlas-voice-latency-ms", latency.to_string()),
+                    ])
+                }
+                Err((code, e)) => voice_fallback(code, &e),
+            };
+        }
+    }
     let req = json!({"op": "tts", "text": text,
                      "overrides": overrides.map(Value::Object)});
     match bridge_async(app.cfg.clone(), req, 120).await {
