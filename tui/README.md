@@ -1,6 +1,12 @@
 # Atlas TUI
 
-Terminal-only Atlas dashboard (Textual), branch `feat/tui`.
+Terminal-only Atlas dashboard. `atlas tui` runs the Rust TUI
+(`rust/crates/atlas-tui`, phase 6 in `rust/README.md`) when its binary
+is built, and falls back to this Python/Textual TUI when it is
+missing, opted out (`ATLAS_RUST_TUI=0` / `ATLAS_TUI_PYTHON=1`), or
+cannot take the terminal (exit 42). Both share the same backends:
+the Rust binary talks to `tui/bridge.py`, which reuses `LocalBackend`
+/ `AtlasClient` exactly.
 
     .venv/bin/pip install -r requirements.txt
     atlas tui

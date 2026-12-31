@@ -1,7 +1,6 @@
 # Rust in Atlas — selective sidecars, not a rewrite
 
-Status: **checkpoint 6 (voice FFT + proxy live shadow + CLI helper + tokens + log-tail/vault), branch `feat/rust-reimplementation`.** All flags default off; live paths pure Python unless enabled. Python is reference + automatic fallback, and
-rollback at every phase is "flag off".
+Status: **checkpoint 7 (voice FFT + proxy live shadow + CLI helper + tokens + log-tail/vault + full TUI), TUI on branch `lane/rust-tui`.** Sidecar flags default off; live paths pure Python unless enabled. The TUI is the one entry that prefers Rust when its binary is built (see phase 6). Python is reference + automatic fallback everywhere, and rollback is "flag off" / binary absent.
 
 ## Why selective
 
@@ -378,9 +377,91 @@ What shipped (both new subcommands of the existing stdlib-only
    zero fallbacks that weren't deliberate exotic input.
 2. Default-on only after that; auto-fallback stays forever.
 
+## Phase 6 — full TUI (this checkpoint, branch `lane/rust-tui`)
+
+The terminal dashboard itself, not a helper: `rust/crates/atlas-tui/`
+(stdlib-only, libc FFI for termios/winsize/poll/localtime, no crates)
+owns the terminal — rendering, arrows/Enter/tap (SGR mouse) input,
+native harness suspend+launch, full-screen Multi-Chat room — while
+data stays Python via `tui/bridge.py`, a JSON-lines bridge reusing the
+exact `LocalBackend` (in-process, same SQLite chat/room state, no
+dashboard service/account/password) or `AtlasClient` HTTP
+(`ATLAS_TUI_URL`) the Textual TUI uses. Room semantics, owner
+stamping, mention routing and the sanitised launch env therefore
+cannot drift; what moved to Rust is the part Python/Textual was slow
+and repaint-heavy at.
+
+- Entry: `atlas tui` runs `rust/bin/atlas-tui` (or a cargo release
+  build; `ATLAS_RUST_TUI_BIN` overrides) when present. Missing binary,
+  `ATLAS_RUST_TUI=0` / `ATLAS_TUI_PYTHON=1`, spawn failure, or the
+  binary exiting 42 (not a tty, `TERM=dumb`, bridge unavailable/died
+  before auth) all fall back to the Python/Textual TUI. No cargo on
+  the install = Python TUI, complete and supported, as ever.
+- Parity: same 7 panes/grouping/theme, sidebar + hints/footer,
+  narrow (<110 col) layout, Overview/Providers/Settings/Security
+  scrollers, Monitoring table+logs, Chat launcher (Claude/Codex/
+  Hermes × New/native Resume picker, suspend → native TUI → return,
+  not-found message), Multi-Chat room (identity blocks, tool lines,
+  diffs, plan, dedupe, board/rooms overlays, spinner+thinking tail,
+  status line, approval card + 1/2/3 + tap buttons, queued messages,
+  history, @mention//slash completion, slash commands, Esc
+  interrupt/exit), remote login form, 5 s refresh / 2 s room poll,
+  cursor/scroll preserved across refreshes. Agent text is
+  control-byte-stripped before painting (no terminal-escape
+  injection; the Rich-escaping role).
+- Minimal output: line-diff screen buffer — idle redraw is 0 bytes,
+  a spinner tick repaints only changed lines (bench below).
+- `scripts/build_rust_sidecars.sh` also builds/copies `atlas-tui`.
+- Tests: 14 cargo unit tests (nav/arrow flow mirroring
+  `tests/test_tui.py`, key matrix every pane, launch/approval
+  effects, queue/slash/completion, room-render blend, dedupe, key/
+  mouse parsing, diff minimality, frames incl. narrow room + tap);
+  `tests/test_rust_tui.py` (bridge dispatch/serve, entry fallback
+  matrix, health + non-tty exit 42, pty end-to-end: arrows → Chat →
+  native harness exec → back → Multi-Chat post → quit).
+
+Measured on the VPS (release build, loaded machine; reproduce with
+`atlas-tui --bench`): frame render+diff median ~0.1 ms per shell pane
+at 140×42, ~1.0–1.2 ms for the 80×40 room with 80 messages
+(re-rendered each frame; caching is the obvious next optimisation if
+it ever matters), full frame ~6.4–8.7 KB, idle redraw 0 B. Process
+startup and the Python comparison are in the lane report; first data
+still waits on the Python bridge boot (service-layer import + DB
+init), so the win is instant first frame + input/render cost, not
+data latency.
+
+Known parity gaps (honest list):
+
+- The bridge is still Python: a machine with no working Python
+  service layer gets the Python TUI fallback, not a standalone Rust
+  data path. Reimplementing LocalBackend (SQLite room/chat,
+  analytics, log tail) in Rust was deliberately not done — that is
+  the drift risk the bridge exists to avoid.
+- Textual niceties not reproduced: smooth scrolling/animation,
+  text selection/copy via mouse drag, scrollbar widgets, Rich
+  markup beyond bold/code/headings/diff colours (tables/links in
+  agent text render as plain text), wide-emoji width (counted as 1).
+- Login inputs edit at end-of-text only (room composer has full
+  cursor editing); completion list cannot be Esc-dismissed without
+  leaving the room (it derives from the composer text).
+- `/clear` hides up to the current seq (Python clears the widget and
+  the timeline can reappear on the next changed refresh); `/status`
+  and `/help` write to the status area instead of the timeline.
+- Windows: termios FFI is POSIX (Linux first, macOS best-effort);
+  on Windows the binary is not built and the Python TUI runs.
+
+### Phase 6 exit criteria (before merge/default)
+
+1. Dogfood on the iPad SSH surface (Termius tap/arrow pad, narrow
+   portrait, harness launch/return, room approvals) — the pty test
+   proves the mechanics, not the feel.
+2. Merge decision is Dominic's; until then this lives on
+   `lane/rust-tui` only, nothing deployed.
+
 ## Non-goals
 
 - No rewrite of dashboard, proxy routing, providers or onboarding.
+  (The TUI front-end moved in phase 6; its data layer did not.)
 - No crates until a phase proves stdlib is the bottleneck; every
   dependency is an install-time failure mode on user machines.
 - No required Rust toolchain: an Atlas install without cargo is a

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Build the optional Rust sidecars if cargo is available; otherwise
 # keep the Python path. This script NEVER fails an install: Atlas is
-# fully functional without Rust (all ATLAS_RUST_* flags default off,
-# Python fallback is identical — see rust/README.md).
-# Builds atlas-voice-sidecar, atlas-proxy-sse (shadow) and atlas-cli-helper.
+# fully functional without Rust (sidecar ATLAS_RUST_* flags default
+# off; the TUI prefers its Rust binary when built, Python fallback
+# otherwise — see rust/README.md phase 6).
+# Builds atlas-voice-sidecar, atlas-proxy-sse (shadow), atlas-cli-helper
+# and atlas-tui (the Rust terminal dashboard; Python TUI fallback).
 #
 # Usage: scripts/build_rust_sidecars.sh [--check]
 #   --check   report what would happen, build nothing
@@ -27,10 +29,10 @@ fi
 if "$CARGO_BIN" build --release --offline \
      --manifest-path "$REPO_ROOT/rust/Cargo.toml"; then
   mkdir -p "$REPO_ROOT/rust/bin"
-  for bin in atlas-voice-sidecar atlas-proxy-sse atlas-cli-helper; do
+  for bin in atlas-voice-sidecar atlas-proxy-sse atlas-cli-helper atlas-tui; do
     cp "$REPO_ROOT/rust/target/release/$bin" "$REPO_ROOT/rust/bin/$bin" 2>/dev/null || true
   done
-  echo "rust sidecars: built voice + proxy-sse + cli-helper (flags still off by default)"
+  echo "rust sidecars: built voice + proxy-sse + cli-helper + tui (sidecar flags still off by default)"
 else
   echo "rust sidecars: cargo build failed — using Python fallback (install continues)"
 fi

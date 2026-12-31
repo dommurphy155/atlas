@@ -671,13 +671,56 @@ def cmd_models(args) -> int:
     return _lazy_dispatch("local_cli", args, fn="dispatch_models")
 
 
+def _rust_tui_binary() -> Path | None:
+    """Rust TUI binary if built: ATLAS_RUST_TUI_BIN override, then the
+    installer copy (rust/bin/), then a cargo release build. Missing or
+    non-executable -> None and the Python TUI runs (always supported)."""
+    override = os.environ.get("ATLAS_RUST_TUI_BIN")
+    candidates = [Path(override)] if override else [
+        REPO_ROOT / "rust" / "bin" / "atlas-tui",
+        REPO_ROOT / "rust" / "target" / "release" / "atlas-tui",
+    ]
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _run_rust_tui() -> int | None:
+    """Run the Rust TUI; None means fall back to the Python TUI.
+
+    Opt out with ATLAS_RUST_TUI=0 / ATLAS_TUI_PYTHON=1. The binary
+    exits 42 when it cannot take the terminal (not a tty, bridge
+    unavailable) — that, a missing binary, or a spawn failure all
+    fall back to Python. Any other exit code is the TUI's own.
+    """
+    if os.environ.get("ATLAS_RUST_TUI") == "0" or \
+            os.environ.get("ATLAS_TUI_PYTHON") == "1":
+        return None
+    binary = _rust_tui_binary()
+    if binary is None:
+        return None
+    env = dict(os.environ)
+    env.setdefault("ATLAS_REPO_ROOT", str(REPO_ROOT))
+    try:
+        rc = subprocess.run([str(binary)], env=env).returncode
+    except OSError:
+        return None
+    return None if rc == 42 else rc
+
+
 def cmd_tui(args) -> int:
-    """Terminal-only dashboard (Textual). Textual is in requirements.txt.
+    """Terminal-only dashboard. Rust TUI when its binary is built
+    (Python/Textual fallback when missing, opted out, or exit 42).
+    Textual is in requirements.txt.
 
     The CLI shebang is env python3, so an activated foreign venv (or the
     system python) may lack textual even when the Atlas .venv has it.
     Re-exec under the Atlas venv python in that case.
     """
+    rust_rc = _run_rust_tui()
+    if rust_rc is not None:
+        return rust_rc
     sys.path.insert(0, str(REPO_ROOT))
     sys.path.insert(0, str(REPO_ROOT / "atlas" / "bin"))
     try:
@@ -983,7 +1026,7 @@ HELP_TEXT = f"""
 [bold]Insight[/bold]
   [cyan]atlas[/cyan] status               Service + HTTP + key summary
   [cyan]atlas[/cyan] tokens               Token usage analytics (all recorded requests)
-  [cyan]atlas[/cyan] tui                  Terminal-only dashboard (Textual)
+  [cyan]atlas[/cyan] tui                  Terminal-only dashboard (Rust, Python fallback)
   [cyan]atlas[/cyan] logs                 Tail logs (journald or file)
   [cyan]atlas[/cyan] config               Show resolved config values
   [cyan]atlas[/cyan] doctor               Diagnose common problems
@@ -1121,7 +1164,7 @@ examples:
     sp_models.set_defaults(_atlas_cmd=cmd_models)
 
     # tui — terminal-only dashboard
-    sub.add_parser("tui", help="Terminal-only dashboard (Textual)")
+    sub.add_parser("tui", help="Terminal-only dashboard (Rust, Python fallback)")
 
     # import-key / import-key-file
     sp_ik = sub.add_parser("import-key", help="Append a single API key to the key file")
