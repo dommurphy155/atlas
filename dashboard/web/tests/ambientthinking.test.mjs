@@ -11,7 +11,7 @@ execFileSync(join(process.cwd(), "node_modules", ".bin", "esbuild"), [
   join(process.cwd(), "src/pages/chat/AmbientThinking.tsx"),
   "--bundle", "--format=esm", "--outfile=" + out,
 ], { stdio: "pipe" });
-const { ambientLines } = await import(pathToFileURL(out).href);
+const { ambientLines, meaningfulAmbientLines, AMBIENT_HOLD_MS, AMBIENT_COLLAPSE_MS } = await import(pathToFileURL(out).href);
 const busyOut = join(mkdtempSync(join(tmpdir(), "atlas-busy-")), "mod.mjs");
 execFileSync(join(process.cwd(), "node_modules", ".bin", "esbuild"), [
   join(process.cwd(), "src/pages/chat/busyStatus.ts"),
@@ -56,7 +56,7 @@ test("ambient collapses completely after thinking stops", () => {
   const css = readFileSync(
     join(process.cwd(), "src/styles/chat.css"), "utf8");
   assert.match(css, /\.ambient-thinking\.is-closed \{\s*height: 0;/);
-  assert.match(css, /transition:\s*height 0\.45s/);
+  assert.match(css, /transition:\s*height 0\.65s/);
 });
 
 test("lone partial token tail is buffered, not shown as just \"The\"", () => {
@@ -113,4 +113,35 @@ test("send while busy: send + stop both present, Enter not gated by busy", () =>
   assert.match(conv, /chat-queued-chip/);
   const send = readFileSync(join(process.cwd(), "src/pages/chat/useSend.ts"), "utf8");
   assert.match(send, /queued: prev\.busy \? prev\.queued \+ 1/);
+});
+
+test("display pacing: minimum hold + collapse delay, no strobe", () => {
+  assert.ok(AMBIENT_HOLD_MS >= 900, "line hold too short: " + AMBIENT_HOLD_MS);
+  assert.ok(AMBIENT_COLLAPSE_MS >= 1200, "collapse delay too short");
+  const src = readFileSync(
+    join(process.cwd(), "src/pages/chat/AmbientThinking.tsx"), "utf8");
+  // pending snapshot replaced, advance timer single-flight: fast
+  // streams skip intermediates instead of flashing each phrase
+  assert.match(src, /pendingRef\.current = candidate/);
+  assert.match(src, /if \(advanceTimer\.current\) return;/);
+  assert.match(src, /lastAdvanceRef\.current \+ AMBIENT_HOLD_MS/);
+  assert.match(src, /AMBIENT_COLLAPSE_MS\);/);
+  // spinner/activity untouched by pacing
+  const conv = readFileSync(
+    join(process.cwd(), "src/pages/chat/Conversation.tsx"), "utf8");
+  assert.match(conv, /className="chat-spin"/);
+  assert.match(conv, /chat-thinking-label">\{statusText\}/);
+});
+
+test("meaningful phrases only: stubs and generic words filtered", () => {
+  assert.deepEqual(meaningfulAmbientLines("Working…"), []);
+  assert.deepEqual(meaningfulAmbientLines("Done."), []);
+  assert.deepEqual(
+    meaningfulAmbientLines("Checking files. Reading the Atlas folder carefully now")
+      .map((l) => l.text),
+    ["Reading the Atlas folder carefully now"]);
+  assert.deepEqual(
+    meaningfulAmbientLines("Reviewing the established facts about the folder.")
+      .map((l) => l.text),
+    ["Reviewing the established facts about the folder."]);
 });

@@ -1163,7 +1163,9 @@ export default function Conversation({
     }
     setThinkingOpen(true);
     if (thinkingTimer.current) clearTimeout(thinkingTimer.current);
-    thinkingTimer.current = setTimeout(() => setThinkingOpen(false), 1600);
+    /* AmbientThinking adds its own collapse delay on top; together
+       the window holds ~2.4s after thinking stops, never blinking. */
+    thinkingTimer.current = setTimeout(() => setThinkingOpen(false), 900);
     return () => {
       if (thinkingTimer.current) clearTimeout(thinkingTimer.current);
     };

@@ -4,7 +4,18 @@ import { useEffect, useMemo, useRef, useState } from "react";
    reasoning summary / progress stream every agent already emits.
    Older text fades up and out under a mask while the newest line
    settles in — a live window, not a transcript. Fixed height means
-   the conversation never jumps as text streams. */
+   the conversation never jumps as text streams.
+
+   Display pacing: agents often think faster than a person can read,
+   and updating on every token strobes. The DISPLAY is slowed, not
+   the agent — shown lines advance at most once per AMBIENT_HOLD_MS,
+   intermediate phrases are skipped rather than flashed, only
+   meaningful phrases are shown, and collapse waits
+   AMBIENT_COLLAPSE_MS after thinking stops so the window never
+   blinks in and out between bursts. */
+
+export const AMBIENT_HOLD_MS = 1100;
+export const AMBIENT_COLLAPSE_MS = 1500;
 
 export interface AmbientLine {
   key: number;
@@ -44,6 +55,24 @@ export function ambientLines(text: string, keep = 3): AmbientLine[] {
   return lines.slice(-keep);
 }
 
+/** Meaningful phrases only: a real fragment of thought, never a
+ *  generic status word or a two-word stub flashing past. */
+export function meaningfulAmbientLines(text: string): AmbientLine[] {
+  return ambientLines(text).filter((line) => {
+    const t = line.text.trim();
+    if (/^(thinking|working|active|replying|done|ok)…?\.?$/i.test(t)) {
+      return false;
+    }
+    const words = t.split(/\s+/).filter(Boolean).length;
+    return words >= 3 && (t.length >= 18 || /[.!?…]$/.test(t));
+  });
+}
+
+function sameLines(a: AmbientLine[], b: AmbientLine[]): boolean {
+  return a.length === b.length
+    && a.every((line, i) => line.key === b[i].key && line.text === b[i].text);
+}
+
 export default function AmbientThinking({
   text,
   className = "",
@@ -53,42 +82,90 @@ export default function AmbientThinking({
   className?: string;
   open?: boolean;
 }) {
-  const lines = useMemo(() => ambientLines(text), [text]);
-  const [shift, setShift] = useState(0);
-  const prevCount = useRef(0);
+  const candidate = useMemo(() => meaningfulAmbientLines(text), [text]);
+  const [displayed, setDisplayed] = useState<AmbientLine[]>([]);
+  const [gen, setGen] = useState(0);
+  const [effectiveOpen, setEffectiveOpen] = useState(false);
+  const pendingRef = useRef<AmbientLine[]>([]);
+  const displayedRef = useRef<AmbientLine[]>([]);
+  const lastAdvanceRef = useRef(0);
+  const advanceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  /* When a new line arrives, nudge the stack down a few px and let
-     CSS ease it back — continuous flow instead of a hard swap. */
+  /* Pace the display: first meaningful phrase shows at once, after
+     that the shown lines hold for AMBIENT_HOLD_MS minimum. A fast
+     stream only ever replaces the pending snapshot, so phrases that
+     arrive and are superseded inside one hold are skipped, never
+     flashed. */
   useEffect(() => {
-    if (lines.length && lines[lines.length - 1].key !== prevCount.current) {
-      prevCount.current = lines[lines.length - 1].key;
-      setShift(5);
-      const raf = requestAnimationFrame(() =>
-        requestAnimationFrame(() => setShift(0)),
-      );
-      return () => cancelAnimationFrame(raf);
+    pendingRef.current = candidate;
+    if (!candidate.length) return;
+    if (sameLines(displayedRef.current, candidate)) return;
+    const advance = () => {
+      advanceTimer.current = null;
+      const next = pendingRef.current;
+      if (!next.length || sameLines(displayedRef.current, next)) return;
+      displayedRef.current = next;
+      lastAdvanceRef.current = Date.now();
+      setDisplayed(next);
+      setGen((g) => g + 1);
+    };
+    if (!displayedRef.current.length) {
+      advance();
+      return;
     }
-  }, [lines]);
+    if (advanceTimer.current) return;
+    const wait = Math.max(
+      0, lastAdvanceRef.current + AMBIENT_HOLD_MS - Date.now());
+    advanceTimer.current = setTimeout(advance, wait);
+  }, [candidate]);
 
+  /* Collapse delay: opening is immediate, closing waits so a brief
+     gap between thinking bursts does not blink the window shut and
+     open again. New thinking inside the delay cancels the close. */
+  useEffect(() => {
+    const wantOpen = open && candidate.length > 0;
+    if (wantOpen) {
+      if (closeTimer.current) clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+      setEffectiveOpen(true);
+      return;
+    }
+    if (!effectiveOpen || closeTimer.current) return;
+    closeTimer.current = setTimeout(() => {
+      closeTimer.current = null;
+      setEffectiveOpen(false);
+    }, AMBIENT_COLLAPSE_MS);
+  }, [open, candidate, effectiveOpen]);
+
+  useEffect(() => () => {
+    if (advanceTimer.current) clearTimeout(advanceTimer.current);
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+  }, []);
+
+  const shown = effectiveOpen || displayed.length > 0;
   return (
     <div
-      className={`ambient-thinking ${open ? "is-open" : "is-closed"} ${className}`}
+      className={`ambient-thinking ${effectiveOpen ? "is-open" : "is-closed"} ${className}`}
       aria-hidden="true"
-      data-lines={lines.length}
-      data-open={open ? "true" : "false"}
+      data-lines={displayed.length}
+      data-open={effectiveOpen ? "true" : "false"}
+      data-gen={gen}
     >
-      <div
-        className="ambient-thinking-stack"
-        style={{ transform: `translateY(${shift}px)` }}
-      >
-        {lines.map((line, i) => (
-          <div
-            key={line.key}
-            className={`ambient-thinking-line age-${lines.length - 1 - i}`}
-          >
-            {line.text}
-          </div>
-        ))}
+      <div className="ambient-thinking-stack">
+        {shown && displayed.map((line, i) => {
+          const age = displayed.length - 1 - i;
+          return (
+            <div
+              /* Newest line remounts per advance so it crossfades in;
+                 older lines keep their key and fade via age opacity. */
+              key={age === 0 ? `${line.key}-${gen}` : line.key}
+              className={`ambient-thinking-line age-${age}`}
+            >
+              {line.text}
+            </div>
+          );
+        })}
       </div>
     </div>
   );

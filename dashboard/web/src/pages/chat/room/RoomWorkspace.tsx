@@ -1427,9 +1427,8 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
                       {activityLabel}
                       {elapsed !== undefined ? ` · ${fmtElapsed(elapsed)}` : ""}
                     </span>
-                    {ambient && (
-                      <AmbientThinking text={ambient} className="room-ambient" />
-                    )}
+                    <AmbientThinking text={ambient} open={!!ambient}
+                      className="room-ambient" />
                   </div>
                 </div>
               </div>
