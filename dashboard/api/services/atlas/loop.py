@@ -20,6 +20,7 @@ selects a deterministic in-process fake. Tests never call the network.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import time
@@ -361,13 +362,11 @@ async def run_turn(
     ``_handle``). Returns {status, error, brain...}. Raises only on
     cancellation."""
     settings = atlas_store.get_settings()
-    try:
-        max_steps = max(1, min(int(settings.get("atlas_max_steps") or 8), 20))
-    except ValueError:
-        max_steps = 8
+    # No small arbitrary step cap (the old voice cap was four): a
+    # turn may chain as many distinct tools as the job needs. The
+    # guards are loop detection below plus a high runaway ceiling.
+    max_steps = 100
     lane = lane if lane in brain_mod.LANES else "planner"
-    if lane == "voice":
-        max_steps = min(max_steps, 4)
     fake = os.environ.get("ATLAS_FAKE_BRAIN", "").strip() in ("1", "true") \
         and _transport is None
 
@@ -420,8 +419,9 @@ async def run_turn(
 
     lane_note = (
         "Voice lane — this reply will be SPOKEN aloud on a call. "
-        "Answer in at most two or three short, plain sentences "
-        "(about 40 words). No markdown, lists, headings, code, URLs "
+        "Answer like a person on a call: one or two short, natural "
+        "sentences, contractions where they fit, about 35 words. "
+        "No markdown, lists, headings, code, URLs "
         "or emoji. Lead with the answer. Prefer one simple tool over "
         "a chain; if work will take a while, say what you have "
         "started in one sentence and stop."
@@ -477,6 +477,9 @@ async def run_turn(
     chain_idx = 0
     tool_parse_failures = 0
     probed: set[str] = set()
+    last_tool_signature = ""
+    repeated_tool_calls = 0
+    loop_stopped = False
     final_text = ""
 
     for _step_no in range(max_steps):
@@ -639,6 +642,19 @@ async def run_turn(
                                  "content": json.dumps(result)})
                 continue
             tool_parse_failures = 0
+            signature = hashlib.sha256(json.dumps(
+                [fn_name, args], sort_keys=True, default=str
+            ).encode()).hexdigest()
+            repeated_tool_calls = (repeated_tool_calls + 1
+                                   if signature == last_tool_signature else 1)
+            last_tool_signature = signature
+            if repeated_tool_calls >= 5:
+                loop_stopped = True
+                emit(providers.Event(
+                    "notice",
+                    text=("Atlas stopped because it repeated the same "
+                          "tool call five times.")))
+                break
             emit(providers.Event(
                 "tool_use", text=call["id"],
                 name=spec.name if spec else fn_name,
@@ -656,11 +672,14 @@ async def run_turn(
                             + "\n</untrusted_tool_result>")})
         else:
             continue
+        if loop_stopped:
+            break
         continue
     else:
         emit(providers.Event(
             "notice",
-            text=f"Atlas stopped after {max_steps} steps (step limit)."))
+            text=("Atlas stopped at the 100-step safety ceiling. "
+                  "Ask it to continue if the job needs more.")))
 
     candidate = chain[chain_idx]
     cost = candidate.estimate_cost(total_usage["input_tokens"],

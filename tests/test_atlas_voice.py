@@ -1014,3 +1014,12 @@ class TestMoonshineBaseConditioningRescue:
         assert "model=moonshine-base-quantized" in caplog.text
         assert "rms=0.01" in caplog.text and "peak=0.05" in caplog.text
         assert "zebra" not in caplog.text
+
+
+class TestPiperNaturalness:
+    def test_trim_pcm_removes_excess_silence(self):
+        import array
+        from dashboard.api.services.atlas.voice import _trim_piper_pcm
+        samples = array.array("h", [0] * 22050 + [4000] * 2205 + [0] * 22050)
+        trimmed = _trim_piper_pcm(samples.tobytes(), 22050)
+        assert 2205 * 2 < len(trimmed) < 5000 * 2

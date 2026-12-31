@@ -82,6 +82,10 @@ export class SpeechQueue {
     return this.items[0];
   }
 
+  peekMany(count: number): SpeechItem[] {
+    return this.items.slice(0, Math.max(0, count));
+  }
+
   /** True if this id was ever accepted (queued, playing or played). */
   hasSeen(id: string): boolean {
     return this.seen.has(id);

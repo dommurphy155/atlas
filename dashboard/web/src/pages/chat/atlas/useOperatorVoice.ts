@@ -558,15 +558,15 @@ async function runSpeechQueue(): Promise<void> {
     // Prefetch is keyed by sentence id: queue order can change
     // (announcement jumps ahead, filler dropped), and reusing a
     // fetch by position spoke the wrong sentence's audio.
-    let prefetch: { id: string; promise: Promise<SentenceAudio> } | null = null;
+    const prefetches = new Map<string, Promise<SentenceAudio>>();
     while (speechQueue.length && speechQueue.generation === generation) {
       const item = speechQueue.shift() as SpeechItem;
       const locked = providerLocks.get(item.group);
       let audio: SentenceAudio = { blob: null, error: "" };
       if (locked !== "device") {
-        audio = await (prefetch?.id === item.id
-          ? prefetch.promise
-          : fetchSentenceAudio(item.text));
+        audio = await (prefetches.get(item.id) ??
+          fetchSentenceAudio(item.text));
+        prefetches.delete(item.id);
         if (speechQueue.generation !== generation) return;
         // Server-locked reply + failed fetch (e.g. CSRF that a
         // refresh did not cure): retry the server once more
@@ -577,10 +577,14 @@ async function runSpeechQueue(): Promise<void> {
           if (speechQueue.generation !== generation) return;
         }
       }
-      prefetch = null;
-      const next = speechQueue.peek();
-      if (next && providerLocks.get(next.group) !== "device")
-        prefetch = { id: next.id, promise: fetchSentenceAudio(next.text) };
+      // Keep two chunks warming while this one plays. Piper is
+      // serial server-side, so this pipelines synthesis behind
+      // playback instead of exposing a gap between sentences.
+      for (const upcoming of speechQueue.peekMany(2)) {
+        if (providerLocks.get(upcoming.group) !== "device" &&
+            !prefetches.has(upcoming.id))
+          prefetches.set(upcoming.id, fetchSentenceAudio(upcoming.text));
+      }
 
       let outcome: PlaybackOutcome = "never-started";
       if (audio.blob) {

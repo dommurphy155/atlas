@@ -325,6 +325,41 @@ class TestLoop:
         assert actions[0]["decision"] == "allowed"
         assert actions[0]["tier"] == 0
 
+    def test_voice_can_chain_more_than_four_distinct_tools(
+            self, atlas_db, atlas_session, monkeypatch):
+        from dashboard.api.services.atlas import brain, loop
+        from dashboard.api.services.chat import runtime
+        script = [[_tool_chunk("atlas_agents_status", {"probe": i})]
+                  for i in range(6)]
+        script.append([_text_chunk("All six checks are done.")])
+        transport = _scripted_transport(script)
+        loop.set_transport(transport)
+        choice = brain.BrainChoice(lane="voice", policy="auto_free", chain=[_cand()])
+        monkeypatch.setattr(brain, "choose", lambda lane, pin="": choice)
+        try:
+            result = asyncio.run(runtime.send(atlas_session["id"], "check six things", lane="voice"))
+        finally:
+            loop.set_transport(None)
+        assert result["ok"], result
+        assert len(transport.calls) == 7
+
+    def test_same_tool_call_five_times_stops_loop(
+            self, atlas_db, atlas_session, monkeypatch):
+        from dashboard.api.services.atlas import brain, loop
+        from dashboard.api.services.chat import runtime, store as chat_store
+        transport = _scripted_transport([[_tool_chunk("atlas_agents_status", {})]])
+        loop.set_transport(transport)
+        choice = brain.BrainChoice(lane="voice", policy="auto_free", chain=[_cand()])
+        monkeypatch.setattr(brain, "choose", lambda lane, pin="": choice)
+        try:
+            result = asyncio.run(runtime.send(atlas_session["id"], "check agents", lane="voice"))
+        finally:
+            loop.set_transport(None)
+        assert result["ok"], result
+        assert len(transport.calls) == 5
+        events = chat_store.list_events(atlas_session["id"], limit=100)
+        assert any("repeated the same tool call five times" in (e.get("text") or "") for e in events)
+
     def test_paid_boundary_asks_and_denial_spends_nothing(
             self, atlas_db, atlas_session, monkeypatch):
         from dashboard.api.services.atlas import brain, loop

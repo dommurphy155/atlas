@@ -309,7 +309,24 @@ export function spokenText(text: string): string {
     .trim();
   // Folder-list dedupe: "the atlas folder, the atlas folder" once.
   out = out.replace(/\b(the [\w ]+? folder)(?:,\s*\1\b)+/gi, "$1");
-  return out;
+  // Conversational surface form. Piper reads formal uncontracted
+  // prose like a notice board; contractions and plain connectives
+  // are most of what makes the same voice sound human.
+  out = out
+    .replace(/\bI am\b/g, "I'm").replace(/\byou are\b/gi, "you're")
+    .replace(/\bwe are\b/gi, "we're").replace(/\bthey are\b/gi, "they're")
+    .replace(/\bit is\b/gi, "it's").replace(/\bthat is\b/gi, "that's")
+    .replace(/\bthere is\b/gi, "there's").replace(/\bhere is\b/gi, "here's")
+    .replace(/\bI have\b/g, "I've").replace(/\bwe have\b/gi, "we've")
+    .replace(/\byou have\b/gi, "you've").replace(/\bdo not\b/gi, "don't")
+    .replace(/\bdoes not\b/gi, "doesn't").replace(/\bdid not\b/gi, "didn't")
+    .replace(/\bcannot\b/gi, "can't").replace(/\bwill not\b/gi, "won't")
+    .replace(/\bI will\b/g, "I'll").replace(/\bwe will\b/gi, "we'll")
+    .replace(/\be\.g\./gi, "for example").replace(/\bi\.e\./gi, "that is")
+    .replace(/\betc\./gi, "and so on")
+    .replace(/^(?:done|complete|finished)[.!]\s+/i, "")
+    .replace(/\s+/g, " ").trim();
+  return out ? out[0].toUpperCase() + out.slice(1) : out;
 }
 
 /**
@@ -318,30 +335,40 @@ export function spokenText(text: string): string {
  * very long sentences are cut at clause boundaries so captions and
  * audio stay roughly in step.
  */
-export function sentenceChunks(text: string, maxLen = 220): string[] {
+export function sentenceChunks(text: string, maxLen = 150): string[] {
   const flat = spokenText(text);
   if (!flat) return [];
-  const sentences = flat.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [flat];
-  // First-audio latency: split a long first sentence at its first
-  // clause so TTS starts on a short chunk, not the whole sentence.
-  if (sentences.length && sentences[0].trim().length > 60) {
-    const first = sentences[0].trim();
-    const cut = first.indexOf(", ", 25);
-    if (cut > 0 && cut < 90) {
-      sentences.splice(0, 1, first.slice(0, cut + 1), first.slice(cut + 2));
-    }
-  }
-  const out: string[] = [];
-  for (const s of sentences) {
-    let rest = s.trim();
+  const sentences = (flat.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [flat])
+    .map((s) => s.trim()).filter(Boolean);
+  // First audio should arrive quickly, but not as a clipped
+  // fragment. Aim for a complete opening thought around 45-75
+  // characters; later chunks can carry a fuller breath.
+  const pieces: string[] = [];
+  for (const sentence of sentences) {
+    let rest = sentence;
     while (rest.length > maxLen) {
-      let cut = rest.lastIndexOf(", ", maxLen);
-      if (cut < maxLen * 0.4) cut = rest.lastIndexOf(" ", maxLen);
-      if (cut <= 0) cut = maxLen;
-      out.push(rest.slice(0, cut).trim());
-      rest = rest.slice(cut).replace(/^,\s*/, "").trim();
+      const limit = pieces.length === 0 ? 78 : maxLen;
+      let cut = rest.lastIndexOf(", ", limit);
+      if (cut < 38) cut = rest.lastIndexOf(" ", limit);
+      if (cut <= 0) cut = limit;
+      pieces.push(rest.slice(0, cut + (rest[cut] === "," ? 1 : 0)).trim());
+      rest = rest.slice(cut + 1).trim();
     }
-    if (rest) out.push(rest);
+    if (rest) pieces.push(rest);
+  }
+  // Merge tiny fragments into the previous breath. Separate Piper
+  // calls for "Done." / "It's ready." were a major robotic tell:
+  // every fragment got full sentence-final pitch and a browser gap.
+  const out: string[] = [];
+  for (const piece of pieces) {
+    const previous = out[out.length - 1];
+    const target = out.length === 0 ? 78 : maxLen;
+    if (previous && (previous.length < 42 || piece.length < 28) &&
+        previous.length + piece.length + 1 <= target) {
+      out[out.length - 1] = `${previous} ${piece}`;
+    } else {
+      out.push(piece);
+    }
   }
   return out.filter(Boolean);
 }

@@ -70,12 +70,13 @@ test("sentence chunks flatten markdown and bound length", () => {
   const chunks = op.sentenceChunks(
     "# Done\n\nClaude **finished** the fix. See `trail.ts` for details! " +
     "```\ncode here\n``` Anything else?");
-  assert.ok(chunks.length >= 2);
+  assert.ok(chunks.length >= 1);
   assert.ok(!chunks.join(" ").includes("**"));
   assert.ok(chunks.join(" ").includes("code block omitted"));
   const long = op.sentenceChunks("word ".repeat(120).trim() + ".");
   assert.ok(long.every((c) => c.length <= 230));
   assert.deepEqual(op.sentenceChunks("   "), []);
+  assert.deepEqual(op.sentenceChunks("Done. It is ready. You can play it now."), ["It's ready. You can play it now."]);
 });
 
 test("status card parse: pairs, objects, map, non-cards", () => {
@@ -524,7 +525,7 @@ test("voice wiring: single queue, provider lock, no rings, starfield", () => {
   // Started playback never falls back (British-then-robot repeat).
   assert.match(voice, /started \|\| el\.currentTime > 0/);
   // Prefetch keyed by sentence id, not queue position.
-  assert.match(voice, /prefetch\?\.id === item\.id/);
+  assert.match(voice, /prefetches\.get\(item\.id\)/); assert.match(voice, /peekMany\(2\)/);
   const conv = read("src/pages/chat/Conversation.tsx");
   assert.match(conv, /dedupeKey: `\$\{group\}@\$\{offset\}`/);
   assert.match(conv, /callCaptions\(/);

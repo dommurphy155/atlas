@@ -1509,37 +1509,92 @@ _piper_voice: Any = None
 _piper_voice_path_loaded = ""
 
 
-def _tts_piper_sync(text: str, voice_path: str,
-                    speed: float = 1.0) -> bytes:
+_piper_cache: dict[tuple[str, str, float], bytes] = {}
+_piper_cache_order: list[tuple[str, str, float]] = []
+
+
+def _load_piper_voice(voice_path: str) -> Any:
+    """Load Piper with bounded ONNX threads.
+
+    The library default lets ONNX Runtime use every core. On the
+    six-vCPU VPS that made a short sentence take 2.3-2.5s under
+    normal dashboard/agent load; two intra-op threads measured
+    roughly 0.5-0.8s for the same text. Sequential execution also
+    avoids thread churn between the tiny operators in this model.
+    """
+    try:
+        import json
+        import onnxruntime as ort
+        from piper import PiperVoice
+        from piper.config import PiperConfig
+        from piper.voice import ESPEAK_DATA_DIR
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 2
+        options.inter_op_num_threads = 1
+        options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        with open(voice_path + ".json", encoding="utf-8") as fh:
+            config = PiperConfig.from_dict(json.load(fh))
+        return PiperVoice(config=config, session=ort.InferenceSession(voice_path, sess_options=options, providers=["CPUExecutionProvider"]), espeak_data_dir=ESPEAK_DATA_DIR, download_dir=Path.cwd())
+    except Exception:
+        from piper import PiperVoice
+        return PiperVoice.load(voice_path)
+
+
+def _trim_piper_pcm(pcm: bytes, sample_rate: int) -> bytes:
+    """Trim excess edge silence and soften sample-boundary clicks."""
+    import array
+    samples = array.array("h")
+    samples.frombytes(pcm[:len(pcm) - (len(pcm) % 2)])
+    if not samples:
+        return b""
+    threshold = 260
+    first = next((i for i, v in enumerate(samples) if abs(v) > threshold), 0)
+    last = next((i for i in range(len(samples) - 1, -1, -1) if abs(samples[i]) > threshold), len(samples) - 1)
+    lead = int(sample_rate * 0.025); tail = int(sample_rate * 0.045)
+    samples = samples[max(0, first - lead):min(len(samples), last + tail + 1)]
+    fade = min(len(samples) // 2, int(sample_rate * 0.005))
+    for i in range(fade):
+        gain = i / max(1, fade)
+        samples[i] = int(samples[i] * gain)
+        samples[-1 - i] = int(samples[-1 - i] * gain)
+    return samples.tobytes()
+
+
+def _tts_piper_sync(text: str, voice_path: str, speed: float = 1.0) -> bytes:
     global _piper_voice, _piper_voice_path_loaded
+    cache_key = (text.strip(), voice_path, round(speed, 3))
     with _piper_lock:
+        cached = _piper_cache.get(cache_key)
+        if cached is not None:
+            return cached
         if _piper_voice is None or _piper_voice_path_loaded != voice_path:
-            from piper import PiperVoice
-            _piper_voice = PiperVoice.load(voice_path)
+            _piper_voice = _load_piper_voice(voice_path)
             _piper_voice_path_loaded = voice_path
         voice = _piper_voice
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)
-            wf.setframerate(voice.config.sample_rate)
-            # Sentence by sentence: Piper's first chunk for one long
-            # sentence measured 1.5-3.4s; short sentences ~0.5s.
-            # Piper length_scale is inverse speed (>1 = slower).
+            wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(voice.config.sample_rate)
+            # Conversational prosody: slightly brisker than stock,
+            # less pitch/duration noise, headroom below clipping.
             syn_config = None
-            if speed != 1.0:
-                try:
-                    from piper import SynthesisConfig
-                    syn_config = SynthesisConfig(length_scale=1.0 / speed)
-                except Exception:  # noqa: BLE001 — older piper-tts
-                    syn_config = None
-            for sentence in _sentences(text):
-                chunks = (voice.synthesize(sentence, syn_config=syn_config)
-                          if syn_config is not None
-                          else voice.synthesize(sentence))
-                for chunk in chunks:
-                    wf.writeframes(chunk.audio_int16_bytes)
-        return buf.getvalue()
+            try:
+                from piper import SynthesisConfig
+                syn_config = SynthesisConfig(length_scale=0.94 / max(0.5, speed), noise_scale=0.58, noise_w_scale=0.72, volume=0.92)
+            except Exception:
+                syn_config = None
+            sentences = _sentences(text)
+            for index, sentence in enumerate(sentences):
+                chunks = voice.synthesize(sentence, syn_config=syn_config) if syn_config is not None else voice.synthesize(sentence)
+                pcm = b"".join(chunk.audio_int16_bytes for chunk in chunks)
+                wf.writeframes(_trim_piper_pcm(pcm, voice.config.sample_rate))
+                if index + 1 < len(sentences):
+                    wf.writeframes(b"\x00\x00" * int(voice.config.sample_rate * 0.09))
+        audio = buf.getvalue()
+        _piper_cache[cache_key] = audio; _piper_cache_order.append(cache_key)
+        while len(_piper_cache_order) > 48:
+            _piper_cache.pop(_piper_cache_order.pop(0), None)
+        return audio
 
 
 def _kokoro_paths(settings: dict[str, str] | None = None) -> tuple[str, str] | None:
