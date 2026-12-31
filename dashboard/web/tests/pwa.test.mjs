@@ -43,6 +43,20 @@ test("icons are valid PNGs at their declared sizes", () => {
   }
 });
 
+test("icon cache-bust ?v= agrees across index, manifest and sw precache", () => {
+  // One version everywhere: bumping only some of these is how a new
+  // icon ships but iOS/Android keep serving the old cached one. The
+  // sw.js precache entries must carry it too — that also changes
+  // sw.js bytes, so an icon-only deploy still triggers a worker
+  // update even when the bundle-hash build id is unchanged.
+  const versions = new Set();
+  for (const src of [read("index.html"), read("public/manifest.webmanifest"),
+                     read("public/sw.js")])
+    for (const m of src.matchAll(/(?:manifest\.webmanifest|favicon\.ico|icons\/[\w-]+\.png)\?v=(\d+)/g))
+      versions.add(m[1]);
+  assert.equal(versions.size, 1, [...versions].join(","));
+});
+
 test("service worker: api network-only, versioned cache, offline fallback", () => {
   const sw = read("public/sw.js");
   assert.match(sw, /isApiPath\(url\.pathname\)\) return;/);
