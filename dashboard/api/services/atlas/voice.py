@@ -945,10 +945,60 @@ def _fuzzy_agent_names(text: str) -> str:
     return "".join(tokens)
 
 
+def _dedupe_repeated_segments(text: str) -> str:
+    """Collapse repeated STT/SR segments in one command.
+
+    Mirrors dedupeRepeatedSegments in operator.ts: immediate
+    >=2-word repeats collapse; a short leading fragment whose
+    phrase recurs inside a longer revision ("get Claude get
+    Claude go and get Claude to read the Atlas folder",
+    2026-12-31) is dropped for the fuller revision. Single-word
+    and distant repeats are left alone."""
+    words = (text or "").split()
+    def norm(w: str) -> str:
+        return re.sub(r"[^a-z0-9']", "", w.lower())
+    def phrase(i: int, n: int) -> str:
+        return " ".join(norm(w) for w in words[i:i + n])
+    changed = True
+    while changed:
+        changed = False
+        for n in range(min(6, len(words) // 2), 1, -1):
+            hit = next((i for i in range(len(words) - 2 * n + 1)
+                        if phrase(i, n) and phrase(i, n) == phrase(i + n, n)),
+                       None)
+            if hit is not None:
+                words = words[:hit + n] + words[hit + 2 * n:]
+                changed = True
+                break
+        if changed:
+            continue
+        for n in range(min(4, len(words)), 1, -1):
+            head = phrase(0, n)
+            if not head:
+                continue
+            for j in range(1, min(8, len(words) - n) + 1):
+                if phrase(j, n) == head and len(words) > j + n:
+                    lead = words[max(n, j - 2):j]
+                    keep = lead if " ".join(map(norm, lead)) in (
+                        "go and", "go", "and", "please", "now") else []
+                    words = keep + words[j:]
+                    changed = True
+                    break
+            if changed:
+                break
+    return " ".join(words)
+
+
 def _correct_agent_names(text: str) -> str:
     for pattern, replacement in _AGENT_NAME_FIXES:
         text = re.sub(pattern, replacement, text, flags=re.IGNORECASE)
-    return _fuzzy_agent_names(text)
+    # "read the art folder" = Atlas folder misheard, folder-verb
+    # context only (wake dogfood 2026-12-31).
+    text = re.sub(
+        r"\b(read|check|open|look at|look in|review|scan|in|from)"
+        r"\s+(?:the\s+)?art\s+folder\b",
+        r"\1 the Atlas folder", text, flags=re.IGNORECASE)
+    return _dedupe_repeated_segments(_fuzzy_agent_names(text))
 
 
 def _log_stt(provider: str, model: str, started: float, partial: bool,

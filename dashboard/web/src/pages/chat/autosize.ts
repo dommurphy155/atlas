@@ -10,7 +10,25 @@ import { useLayoutEffect, type RefObject } from "react";
  * only ran when the value changed.
  *
  * Instead measure a hidden mirror with the same styles/width/value and
- * only touch the live element's height when it actually changes. */
+ * only touch the live element's height when it actually changes.
+ *
+ * 2026-12-31 dogfood ("Hi" with the caret on a phantom line below,
+ * iPad PWA, keyboard up): the mirror alone was not enough.
+ *  - getComputedStyle().font shorthand is empty/unreliable in
+ *    Safari, so the mirror could measure in the wrong face/weight.
+ *    Copy every font property individually.
+ *  - Mirror width was clientWidth (content+padding, no border /
+ *    scrollbar); the live box is border-box, so measure the
+ *    border-box width the mirror must wrap inside.
+ *  - A hidden/narrow pane (split view, sidebar animating) measured
+ *    at ~0 width, wrapped "Hi" onto two lines and pinned that
+ *    height. Skip implausibly narrow measurements; the
+ *    ResizeObserver re-fits when the pane reaches real width.
+ *  - Heights are quantised to whole line boxes: one line of text
+ *    is exactly one line tall, never a fractional/phantom second
+ *    line for iOS to paint the caret into. While the text stays
+ *    on one line the height style is not touched at all. */
+
 export function measureTextareaHeight(el: HTMLTextAreaElement): number {
   const cs = getComputedStyle(el);
   const mirror = document.createElement("textarea");
@@ -18,25 +36,35 @@ export function measureTextareaHeight(el: HTMLTextAreaElement): number {
   mirror.rows = 1;
   mirror.setAttribute("aria-hidden", "true");
   mirror.tabIndex = -1;
+  const width = el.getBoundingClientRect().width || el.clientWidth;
   mirror.style.cssText = [
     "position:absolute",
     "visibility:hidden",
     "pointer-events:none",
     "left:-9999px",
     "top:0",
-    `width:${el.clientWidth}px`,
+    `width:${width}px`,
     "height:auto",
     "min-height:0",
     "max-height:none",
     `padding:${cs.padding}`,
     `border:${cs.border}`,
     `box-sizing:${cs.boxSizing}`,
-    `font:${cs.font}`,
+    `font-family:${cs.fontFamily}`,
     `font-size:${cs.fontSize}`,
+    `font-weight:${cs.fontWeight}`,
+    `font-style:${cs.fontStyle}`,
+    `font-variant:${cs.fontVariant}`,
+    `font-stretch:${cs.fontStretch}`,
     `line-height:${cs.lineHeight}`,
     `letter-spacing:${cs.letterSpacing}`,
+    `text-transform:${cs.textTransform}`,
+    `text-indent:${cs.textIndent}`,
+    `direction:${cs.direction}`,
     `white-space:${cs.whiteSpace}`,
     `word-break:${cs.wordBreak}`,
+    `overflow-wrap:${cs.overflowWrap}`,
+    `tab-size:${cs.tabSize}`,
     "overflow:hidden",
     "resize:none",
   ].join(";");
@@ -44,6 +72,21 @@ export function measureTextareaHeight(el: HTMLTextAreaElement): number {
   const height = mirror.scrollHeight;
   mirror.remove();
   return height;
+}
+
+/** Whole-line height for measured content: lines * lineHeight +
+ *  vertical padding, clamped to [min, max]. Pure, unit-pinned. */
+export function quantiseComposerHeight(
+  content: number,
+  lineHeight: number,
+  padY: number,
+  min: number,
+  max: number,
+): number {
+  if (!(lineHeight > 0)) return Math.max(min, Math.min(content, max));
+  const lines = Math.max(1, Math.round((content - padY) / lineHeight));
+  const whole = lines * lineHeight + padY;
+  return Math.max(min, Math.min(whole, max));
 }
 
 export function useAutosizeTextarea(
@@ -56,14 +99,26 @@ export function useAutosizeTextarea(
     if (!el) return;
     let raf = 0;
     const fit = () => {
-      const max = parseFloat(getComputedStyle(el).maxHeight) || 168;
-      const min = parseFloat(getComputedStyle(el).minHeight) || 0;
+      // Hidden / mid-animation pane: a near-zero width wraps even
+      // "Hi" onto a phantom second line. Keep the current height;
+      // ResizeObserver below re-fits at real width.
+      if (el.getBoundingClientRect().width < 40) return;
+      const cs = getComputedStyle(el);
+      const max = parseFloat(cs.maxHeight) || 168;
+      const min = parseFloat(cs.minHeight) || 0;
+      const lineHeight = parseFloat(cs.lineHeight) || 0;
+      const padY =
+        (parseFloat(cs.paddingTop) || 0) +
+        (parseFloat(cs.paddingBottom) || 0);
       const content = measureTextareaHeight(el);
-      const next = Math.max(min, Math.min(content, max));
+      const next = quantiseComposerHeight(
+        content, lineHeight, padY, min, max);
       if (Math.abs(el.clientHeight - next) > 0.5) {
         el.style.height = `${next}px`;
       }
       el.style.overflowY = content > max ? "auto" : "hidden";
+      // One-line content must never sit scrolled: a stale scrollTop
+      // is the other half of the detached-caret paint on iOS.
       if (content <= max && el.scrollTop !== 0) el.scrollTop = 0;
     };
     fit();
@@ -77,10 +132,18 @@ export function useAutosizeTextarea(
     window.addEventListener("resize", schedule);
     window.visualViewport?.addEventListener("resize", schedule);
     document.fonts?.ready.then(schedule).catch(() => {});
+    // Split-pane drag / sidebar collapse changes width without a
+    // window or visualViewport resize.
+    let ro: ResizeObserver | null = null;
+    try {
+      ro = new ResizeObserver(schedule);
+      if (el.parentElement) ro.observe(el.parentElement);
+    } catch { /* older browser: resize listeners above still run */ }
     return () => {
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", schedule);
       window.visualViewport?.removeEventListener("resize", schedule);
+      ro?.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ref, value, ...extraDeps]);
