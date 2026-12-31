@@ -240,15 +240,33 @@ def _db_ok() -> bool:
         return False
 
 
+# version_info shells out to git three times (~31ms) and the System page
+# polls it; commit/branch/dirty cannot change faster than a human can
+# edit, so a 10s TTL is invisible in practice. apply_update() invalidates
+# explicitly so a just-applied update never shows the old commit.
+_VERSION_CACHE: dict[str, Any] = {"at": 0.0, "value": None}
+_VERSION_TTL_SECONDS = 10.0
+
+
+def _reset_version_cache() -> None:
+    _VERSION_CACHE.update({"at": 0.0, "value": None})
+
+
 def version_info() -> dict[str, Any]:
+    now = time.monotonic()
+    cached = _VERSION_CACHE.get("value")
+    if cached is not None and now - _VERSION_CACHE["at"] < _VERSION_TTL_SECONDS:
+        return dict(cached)
     rc, out = _run(["git", "-C", str(ATLAS_ROOT), "log", "-1", "--format=%h %s"])
     branch = _run(["git", "-C", str(ATLAS_ROOT), "rev-parse", "--abbrev-ref", "HEAD"])[1]
-    return {
+    value = {
         "dashboard": VERSION,
         "commit": out if rc == 0 else "unknown",
         "branch": branch,
         "dirty": bool(_run(["git", "-C", str(ATLAS_ROOT), "status", "--porcelain"])[1]),
     }
+    _VERSION_CACHE.update({"at": now, "value": value})
+    return dict(value)
 
 
 _UPDATES_CACHE: dict[str, Any] = {"at": 0.0, "value": None}
@@ -452,7 +470,9 @@ def apply_update() -> dict[str, Any]:
     Never restarts the proxy — the updater deliberately leaves that to the
     operator, and so does this.
     """
-    return run_cli("update", timeout=900)
+    result = run_cli("update", timeout=900)
+    _reset_version_cache()
+    return result
 
 
 def change_port(new_port: int) -> dict[str, Any]:

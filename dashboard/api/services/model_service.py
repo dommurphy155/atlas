@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import socket
 import sys
+import threading
+import time
 from typing import Any
 from collections.abc import Iterable
 from urllib.parse import urlparse
@@ -108,6 +111,45 @@ def _ctx(n: int) -> str:
     return str(n)
 
 
+# Memoised catalogue() results, keyed by the on-disk cache files'
+# identity (mtime_ns + size of data and meta) and expiring with the
+# cache TTL. Without this every operator turn, picker open and
+# attachment check re-parsed the multi-MB catalogue JSON and
+# re-serialised every model (tens of ms each). A rewrite of either
+# cache file (refresh, CLI switch, another process) changes the stamp
+# and forces a recompute; refresh=True always recomputes. Providers
+# with no cache file (local, inferaft) are never memoised. Returned
+# dicts are copies with a fresh models list; the per-model dicts are
+# shared with the memo and must be treated as read-only.
+_CATALOGUE_MEMO: dict[tuple, tuple[tuple, float, dict[str, Any]]] = {}
+_CATALOGUE_MEMO_LOCK = threading.Lock()
+
+
+def _reset_catalogue_memo() -> None:
+    with _CATALOGUE_MEMO_LOCK:
+        _CATALOGUE_MEMO.clear()
+
+
+def _catalogue_stamp(m, slug: str) -> tuple[tuple, float] | None:
+    """(stamp, expires_at) for a provider's cache files, or None."""
+    cache_path = getattr(m, "_cache_path", None)
+    meta_path_fn = getattr(m, "_cache_meta_path", None)
+    if cache_path is None or meta_path_fn is None:
+        return None
+    try:
+        path, meta_path = cache_path(ATLAS_ROOT, slug), meta_path_fn(ATLAS_ROOT, slug)
+        a, b = path.stat(), meta_path.stat()
+        meta = json.loads(meta_path.read_text())
+        expires = float(meta.get("fetched_at", 0)) + m.CACHE_TTL_SECONDS
+    except Exception:  # noqa: BLE001 — no usable cache files, no memo
+        return None
+    return (a.st_mtime_ns, a.st_size, b.st_mtime_ns, b.st_size), expires
+
+
+def _catalogue_copy(result: dict[str, Any]) -> dict[str, Any]:
+    return {**result, "models": list(result.get("models") or [])}
+
+
 def catalogue(provider: str, refresh: bool = False,
               free_only: bool = True) -> dict[str, Any]:
     """Models for a provider, from the CLI's cache (or refetched on request).
@@ -120,6 +162,17 @@ def catalogue(provider: str, refresh: bool = False,
     if slug not in {p.key for p in m.PROVIDER_MENU}:
         return {"ok": False, "error": f"Unknown provider: {provider}",
                 "models": [], "provider": slug}
+
+    memo_key = (str(ATLAS_ROOT), slug, free_only)
+    if not refresh:
+        stamped = _catalogue_stamp(m, slug)
+        if stamped is not None:
+            stamp, expires = stamped
+            with _CATALOGUE_MEMO_LOCK:
+                hit = _CATALOGUE_MEMO.get(memo_key)
+            if hit is not None and hit[0] == stamp and time.time() < expires:
+                # Served from cache, whatever the storing call fetched.
+                return {**_catalogue_copy(hit[2]), "source": "cache"}
 
     ttl = 0 if refresh else m.CACHE_TTL_SECONDS
     try:
@@ -168,7 +221,7 @@ def catalogue(provider: str, refresh: bool = False,
         models = [x for x in models if x.id != "default"]
     items = [_serialise(x) for x in models]
     menu = next((p for p in m.PROVIDER_MENU if p.key == slug), None)
-    return {
+    result = {
         "ok": True,
         "provider": slug,
         "tier": getattr(menu, "tier", "") if menu else "",
@@ -178,6 +231,17 @@ def catalogue(provider: str, refresh: bool = False,
         "free_only": free_only,
         "source": "cache" if ttl else "live",
     }
+    # Memoise against the cache files as they stand after any refetch
+    # above (save_cache rewrote them), so the next call can hit.
+    stamped = _catalogue_stamp(m, slug)
+    if stamped is not None:
+        stamp, expires = stamped
+        if time.time() < expires:
+            with _CATALOGUE_MEMO_LOCK:
+                if len(_CATALOGUE_MEMO) > 64:
+                    _CATALOGUE_MEMO.clear()
+                _CATALOGUE_MEMO[memo_key] = (stamp, expires, result)
+    return _catalogue_copy(result)
 
 
 # ---------------------------------------------------------------------------

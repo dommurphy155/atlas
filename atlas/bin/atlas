@@ -59,10 +59,16 @@ SERVICE_NAME = os.environ.get("ATLAS_SERVICE_NAME", "atlas-proxy.service")
 # Bootstrap: self-install rich into repo-local venv on first run
 # ---------------------------------------------------------------------------
 def _bootstrap() -> None:
+    # Presence check WITHOUT importing rich: importing it costs ~70ms on
+    # every invocation, and most commands (piped output, dispatch to a
+    # sibling module, the Rust TUI) never need it — _LazyConsole imports
+    # it on first real use. A missing rich still installs + re-execs
+    # here, before any command runs, exactly as before.
+    import importlib.util
     try:
-        import rich  # noqa: F401
-        return
-    except ImportError:
+        if importlib.util.find_spec("rich") is not None:
+            return
+    except (ImportError, ValueError):
         pass
 
     if not VENV_PY.exists():
@@ -85,14 +91,6 @@ def _bootstrap() -> None:
 if __name__ == "__main__" and __package__ in (None, ""):
     _bootstrap()
 
-from rich import box
-from rich.console import Console
-from rich.panel import Panel
-from rich.table import Table
-from rich.progress import Progress, SpinnerColumn, TextColumn
-from rich.prompt import Prompt, Confirm
-from rich.text import Text
-
 def _want_force_color() -> bool:
     """Colours on a real TTY, or when explicitly forced (FORCE_COLOR/ATLAS_FORCE_COLOR clamp)."""
     if os.environ.get("NO_COLOR"):
@@ -102,10 +100,77 @@ def _want_force_color() -> bool:
     return bool(forced and forced != "0")
 
 
-CONSOLE = Console(force_terminal=_want_force_color() or None, highlight=False)
+# Rich is imported lazily (see _bootstrap): ~70ms of import that piped
+# invocations never need. _LazyConsole.print has a plain-text fast path
+# for the case Rich itself renders as plain text — not a terminal (or
+# NO_COLOR), no forced colour, a single string whose known markup tags
+# strip cleanly and whose lines fit the width Rich would use (80 when
+# piped, COLUMNS honoured, never wider than 80 piped). Anything else —
+# tables, panels, long lines Rich would wrap, tabs, unknown markup,
+# a real colour terminal — imports Rich and delegates, byte-identical
+# to the old eager behaviour.
+import re as _re
+import unicodedata as _unicodedata
+
+_MARKUP_TAG = _re.compile(
+    r"\[/?(?:green|cyan|yellow|red|bold|dim|underline|bold underline)\]")
+
+
+def _plain_text(text: str, width: int) -> str | None:
+    """Markup-stripped text if Rich would print it verbatim, else None."""
+    if "\\\\" in text or "\t" in text or "\r" in text:
+        return None
+    if any(ord(c) < 0x20 and c != "\n" for c in text):
+        return None
+    stripped = _MARKUP_TAG.sub("", text.replace("\\[", "\x00"))
+    if "[" in stripped:
+        return None  # unknown markup: let Rich parse (or error) as before
+    stripped = stripped.replace("\x00", "[")
+    for line in stripped.split("\n"):
+        w = sum(2 if _unicodedata.east_asian_width(c) in ("W", "F")
+                else 0 if _unicodedata.combining(c) else 1 for c in line)
+        if w > width:
+            return None  # Rich would wrap; delegate for identical output
+    return stripped
+
+
+class _LazyConsole:
+    def __init__(self, *, stderr: bool = False):
+        self._stderr = stderr
+        self._real = None
+
+    def _console(self):
+        if self._real is None:
+            from rich.console import Console
+            self._real = Console(
+                stderr=self._stderr,
+                force_terminal=_want_force_color() or None, highlight=False)
+        return self._real
+
+    def print(self, *objects, **kwargs) -> None:
+        if not kwargs and len(objects) <= 1 and (
+                not objects or isinstance(objects[0], str)):
+            stream = sys.stderr if self._stderr else sys.stdout
+            is_tty = bool(getattr(stream, "isatty", lambda: False)())
+            if not _want_force_color() and os.environ.get("TERM") != "dumb" \
+                    and (not is_tty or os.environ.get("NO_COLOR")):
+                width = shutil.get_terminal_size((80, 25)).columns
+                if not is_tty:
+                    width = min(width, 80)
+                plain = _plain_text(objects[0] if objects else "", width)
+                if plain is not None:
+                    print(plain, file=stream)
+                    return
+        self._console().print(*objects, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._console(), name)
+
+
+CONSOLE = _LazyConsole()
 # Errors go to stderr so stdout stays machine-readable (status/config are
 # routinely piped). Same styling/color policy as CONSOLE.
-ERR_CONSOLE = Console(stderr=True, force_terminal=_want_force_color() or None, highlight=False)
+ERR_CONSOLE = _LazyConsole(stderr=True)
 def _quiet_proxy_config_import():
     """Import proxy.config without its import-time INFO log polluting stdout.
 
@@ -277,8 +342,10 @@ def service_action(action: str) -> bool:
         ok, msg = rt.status()
     else:
         ok, msg = False, f"unknown action: {action}"
-    from rich.markup import escape as _esc
-    CONSOLE.print((_c('green', 'OK') if ok else _c('red', 'ERR')) + f": {_esc(msg)}")
+    # rich.markup.escape equivalent for our markup: escape every "[" so
+    # msg can never be parsed as a tag (avoids importing rich here).
+    _esc = msg.replace("[", "\\[")
+    CONSOLE.print((_c('green', 'OK') if ok else _c('red', 'ERR')) + f": {_esc}")
     return ok
 
 
@@ -444,6 +511,8 @@ def cmd_status(args) -> int:
     rt = _current_runtime()
     running, msg = rt.status()
 
+    from rich import box
+    from rich.table import Table
     table = Table(box=box.SIMPLE, show_header=False)
     table.add_column(style="bold", width=18)
     table.add_column()
@@ -605,6 +674,8 @@ def cmd_config(args) -> int:
         ERR_CONSOLE.print(red(f"ERR: could not import proxy.config: {e}"))
         return 1
 
+    from rich import box
+    from rich.table import Table
     table = Table(box=box.SIMPLE, show_header=False, title=f"resolved at {time.strftime('%H:%M:%S')}")
     table.add_column(style="bold", width=22)
     table.add_column()
@@ -1210,6 +1281,8 @@ examples:
 
 def main() -> int:
     if len(sys.argv) == 1 or sys.argv[1] in ("-h", "--help", "help"):
+        from rich import box
+        from rich.panel import Panel
         CONSOLE.print(Panel(HELP_TEXT, border_style="cyan", box=box.ROUNDED))
         return 0
 
@@ -1235,6 +1308,7 @@ def main() -> int:
         if _suggestion:
             ERR_CONSOLE.print(yellow(f"Unknown command '{_first}' — did you mean '{_suggestion}'?"))
             try:
+                from rich.prompt import Confirm
                 _run_it = Confirm.ask("Run it?", default=True)
             except (EOFError, KeyboardInterrupt):
                 _run_it = False
