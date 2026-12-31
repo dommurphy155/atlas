@@ -66,7 +66,9 @@ export default function Live({ go }: { go: (p: string) => void }) {
   useLiveSocket((topic, data) => {
     if (topic === "live") {
       const live = data as import("../lib/useLiveSocket").LiveTopicPayload;
-      setD(live);
+      // A frame without proxy state must never erase the last known
+      // one (that read as a false "proxy down" every tick).
+      setD((prev) => ({ ...live, proxy: live.proxy ?? prev?.proxy }));
       setErrs(live.errors || []);
       setErr("");
     }
@@ -93,7 +95,7 @@ export default function Live({ go }: { go: (p: string) => void }) {
         .some((v) => (v || "").toLowerCase().includes(s)),
     );
   }
-  const p = d.proxy || {};
+  const p = d.proxy ?? ({} as Partial<NonNullable<LiveData["proxy"]>>);
   const summary = d.summary || {};
   // Dead columns: when every row is provider-unknown / key #0 (older
   // log lines), drop the columns instead of repeating the lie.
@@ -101,7 +103,9 @@ export default function Live({ go }: { go: (p: string) => void }) {
   const showProvider = allReqs.some((r) => r.provider && r.provider !== "unknown");
   const showKey = allReqs.some((r) => r.key_index != null && r.key_index !== 0);
   const newest = allReqs.reduce((m, r) => Math.max(m, r.ts || 0), 0);
-  const stale = !p.reachable || (newest > 0 && Date.now() / 1000 - newest > 900);
+  const proxyKnown = typeof p.reachable === "boolean";
+  const stale = p.reachable === false || !!p.stale ||
+    (newest > 0 && Date.now() / 1000 - newest > 900);
 
   return (
     <>
@@ -113,16 +117,22 @@ export default function Live({ go }: { go: (p: string) => void }) {
 
       {stale && (
         <div className="hint" role="status" style={{ marginBottom: 10 }}>
-          {p.reachable ? "No recent requests." : "Proxy is down — this is history from the log, not live traffic."}
+          {p.stale
+            ? "Proxy probe just failed — showing the last good state while Atlas re-checks."
+            : p.reachable
+              ? "No recent requests."
+              : proxyKnown
+                ? "Proxy is down — this is history from the log, not live traffic."
+                : "Proxy state unknown yet — waiting for the first check."}
           {newest ? ` Newest request ${relTime(newest)} (${shortDate(newest)}).` : ""}
         </div>
       )}
       <div className="strip">
         {[
           ["In flight", fmt(p.keys?.in_flight)],
-          ["Keys healthy", p.reachable ? `${fmt(p.keys?.healthy)}/${fmt(p.keys?.total)}` : "unknown — proxy down"],
+          ["Keys healthy", p.reachable ? `${fmt(p.keys?.healthy)}/${fmt(p.keys?.total)}` : proxyKnown ? "unknown — proxy down" : "unknown yet"],
           ["Avg latency (log window)", secs(summary.avg_latency_ms)],
-          ["Proxy", p.reachable ? "reachable" : "down"],
+          ["Proxy", p.stale ? "re-checking…" : p.reachable ? "reachable" : proxyKnown ? "down" : "unknown"],
         ].map(([l, v]) => (
           <div className="strip-item" key={l}>
             <div className="strip-label">{l}</div>

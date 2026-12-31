@@ -7,6 +7,7 @@ import {
   LoadError,
 } from "../components/ui";
 import { useToast } from "../components/Toast";
+import { flattenResolved } from "../lib/resolvedConfig";
 
 /* Plain-English labels: the env key stays visible (it is what lands in
    .env) but nobody should need to decode FORCE_DEFAULT_MODEL cold. */
@@ -41,6 +42,9 @@ const RESOLVED_LABELS: Record<string, string> = {
   max_concurrent_per_key: "Concurrent requests per key",
   cooldown_base_seconds: "Key cooldown (seconds)",
   suspend_seconds: "Key suspension (seconds)",
+  local: "Local models",
+  tier: "Tier",
+  category: "Category",
 };
 
 export default function Config() {
@@ -220,17 +224,17 @@ export default function Config() {
         <div className="table-wrap">
         <table className="table kv-table">
           <tbody>
-            {Object.entries(d.resolved || {}).map(([k, v]) => (
-              <tr key={k}>
-                <td style={{ color: "var(--text-3)", width: 280 }}>
+            {flattenResolved(d.resolved || {}, RESOLVED_LABELS).map((row) => (
+              <tr key={row.key}>
+                <td style={{ color: "var(--text-3)", width: 280, paddingLeft: 12 + row.depth * 14 }}>
                   {d.proxy?.reachable
-                    ? (RESOLVED_LABELS[k] || k.replace(/_/g, " "))
-                    : (RESOLVED_LABELS[k] || k.replace(/_/g, " "))
+                    ? row.label
+                    : row.label
                         .replace(" (live)", "").replace(" (running proxy)", "")
                         .replace("Listening on", "Will listen on")}
                 </td>
-                <td className="mono" style={{ fontSize: 12 }}>
-                  {typeof v === "boolean" ? (v ? "yes" : "no") : String(v)}
+                <td className="mono" style={{ fontSize: 12, overflowWrap: "anywhere" }}>
+                  {row.value}
                 </td>
               </tr>
             ))}

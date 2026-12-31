@@ -9,6 +9,7 @@ from ..http_cache import cached_json
 from ..deps import (
     client_ip,
     rate_limit,
+    rate_limit_memory,
     require_csrf,
     require_session,
 )
@@ -28,7 +29,7 @@ router = APIRouter(prefix="/api", tags=["system"])
 @router.get("/overview")
 def overview(request: Request):
     require_session(request)
-    rate_limit(request, 120, window=60)
+    rate_limit_memory(request, 600, window=60)  # 5s poll x 4 panes + refresh bursts
     log_service.poll()
     live = proxy_client.live_summary()
     cfg = config_service.resolved()
@@ -76,7 +77,7 @@ def overview(request: Request):
 @router.get("/system/status")
 def system_status(request: Request) -> dict:
     require_session(request)
-    rate_limit(request, 120, window=60)
+    rate_limit_memory(request, 300, window=60)  # Overview secondary + System panes
     unit = system_service.proxy_unit_status()
     return {
         "runtime": runtime_service.status(),

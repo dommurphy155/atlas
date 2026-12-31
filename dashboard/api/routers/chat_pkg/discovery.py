@@ -45,7 +45,7 @@ def _agents_cache_clear() -> None:
 @router.get("/agents")
 def agents(request: Request):
     require_session(request)
-    rate_limit_memory(request, 60, window=60)
+    rate_limit_memory(request, 240, window=60)  # 15s poll x 4 panes + switches
     global _agents_cache
     now = time.monotonic()
     with _agents_lock:

@@ -24,14 +24,21 @@ router = APIRouter(prefix="/api", tags=["security"])
 def security_overview(request: Request) -> dict:
     require_session(request)
     rate_limit(request, 30, window=60)
-    chain_ok, broken_at, chain_state = security.verify_audit_chain()
+    chain = security.verify_audit_chain_detail()
     return {
         "sessions": security.list_sessions(),
         "audit": security.recent_audit(60),
         "current": security.session_digest_prefix(request.cookies.get(SESSION_COOKIE, "")),
-        "audit_chain_ok": chain_ok,
-        "audit_chain_state": chain_state,
-        "audit_chain_broken_at": broken_at if not chain_ok else None,
+        "audit_chain_ok": chain["ok"],
+        "audit_chain_state": chain["state"],
+        # legacy_unkeyed is not a break: no broken_at, but the
+        # unverifiable prefix is named so the UI can say so plainly.
+        "audit_chain_broken_at": (
+            chain["broken_at"]
+            if not chain["ok"] and chain["state"] == "broken" else None),
+        "audit_chain_verified_from": chain["verified_from"],
+        "audit_chain_legacy_until": chain["legacy_until"],
+        "audit_chain_unkeyed_count": chain["unkeyed_count"],
     }
 
 
@@ -135,9 +142,15 @@ def logout_all(request: Request) -> dict:
 def audit_verify(request: Request) -> dict:
     require_session(request)
     rate_limit(request, 10, window=60)
-    ok, broken_at, state = security.verify_audit_chain()
+    chain = security.verify_audit_chain_detail()
     return {
-        "ok": ok,
-        "state": state,
-        "broken_at": broken_at if not ok else None,
+        "ok": chain["ok"],
+        "state": chain["state"],
+        "broken_at": (chain["broken_at"]
+                      if not chain["ok"] and chain["state"] == "broken"
+                      else None),
+        "verified_from": chain["verified_from"],
+        "legacy_until": chain["legacy_until"],
+        "unkeyed_count": chain["unkeyed_count"],
+        "rows": chain["rows"],
     }

@@ -299,6 +299,18 @@ def rate_limit_memory(request: Request, limit: int,
             for stale in [k for k, v in _memory_buckets.items()
                           if v[0] < window_start - window]:
                 _memory_buckets.pop(stale, None)
+            # Hard bound (lane I): stale-pruning alone left the dict
+            # unbounded inside one window (many IPs x routes). Evict
+            # oldest-window buckets until back under the cap; an
+            # evicted bucket simply restarts its count, which is the
+            # right trade against unbounded memory in a long-lived
+            # single process.
+            while len(_memory_buckets) > 512:
+                oldest = min(_memory_buckets,
+                             key=lambda k: _memory_buckets[k][0])
+                if oldest == key:
+                    break
+                _memory_buckets.pop(oldest, None)
     if count > limit:
         raise HTTPException(
             status_code=429, detail="Rate limit exceeded. Try again later.",

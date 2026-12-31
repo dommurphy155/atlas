@@ -488,7 +488,7 @@ def get_session(sid: str, owner: str = "") -> dict[str, Any] | None:
     An empty owner keeps the unscoped read for internal callers (discovery,
     the agent runtime) that already hold a session id.
     """
-    with db.connect() as conn:
+    with db.read_connect() as conn:
         row = conn.execute("SELECT * FROM chat_session WHERE id=?", (sid,)).fetchone()
     if not row:
         return None
@@ -837,7 +837,7 @@ def truncate_from(session_id: str, message_id: str) -> dict[str, Any] | None:
 def list_messages(session_id: str, limit: int = 0) -> list[dict[str, Any]]:
     """Messages oldest-first. limit>0 returns the most recent `limit` rows
     (still oldest-first) - the transcript endpoint's tail bound."""
-    with db.connect() as conn:
+    with db.read_connect() as conn:
         if limit and limit > 0:
             # Carry rowid through the subquery explicitly: ordering the
             # outer query by bare `rowid` used the subquery's synthetic
@@ -932,7 +932,7 @@ def list_events(session_id: str, after_seq: int = 0,
     without one, the LATEST ``limit`` (still oldest-first) — returning the
     oldest 1000 hid the current turn of any long session."""
     limit = max(0, min(int(limit or 0), 5000))
-    with db.connect() as conn:
+    with db.read_connect() as conn:
         if limit and after_seq:
             rows = conn.execute(
                 "SELECT * FROM chat_event WHERE session_id=? AND seq>? "
@@ -1210,7 +1210,7 @@ def get_settings() -> dict[str, str]:
             and _time.monotonic() - cached[1] < _SETTINGS_TTL:
         return dict(cached[2])
     out = dict(_SETTING_DEFAULTS)
-    with db.connect() as conn:
+    with db.read_connect() as conn:
         for row in conn.execute("SELECT key,value FROM chat_setting").fetchall():
             if row["key"] == "terminal_require_reauth":
                 continue  # legacy: reauth removed, never surface it again

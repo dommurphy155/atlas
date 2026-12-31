@@ -411,7 +411,7 @@ def csrf_valid(sid: str, token: str) -> bool:
     """
     if not sid or not token:
         return False
-    with db.connect() as conn:
+    with db.read_connect() as conn:
         row = conn.execute(
             "SELECT csrf_token FROM sessions WHERE id = ? AND revoked = 0",
             (_hash_token(sid),),
@@ -443,21 +443,42 @@ def get_valid_session(sid: str | None) -> dict | None:
     if not sid:
         return None
     ts = db.now()
-    with db.connect() as conn:
+    digest = _hash_token(sid)
+    # Read first, on a read-only connection, and CLOSE it before any
+    # write. The old shape SELECTed then UPDATEed on one deferred
+    # transaction: if a streaming chat/audit writer committed in
+    # between, the snapshot upgrade raised "database is locked"
+    # immediately (busy_timeout does not retry SQLITE_BUSY_SNAPSHOT),
+    # 500-ing an ordinary session GET. The writes below take
+    # BEGIN IMMEDIATE via write_lock, so they queue properly instead.
+    with db.read_connect() as conn:
         row = conn.execute(
-            "SELECT * FROM sessions WHERE id = ? AND revoked = 0", (_hash_token(sid),)
+            "SELECT * FROM sessions WHERE id = ? AND revoked = 0", (digest,)
         ).fetchone()
-        if not row:
-            return None
-        if row["expires_at"] < ts or (ts - row["last_seen"]) > SESSION_IDLE_SECONDS:
-            conn.execute("UPDATE sessions SET revoked = 1 WHERE id = ?", (_hash_token(sid),))
-            return None
-        # Touch at most once a minute: every authenticated request otherwise
-        # pays a SQLite write txn (serialized against audit/chat writers).
-        # Idle-expiry precision of 60s is immaterial at a 30min idle limit.
-        if ts - (row["last_seen"] or 0) >= 60:
-            conn.execute("UPDATE sessions SET last_seen = ? WHERE id = ?",
-                         (ts, _hash_token(sid)))
+    if not row:
+        return None
+    if row["expires_at"] < ts or (ts - row["last_seen"]) > SESSION_IDLE_SECONDS:
+        try:
+            with db.write_lock() as conn:
+                conn.execute(
+                    "UPDATE sessions SET revoked = 1 WHERE id = ?", (digest,))
+        except Exception:  # noqa: BLE001 — expired is expired either way
+            pass
+        return None
+    # Touch at most once a minute: every authenticated request otherwise
+    # pays a SQLite write txn (serialized against audit/chat writers).
+    # Idle-expiry precision of 60s is immaterial at a 30min idle limit.
+    # Best-effort: a locked DB must not fail an otherwise-valid read —
+    # the next request retries the touch.
+    if ts - (row["last_seen"] or 0) >= 60:
+        try:
+            with db.write_lock() as conn:
+                conn.execute(
+                    "UPDATE sessions SET last_seen = ? WHERE id = ? "
+                    "AND revoked = 0 AND last_seen <= ?",
+                    (ts, digest, ts - 60))
+        except Exception:  # noqa: BLE001 — touch is housekeeping
+            pass
     return dict(row)
 
 
@@ -747,7 +768,19 @@ def anchor_audit_chain() -> None:
         _save_anchor(row["id"], row["hmac"] or "")
 
 
+_UNKEYED_AUDIT_WARNED = False
+
+
 def audit(event: str, actor: str = "", ip: str = "", detail: str = "") -> None:
+    global _UNKEYED_AUDIT_WARNED
+    if not AUDIT_HMAC_KEY and not _UNKEYED_AUDIT_WARNED:
+        _UNKEYED_AUDIT_WARNED = True
+        import logging
+        logging.warning(
+            "audit entries are being written UNSEALED "
+            "(DASHBOARD_AUDIT_HMAC_KEY not set); once a key is "
+            "configured they will read as legacy_unkeyed — recorded, "
+            "but not tamper-evident")
     ts = db.now()
     # write_lock serializes head-read + insert: two concurrent audits must
     # not fork the HMAC chain by both reading the same prev head.
@@ -778,55 +811,141 @@ def audit(event: str, actor: str = "", ip: str = "", detail: str = "") -> None:
         logging.warning("audit prune failed; log will grow until fixed", exc_info=True)
 
 
-def verify_audit_chain() -> tuple[bool, int, str]:
-    """Verify the HMAC chain.
+def verify_audit_chain_detail() -> dict:
+    """Verify the HMAC chain, with the legacy-unkeyed case named honestly.
 
-    Returns (ok, broken_at_id, state) where state is "ok", "unconfigured"
-    (no key — cannot be verified, fail closed), "anchor_invalid" (the external
-    anchor exists but is unreadable, so truncation cannot be ruled out) or
-    "broken".
+    States: "ok", "unconfigured" (no key), "anchor_invalid" (external
+    anchor unreadable), "broken" (a sealed segment does not verify, or
+    the anchor disagrees with the head), and "legacy_unkeyed".
+
+    legacy_unkeyed is the lane-I root cause, proven on the live DB:
+    rows written before DASHBOARD_AUDIT_HMAC_KEY was configured carry
+    hmac="" (audit() seals with "" when no key is set). Once a key
+    exists, a genesis walk fails at row 1 forever and the UI reported
+    tampering — while the sealed segment from the last keyless row to
+    the head verified perfectly and the anchor matched the head.
+    That history is NOT rewritten or re-sealed here: the prefix stays
+    unverifiable, the sealed segment is verified, and the state says
+    exactly that. A mismatch inside the current sealed segment, or an
+    anchor/head disagreement, is still "broken" — the legacy label
+    never masks either.
     """
+    detail = {"ok": False, "broken_at": 0, "state": "broken",
+              "verified_from": None, "legacy_until": None,
+              "unkeyed_count": 0, "rows": 0}
     if not AUDIT_HMAC_KEY:
-        return False, 0, "unconfigured"
+        detail["state"] = "unconfigured"
+        return detail
     anchor = _load_anchor()
-    with db.connect() as conn:
+    with db.read_connect() as conn:
         rows = conn.execute(
             "SELECT id, ts, event, actor, ip, detail, hmac FROM audit_log ORDER BY id"
         ).fetchall()
+    detail["rows"] = len(rows)
+    detail["unkeyed_count"] = sum(1 for r in rows if not r["hmac"])
 
-    # Prune checkpoint: rows before the checkpoint were legitimately
-    # deleted by prune_audit_log(); seed the walk from the checkpoint
-    # HMAC (the deleted predecessor of the first retained row) instead
-    # of genesis. A checkpoint that does not sit strictly before the
-    # first retained row is ignored — the strict genesis walk applies.
-    prev = ""
+    # Prune checkpoint seed (see prune_audit_log): the walk starts
+    # from the deleted predecessor's HMAC instead of genesis.
+    genesis_prev = ""
     if rows and not anchor.get("_invalid"):
         ck_id = anchor.get("prune_checkpoint_id")
         ck_hmac = anchor.get("prune_checkpoint_hmac")
         if isinstance(ck_id, int) and isinstance(ck_hmac, str) \
-                and ck_id > 0 and ck_id < rows[0]["id"]:
-            prev = ck_hmac
-    for row in rows:
-        expected = _audit_hmac(prev, row["event"] or "", row["actor"] or "",
-                               row["ip"] or "", row["detail"] or "", row["ts"])
-        if not hmac.compare_digest(expected, row["hmac"] or ""):
-            return False, row["id"], "broken"
-        prev = row["hmac"] or ""
+                and 0 < ck_id < rows[0]["id"]:
+            genesis_prev = ck_hmac
 
-    # Anchor check: the DB must not have been truncated past the last head we
-    # recorded externally. An invalid anchor fails closed — it is not treated
-    # as "no anchor", which would silently disable truncation detection.
-    if anchor.get("_invalid"):
-        return False, rows[-1]["id"] if rows else 0, "anchor_invalid"
-    anchor_id = anchor.get("last_id")
-    anchor_hmac = anchor.get("last_hmac")
-    if anchor_id is not None and anchor_hmac is not None:
-        if not rows or rows[-1]["id"] != anchor_id:
-            return False, rows[-1]["id"] if rows else 0, "broken"
-        if not hmac.compare_digest(rows[-1]["hmac"] or "", anchor_hmac):
-            return False, rows[-1]["id"], "broken"
-    return True, 0, "ok"
+    def first_bad(segment, prev):
+        for row in segment:
+            expected = _audit_hmac(prev, row["event"] or "", row["actor"] or "",
+                                   row["ip"] or "", row["detail"] or "",
+                                   row["ts"])
+            if not hmac.compare_digest(expected, row["hmac"] or ""):
+                return row["id"]
+            prev = row["hmac"] or ""
+        return None
 
+    def anchor_verdict():
+        """None if the anchor agrees (or is absent), else a state."""
+        if anchor.get("_invalid"):
+            return "anchor_invalid"
+        anchor_id = anchor.get("last_id")
+        anchor_hmac = anchor.get("last_hmac")
+        if anchor_id is not None and anchor_hmac is not None:
+            if not rows or rows[-1]["id"] != anchor_id:
+                return "broken"
+            if not hmac.compare_digest(rows[-1]["hmac"] or "", anchor_hmac):
+                return "broken"
+        return None
+
+    if not detail["unkeyed_count"]:
+        bad = first_bad(rows, genesis_prev)
+        if bad is not None:
+            detail.update(broken_at=bad, state="broken")
+            return detail
+        verdict = anchor_verdict()
+        if verdict:
+            detail.update(broken_at=rows[-1]["id"] if rows else 0,
+                          state=verdict)
+            return detail
+        detail.update(ok=True, state="ok",
+                      verified_from=rows[0]["id"] if rows else None)
+        return detail
+
+    # Some rows are unsealed. Find the last sealed run: a maximal run
+    # of keyed rows. It restarts from prev="" when the row before it
+    # is unsealed (that is what audit() chained from), or from the
+    # genesis/checkpoint seed when it starts the table.
+    runs = []
+    i = 0
+    while i < len(rows):
+        if not rows[i]["hmac"]:
+            i += 1
+            continue
+        j = i
+        while j < len(rows) and rows[j]["hmac"]:
+            j += 1
+        runs.append((i, j))
+        i = j
+    first_unkeyed = next(r["id"] for r in rows if not r["hmac"])
+    if not runs:
+        verdict = anchor_verdict()
+        detail.update(
+            broken_at=first_unkeyed,
+            state=verdict or "legacy_unkeyed",
+            legacy_until=rows[-1]["id"] if rows else None)
+        return detail
+    start_i, end_i = runs[-1]
+    prev = genesis_prev if start_i == 0 else ""
+    bad = first_bad(rows[start_i:end_i], prev)
+    if bad is not None:
+        # Tamper/corruption inside the current sealed segment: the
+        # legacy prefix does not excuse it.
+        detail.update(broken_at=bad, state="broken",
+                      verified_from=None, legacy_until=first_unkeyed - 1)
+        return detail
+    verdict = anchor_verdict()
+    if verdict:
+        detail.update(broken_at=rows[-1]["id"] if rows else 0,
+                      state=verdict,
+                      verified_from=rows[start_i]["id"],
+                      legacy_until=rows[start_i - 1]["id"] if start_i else None)
+        return detail
+    detail.update(
+        broken_at=first_unkeyed,
+        state="legacy_unkeyed",
+        verified_from=rows[start_i]["id"],
+        # Everything before the verified segment is unverifiable,
+        # including any earlier sealed run the key was absent around;
+        # trailing unsealed rows (key removed again) extend it to head.
+        legacy_until=(rows[-1]["id"] if end_i < len(rows)
+                      else rows[start_i - 1]["id"] if start_i else None))
+    return detail
+
+
+def verify_audit_chain() -> tuple[bool, int, str]:
+    """(ok, broken_at_id, state) — see verify_audit_chain_detail()."""
+    d = verify_audit_chain_detail()
+    return d["ok"], d["broken_at"], d["state"]
 
 def recent_audit(limit: int = 50) -> list[dict]:
     with db.connect() as conn:
@@ -953,7 +1072,7 @@ def rate_limit_peek(key: str, limit: int, window: int = 60) -> int:
     """
     ts = db.now()
     window_start = ts - (ts % window)
-    with db.connect() as conn:
+    with db.read_connect() as conn:
         row = conn.execute(
             "SELECT count FROM rate_limit WHERE key = ? AND window_start = ?",
             (key, window_start),

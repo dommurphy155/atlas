@@ -213,7 +213,7 @@ export default function Harnesses() {
     <>
       <PageHead
         title="Agent setup"
-        sub={`${s.configured ?? 0} of ${s.total ?? 0} integrations configured for Atlas${proxyOk ? "" : " · proxy stopped — no traffic is flowing yet"}`}
+        sub={`${s.configured ?? 0} of ${s.total ?? 0} integrations configured for Atlas${proxyOk ? "" : " · proxy stopped — no traffic is flowing yet"}${d.stale ? " · detection refreshing…" : ""}`}
         actions={
           <>
             <button className="btn" disabled={busy || detecting} onClick={() => load(true)}>
