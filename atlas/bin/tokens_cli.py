@@ -20,8 +20,10 @@ rather than invented. The proxy itself is untouched.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
+import subprocess
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -177,12 +179,11 @@ class UsageData:
     earliest: datetime | None = None
 
 
-def collect_usage(repo_root: Path, now: datetime | None = None) -> UsageData:
-    """Aggregate existing log records. Read-only; never writes anything."""
-    now = now or datetime.now()
+def _collect_usage_python(files: list[Path], now: datetime) -> UsageData:
+    """Reference scan (and fallback): regex over the resolved log files."""
     data = UsageData()
     starts: dict[str, TokenRecord] = {}
-    for path in log_files(repo_root):
+    for path in files:
         data.files_scanned += 1
         try:
             fh = path.open("r", encoding="utf-8", errors="replace")
@@ -229,6 +230,160 @@ def collect_usage(repo_root: Path, now: datetime | None = None) -> UsageData:
     if data.records:
         data.earliest = data.records[0].ts
     return data
+
+
+# ---------------------------------------------------------------------------
+# Rust tokens helper (phase 4) — flag off by default, Python fallback
+#
+# ATLAS_RUST_TOKENS=1 swaps the log scan above for one spawn of the
+# atlas-cli-helper `tokens` subcommand (rust/crates/atlas-cli-helper),
+# which reproduces RE_TOKENS/RE_START/RE_DONE + sanitize_log_field
+# exactly or declines with {"__fallback__": true} for input it cannot
+# reproduce bit-for-bit (invalid UTF-8, a match that consumed a
+# non-ASCII digit/word char, over-long lines/numbers). Anything else —
+# flag off (no spawn, no stat), binary missing, timeout, non-zero exit,
+# malformed or shape-mismatched output — also falls back, so the
+# dashboard is identical either way and rollback is flag off.
+# ATLAS_RUST_CLI_HELPER_BIN overrides the binary (same helper as the
+# phase-3 meta scan); default <repo>/rust/bin/atlas-cli-helper.
+# The helper returns records in first-seen order with raw HH:MM:SS
+# seconds; _wallclock + the stable sort stay here, so date bucketing
+# cannot diverge. Env is read on every call.
+# ---------------------------------------------------------------------------
+
+RUST_TOKENS_FLAG_ENV = "ATLAS_RUST_TOKENS"
+RUST_TOKENS_BIN_ENV = "ATLAS_RUST_CLI_HELPER_BIN"
+_RUST_TOKENS_TIMEOUT_S = 30.0
+_RID_RE = re.compile(r"[0-9a-f]{4,12}")
+# Anything sanitize_log_field would change (escapes/controls/Cf, any
+# whitespace — fields are \S+ captures) or the 128-char cap: a correct
+# helper never returns it, so its presence means a broken helper.
+_FIELD_DIRTY_RE = re.compile(
+    r"[\s\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]"
+)
+_RECORD_KEYS = {
+    "rid", "secs", "protocol", "model", "status",
+    "input_tokens", "output_tokens", "total_tokens", "cached_tokens",
+}
+
+
+def _rust_tokens_enabled() -> bool:
+    return os.environ.get(RUST_TOKENS_FLAG_ENV, "0") == "1"
+
+
+def _rust_tokens_binary(repo_root: Path) -> Path:
+    override = os.environ.get(RUST_TOKENS_BIN_ENV, "")
+    if override:
+        return Path(override)
+    name = "atlas-cli-helper.exe" if os.name == "nt" else "atlas-cli-helper"
+    return Path(repo_root) / "rust" / "bin" / name
+
+
+def _valid_count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _valid_opt_count(value: Any) -> bool:
+    return value is None or _valid_count(value)
+
+
+def _collect_usage_rust(
+    repo_root: Path, files: list[Path], now: datetime
+) -> UsageData | None:
+    """UsageData from the Rust helper, or None to redo it in Python."""
+    if not _rust_tokens_enabled() or not files:
+        return None
+    if now.tzinfo is not None and now.utcoffset() is not None:
+        return None  # aware `now` stays on the Python reference
+    payload = "".join(json.dumps({"path": str(p)}) + "\n" for p in files)
+    try:
+        proc = subprocess.run(
+            [str(_rust_tokens_binary(repo_root)), "tokens"],
+            input=payload,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=_RUST_TOKENS_TIMEOUT_S,
+        )
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    lines = [line for line in proc.stdout.splitlines() if line.strip()]
+    if len(lines) != 1:
+        return None
+    try:
+        row = json.loads(lines[0])
+    except ValueError:
+        return None
+    if not isinstance(row, dict) or set(row) != {
+        "records", "requests_seen", "token_records", "files_scanned",
+    }:
+        return None  # includes the helper's {"__fallback__": true}
+    if not (
+        _valid_count(row["requests_seen"])
+        and _valid_count(row["token_records"])
+        and row["files_scanned"] == len(files)
+        and isinstance(row["records"], list)
+    ):
+        return None
+    records: list[TokenRecord] = []
+    seen_rids: set[str] = set()
+    for item in row["records"]:
+        if not isinstance(item, dict) or set(item) != _RECORD_KEYS:
+            return None
+        rid, secs = item["rid"], item["secs"]
+        protocol, model = item["protocol"], item["model"]
+        if (
+            not isinstance(rid, str)
+            or _RID_RE.fullmatch(rid) is None
+            or rid in seen_rids
+            or not _valid_count(secs)
+            or secs > 99 * 3600 + 99 * 60 + 99
+            or not isinstance(protocol, str)
+            or not isinstance(model, str)
+            or len(protocol) > 128
+            or len(model) > 128
+            or _FIELD_DIRTY_RE.search(protocol) is not None
+            or _FIELD_DIRTY_RE.search(model) is not None
+            or not _valid_opt_count(item["status"])
+            or not _valid_opt_count(item["input_tokens"])
+            or not _valid_opt_count(item["output_tokens"])
+            or not _valid_opt_count(item["total_tokens"])
+            or not _valid_opt_count(item["cached_tokens"])
+        ):
+            return None
+        seen_rids.add(rid)
+        records.append(TokenRecord(
+            ts=_wallclock(secs, now),
+            rid=rid,
+            protocol=protocol,
+            model=model,
+            status=item["status"],
+            input_tokens=item["input_tokens"],
+            output_tokens=item["output_tokens"],
+            total_tokens=item["total_tokens"],
+            cached_tokens=item["cached_tokens"],
+        ))
+    data = UsageData(
+        requests_seen=row["requests_seen"],
+        token_records=row["token_records"],
+        files_scanned=row["files_scanned"],
+    )
+    data.records = sorted(records, key=lambda r: r.ts)  # stable, as Python
+    if data.records:
+        data.earliest = data.records[0].ts
+    return data
+
+
+def collect_usage(repo_root: Path, now: datetime | None = None) -> UsageData:
+    """Aggregate existing log records. Read-only; never writes anything."""
+    now = now or datetime.now()
+    files = log_files(repo_root)
+    data = _collect_usage_rust(repo_root, files, now)
+    if data is not None:
+        return data
+    return _collect_usage_python(files, now)
 
 
 # ---------------------------------------------------------------------------

@@ -28,7 +28,7 @@ if "$CARGO_BIN" build --release --offline \
      --manifest-path "$REPO_ROOT/rust/Cargo.toml"; then
   mkdir -p "$REPO_ROOT/rust/bin"
   for bin in atlas-voice-sidecar atlas-proxy-sse atlas-cli-helper; do
-    cp "/rust/target/release/" "/rust/bin/" 2>/dev/null || true
+    cp "$REPO_ROOT/rust/target/release/$bin" "$REPO_ROOT/rust/bin/$bin" 2>/dev/null || true
   done
   echo "rust sidecars: built voice + proxy-sse + cli-helper (flags still off by default)"
 else

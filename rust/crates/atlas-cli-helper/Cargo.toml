@@ -2,7 +2,7 @@
 name = "atlas-cli-helper"
 version = "0.1.0"
 edition = "2021"
-description = "Atlas CLI/TUI JSONL session-meta helper (stdlib only, Python fallback)"
+description = "Atlas CLI/TUI JSONL session-meta + tokens log-scan helper (stdlib only, Python fallback)"
 license = "MIT"
 
 # Deliberately no [dependencies]: stdlib only, so the installer can

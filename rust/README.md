@@ -1,6 +1,6 @@
 # Rust in Atlas — selective sidecars, not a rewrite
 
-Status: **checkpoint 4 (voice conditioning + proxy SSE shadow, live-wired + CLI helper), branch `feat/rust-reimplementation`.** All flags default off; live paths pure Python unless enabled. Python is reference + automatic fallback, and
+Status: **checkpoint 5 (voice FFT + proxy live shadow + CLI helper + tokens), branch `feat/rust-reimplementation`.** All flags default off; live paths pure Python unless enabled. Python is reference + automatic fallback, and
 rollback at every phase is "flag off".
 
 ## Why selective
@@ -185,7 +185,7 @@ Inventory of the CLI/TUI hot helpers, and what was done with each:
 |---|---|---|
 | Session JSONL meta scan (title/cwd/id/last-activity, head+tail seek) | `dashboard/api/services/chat/discovery_pkg/{common,claude,codex,pi}.py`, used by dashboard + TUI local backend listings | **Done** — Rust batch helper below |
 | Codex `session_index.jsonl` title index | `discovery_pkg/codex.py::_codex_index` | **Done** — same helper |
-| Token-usage log scan (`atlas tokens`) | `atlas/bin/tokens_cli.py::collect_usage` (regex over rotated proxy logs) | Not yet: regex/sanitize parity is its own checkpoint; run is user-invoked, not per-listing |
+| Token-usage log scan (`atlas tokens`) | `atlas/bin/tokens_cli.py::collect_usage` (regex over rotated proxy logs) | **Done** — phase 4 below |
 | TUI room rendering (`clean_body`, `md_lite`, `tool_line`, dedupe) | `tui/room_render.py` | Not worth it: small strings, IPC would eat the win |
 | Hermes/OpenCode discovery | `discovery_pkg/{hermes,opencode}.py` (JSON dumps / SQLite) | Not JSONL; separate shape if ever |
 | Log tail summary | `dashboard/api/services/log_service.py` (TUI overview/logs) | Belongs with phase 2 proxy/log work |
@@ -238,9 +238,77 @@ stays off until dogfooded.
 
 1. Dogfood with `ATLAS_RUST_CLI_HELPER=1` on a real install; zero
    fallbacks that weren't deliberate exotic input.
-2. `atlas tokens` log scan as a second helper subcommand if the
-   dogfood shows the pattern is worth extending.
+2. ~~`atlas tokens` log scan as a second helper subcommand~~ — done
+   in phase 4 below.
 3. Default-on only after that; auto-fallback stays forever.
+
+## Phase 4 — tokens log scan (this checkpoint)
+
+Target: `atlas tokens` re-parses the whole rotated proxy log with
+three regexes (`RE_TOKENS` search, `RE_START`/`RE_DONE` match) plus
+ANSI/control sanitising of protocol/model on every run.
+
+- `atlas-cli-helper tokens` — new subcommand of the phase-3 helper
+  (same stdlib-only binary, no new crate). Input is the exact file
+  list `tokens_cli.log_files` resolved (oldest rotation first);
+  output is the merged records in first-seen order with raw HH:MM:SS
+  seconds, plus request/token/file counts. The client keeps
+  `_wallclock` + the stable sort, so date bucketing cannot diverge.
+  Numbers travel as raw JSON numbers (normalised decimal text), so
+  counts beyond i64 stay exact through Python's json parser.
+- The regexes are reproduced by a deterministic matcher, not a regex
+  engine: every quantifier junction is forced except
+  `rid \s+ (\d+)? \s+ [\d.]+s`, which is enumerated in regex order
+  (status run, else status absent with the whitespace split — how
+  `rid  8.08s` matches with status None while `rid 8.08s` cannot).
+  Python class semantics are exact where std allows (`\s` is the
+  `str.isspace` set; `[0-9a-f]`/`[0-9,]` are ASCII). A non-ASCII
+  numeric/alphanumeric char matches `\d`/`\w` structurally but
+  *taints* the attempt: a tainted match declines with
+  `{"__fallback__": true}` (Python's Nd/L* vs Nl/No/mark distinction
+  could change the capture), a tainted failure is discarded (Python
+  fails there either way), so exotic chars in junk/model names do
+  not force a fallback. Invalid UTF-8 (Python reads
+  `errors="replace"`), over-long lines/files/numbers also decline.
+  Sanitising (OSC/CSI/Fe/lone-ESC alternation order, C0/C1/Cf
+  stripping, whitespace collapse, 128-char cap) and universal-newline
+  line splitting are reproduced exactly.
+- `atlas/bin/tokens_cli.py` — client inside `collect_usage`.
+  `ATLAS_RUST_TOKENS=1` enables it (default **off**: no spawn, no
+  stat); `ATLAS_RUST_CLI_HELPER_BIN` overrides the binary (shared
+  with phase 3). Missing/garbage/slow/shape-mismatched helper,
+  unsanitised fields, duplicate rids, wrong file count, aware `now`
+  — all fall back to the Python reference scan
+  (`_collect_usage_python`), so the dashboard is identical either
+  way and rollback is flag off.
+- `scripts/build_rust_sidecars.sh` copy step fixed: it copied from
+  `/rust/...` (missing `$REPO_ROOT`/`$bin`), so built binaries never
+  landed in `rust/bin/`; now verified to install all three.
+- `tests/test_rust_tokens_helper.py` — flag-off/no-files/aware-now
+  spawn nothing, bad/missing/slow helpers fall back, and (when cargo
+  or a prebuilt binary is present) the real helper matches Python
+  exactly — UsageData, summary and rendered panel — over regex edge
+  lines (status-absent whitespace split, comma-mangled numbers, rid
+  length bounds, REQ done lines, duplicate overwrites, huge counts,
+  unicode/emoji/exotic-digit models), hostile sanitise fixtures,
+  rotations, CRLF/CR/no-final-newline, BOM, and a seeded 600-line
+  fuzz; invalid UTF-8 and an Arabic-Indic status digit must decline
+  to Python. Parity tests assert the Rust path actually ran, so a
+  silent fallback cannot masquerade as parity.
+
+Measured on the VPS against the real proxy log (5.0 MB, ~50k lines,
+~7.1k records, warm, spawn + JSON + validation included, output
+verified identical): Python ~460 ms median vs Rust ~315 ms — about
+1.5x, not an order of magnitude: Python's C regex fails most lines
+fast, and the client still pays JSON/validation per record. The win
+is CPU headroom on a user-invoked command, which is why the flag
+stays off until dogfooded.
+
+### Phase 4 exit criteria (before default-on)
+
+1. Dogfood with `ATLAS_RUST_TOKENS=1`; zero fallbacks that weren't
+   deliberate exotic input.
+2. Default-on only after that; auto-fallback stays forever.
 
 ## Non-goals
 

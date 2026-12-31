@@ -1,6 +1,6 @@
 //! Atlas CLI helper: stdlib-only JSONL session-meta scanner.
 //!
-//! Phase 3 of the selective Rust plan (rust/README.md). The Python
+//! Phases 3-4 of the selective Rust plan (rust/README.md). The Python
 //! reference implementation is
 //! `dashboard/api/services/chat/discovery_pkg/{common,claude,codex,pi}.py`;
 //! this binary reproduces its meta-scan output exactly (title/cwd/id/ts)
@@ -25,6 +25,18 @@
 //!   atlas-cli-helper codex-index
 //!       in : {"path": ".../session_index.jsonl"}
 //!       out: {"<session_id>": "<title>", ...} or {"__fallback__":true}
+//!   atlas-cli-helper tokens
+//!       in : {"path": ".../atlas-proxy.log[.N]"}  (one per line, oldest
+//!            first, exactly the list tokens_cli.log_files resolved)
+//!       out: {"records": [{"rid","secs","protocol","model","status",
+//!            "input_tokens","output_tokens","total_tokens",
+//!            "cached_tokens"}, ...], "requests_seen": N,
+//!            "token_records": N, "files_scanned": N}
+//!            records in first-seen order; "secs" is the raw HH:MM:SS
+//!            seconds of the line that sets the record time (the client
+//!            applies its own _wallclock + stable sort)
+//!            or {"__fallback__":true} (cannot guarantee identical
+//!            output; the client redoes the scan in Python)
 //!
 //! Parity strategy: anything this binary cannot reproduce bit-for-bit
 //! (invalid UTF-8 where Python would insert U+FFFD, lone surrogates in
@@ -1362,6 +1374,827 @@ fn codex_index(path: &str) -> FResult<BTreeMap<String, String>> {
 }
 
 // ---------------------------------------------------------------------------
+// Tokens log scan — mirror of atlas/bin/tokens_cli.py::collect_usage.
+//
+// The three Python regexes (RE_TOKENS search, RE_START match, RE_DONE
+// match) are reproduced with a deterministic matcher instead of a regex
+// engine: every quantifier junction in those patterns is forced except
+// the status/duration one, which is enumerated explicitly below. Python
+// class semantics (verified over all codepoints): \s is exactly the
+// str.isspace set (is_python_ws above), \w is alnum + '_', \d is the Nd
+// category. A non-ASCII numeric/alphanumeric char is treated as a
+// digit/word char for structure but *taints* the attempt: if that
+// attempt ultimately matches, the scan declines (Python's capture
+// could differ); if it fails, Python fails there too whether the char
+// was Nd/L* or Nl/No/a mark, so the search moves on untainted — junk
+// and model names containing such chars do not force a fallback.
+// Anything else the matcher cannot reproduce — invalid UTF-8 (Python reads
+// with errors="replace"), an over-long line/file/number — declines with
+// Fallback and the client redoes the scan in Python, so output is
+// identical by construction. Records are returned in first-seen
+// (dict insertion) order with the raw HH:MM:SS seconds that determine
+// their final timestamp; the client applies its own _wallclock + stable
+// sort, so date bucketing cannot diverge.
+// ---------------------------------------------------------------------------
+
+const TOKENS_MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
+const TOKENS_MAX_LINE_CHARS: usize = 65_536;
+/// Python int() refuses >4300 digits by default (and _to_int turns that
+/// into None); decline well before any configured limit could differ.
+const TOKENS_MAX_DIGITS: usize = 4_000;
+
+#[derive(Debug, Default, PartialEq)]
+struct TokenRec {
+    rid: String,
+    secs: i64,
+    protocol: String,
+    model: String,
+    /// Numbers are kept as normalised decimal text (commas stripped,
+    /// leading zeros stripped) and emitted as raw JSON numbers, so
+    /// counts beyond i64 stay exact through Python's json parser.
+    status: Option<String>,
+    input_tokens: Option<String>,
+    output_tokens: Option<String>,
+    total_tokens: Option<String>,
+    cached_tokens: Option<String>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct TokensOut {
+    records: Vec<TokenRec>,
+    requests_seen: u64,
+    token_records: u64,
+    files_scanned: u64,
+}
+
+/// Python \d: ASCII digits are exact. A non-ASCII numeric char might
+/// be Nd (Python matches) or Nl/No (it does not) — std cannot tell, so
+/// it matches structurally but taints the attempt (see header).
+fn tok_digit(c: char, taint: &mut bool) -> bool {
+    if c.is_ascii_digit() {
+        true
+    } else if !c.is_ascii() && c.is_numeric() {
+        *taint = true;
+        true
+    } else {
+        false
+    }
+}
+
+/// Python \w: ASCII alnum + '_' are exact. A non-ASCII alphanumeric
+/// might be a Python word char (L*/Nd/Nl/No) or only Rust-alphabetic
+/// (Other_Alphabetic marks) — structural match, tainted attempt.
+fn tok_word(c: char, taint: &mut bool) -> bool {
+    if c.is_ascii_alphanumeric() || c == '_' {
+        true
+    } else if !c.is_ascii() && c.is_alphanumeric() {
+        *taint = true;
+        true
+    } else {
+        false
+    }
+}
+
+fn ws_run(chars: &[char], pos: usize) -> usize {
+    let mut end = pos;
+    while end < chars.len() && is_python_ws(chars[end]) {
+        end += 1;
+    }
+    end
+}
+
+/// Required \s+ before a non-whitespace token: the maximal run is the
+/// only viable split (a shorter run leaves whitespace where the next
+/// token must start), so this is exact, not an approximation.
+fn req_ws(chars: &[char], pos: usize) -> Option<usize> {
+    let end = ws_run(chars, pos);
+    if end > pos {
+        Some(end)
+    } else {
+        None
+    }
+}
+
+fn lit_at(chars: &[char], pos: usize, lit: &str) -> Option<usize> {
+    let mut end = pos;
+    for want in lit.chars() {
+        if chars.get(end) != Some(&want) {
+            return None;
+        }
+        end += 1;
+    }
+    Some(end)
+}
+
+/// _TS = (\d{2}):(\d{2}):(\d{2}); returns (seconds, end). Hours/minutes/
+/// seconds may exceed clock ranges (99:99:99 matches in Python too).
+fn ts_at(chars: &[char], pos: usize, taint: &mut bool) -> Option<(i64, usize)> {
+    let mut vals = [0i64; 3];
+    let mut p = pos;
+    for (i, val) in vals.iter_mut().enumerate() {
+        for _ in 0..2 {
+            match chars.get(p) {
+                Some(&c) if tok_digit(c, taint) => {
+                    // Exotic digits taint the attempt, so this value is
+                    // only ever used when both digits are ASCII.
+                    *val = *val * 10 + (c as i64 - '0' as i64).clamp(0, 9);
+                    p += 1;
+                }
+                _ => return None,
+            }
+        }
+        if i < 2 {
+            if chars.get(p) != Some(&':') {
+                return None;
+            }
+            p += 1;
+        }
+    }
+    Some((vals[0] * 3600 + vals[1] * 60 + vals[2], p))
+}
+
+/// ([0-9a-f]{4,12}) — ASCII only in the Python pattern. A longer hex
+/// run can never match: backtracking leaves a hex char where the
+/// following \s+ must start.
+fn hex_rid(chars: &[char], pos: usize) -> Option<(String, usize)> {
+    let mut end = pos;
+    while end < chars.len() && (chars[end].is_ascii_digit() || ('a'..='f').contains(&chars[end])) {
+        end += 1;
+    }
+    if (4..=12).contains(&(end - pos)) {
+        Some((chars[pos..end].iter().collect(), end))
+    } else {
+        None
+    }
+}
+
+fn normalise_number(digits: &str) -> FResult<String> {
+    if digits.len() > TOKENS_MAX_DIGITS {
+        return Err(Fallback);
+    }
+    let stripped = digits.trim_start_matches('0');
+    Ok(if stripped.is_empty() {
+        "0".to_string()
+    } else {
+        stripped.to_string()
+    })
+}
+
+/// _NUM = ([0-9][0-9,]*) — ASCII only; _to_int strips the commas, so
+/// "1,,2," is 12 exactly as in Python.
+fn num_at(chars: &[char], pos: usize) -> FResult<Option<(String, usize)>> {
+    if !matches!(chars.get(pos), Some(c) if c.is_ascii_digit()) {
+        return Ok(None);
+    }
+    let mut end = pos;
+    let mut digits = String::new();
+    while end < chars.len() && (chars[end].is_ascii_digit() || chars[end] == ',') {
+        if chars[end] != ',' {
+            digits.push(chars[end]);
+        }
+        end += 1;
+    }
+    Ok(Some((normalise_number(&digits)?, end)))
+}
+
+/// (\d+) status. A non-ASCII numeric char extends the run
+/// structurally and taints the attempt.
+fn digit_run(chars: &[char], pos: usize, taint: &mut bool) -> FResult<Option<(String, usize)>> {
+    let mut end = pos;
+    while end < chars.len() && tok_digit(chars[end], taint) {
+        end += 1;
+    }
+    if end == pos {
+        return Ok(None);
+    }
+    let digits: String = chars[pos..end].iter().collect();
+    Ok(Some((normalise_number(&digits)?, end)))
+}
+
+/// [\d.]+s duration (".5s" and "8..s" match in Python; "8ss" cannot:
+/// the maximal run is forced because a shorter run leaves a digit/dot
+/// where the literal s must be).
+fn duration_at(chars: &[char], pos: usize, taint: &mut bool) -> Option<usize> {
+    let mut end = pos;
+    while end < chars.len() && (tok_digit(chars[end], taint) || chars[end] == '.') {
+        end += 1;
+    }
+    if end > pos && chars.get(end) == Some(&'s') {
+        Some(end + 1)
+    } else {
+        None
+    }
+}
+
+/// [\d,]+ tok/s count (leading commas match in Python).
+fn count_run(chars: &[char], pos: usize, taint: &mut bool) -> Option<usize> {
+    let mut end = pos;
+    while end < chars.len() && (tok_digit(chars[end], taint) || chars[end] == ',') {
+        end += 1;
+    }
+    if end > pos {
+        Some(end)
+    } else {
+        None
+    }
+}
+
+/// \w+ level word.
+fn word_run(chars: &[char], pos: usize, taint: &mut bool) -> Option<usize> {
+    let mut end = pos;
+    while end < chars.len() && tok_word(chars[end], taint) {
+        end += 1;
+    }
+    if end > pos {
+        Some(end)
+    } else {
+        None
+    }
+}
+
+/// \S+ field (protocol/model). Whitespace is the exact Python set, so
+/// any other char — ESC, bidi controls, emoji — is field content and
+/// goes through sanitize_log_field exactly as in Python.
+fn nonws_run(chars: &[char], pos: usize) -> Option<(String, usize)> {
+    let mut end = pos;
+    while end < chars.len() && !is_python_ws(chars[end]) {
+        end += 1;
+    }
+    if end > pos {
+        Some((chars[pos..end].iter().collect(), end))
+    } else {
+        None
+    }
+}
+
+struct TokMatch {
+    secs: i64,
+    rid: String,
+    status: Option<String>,
+    input_tokens: String,
+    output_tokens: String,
+    total_tokens: String,
+    cached_tokens: Option<String>,
+}
+
+/// The one genuinely ambiguous junction in RE_TOKENS:
+///   rid \s+ (\d+)? \s+ [\d.]+s
+/// `p` is just after the maximal whitespace run of length `ws_len`.
+/// Regex order is: status = full digit run (a shorter status leaves a
+/// digit where \s+ must start), else status absent with the whitespace
+/// split across the two \s+ (needs ws_len >= 2; this is how
+/// "rid  8.08s" matches with status None while "rid 8.08s" cannot).
+/// The two paths are mutually exclusive — after the digit run comes
+/// either whitespace (status path) or 's'/'.' (duration path) — so
+/// trying them in regex order is exact.
+fn status_duration(
+    chars: &[char],
+    ws_len: usize,
+    p: usize,
+    taint: &mut bool,
+) -> FResult<Option<(Option<String>, usize)>> {
+    // Each path taints locally; only the winning path's taint counts.
+    let mut probe = false;
+    if p < chars.len() && tok_digit(chars[p], &mut probe) {
+        let mut path_taint = probe;
+        let (status, q) = digit_run(chars, p, &mut path_taint)?.expect("digit checked");
+        if let Some(w) = req_ws(chars, q) {
+            if let Some(end) = duration_at(chars, w, &mut path_taint) {
+                *taint |= path_taint;
+                return Ok(Some((Some(status), end)));
+            }
+        }
+        if ws_len >= 2 {
+            let mut path_taint = false;
+            if let Some(end) = duration_at(chars, p, &mut path_taint) {
+                *taint |= path_taint;
+                return Ok(Some((None, end)));
+            }
+        }
+        return Ok(None);
+    }
+    if ws_len >= 2 {
+        let mut path_taint = false;
+        if let Some(end) = duration_at(chars, p, &mut path_taint) {
+            *taint |= path_taint;
+            return Ok(Some((None, end)));
+        }
+    }
+    Ok(None)
+}
+
+/// (?:\s+│\s+[\d,]+\s+tok/s)? — None means the group is absent; the
+/// overall match still succeeds (no end anchor in RE_TOKENS).
+fn tok_per_sec_group(chars: &[char], pos: usize, taint: &mut bool) -> Option<usize> {
+    let p = req_ws(chars, pos)?;
+    let p = lit_at(chars, p, "│")?;
+    let p = req_ws(chars, p)?;
+    // Taint counts only if the group actually matches: a failed group
+    // is absent in Python either way, cached capture included.
+    let mut group_taint = false;
+    let p = count_run(chars, p, &mut group_taint)?;
+    let p = req_ws(chars, p)?;
+    let end = lit_at(chars, p, "tok/s");
+    if end.is_some() {
+        *taint |= group_taint;
+    }
+    end
+}
+
+/// (?:\s+│\s+cached\s+_NUM)? — same absent-group semantics.
+fn cached_group(chars: &[char], pos: usize) -> FResult<Option<(String, usize)>> {
+    let Some(p) = req_ws(chars, pos) else {
+        return Ok(None);
+    };
+    let Some(p) = lit_at(chars, p, "│") else {
+        return Ok(None);
+    };
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = lit_at(chars, p, "cached") else {
+        return Ok(None);
+    };
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    num_at(chars, p)
+}
+
+fn match_tokens_at(chars: &[char], start: usize) -> FResult<Option<TokMatch>> {
+    let mut taint = false;
+    let Some((secs, p)) = ts_at(chars, start, &mut taint) else {
+        return Ok(None);
+    };
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    let mut level_end = None;
+    for level in ["SUCCESS", "INFO", "WARNING", "ERROR"] {
+        if let Some(e) = lit_at(chars, p, level) {
+            level_end = Some(e);
+            break;
+        }
+    }
+    let Some(p) = level_end else {
+        return Ok(None);
+    };
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    if !matches!(chars.get(p), Some('✓' | '✗')) {
+        return Ok(None);
+    }
+    let Some(p) = req_ws(chars, p + 1) else {
+        return Ok(None);
+    };
+    let Some((rid, p)) = hex_rid(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    // req_ws consumed the maximal run; recover its length for the
+    // status/duration junction by scanning back over whitespace (the
+    // rid itself is hex, never whitespace, so this stops at the rid).
+    let mut ws_start = p;
+    while ws_start > 0 && is_python_ws(chars[ws_start - 1]) {
+        ws_start -= 1;
+    }
+    let Some((status, p)) = status_duration(chars, p - ws_start, p, &mut taint)? else {
+        return Ok(None);
+    };
+    // \s+│\s+IN\s+NUM\s+│\s+OUT\s+NUM\s+│\s+TOTAL\s+NUM
+    let mut p = p;
+    let mut nums: Vec<String> = Vec::new();
+    for label in ["IN", "OUT", "TOTAL"] {
+        let Some(q) = req_ws(chars, p) else {
+            return Ok(None);
+        };
+        let Some(q) = lit_at(chars, q, "│") else {
+            return Ok(None);
+        };
+        let Some(q) = req_ws(chars, q) else {
+            return Ok(None);
+        };
+        let Some(q) = lit_at(chars, q, label) else {
+            return Ok(None);
+        };
+        let Some(q) = req_ws(chars, q) else {
+            return Ok(None);
+        };
+        let Some((num, q)) = num_at(chars, q)? else {
+            return Ok(None);
+        };
+        nums.push(num);
+        p = q;
+    }
+    let mut cached_tokens = None;
+    if let Some(e) = tok_per_sec_group(chars, p, &mut taint) {
+        p = e;
+    }
+    if let Some((cached, _e)) = cached_group(chars, p)? {
+        cached_tokens = Some(cached);
+    }
+    if taint {
+        return Err(Fallback);
+    }
+    let mut nums = nums.into_iter();
+    Ok(Some(TokMatch {
+        secs,
+        rid,
+        status,
+        input_tokens: nums.next().expect("IN"),
+        output_tokens: nums.next().expect("OUT"),
+        total_tokens: nums.next().expect("TOTAL"),
+        cached_tokens,
+    }))
+}
+
+/// RE_TOKENS.search: leftmost match wins, including a timestamp nested
+/// inside junk or a model name.
+fn match_tokens_search(chars: &[char]) -> FResult<Option<TokMatch>> {
+    for start in 0..chars.len() {
+        // A match must start with a \d; other positions cannot match
+        // in Python either, exotic numerics included via the taint path.
+        let c = chars[start];
+        if !c.is_ascii_digit() && (c.is_ascii() || !c.is_numeric()) {
+            continue;
+        }
+        if let Some(m) = match_tokens_at(chars, start)? {
+            return Ok(Some(m));
+        }
+    }
+    Ok(None)
+}
+
+struct StartMatch {
+    secs: i64,
+    rid: String,
+    protocol: String,
+    model: String,
+}
+
+/// RE_START.match (anchored): TS \s+ \w+ \s+ ▶ \s+ rid \s+ protocol
+/// \s+ model — the optional trailing field is ignored by Python, and
+/// protocol/model are maximal \S+ runs (a shorter run leaves a
+/// non-whitespace char where \s+ must start).
+fn match_start(chars: &[char]) -> FResult<Option<StartMatch>> {
+    let mut taint = false;
+    let Some((secs, p)) = ts_at(chars, 0, &mut taint) else {
+        return Ok(None);
+    };
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = word_run(chars, p, &mut taint) else {
+        return Ok(None);
+    };
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = lit_at(chars, p, "▶") else {
+        return Ok(None);
+    };
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    let Some((rid, p)) = hex_rid(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    let Some((protocol, p)) = nonws_run(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    let Some((model, _p)) = nonws_run(chars, p) else {
+        return Ok(None);
+    };
+    if taint {
+        return Err(Fallback);
+    }
+    Ok(Some(StartMatch {
+        secs,
+        rid,
+        protocol,
+        model,
+    }))
+}
+
+struct DoneMatch {
+    rid: String,
+    status: Option<String>,
+}
+
+/// rid \s+ (\d+)? with no end anchor. The \s+ is required, so a bare
+/// trailing rid does not match, but "rid " / "rid\n" match with status
+/// None and "rid 200abc" matches with status 200.
+fn done_tail(chars: &[char], pos: usize, taint: &mut bool) -> FResult<Option<DoneMatch>> {
+    let Some((rid, p)) = hex_rid(chars, pos) else {
+        return Ok(None);
+    };
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    let status = digit_run(chars, p, taint)?.map(|(s, _)| s);
+    Ok(Some(DoneMatch { rid, status }))
+}
+
+/// RE_DONE.match (anchored): TS \s+ \w+ \s+ [✓✗] \s+ (?:REQ\s+)? rid…
+/// "REQ" is not hex, so the optional group is unambiguous: try it
+/// first (regex order), then without it.
+fn match_done(chars: &[char]) -> FResult<Option<DoneMatch>> {
+    let mut taint = false;
+    let Some((_secs, p)) = ts_at(chars, 0, &mut taint) else {
+        return Ok(None);
+    };
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    let Some(p) = word_run(chars, p, &mut taint) else {
+        return Ok(None);
+    };
+    let Some(p) = req_ws(chars, p) else {
+        return Ok(None);
+    };
+    if !matches!(chars.get(p), Some('✓' | '✗')) {
+        return Ok(None);
+    }
+    let Some(p) = req_ws(chars, p + 1) else {
+        return Ok(None);
+    };
+    if let Some(e) = lit_at(chars, p, "REQ") {
+        if let Some(w) = req_ws(chars, e) {
+            let mut path_taint = taint;
+            if let Some(m) = done_tail(chars, w, &mut path_taint)? {
+                if path_taint {
+                    return Err(Fallback);
+                }
+                return Ok(Some(m));
+            }
+        }
+    }
+    match done_tail(chars, p, &mut taint)? {
+        Some(_m) if taint => Err(Fallback),
+        other => Ok(other),
+    }
+}
+
+/// End (exclusive) of the ANSI escape at `i` (chars[i] is ESC), trying
+/// _ANSI_ANY_RE's alternatives in order: OSC (BEL or ST terminated),
+/// CSI, Fe escape, lone ESC. An unterminated OSC falls through to the
+/// Fe alternative (ESC ] is two chars, payload stays); an incomplete
+/// CSI falls through to the lone ESC ('[' is not an Fe final).
+fn ansi_escape_end(chars: &[char], i: usize) -> usize {
+    if let Some(&next) = chars.get(i + 1) {
+        match next {
+            ']' => {
+                let mut j = i + 2;
+                while j < chars.len() && chars[j] != '\u{07}' && chars[j] != '\u{1b}' {
+                    j += 1;
+                }
+                if chars.get(j) == Some(&'\u{07}') {
+                    return j + 1;
+                }
+                if chars.get(j) == Some(&'\u{1b}') && chars.get(j + 1) == Some(&'\\') {
+                    return j + 2;
+                }
+                return i + 2;
+            }
+            '[' => {
+                let mut j = i + 2;
+                while j < chars.len() && ('\u{30}'..='\u{3f}').contains(&chars[j]) {
+                    j += 1;
+                }
+                while j < chars.len() && ('\u{20}'..='\u{2f}').contains(&chars[j]) {
+                    j += 1;
+                }
+                if j < chars.len() && ('\u{40}'..='\u{7e}').contains(&chars[j]) {
+                    return j + 1;
+                }
+                return i + 1;
+            }
+            c if ('@'..='Z').contains(&c) || ('\\'..='_').contains(&c) => {
+                return i + 2;
+            }
+            _ => {}
+        }
+    }
+    i + 1
+}
+
+/// _CTRL_RE: C0/C1 controls (tab/newline kept for the split below) and
+/// Cf format controls incl. bidi and U+2028/U+2029's neighbours.
+fn is_ctrl(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00}'..='\u{08}'
+            | '\u{0b}'..='\u{1f}'
+            | '\u{7f}'..='\u{9f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{feff}'
+    )
+}
+
+/// sanitize_log_field: strip ANSI escapes, strip controls, collapse
+/// Python-whitespace runs to single spaces, cap at 128 chars.
+fn sanitize_log_field(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let mut stage = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\u{1b}' {
+            i = ansi_escape_end(&chars, i);
+        } else {
+            stage.push(chars[i]);
+            i += 1;
+        }
+    }
+    let stage: String = stage.chars().filter(|&c| !is_ctrl(c)).collect();
+    let joined = stage
+        .split(is_python_ws)
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    joined.chars().take(128).collect()
+}
+
+/// Python text-mode universal newlines: \r\n and \r become \n, lines
+/// keep their translated terminator (the regexes can see it — e.g.
+/// RE_DONE's trailing \s+ matches it), and a final unterminated line
+/// has none. No phantom line after a trailing terminator.
+fn universal_lines(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\n' => {
+                lines.push(text[start..=i].to_string());
+                i += 1;
+                start = i;
+            }
+            b'\r' => {
+                let mut line = text[start..i].to_string();
+                line.push('\n');
+                lines.push(line);
+                i += if bytes.get(i + 1) == Some(&b'\n') {
+                    2
+                } else {
+                    1
+                };
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    if start < bytes.len() {
+        lines.push(text[start..].to_string());
+    }
+    lines
+}
+
+/// Read one log file. Open failure mirrors Python (counted as scanned,
+/// skipped); anything else Python would surface or replace — a
+/// non-regular file, an over-cap file, a mid-read error, invalid
+/// UTF-8 — declines to the Python scan.
+fn read_tokens_file(path: &str) -> FResult<Option<String>> {
+    let mut file = match File::open(path) {
+        Ok(f) => f,
+        Err(_) => return Ok(None),
+    };
+    let meta = file.metadata().map_err(|_| Fallback)?;
+    if !meta.is_file() || meta.len() > TOKENS_MAX_FILE_BYTES {
+        return Err(Fallback);
+    }
+    let mut bytes = Vec::new();
+    Read::by_ref(&mut file)
+        .take(TOKENS_MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Fallback)?;
+    if bytes.len() as u64 > TOKENS_MAX_FILE_BYTES {
+        return Err(Fallback);
+    }
+    String::from_utf8(bytes).map(Some).map_err(|_| Fallback)
+}
+
+fn tokens_collect(paths: &[String]) -> FResult<TokensOut> {
+    let mut out = TokensOut::default();
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for path in paths {
+        out.files_scanned += 1;
+        let Some(text) = read_tokens_file(path)? else {
+            continue;
+        };
+        let mut chars: Vec<char> = Vec::new();
+        for line in universal_lines(&text) {
+            chars.clear();
+            chars.extend(line.chars());
+            if chars.len() > TOKENS_MAX_LINE_CHARS {
+                return Err(Fallback);
+            }
+            if let Some(m) = match_tokens_search(&chars)? {
+                let idx = match index.get(&m.rid) {
+                    Some(&idx) => idx,
+                    None => {
+                        index.insert(m.rid.clone(), out.records.len());
+                        out.records.push(TokenRec {
+                            rid: m.rid.clone(),
+                            secs: m.secs,
+                            ..Default::default()
+                        });
+                        out.records.len() - 1
+                    }
+                };
+                let rec = &mut out.records[idx];
+                rec.secs = m.secs;
+                rec.status = m.status;
+                rec.input_tokens = Some(m.input_tokens);
+                rec.output_tokens = Some(m.output_tokens);
+                rec.total_tokens = Some(m.total_tokens);
+                rec.cached_tokens = m.cached_tokens;
+                out.token_records += 1;
+                continue;
+            }
+            if let Some(m) = match_start(&chars)? {
+                let idx = match index.get(&m.rid) {
+                    Some(&idx) => idx,
+                    None => {
+                        index.insert(m.rid.clone(), out.records.len());
+                        out.records.push(TokenRec {
+                            rid: m.rid.clone(),
+                            secs: m.secs,
+                            ..Default::default()
+                        });
+                        out.records.len() - 1
+                    }
+                };
+                let rec = &mut out.records[idx];
+                // A start line never moves an existing record's time.
+                rec.protocol = sanitize_log_field(&m.protocol);
+                rec.model = sanitize_log_field(&m.model);
+                out.requests_seen += 1;
+                continue;
+            }
+            if let Some(m) = match_done(&chars)? {
+                if let Some(&idx) = index.get(&m.rid) {
+                    if out.records[idx].status.is_none() {
+                        out.records[idx].status = m.status;
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn render_tokens(out: &TokensOut) -> String {
+    fn num(out: &mut String, value: &Option<String>) {
+        match value {
+            Some(v) => out.push_str(v),
+            None => out.push_str("null"),
+        }
+    }
+    let mut text = String::from("{\"records\":[");
+    for (i, rec) in out.records.iter().enumerate() {
+        if i > 0 {
+            text.push(',');
+        }
+        text.push_str("{\"rid\":");
+        json_escape(&mut text, &rec.rid);
+        text.push_str(",\"secs\":");
+        text.push_str(&rec.secs.to_string());
+        text.push_str(",\"protocol\":");
+        json_escape(&mut text, &rec.protocol);
+        text.push_str(",\"model\":");
+        json_escape(&mut text, &rec.model);
+        text.push_str(",\"status\":");
+        num(&mut text, &rec.status);
+        text.push_str(",\"input_tokens\":");
+        num(&mut text, &rec.input_tokens);
+        text.push_str(",\"output_tokens\":");
+        num(&mut text, &rec.output_tokens);
+        text.push_str(",\"total_tokens\":");
+        num(&mut text, &rec.total_tokens);
+        text.push_str(",\"cached_tokens\":");
+        num(&mut text, &rec.cached_tokens);
+        text.push('}');
+    }
+    text.push_str(&format!(
+        "],\"requests_seen\":{},\"token_records\":{},\"files_scanned\":{}}}",
+        out.requests_seen, out.token_records, out.files_scanned
+    ));
+    text
+}
+
+// ---------------------------------------------------------------------------
 // JSON output + CLI
 // ---------------------------------------------------------------------------
 
@@ -1523,8 +2356,32 @@ fn main() {
                 }
             }
         }
+        Some("tokens") => {
+            let stdin = io::stdin();
+            let mut paths: Vec<String> = Vec::new();
+            for line in stdin.lock().lines() {
+                let Ok(line) = line else {
+                    std::process::exit(2)
+                };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let Some((path, _slug)) = request_fields(&line) else {
+                    std::process::exit(2);
+                };
+                paths.push(path);
+            }
+            match tokens_collect(&paths) {
+                Ok(out_data) => {
+                    let _ = writeln!(out, "{}", render_tokens(&out_data));
+                }
+                Err(Fallback) => {
+                    let _ = writeln!(out, "{FALLBACK_LINE}");
+                }
+            }
+        }
         _ => {
-            eprintln!("usage: atlas-cli-helper health|meta <claude|codex|pi>|codex-index");
+            eprintln!("usage: atlas-cli-helper health|meta <claude|codex|pi>|codex-index|tokens");
             std::process::exit(2);
         }
     }
@@ -1689,5 +2546,157 @@ mod tests {
         assert_eq!(index.get("a").map(String::as_str), Some("Renamed"));
         assert_eq!(index.get("b").map(String::as_str), Some("spaced out"));
         assert!(codex_index("/nonexistent/index.jsonl").unwrap().is_empty());
+    }
+
+    #[test]
+    fn tokens_sanitize_parity() {
+        // Same fixtures as tests/test_tokens_cli.py::TestSanitize plus
+        // the ANSI alternation fall-throughs.
+        assert_eq!(sanitize_log_field("evil\u{1b}[31mRED"), "evilRED");
+        assert_eq!(sanitize_log_field("a\u{1b}[31"), "a[31"); // incomplete CSI
+        assert_eq!(sanitize_log_field("a\u{1b}]0;t\u{07}b"), "ab"); // OSC/BEL
+        assert_eq!(sanitize_log_field("a\u{1b}]0;t\u{1b}\\b"), "ab"); // OSC/ST
+        assert_eq!(sanitize_log_field("a\u{1b}]0;tb"), "a0;tb"); // unterminated OSC
+        assert_eq!(sanitize_log_field("a\u{1b}]0;t\u{1b}Xb"), "a0;tb");
+        assert_eq!(sanitize_log_field("a\u{1b}\u{1b}[31mb"), "ab");
+        assert_eq!(sanitize_log_field("a\u{1b}Pb"), "ab"); // Fe escape
+        assert_eq!(sanitize_log_field("a\u{1b}[b"), "a"); // CSI final byte
+        assert_eq!(
+            sanitize_log_field("x\u{200b}y\u{202e}z\u{feff}w\u{85}v"),
+            "xyzwv"
+        );
+        assert_eq!(sanitize_log_field("\u{1c} a \u{85} b \u{a0} c"), "a b c");
+        assert_eq!(sanitize_log_field(&"é".repeat(200)).chars().count(), 128);
+        assert_eq!(sanitize_log_field(""), "");
+    }
+
+    fn tok_line(s: &str) -> Vec<char> {
+        s.chars().collect()
+    }
+
+    #[test]
+    fn tokens_regex_edges() {
+        // Status absent needs the whitespace split: two spaces match,
+        // one cannot (the duration would have to be the status).
+        let m = match_tokens_search(&tok_line(
+            "00:12:48  SUCCESS ✓ 19d0d3  8.08s  │ IN 1 │ OUT 2 │ TOTAL 3",
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(m.status, None);
+        assert_eq!(m.total_tokens, "3");
+        assert!(match_tokens_search(&tok_line(
+            "00:12:48  SUCCESS ✓ 19d0d3 8.08s  │ IN 1 │ OUT 2 │ TOTAL 3"
+        ))
+        .unwrap()
+        .is_none());
+        // Comma-mangled numbers normalise like _to_int.
+        let m = match_tokens_search(&tok_line(
+            "00:12:48 SUCCESS ✓ 19d0d3 200 8s │ IN 1,,2, │ OUT 007 │ TOTAL 3 │ cached 4abc",
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(m.input_tokens, "12");
+        assert_eq!(m.output_tokens, "7");
+        assert_eq!(m.cached_tokens.as_deref(), Some("4"));
+        // Search is unanchored; tok/s group absent leaves cached to match.
+        let m = match_tokens_search(&tok_line(
+            "junk 00:12:48 ERROR ✗ abc123 500 .5s │ IN 1 │ OUT 2 │ TOTAL 3 │ cached 9",
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(m.status.as_deref(), Some("500"));
+        assert_eq!(m.cached_tokens.as_deref(), Some("9"));
+        // rid length bounds: 3 and 13 hex chars never match.
+        for rid in ["abc", "abcdef0123456"] {
+            assert!(match_tokens_search(&tok_line(&format!(
+                "00:12:48 SUCCESS ✓ {rid} 200 8s │ IN 1 │ OUT 2 │ TOTAL 3"
+            )))
+            .unwrap()
+            .is_none());
+        }
+        // Start: anchored, protocol/model maximal, extra field ignored.
+        let s = match_start(&tok_line(
+            "11:48:37  INFO    ▶ 402e39 ANTHROPIC nvidia/model:free STREAM",
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(s.protocol, "ANTHROPIC");
+        assert_eq!(s.model, "nvidia/model:free");
+        assert!(match_start(&tok_line("11:48:37 INFO ▶ 402e39 ANTHROPIC"))
+            .unwrap()
+            .is_none());
+        // Done: REQ form, trailing-whitespace requirement, status run.
+        let d = match_done(&tok_line("11:48:37 SUCCESS ✓ REQ abc123 200abc"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(d.status.as_deref(), Some("200"));
+        assert!(match_done(&tok_line("11:48:37 SUCCESS ✓ abc123"))
+            .unwrap()
+            .is_none());
+        let d = match_done(&tok_line("11:48:37 SUCCESS ✓ abc123\n"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(d.status, None);
+        // Exotic numeric/alphanumeric chars decline, never guess.
+        assert!(match_tokens_search(&tok_line(
+            "00:12:48 SUCCESS ✓ abc123 ٢٠٠ 8s │ IN 1 │ OUT 2 │ TOTAL 3"
+        ))
+        .is_err());
+        assert!(match_start(&tok_line("11:48:37 INFé ▶ abc123 P M")).is_err());
+        // ...but exotic chars in junk/model fields do not taint: the
+        // attempt that probes them fails structurally either way.
+        let s = match_start(&tok_line("11:48:37 INFO ▶ abc123 OPENAI modél-߃²/x STREAM"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(s.model, "modél-߃²/x");
+        assert!(
+            match_tokens_search(&tok_line("garbage ߃² not a token line at all"))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn tokens_collect_merge_and_decline() {
+        let path = write_temp(
+            "tokens.log",
+            concat!(
+                "11:48:37  INFO    ▶ 402e39 ANTHROPIC nvidia/model:free STREAM\n",
+                "11:49:01  SUCCESS ✓ 402e39  200  2.10s  │ IN 1,000 │ OUT 500 ",
+                "│ TOTAL 1,500 │ 700 tok/s  │ cached 900\n",
+                "11:50:00  INFO    ▶ 402e39 OPENAI other/model STREAM\n",
+                "11:51:00  SUCCESS ✓ deadbeef 404\n",
+            ),
+        );
+        let out = tokens_collect(&[path]).unwrap();
+        assert_eq!(out.files_scanned, 1);
+        assert_eq!(out.requests_seen, 2);
+        assert_eq!(out.token_records, 1);
+        assert_eq!(out.records.len(), 1);
+        let rec = &out.records[0];
+        // Later start overwrites protocol/model, never the token time.
+        assert_eq!(rec.protocol, "OPENAI");
+        assert_eq!(rec.model, "other/model");
+        assert_eq!(rec.secs, 11 * 3600 + 49 * 60 + 1);
+        assert_eq!(rec.status.as_deref(), Some("200"));
+        // Missing file: counted as scanned, skipped (Python open error).
+        let out = tokens_collect(&["/nonexistent/atlas-proxy.log".to_string()]).unwrap();
+        assert_eq!(out.files_scanned, 1);
+        assert!(out.records.is_empty());
+        // Invalid UTF-8 declines to Python's errors="replace" scan.
+        let bad = std::env::temp_dir().join(format!(
+            "atlas-cli-helper-test-{}-tokens-bad.log",
+            std::process::id()
+        ));
+        std::fs::write(&bad, b"11:48:37 INFO \xff\xfe\n").unwrap();
+        assert!(tokens_collect(&[bad.to_string_lossy().into_owned()]).is_err());
+        // Universal newlines: \r and \r\n both terminate, terminator kept.
+        assert_eq!(
+            universal_lines("a\rb\r\nc\nd"),
+            vec!["a\n", "b\n", "c\n", "d"]
+        );
+        assert_eq!(universal_lines(""), Vec::<String>::new());
+        assert_eq!(universal_lines("a\n"), vec!["a\n"]);
     }
 }
