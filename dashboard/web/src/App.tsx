@@ -63,8 +63,31 @@ const ROUTE_DATA: Record<string, () => Promise<unknown>> = {
   models: () => api.modelProviders(),
   logs: () => api.logs("", "", 250),
   live: () => api.live(),
-  /* chat: chunk only — its session list is per-agent and App does not
-     know the active agent; guessing would warm the wrong cache key. */
+  /* Chat is the primary destination: warm chunk + agents + the
+     restored agent's first session page + restored transcript.
+     The active agent/tab are persisted by Chat itself, so App reads
+     the same keys instead of guessing. All are SWR-cached reads;
+     the tap then paints from cache while revalidation runs behind
+     it, instead of serialising chunk -> agents -> sessions ->
+     transcript over the tunnel on first open (the 5s Chat tab). */
+  chat: () => {
+    let agent = "";
+    let sid = "";
+    try {
+      agent = localStorage.getItem("atlas.chat.agent") || "";
+      const raw = JSON.parse(localStorage.getItem("atlas.chat.v1") || "null");
+      const tab = raw?.tabs?.find((t: { id?: string }) => t?.id === raw?.activeTab);
+      if (tab?.kind === "agent" && typeof tab.id === "string") {
+        sid = tab.id;
+        if (typeof tab.agent === "string" && tab.agent) agent = tab.agent;
+      }
+    } catch { /* persistence is best-effort */ }
+    return Promise.allSettled([
+      api.chatAgents(),
+      ...(agent ? [api.chatSessions(agent, 15, 0)] : []),
+      ...(sid ? [api.chatSession(sid, agent)] : []),
+    ]);
+  },
 };
 const prefetchedRoutes = new Set<string>();
 function prefetchRoute(page: string): void {
@@ -228,10 +251,13 @@ export default function App() {
     void boot();
   }, [boot]);
 
-  /* Idle-warm Chat (the primary destination and heaviest chunk) once
-     the shell is up, so the first tap into it does not wait on the
-     fetch+parse. Skipped on save-data / 2g — hover prefetch still
-     applies there, it is an explicit intent signal. */
+  /* Warm Chat (primary destination, heaviest chunk + its data) as
+     soon as the shell is up. This used to wait for idle with a 4s
+     timeout: tapping Chat inside that window paid chunk fetch+parse
+     plus the agents/sessions/transcript waterfall over the tunnel
+     serially — Dominic's 5-second Chat tab. A 0ms timer still lets
+     first paint land first. Skipped on save-data / 2g — hover
+     prefetch still applies there, an explicit intent signal. */
   useEffect(() => {
     if (phase !== "app" || ws.visited.includes("chat")) return;
     const conn = (navigator as typeof navigator & {
@@ -239,15 +265,8 @@ export default function App() {
     }).connection;
     if (conn?.saveData || /(^|-)2g$/.test(conn?.effectiveType || ""))
       return;
-    const idle = window.requestIdleCallback
-      ? window.requestIdleCallback(() => prefetchRoute("chat"),
-                                   { timeout: 4000 })
-      : window.setTimeout(() => prefetchRoute("chat"), 1500);
-    return () => {
-      if (window.cancelIdleCallback && typeof idle === "number")
-        window.cancelIdleCallback(idle);
-      else window.clearTimeout(idle as number);
-    };
+    const idle = window.setTimeout(() => prefetchRoute("chat"), 0);
+    return () => window.clearTimeout(idle);
     // visited is read once at app entry; re-running per navigation
     // would re-arm the timer for no benefit (prefetch dedupes).
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -73,10 +73,11 @@ export function useSlotOps(d: SlotOpsDeps) {
     // Discovered transcripts live on disk, not in Atlas's DB, so the backend
     // needs the agent name to find them. `source` is what the list carries;
     // `history` only appears on a detail response.
-    const r = await api.chatSession(
-      s.id,
-      s.history || s.source === "history" ? s.agent : "",
-    );
+    // Always pass the agent: backend accepts it for owned rows and
+    // needs it for history discovery, and one cache key means the
+    // app-entry transcript warm (App ROUTE_DATA) is the copy this
+    // load paints instead of a second tunnel round trip.
+    const r = await api.chatSession(s.id, s.agent);
     const data = {
       messages: normaliseMessages(r.messages),
       events: normaliseEvents(r.events),
@@ -175,7 +176,7 @@ export function useSlotOps(d: SlotOpsDeps) {
       const row = sessionsRef.current.find((x) => x.id === sid);
       const r = await api.chatSession(
         sid,
-        agent || (row && (row.history || row.source === "history") ? row.agent : ""),
+        agent || row?.agent || "",
       );
       transcriptCache.set(sid, {
         messages: normaliseMessages(r.messages),

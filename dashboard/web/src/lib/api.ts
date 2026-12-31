@@ -277,10 +277,18 @@ function cacheRule(path: string): CacheRule | null {
     return { ttl: 15_000, stale: 120_000 };
   if (path === "/chat/commands")
     return { ttl: 60_000, stale: 300_000 };
+  /* Session list + transcript paint stale-while-revalidate: first
+     Chat open prefetches both at app entry, and the tap must paint
+     that copy instantly while a 304/full refresh runs behind it.
+     The old 2.5s stale window expired before the tap, and the
+     transcript revalidated in the foreground — every open paid a
+     full tunnel round trip per layer. Mutations invalidate
+     /chat/sessions (below) and WS frames keep live turns current,
+     so a <=60s-old paint never outlives a change made here. */
   if (/^\/chat\/sessions(\?|$)/.test(path))
-    return { ttl: 2_500, stale: 2_500 };
+    return { ttl: 2_500, stale: 60_000 };
   if (/^\/chat\/sessions\/[^/?]+(\?|$)/.test(path))
-    return { ttl: 0, stale: 0 };
+    return { ttl: 2_500, stale: 60_000 };
   return null;
 }
 

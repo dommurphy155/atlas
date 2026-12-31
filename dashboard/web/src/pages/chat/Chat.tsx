@@ -576,15 +576,17 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     }
   }, [tabs, activeTab, extraPanes, splitRatio, focusedPane]);
 
-  /* A reload restores every pane once the session list for the active
-     agent has actually loaded. Panes belonging to OTHER agents are not
-     in that list: their row is refetched by id (the tab persisted the
-     agent, which history rows need) and cached, so a cross-agent split
-     survives a reload instead of blanking. */
+  /* Restore every pane immediately from the persisted tabs, in
+     PARALLEL with the session-list fetch. This used to wait for the
+     list, serialising list -> transcript over the tunnel on first
+     Chat open. The persisted tab carries id+agent+label, enough to
+     load the transcript; the list merges in behind it. A restored
+     tab deleted elsewhere surfaces as a pane error and the
+     list-loaded fallback below drops it for the most recent real
+     session, as before. */
   const restored = useRef(false);
   useEffect(() => {
     if (restored.current || !activeAgent) return;
-    if (!sessions.length && sessionsLoadedFor !== activeAgent) return;
     restored.current = true;
     const open = async (id: string, slot: PaneKey) => {
       // Unsent drafts have no backend row: never refetch them as
@@ -594,13 +596,16 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
       if (!row) {
         const tab = tabsRef.current.find((t) => t.id === id);
         if (tab?.kind !== "agent") return false;
-        try {
-          const r = await api.chatSession(id, tab.agent);
-          if (r.session) {
-            row = { ...r.session, display: displayOf(r.session.agent) };
-            sessionCache.current.set(id, row);
-          }
-        } catch { /* pane stays empty; tab close still works */ }
+        // Synthetic row from the persisted tab: loadInto fetches the
+        // transcript by id+agent (history rows need the agent), so
+        // no extra detail round trip before the transcript itself.
+        row = {
+          id, agent: tab.agent, title: tab.label || tab.agent,
+          model: "", cwd: "", status: tab.status || "idle",
+          agent_ref: "", created_at: 0, updated_at: 0,
+          display: displayOf(tab.agent),
+        };
+        sessionCache.current.set(id, row);
       }
       if (row) void loadIntoRef.current(row, slot);
       return !!row;
@@ -637,6 +642,37 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     // Restore-once: keyed on list shape, loadInto via ref.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessions.length, sessionsLoadedFor, activeAgent, newSession]);
+
+  /* Dead restored tab fallback: restore now runs before the list
+     lands, so the drop-and-open-recent recovery happens here once
+     the list is known and the pane reported a load error for a tab
+     the list does not contain. */
+  const deadTabHandled = useRef(false);
+  useEffect(() => {
+    if (deadTabHandled.current || !paneErrors.a) return;
+    if (!activeAgent || sessionsLoadedFor !== activeAgent) return;
+    const dead = tabsRef.current.find((t) => t.id === activeTab);
+    if (!dead || dead.kind !== "agent" || extraPanes.length) return;
+    if (sessions.some((x) => x.id === activeTab)) return;
+    deadTabHandled.current = true;
+    setTabs((prev) => prev.filter((t) => t.id !== activeTab));
+    const recent = sessions[0];
+    if (recent) {
+      setTabs((prev) =>
+        prev.some((t) => t.id === recent.id)
+          ? prev
+          : [...prev, {
+              kind: "agent" as const, id: recent.id,
+              agent: recent.agent, label: recent.title,
+              status: recent.status,
+            }]);
+      setActiveTab(recent.id);
+      void loadIntoRef.current(recent, "a");
+    } else {
+      void newSession();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paneErrors.a, sessionsLoadedFor, activeAgent, sessions, activeTab]);
 
   // Safety net only (Stage 4.4): sessions_changed push is primary. A
   // session used purely from the CLI has no WS presence, so a slow poll

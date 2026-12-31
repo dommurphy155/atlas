@@ -45,3 +45,21 @@ test("agents endpoint SWR-cached in the api client", () => {
   assert.match(api, /path === "\/chat\/agents"/);
   assert.match(api, /chatSessions: \(agent = "", limit = 15/);
 });
+
+test("first Chat open warms chunk+data immediately, paints SWR", () => {
+  const app = src("App.tsx");
+  // No 4s idle wait before warming Chat (the 5s tab).
+  assert.doesNotMatch(app, /requestIdleCallback\(\(\) => prefetchRoute\("chat"\)/);
+  assert.match(app, /setTimeout\(\(\) => prefetchRoute\("chat"\), 0\)/);
+  // Data warmed alongside chunk: agents + restored sessions + transcript.
+  assert.match(app, /api\.chatAgents\(\)/);
+  assert.match(app, /api\.chatSessions\(agent, 15, 0\)/);
+  assert.match(app, /api\.chatSession\(sid, agent\)/);
+  const api = src("lib/api.ts");
+  // List + transcript stale-paint for 60s while revalidating behind.
+  assert.ok((api.match(/stale: 60_000/g) || []).length >= 4);
+  const chat = src("pages/chat/Chat.tsx");
+  // Restore runs parallel with list, not gated on it.
+  assert.doesNotMatch(chat, /if \(!sessions\.length && sessionsLoadedFor !== activeAgent\) return;/);
+  assert.match(chat, /Synthetic row from the persisted tab/);
+});
