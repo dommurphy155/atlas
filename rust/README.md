@@ -1,10 +1,6 @@
 # Rust in Atlas — selective sidecars, not a rewrite
 
-Status: **checkpoint 2 (voice conditioning wired), branch
-`feat/rust-reimplementation`.** `voice.py` conditioning delegates to
-the sidecar client, but the flag defaults off: with it unset the
-live call path is pure Python and opens no socket. Python remains
-the reference implementation and the automatic fallback, and
+Status: **checkpoint 2 (voice conditioning wired + proxy SSE shadow), branch `feat/rust-reimplementation`.** Flags default off: live paths are pure Python unless explicitly enabled. Python remains the reference implementation and automatic fallback, and
 rollback at every phase is "flag off".
 
 ## Why selective
@@ -103,16 +99,48 @@ next to STT latency. Flag off remains the live default either way.
    away. Auto-fallback stays forever, and rollback is still just
    flag off.
 
-## Phase 2 — proxy SSE streaming sidecar (planned, not started)
+## Phase 2 — proxy SSE shadow analyzer (this checkpoint)
 
 Target: SSE chunk parse/route/token-count in the proxy hot loop
-(26× measured). Shape: same pattern — sidecar or, if IPC cost eats
-the win at real chunk sizes, a stdlib-only helper process the proxy
-streams through. Python `proxy/streaming.py` stays reference +
-fallback; shadow mode first (Rust parses in parallel, outputs
-compared, Python result served) before Rust ever serves a byte.
-Gate: byte-identical forwarded streams on recorded provider traffic,
-including malformed/partial chunks and empty-content retries.
+(26x measured). This checkpoint is shadow-only by design:
+
+- `rust/crates/atlas-proxy-sse/` — stdlib-only analyzer (own strict
+  JSON parser, no crates). It ports `split_sse_frames`,
+  `_classify_sse_frame`, `_is_content_sse_frame`,
+  `is_openai_done_frame`, `extract_usage` and `_estimate_tokens`
+  exactly, including their quirks (LF searched before CRLF, empty
+  frame counts as done, structural-only error classification).
+  Protocol: `HEALTH`, or `ANALYZE <n_chunks>` + length-prefixed raw
+  chunks -> per-frame route/error/content/done/malformed/token/usage
+  records with base64 frame bytes, a summary, and base64 of the full
+  input so byte identity can be proven. Input capped at 16 MiB.
+- `proxy/rust_sse_shadow.py` — Python client/reference.
+  `ATLAS_RUST_PROXY_SSE_SHADOW=1` enables comparison (default
+  **off**, no subprocess spawned); `ATLAS_RUST_PROXY_SSE_BIN`
+  overrides binary discovery (`rust/bin/`, then `rust/target/`).
+  The output bytes are ALWAYS the Python bytes — Rust bytes are
+  returned only for parity comparison and are never served, even
+  with the flag on and parity proven. Missing/dead/slow/garbage/
+  mismatched Rust all fall back to the Python result.
+- `proxy/streaming.py` does **not** import the client yet (a test
+  guards this). Wiring shadow comparison into the live loop, then
+  recorded-provider-traffic parity, are the next checkpoints; Rust
+  serving a byte needs its own flag and gate after that.
+- `tests/test_rust_proxy_sse_shadow.py` — byte-identical parity over
+  OpenAI/Anthropic text+tool chunks, empty finish, errors (rate
+  limit, content policy), content mentioning error words, CRLF,
+  malformed/non-object frames, named-error non-JSON, partial tails,
+  empty streams, unicode/escapes, multi-`data:` frames and usage —
+  each whole, byte-by-byte, and in 3-byte chunks — plus flag-off,
+  missing/garbage/wrong-bytes/slow binary fallback.
+- `scripts/build_rust_sidecars.sh` now builds/copies both sidecars;
+  still never fails an install without cargo.
+
+Known intentional divergences, all fail-safe (parity=False, Python
+served): JSON deeper than 128 levels, Python-only JSON constants
+(`NaN`/`Infinity`), usage integers beyond i64, and non-object
+`delta`/`content_block` shapes (counted non-content instead of
+raising like the live helper).
 
 ## Phase 3 — CLI helpers (planned, not started)
 

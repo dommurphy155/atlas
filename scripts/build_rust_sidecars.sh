@@ -3,6 +3,8 @@
 # keep the Python path. This script NEVER fails an install: Atlas is
 # fully functional without Rust (feature flag ATLAS_RUST_VOICE_SIDECAR
 # defaults off, Python fallback is identical — see rust/README.md).
+# Builds both sidecars: atlas-voice-sidecar and atlas-proxy-sse
+# (shadow-only; ATLAS_RUST_PROXY_SSE_SHADOW defaults off).
 #
 # Usage: scripts/build_rust_sidecars.sh [--check]
 #   --check   report what would happen, build nothing
@@ -28,7 +30,9 @@ if "$CARGO_BIN" build --release --offline \
   mkdir -p "$REPO_ROOT/rust/bin"
   cp "$REPO_ROOT/rust/target/release/atlas-voice-sidecar" \
      "$REPO_ROOT/rust/bin/atlas-voice-sidecar" 2>/dev/null || true
-  echo "rust sidecars: built rust/bin/atlas-voice-sidecar (flag still off by default)"
+  cp "$REPO_ROOT/rust/target/release/atlas-proxy-sse" \
+     "$REPO_ROOT/rust/bin/atlas-proxy-sse" 2>/dev/null || true
+  echo "rust sidecars: built rust/bin/atlas-voice-sidecar and rust/bin/atlas-proxy-sse (flags still off by default)"
 else
   echo "rust sidecars: cargo build failed — using Python fallback (install continues)"
 fi
