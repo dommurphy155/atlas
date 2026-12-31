@@ -86,6 +86,7 @@ def seed_env(root: Path) -> dict[str, str]:
         # Dead port: proxy-backed fields must report unreachable, never
         # read the live proxy.
         "ATLAS_PROXY_URL": "http://127.0.0.1:9",
+        "ATLAS_PROXY_LOG": str(root / "proxy.log"),
         "DASHBOARD_AUDIT_HMAC_KEY": TEST_HMAC_KEY,
         # No harness binaries on PATH: agent/harness detection is the
         # deterministic "not installed" shape.
