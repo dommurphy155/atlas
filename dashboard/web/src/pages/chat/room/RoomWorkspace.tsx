@@ -1410,10 +1410,9 @@ export default function RoomWorkspace({ user, proxyDown = false }: { user?: stri
                       {identity.name} {doing}
                       {elapsed !== undefined ? ` · ${fmtElapsed(elapsed)}` : ""}
                     </span>
-                    <AmbientThinking
-                      text={verb || `${identity.name} ${doing}…`}
-                      className="room-ambient"
-                    />
+                    {verb && !/^(thinking|working|active)…?$/i.test(verb.trim()) && (
+                      <AmbientThinking text={verb} className="room-ambient" />
+                    )}
                   </div>
                 </div>
               </div>

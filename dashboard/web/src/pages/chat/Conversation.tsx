@@ -33,6 +33,7 @@ import {
 } from "./pastedText";
 import Greeting from "./Greeting";
 import AmbientThinking from "./AmbientThinking";
+import { humanToolLabel } from "./toolLabels";
 import ModelPicker from "./ModelPicker";
 import ActivityRow, { ErrorRow, NoticeRow, Call } from "./ActivityRow";
 import Markdown from "./Markdown";
@@ -1146,6 +1147,23 @@ export default function Conversation({
   }, []);
 
   const busy = session.status === "active";
+  /* Single busy indicator: ambient window while open, status row only
+     once it collapses. Status text comes from the running tool /
+     streaming state, never a repeated generic "Thinking…". */
+  const finishedToolIds = new Set(
+    events.filter((e) => e.kind === "tool_result").map((e) => e.text));
+  const runningTool = [...events].reverse().find(
+    (e) => e.kind === "tool_use" && e.status === "running"
+      && !finishedToolIds.has(e.text));
+  const statusText = runningTool
+    ? humanToolLabel(runningTool.name || "tool", runningTool.arg) + "…"
+    : streaming ? "Replying…"
+    : activity && !/^thinking/i.test(activity) ? activity
+    : "Working…";
+  const thinkingTrimmed = thinking.trim();
+  const ambientText = thinkingTrimmed.length >= 18
+    || /[.!?…]$/.test(thinkingTrimmed)
+    ? thinking : statusText;
 
   useEffect(() => {
     if (!busy) {
@@ -1429,13 +1447,13 @@ export default function Conversation({
         )}
         {busy && (
           <AmbientThinking
-            text={thinking || activity || "Thinking…"}
+            text={ambientText}
             open={thinkingOpen}
           />
         )}
-        {busy && (
+        {busy && !thinkingOpen && (
           <div className="chat-thinking">
-            <span className="chat-spin" /> {activity || "Thinking…"}
+            <span className="chat-spin" /> {statusText}
           </div>
         )}
         </div>
