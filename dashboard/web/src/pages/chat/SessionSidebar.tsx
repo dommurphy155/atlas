@@ -86,6 +86,11 @@ export default function SessionSidebar({
   }, [loading]);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  // Load-more is user-driven: the sentinel only counts once the user
+  // has actually scrolled the list (see below).
+  const scrolledRef = useRef(false);
+  const listAgent = sessions[0]?.agent || "";
+  useEffect(() => { scrolledRef.current = false; }, [listAgent]);
   const loadMoreRef = useRef(onLoadMore);
   useEffect(() => { loadMoreRef.current = onLoadMore; }, [onLoadMore]);
   // Infinite scroll: observer rooted at the LIST scroller (not the viewport:
@@ -96,9 +101,11 @@ export default function SessionSidebar({
     if (!el || !hasMore) return;
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) loadMoreRef.current?.();
+        if (scrolledRef.current &&
+            entries.some((e) => e.isIntersecting))
+          loadMoreRef.current?.();
       },
-      { root: listRef.current, rootMargin: "320px" },
+      { root: listRef.current, rootMargin: "160px" },
     );
     io.observe(el);
     return () => io.disconnect();
@@ -269,7 +276,10 @@ export default function SessionSidebar({
             : `${shown.length} result${shown.length === 1 ? "" : "s"} for “${query.trim()}”`}
         </div>
       )}
-      <div className="chat-sessions-list" ref={listRef} role="group" aria-label="Chats. Arrow keys move, right arrow for rename and delete." onKeyDown={onListKey}>
+      <div className="chat-sessions-list" ref={listRef} role="group" aria-label="Chats. Arrow keys move, right arrow for rename and delete." onKeyDown={onListKey}
+        onScroll={(e) => {
+          if (e.currentTarget.scrollTop > 40) scrolledRef.current = true;
+        }}>
         {loading && shown.length === 0 && (
           <div aria-label="Loading chats" role="status">
             <div className="chat-empty-sm" style={{ paddingBottom: 6 }}>
@@ -431,6 +441,12 @@ export default function SessionSidebar({
           });
         })()}
         {hasMore && <div ref={sentinelRef} aria-hidden="true" style={{ height: 1 }} />}
+        {hasMore && !loadingMore && onLoadMore && (
+          <button type="button" className="chat-sessions-loadmore"
+            onClick={() => onLoadMore()}>
+            Load older sessions
+          </button>
+        )}
         {loadingMore && (
           <div className="chat-sessions-more" role="status" aria-label="Loading older sessions">
             <span className="chat-spin" /> Loading older sessions…

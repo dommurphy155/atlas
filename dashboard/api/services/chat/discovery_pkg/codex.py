@@ -11,6 +11,8 @@ from .common import (
     _is_real_prompt,
     _loads,
     _mtime,
+    meta_cache_get,
+    meta_cache_put,
     _newest_files,
     _parse_ts,
     _head_tail_lines,
@@ -38,17 +40,34 @@ def _codex_files() -> list[Path]:
     return files
 
 
+_codex_index_cache: tuple[tuple, dict[str, str]] | None = None
+
+
 def _codex_index() -> dict[str, str]:
     """``{session_id: thread_name}`` from ``~/.codex/session_index.jsonl``.
 
     Line shape: ``{"id": "...", "thread_name": "hi", "updated_at": "..."}``.
+    Cached by (mtime, size): this ran a Rust subprocess spawn on
+    every discovery refresh even when every transcript meta was
+    already cached (lane B: warm codex discover 16-66ms, mostly this).
     """
+    global _codex_index_cache
     index: dict[str, str] = {}
     path = _home() / ".codex" / "session_index.jsonl"
     if not path.is_file():
         return index
+    try:
+        st = path.stat()
+        cache_key = (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        cache_key = None
+    if cache_key and _codex_index_cache \
+            and _codex_index_cache[0] == cache_key:
+        return dict(_codex_index_cache[1])
     rust_index = rust_cli.codex_index(path)
     if rust_index is not None:
+        if cache_key:
+            _codex_index_cache = (cache_key, dict(rust_index))
         return rust_index
     try:
         for _i, line in enumerate(_read_lines(path)):
@@ -63,6 +82,8 @@ def _codex_index() -> dict[str, str]:
                 index[sid] = _truncate(name)
     except OSError:
         return index
+    if cache_key:
+        _codex_index_cache = (cache_key, dict(index))
     return index
 
 
@@ -137,15 +158,23 @@ def _discover_codex(budget: int = 0) -> list[dict[str, Any]]:
     index = _codex_index()
     sessions: list[dict[str, Any]] = []
     files = _newest_files(_codex_files(), budget)
-    metas = rust_cli.meta_batch("codex", [(p, "") for p in files])
+    metas: list[dict[str, Any] | None] = [
+        meta_cache_get("codex", p) for p in files]
+    misses = [i for i, m in enumerate(metas) if m is None]
+    if misses:
+        batch = rust_cli.meta_batch(
+            "codex", [(files[i], "") for i in misses])
+        for j, i in enumerate(misses):
+            if batch is not None:
+                metas[i] = batch[j]
+            else:
+                try:
+                    metas[i] = _codex_meta(files[i])
+                except Exception:  # noqa: BLE001
+                    metas[i] = None
+            meta_cache_put("codex", files[i], metas[i])
     for index_, path in enumerate(files):
-        if metas is not None:
-            meta = metas[index_]
-        else:
-            try:
-                meta = _codex_meta(path)
-            except Exception:  # noqa: BLE001
-                continue
+        meta = metas[index_]
         if meta is None:
             continue
         sid = meta["id"]

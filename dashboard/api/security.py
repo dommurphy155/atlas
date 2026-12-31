@@ -11,6 +11,7 @@ import json
 import os
 import secrets
 import threading
+import time
 
 from . import db
 from .config import (
@@ -229,6 +230,7 @@ def rotate_owner_key() -> str:
     old key to the new one. Returns the new key ("" if it could not be
     persisted, in which case nothing is re-stamped).
     """
+    _owner_key_cache_clear()
     new_key = _mint_owner_key("", "")
     with db.write_lock() as conn:
         row = conn.execute("SELECT owner_key FROM admin WHERE id = 1").fetchone()
@@ -244,6 +246,19 @@ def rotate_owner_key() -> str:
     return new_key
 
 
+# owner_key is read several times per chat request (owner derivation
+# + legacy-row predicate) and each read was a DB connect. The key is
+# stable until rotation; cache it keyed by DB path (tests swap
+# DB_PATH) and clear on rotate/create.
+_owner_key_cache: tuple[str, float, str] | None = None
+_OWNER_KEY_TTL = 10.0
+
+
+def _owner_key_cache_clear() -> None:
+    global _owner_key_cache
+    _owner_key_cache = None
+
+
 def owner_key() -> str:
     """The single stable ownership key for chat rows (single-admin).
 
@@ -255,6 +270,12 @@ def owner_key() -> str:
     change the stored random key wins and ownership is stable forever.
     Returns "" when no admin exists yet — callers fail closed on "".
     """
+    global _owner_key_cache
+    cache_key = str(db.DB_PATH)
+    cached = _owner_key_cache
+    if cached and cached[0] == cache_key and cached[2] \
+            and time.monotonic() - cached[1] < _OWNER_KEY_TTL:
+        return cached[2]
     try:
         admin = get_admin() or {}
     except Exception:  # noqa: BLE001 — no DB yet: fail closed
@@ -263,6 +284,7 @@ def owner_key() -> str:
         return ""
     stored = (admin.get("owner_key") or "").strip()
     if stored:
+        _owner_key_cache = (cache_key, time.monotonic(), stored)
         return stored
     # Legacy backfill: derive the old HMAC key once, persist it, reuse it.
     try:

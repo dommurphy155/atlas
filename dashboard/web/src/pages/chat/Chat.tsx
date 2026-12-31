@@ -78,11 +78,12 @@ function shortPath(cwd: string): string {
    any other installed harness, then Multi-Chat. Real logos, never
    recoloured by theme (.agent-logo guard in chat.css). */
 function AgentPills({
-  agents, active, onSelect, multiActive, onMulti, proxyDown, loading, error, onRetry,
+  agents, active, onSelect, onPrefetchAgent, multiActive, onMulti, proxyDown, loading, error, onRetry,
 }: {
   agents: Agent[];
   active: string;
   onSelect: (name: string) => void;
+  onPrefetchAgent?: (name: string) => void;
   multiActive: boolean;
   onMulti: () => void;
   proxyDown: boolean;
@@ -154,6 +155,9 @@ function AgentPills({
             type="button"
             className={`chat-agent-pill ${a.name === "atlas" ? "chat-agent-pill-operator" : ""} ${on ? "on" : ""}`}
             onClick={() => onSelect(a.name)}
+            onMouseEnter={() => onPrefetchAgent?.(a.name)}
+            onFocus={() => onPrefetchAgent?.(a.name)}
+            onTouchStart={() => onPrefetchAgent?.(a.name)}
             aria-pressed={on}
             tabIndex={on ? 0 : -1}
             aria-label={`${a.display} — ${state}`}
@@ -190,7 +194,19 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   // null = not checked yet (no banner flash); false = proxy stopped.
   const [proxy, setProxy] = useState<{ reachable: boolean; running?: boolean } | null>(null);
   const proxyDown = proxy !== null && !proxy.reachable;
-  const [activeAgent, setActiveAgent] = useState("");
+  // Start on the restored tab's agent (or the last-used agent) so
+  // the session list fetch runs in PARALLEL with /chat/agents
+  // instead of waiting for it to pick an agent first (lane B
+  // waterfall). loadAgents corrects this if it is not a real agent.
+  const [activeAgent, setActiveAgent] = useState(() => {
+    const bootTab = boot.tabs.find((t) => t.id === boot.activeTab);
+    if (bootTab?.agent) return bootTab.agent;
+    try {
+      return localStorage.getItem("atlas.chat.agent") || "";
+    } catch {
+      return "";
+    }
+  });
   const [tabs, setTabs] = useState<Tab[]>(boot.tabs);
   const [activeTab, setActiveTab] = useState(boot.activeTab);
   const [extraPanes, setExtraPanes] = useState<string[]>(boot.panes);
@@ -381,7 +397,9 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
         list.find((x) => x.configured) ||
         list.find((x) => x.installed) ||
         list[0];
-      if (preferred) setActiveAgent((prev) => prev || preferred.name);
+      if (preferred)
+        setActiveAgent((prev) =>
+          prev && list.some((x) => x.name === prev) ? prev : preferred.name);
       setAgentsError("");
     } catch (e) {
       // API failure is NOT "no agents installed" (swarm4): keep any
@@ -439,17 +457,22 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   // Stable identity: useSessionList's loaders depend on it; an unstable
   // displayOf changed loadSessions every render, refiring the load
   // effect and superseding in-flight load-more fetches (gen guard).
+  const agentsRef = useRef<Agent[]>([]);
+  useEffect(() => { agentsRef.current = agents; }, [agents]);
   const displayOf = useCallback(
-    (agent: string) => agents.find((a) => a.name === agent)?.display || agent,
-    [agents],
+    (agent: string) =>
+      agentsRef.current.find((a) => a.name === agent)?.display || agent,
+    [],
   );
   const {
     sessions, setSessions, sessionsLoading, sessionsLoadedFor, sessionsHasMore,
     sessionsLoadingMore, loadSessions, loadMoreSessions,
+    prefetchSessions, dropFromCache,
   } = useSessionList(displayOf);
   const apply = useFrameApply({
     termSinks, seenNotifications, setNotifications, setUnread, sessionsRef,
     slotRef, setSlot, setSessions, setTabs, loadSessions,
+    onSessionsChanged: dropFromCache,
     activeAgentRef, reload: (sid: string, key: PaneKey, a?: number | string, ag?: string, rep?: boolean) => reloadRef.current(sid, key, a, ag, rep), streamBufHasContent, subscribe: (sid, after) => subscribeRef.current(sid, after),
   });
 
@@ -492,8 +515,6 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   });
   const loadIntoRef = useRef(loadInto);
   useEffect(() => { loadIntoRef.current = loadInto; }, [loadInto]);
-  const prefetchRef = useRef(prefetch);
-  useEffect(() => { prefetchRef.current = prefetch; }, [prefetch]);
 
 
   useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
@@ -506,10 +527,16 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
     for (const s of sessions) sessionCache.current.set(s.id, s);
   }, [sessions]);
 
-  const PAGE_SIZE = 20;
+  // Small first page: recent sessions only. Older past sessions
+  // load on scroll / "Load older sessions", never in bulk.
+  const PAGE_SIZE = 15;
 
   useEffect(() => {
-    loadSessions(activeAgent);
+    if (activeAgent) {
+      try { localStorage.setItem("atlas.chat.agent", activeAgent); }
+      catch { /* persistence is best-effort */ }
+    }
+    loadSessions(activeAgent, false, PAGE_SIZE);
   }, [activeAgent, loadSessions]);
 
   /* Keep the workspace across a reload. Ids only — the transcript itself is
@@ -605,17 +632,13 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
   // session used purely from the CLI has no WS presence, so a slow poll
   // still rescans for those; 60s bounds the staleness without hammering
   // discovery every 10s.
-  usePolling(() => loadSessions(activeAgent, true), 60000);
+  usePolling(() => loadSessions(activeAgent, true, PAGE_SIZE), 60000);
 
-  // Warm the transcripts for the visible list so the first click is instant.
-  // Keyed on list length + agent (not array identity) for the same
-  // restore-once reason as the effect above; the timeout body reads the
-  // sessions snapshot committed by the run that scheduled it.
-  useEffect(() => {
-    const t = setTimeout(() => sessions.slice(0, 5).forEach((s) => prefetchRef.current(s)), 400);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- list-length keyed warm-up; prefetch via ref
-  }, [sessions.length, activeAgent]);
+  // No bulk transcript prefetch (lane B): warming the top-5
+  // transcripts after every list load pulled up to megabytes of
+  // tool-event payloads nobody asked for and competed with the
+  // switch itself. A single transcript warms on hover/focus intent
+  // over its row (SessionSidebar onPrefetch) instead.
 
   function streamBufHasContent(key: PaneKey) {
     const cur = slotRef.current[key];
@@ -1203,6 +1226,7 @@ export default function Chat({ go, user }: { go: (p: string) => void; user?: str
         agents={agents}
         active={activeAgent}
         onSelect={switchAgent}
+        onPrefetchAgent={(name) => prefetchSessions(name, PAGE_SIZE)}
         multiActive={multiActive}
         onMulti={() => setMultiActive(true)}
         proxyDown={proxyDown}

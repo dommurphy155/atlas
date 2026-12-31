@@ -10,6 +10,8 @@ from .common import (
     _is_real_prompt,
     _loads,
     _mtime,
+    meta_cache_get,
+    meta_cache_put,
     _newest_files,
     _parse_ts,
     _head_tail_lines,
@@ -124,17 +126,26 @@ def _bounded_claude(budget: int) -> list[tuple[Path, str]]:
 def _discover_claude(budget: int = 0) -> list[dict[str, Any]]:
     sessions: list[dict[str, Any]] = []
     files = _bounded_claude(budget)
-    # Rust CLI helper (always attempted): one batch spawn for the
-    # whole listing; None (missing/failing/declining) = Python below.
-    metas = rust_cli.meta_batch("claude", files)
+    # Incremental: unchanged transcripts keep their parsed meta; only
+    # changed/new files are read (Rust batch, Python fallback).
+    metas: list[dict[str, Any] | None] = [
+        meta_cache_get("claude", path, slug) for path, slug in files]
+    misses = [i for i, m in enumerate(metas) if m is None]
+    if misses:
+        batch = rust_cli.meta_batch(
+            "claude", [files[i] for i in misses])
+        for j, i in enumerate(misses):
+            path, slug = files[i]
+            if batch is not None:
+                metas[i] = batch[j]
+            else:
+                try:
+                    metas[i] = _claude_meta(path, slug)
+                except Exception:  # noqa: BLE001 - one bad file must not kill the list
+                    metas[i] = None
+            meta_cache_put("claude", path, metas[i], slug)
     for index, (path, slug) in enumerate(files):
-        if metas is not None:
-            meta = metas[index]
-        else:
-            try:
-                meta = _claude_meta(path, slug)
-            except Exception:  # noqa: BLE001 - one bad file must not kill the list
-                continue
+        meta = metas[index]
         if meta is None:
             continue
         # A Claude transcript is resumable by id as long as it has a stem.
