@@ -1,6 +1,6 @@
 # Rust in Atlas — selective sidecars, not a rewrite
 
-Status: **checkpoint 2 (voice conditioning wired + proxy SSE shadow), branch `feat/rust-reimplementation`.** Flags default off: live paths are pure Python unless explicitly enabled. Python remains the reference implementation and automatic fallback, and
+Status: **checkpoint 3 (voice conditioning + proxy SSE shadow + CLI helper), branch `feat/rust-reimplementation`.** All flags default off; live paths pure Python unless enabled. Python is reference + automatic fallback, and
 rollback at every phase is "flag off".
 
 ## Why selective
@@ -142,14 +142,70 @@ served): JSON deeper than 128 levels, Python-only JSON constants
 `delta`/`content_block` shapes (counted non-content instead of
 raising like the live helper).
 
-## Phase 3 — CLI helpers (planned, not started)
+## Phase 3 — CLI/TUI helpers (this checkpoint)
 
-Target: session JSONL scanning / field extraction for CLI startup
-and listing (17× measured, plus ~2× startup). Shape: small
-`atlas-cli-helper` binary invoked by the Python CLI when present,
-identical output, silent fallback to the Python scan when absent.
-Gate: identical listings on real session dirs; no behaviour change
-when the binary is missing.
+Inventory of the CLI/TUI hot helpers, and what was done with each:
+
+| Helper | Where | Verdict |
+|---|---|---|
+| Session JSONL meta scan (title/cwd/id/last-activity, head+tail seek) | `dashboard/api/services/chat/discovery_pkg/{common,claude,codex,pi}.py`, used by dashboard + TUI local backend listings | **Done** — Rust batch helper below |
+| Codex `session_index.jsonl` title index | `discovery_pkg/codex.py::_codex_index` | **Done** — same helper |
+| Token-usage log scan (`atlas tokens`) | `atlas/bin/tokens_cli.py::collect_usage` (regex over rotated proxy logs) | Not yet: regex/sanitize parity is its own checkpoint; run is user-invoked, not per-listing |
+| TUI room rendering (`clean_body`, `md_lite`, `tool_line`, dedupe) | `tui/room_render.py` | Not worth it: small strings, IPC would eat the win |
+| Hermes/OpenCode discovery | `discovery_pkg/{hermes,opencode}.py` (JSON dumps / SQLite) | Not JSONL; separate shape if ever |
+| Log tail summary | `dashboard/api/services/log_service.py` (TUI overview/logs) | Belongs with phase 2 proxy/log work |
+
+What shipped:
+
+- `rust/crates/atlas-cli-helper/` — stdlib-only batch scanner.
+  `meta <claude|codex|pi>` reads `{"path","slug"}` JSON lines on stdin
+  and writes `{"path","meta"}` lines (meta = the exact dict the Python
+  provider returns, or `null` for an unreadable/dropped file);
+  `codex-index` returns the `{session_id: title}` map; `health`
+  identifies it. Batches of 32+ files fan out over up to 4 threads,
+  output order preserved. Read-only, same head/tail byte budgets,
+  same title/truncation/timestamp rules as Python.
+- Parity strategy: anything the helper cannot reproduce bit-for-bit
+  (invalid UTF-8 where Python inserts U+FFFD, lone surrogates in JSON
+  strings, exotic timestamps `fromisoformat` might accept, non-scalar
+  Pi ids, over-deep nesting) yields `{"__fallback__":true}` instead of
+  a guess, and the client redoes the whole batch in Python. Identical
+  output is therefore guaranteed by construction, not just by tests.
+- `dashboard/api/services/chat/discovery_pkg/rust_cli.py` — client.
+  `ATLAS_RUST_CLI_HELPER=1` enables it (default **off**: no spawn, no
+  stat); `ATLAS_RUST_CLI_HELPER_BIN` overrides
+  `rust/bin/atlas-cli-helper`. Missing/garbage/timing-out helper,
+  wrong row count, path echo mismatch, wrong meta shape — all fall
+  back to the Python scan. Wired into `_discover_claude`,
+  `_discover_codex`, `_discover_pi` and `_codex_index`; the per-file
+  Python meta functions remain the reference and the fallback.
+- `scripts/build_rust_sidecars.sh` now builds/copies both binaries;
+  still never fails an install without cargo.
+- `tests/test_rust_cli_helper.py` — flag-off spawns nothing,
+  missing/garbage/wrong-shape/fallback-marker helpers all return
+  identical listings via Python, and (when cargo or a prebuilt binary
+  is present) the real helper matches Python per-file and per-listing,
+  including a >2 MiB transcript (tail seek), empty/malformed/sidechain
+  records, unicode titles, unreadable/missing files, and exotic input
+  that must decline to Python.
+
+Measured on the VPS against the real session dirs (warm cache,
+back-to-back, listings verified identical): Claude 135 sessions
+~1.0–1.3 s Python → ~0.6 s Rust; Codex 189 sessions ~1.1–3.2 s →
+~0.7–1.3 s; Pi 29 sessions a wash (spawn overhead). That is ~1.5–2.5×,
+not the synthetic 17× field-extract number: real listing is bounded by
+reading 2 MiB heads and scanning huge content strings, which Python's
+C `json` already does fast. The Rust win here is CPU headroom and
+thread fan-out, not an order of magnitude — which is why the flag
+stays off until dogfooded.
+
+### Phase 3 exit criteria (before default-on)
+
+1. Dogfood with `ATLAS_RUST_CLI_HELPER=1` on a real install; zero
+   fallbacks that weren't deliberate exotic input.
+2. `atlas tokens` log scan as a second helper subcommand if the
+   dogfood shows the pattern is worth extending.
+3. Default-on only after that; auto-fallback stays forever.
 
 ## Non-goals
 

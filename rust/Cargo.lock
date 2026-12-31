@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "atlas-cli-helper"
+version = "0.1.0"
+
+[[package]]
 name = "atlas-proxy-sse"
 version = "0.1.0"
 

@@ -1,6 +1,7 @@
 """Claude discovery provider (split from discovery.py; re-exported by the package)."""
 from __future__ import annotations
 
+from . import rust_cli
 from .common import *  # noqa: F401,F403
 from .common import (
     _CONVERSATION_ROLES,
@@ -122,11 +123,18 @@ def _bounded_claude(budget: int) -> list[tuple[Path, str]]:
 
 def _discover_claude(budget: int = 0) -> list[dict[str, Any]]:
     sessions: list[dict[str, Any]] = []
-    for path, slug in _bounded_claude(budget):
-        try:
-            meta = _claude_meta(path, slug)
-        except Exception:  # noqa: BLE001 - one bad file must not kill the list
-            continue
+    files = _bounded_claude(budget)
+    # Rust CLI helper (flag ATLAS_RUST_CLI_HELPER, default off): one batch
+    # spawn for the whole listing; None means redo it in Python below.
+    metas = rust_cli.meta_batch("claude", files)
+    for index, (path, slug) in enumerate(files):
+        if metas is not None:
+            meta = metas[index]
+        else:
+            try:
+                meta = _claude_meta(path, slug)
+            except Exception:  # noqa: BLE001 - one bad file must not kill the list
+                continue
         if meta is None:
             continue
         # A Claude transcript is resumable by id as long as it has a stem.

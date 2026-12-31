@@ -1,6 +1,7 @@
 """Codex discovery provider (split from discovery.py; re-exported by the package)."""
 from __future__ import annotations
 
+from . import rust_cli
 from .common import *  # noqa: F401,F403
 from .common import (
     _CONVERSATION_ROLES,
@@ -46,6 +47,9 @@ def _codex_index() -> dict[str, str]:
     path = _home() / ".codex" / "session_index.jsonl"
     if not path.is_file():
         return index
+    rust_index = rust_cli.codex_index(path)
+    if rust_index is not None:
+        return rust_index
     try:
         for _i, line in enumerate(_read_lines(path)):
             if _i >= 100000:
@@ -132,11 +136,16 @@ def _codex_meta(path: Path) -> dict[str, Any] | None:
 def _discover_codex(budget: int = 0) -> list[dict[str, Any]]:
     index = _codex_index()
     sessions: list[dict[str, Any]] = []
-    for path in _newest_files(_codex_files(), budget):
-        try:
-            meta = _codex_meta(path)
-        except Exception:  # noqa: BLE001
-            continue
+    files = _newest_files(_codex_files(), budget)
+    metas = rust_cli.meta_batch("codex", [(p, "") for p in files])
+    for index_, path in enumerate(files):
+        if metas is not None:
+            meta = metas[index_]
+        else:
+            try:
+                meta = _codex_meta(path)
+            except Exception:  # noqa: BLE001
+                continue
         if meta is None:
             continue
         sid = meta["id"]
