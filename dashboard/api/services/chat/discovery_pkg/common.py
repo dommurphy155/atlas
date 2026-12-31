@@ -68,17 +68,39 @@ def _home() -> Path:
     return Path.home()
 
 
+def _env_base(name: str, default: Path) -> Path:
+    """Store base honouring the harness's own env override.
+
+    Dashboard children inherit the service env, so when an operator
+    relocates a store (CLAUDE_CONFIG_DIR / CODEX_HOME / HERMES_HOME)
+    sessions land there — discovery scanning only ~/.<agent> then
+    reports "no sessions" for work that exists. Same rule the
+    harnesses themselves use.
+    """
+    value = (os.environ.get(name) or "").strip()
+    return Path(value).expanduser() if value else default
+
+
+def claude_base() -> Path:
+    return _env_base("CLAUDE_CONFIG_DIR", _home() / ".claude")
+
+
+def codex_base() -> Path:
+    return _env_base("CODEX_HOME", _home() / ".codex")
+
+
+def hermes_base() -> Path:
+    return _env_base("HERMES_HOME", _home() / ".hermes")
+
+
 def _roots(agent: str) -> list[Path]:
-    home = _home()
     if agent == "claude":
-        return [home / ".claude" / "projects"]
+        return [claude_base() / "projects"]
     if agent == "codex":
-        return [home / ".codex" / "sessions"]
+        return [codex_base() / "sessions"]
     if agent == "hermes":
-        return [
-            home / ".hermes" / "sessions",
-            home / ".hermes" / "profiles",
-        ]
+        base = hermes_base()
+        return [base / "sessions", base / "profiles"]
     return []
 
 

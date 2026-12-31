@@ -444,3 +444,67 @@ def test_unreadable_transcript_is_skipped(fake_home: Path, monkeypatch):
 
     assert [s["id"] for s in sessions] == ["good"]
     assert good.exists() and bad.exists()
+
+
+def test_hermes_state_db_sessions_are_discovered(fake_home: Path):
+    """Dashboard Hermes sessions (ACP / chat -q, source "oneshot") live
+    in state.db, not in sessions/*.json dumps. Scanning only dumps made
+    them invisible (cwd always ""); state.db rows must list with their
+    real cwd/title and read back their transcript."""
+    import sqlite3
+
+    db = fake_home / ".hermes" / "state.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE sessions (id TEXT, source TEXT, cwd TEXT, title TEXT,"
+        " started_at REAL, last_activity_at REAL, hidden INTEGER,"
+        " archived INTEGER)")
+    conn.execute(
+        "INSERT INTO sessions VALUES (?,?,?,?,?,?,0,0)",
+        ("local-dash1", "oneshot", "/root/atlas", "dashboard hermes task",
+         1_700_000_000, 1_700_000_100))
+    conn.execute(
+        "INSERT INTO sessions VALUES (?,?,?,?,?,?,0,1)",
+        ("archived-one", "cli", "/root", "old", 1, 2))
+    conn.execute(
+        "CREATE TABLE messages (id INTEGER, session_id TEXT, role TEXT,"
+        " content TEXT, timestamp REAL)")
+    conn.execute("INSERT INTO messages VALUES (1,'local-dash1','user',"
+                 "'[Workspace::v1: /root/atlas] hello hermes',1700000000)")
+    conn.execute("INSERT INTO messages VALUES (2,'local-dash1','assistant',"
+                 "'hi dom',1700000001)")
+    conn.commit()
+    conn.close()
+
+    sessions = discovery.discover("hermes")
+    assert [s["id"] for s in sessions] == ["local-dash1"]
+    assert sessions[0]["cwd"] == "/root/atlas"
+    assert sessions[0]["title"] == "dashboard hermes task"
+    assert sessions[0]["updated_at"] == 1_700_000_100
+    assert sessions[0]["resumable"] is True
+
+    history = discovery.read_history("hermes", "local-dash1")
+    assert [m["content"] for m in history] == ["hello hermes", "hi dom"]
+
+
+def test_store_env_overrides_are_honoured(fake_home: Path, monkeypatch):
+    """CLAUDE_CONFIG_DIR / CODEX_HOME / HERMES_HOME relocate the native
+    stores (dashboard children inherit the service env); discovery must
+    scan where the sessions actually landed."""
+    claude_base = fake_home / "moved-claude"
+    _write_jsonl(
+        claude_base / "projects" / "-root-atlas" / "moved-1.jsonl",
+        [_user("moved claude", sid="moved-1", cwd="/root/atlas",
+               ts="2026-01-01T10:00:00Z")])
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_base))
+    assert [s["id"] for s in discovery.discover("claude")] == ["moved-1"]
+
+    codex_base = fake_home / "moved-codex"
+    _write_jsonl(
+        codex_base / "sessions" / "2026" / "01" / "01"
+        / "rollout-2026-01-01T00-00-00-moved-2.jsonl",
+        [{"timestamp": "2026-01-01T10:00:00Z", "type": "session_meta",
+          "payload": {"id": "moved-2", "cwd": "/root/atlas"}}])
+    monkeypatch.setenv("CODEX_HOME", str(codex_base))
+    assert [s["id"] for s in discovery.discover("codex")] == ["moved-2"]

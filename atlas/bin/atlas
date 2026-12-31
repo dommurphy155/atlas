@@ -755,6 +755,14 @@ def cmd_tui(args) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Resume subcommand — delegates to resume_cli (dashboard + native discovery)
+# ---------------------------------------------------------------------------
+def cmd_resume(args) -> int:
+    # Remainder passthrough (like local/models): resume_cli owns parsing.
+    return _lazy_dispatch("resume_cli", getattr(args, "resume_args", []) or [])
+
+
+# ---------------------------------------------------------------------------
 # Dashboard subcommand (admin web UI) — delegates to dashboard_cli
 # ---------------------------------------------------------------------------
 def cmd_dashboard(args) -> int:
@@ -959,6 +967,7 @@ SUBCOMMANDS = {
     "local":           cmd_local,
     "models":          cmd_models,
     "tui":             cmd_tui,
+    "resume":          cmd_resume,
     "--version":       cmd_version,
     "-v":              cmd_version,
 }
@@ -1027,6 +1036,8 @@ HELP_TEXT = f"""
   [cyan]atlas[/cyan] status               Service + HTTP + key summary
   [cyan]atlas[/cyan] tokens               Token usage analytics (all recorded requests)
   [cyan]atlas[/cyan] tui                  Terminal-only dashboard (Rust, Python fallback)
+  [cyan]atlas[/cyan] resume [agent]       Resume a session from this folder (picker)
+  [cyan]atlas[/cyan] --resume [--all]     Same; --all = every folder, --list = list only
   [cyan]atlas[/cyan] logs                 Tail logs (journald or file)
   [cyan]atlas[/cyan] config               Show resolved config values
   [cyan]atlas[/cyan] doctor               Diagnose common problems
@@ -1166,6 +1177,14 @@ examples:
     # tui — terminal-only dashboard
     sub.add_parser("tui", help="Terminal-only dashboard (Rust, Python fallback)")
 
+    # resume [agent|id] [--all|--list|...] — remainder passthrough;
+    # resume_cli owns parsing (dashboard + native session discovery).
+    sp_resume = sub.add_parser(
+        "resume", help="Resume an agent session (incl. dashboard-created)")
+    sp_resume.add_argument("resume_args", nargs=argparse.REMAINDER,
+                           help="agent/id + options (see `atlas resume --help`)")
+    sp_resume.set_defaults(_atlas_cmd=cmd_resume)
+
     # import-key / import-key-file
     sp_ik = sub.add_parser("import-key", help="Append a single API key to the key file")
     sp_ik.add_argument("key", help="API key string (or comma-separated list)")
@@ -1216,6 +1235,12 @@ def main() -> int:
     # Special-case --version / -v before argparse so they don't get fuzzed
     if sys.argv[1] in ("--version", "-v"):
         return cmd_version(None)
+
+    # `atlas --resume [agent|id] [--all|...]`: the spelling people reach
+    # for from `claude --resume`. Not in SUBCOMMANDS (packaging tests pin
+    # SUBCOMMANDS == parser commands); handled pre-parse like --version.
+    if sys.argv[1] in ("--resume", "-r"):
+        return _lazy_dispatch("resume_cli", sys.argv[2:])
 
     # `atlas local --help`: argparse would print a stub for the REMAINDER
     # passthrough; local_cli owns the real usage text.

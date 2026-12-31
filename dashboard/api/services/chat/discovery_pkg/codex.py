@@ -7,7 +7,6 @@ from .common import (
     _CONVERSATION_ROLES,
     _META_LINE_BUDGET,
     _TAIL_LINES,
-    _home,
     _is_real_prompt,
     _loads,
     _mtime,
@@ -22,6 +21,7 @@ from .common import (
     _tail_lines,
     _text_of,
     _truncate,
+    codex_base,
 )
 
 # --------------------------------------------------------------------------
@@ -53,7 +53,7 @@ def _codex_index() -> dict[str, str]:
     """
     global _codex_index_cache
     index: dict[str, str] = {}
-    path = _home() / ".codex" / "session_index.jsonl"
+    path = codex_base() / "session_index.jsonl"
     if not path.is_file():
         return index
     try:

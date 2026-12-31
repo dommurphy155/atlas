@@ -4,12 +4,18 @@ Dominic's call: no home-built chat. The Chat pane is a launcher —
 pick Claude/Codex/Hermes, pick a session (or New), and Atlas TUI
 suspends itself and hands the terminal to the harness's own TUI:
 
-    claude            / claude --resume   (native session picker)
-    codex             / codex resume      (native session picker)
-    hermes --tui      / hermes sessions browse  (native picker)
+    claude / codex / hermes --tui          (new session, native)
+    atlas resume <harness> --all           (resume picker)
 
-Even session scroll/preview is theirs — Atlas builds none of it.
-Only Multi-Chat is home-built (no native equivalent).
+Resume used to exec the native pickers (claude --resume, codex
+resume, hermes sessions browse), but those hide dashboard-created
+sessions: Claude transcripts from the dashboard carry
+entrypoint="sdk-cli", Codex dashboard threads are non-interactive,
+and Hermes dashboard sessions are oneshot rows in state.db. The
+Atlas picker (atlas/bin/resume_cli.py) scans dashboard + native
+stores read-only and launches the native resume-by-id command, so
+every session is findable. Scroll/preview/chat stay native; only
+the list is Atlas's. Only Multi-Chat is home-built chat.
 
 Exiting the harness returns to Atlas TUI exactly where you left it.
 Thinking, tool calls, diffs, skills, approvals — all native, because
@@ -48,8 +54,20 @@ def build_command(harness: str, mode: str = "new",
     binary = find_binary(harness, which, home) or harness
     if mode == "new":
         return [binary, "--tui"] if harness == "hermes" else [binary]
+    # Resume via the Atlas picker (see module docstring): native
+    # pickers filter out dashboard-created sessions. --all because
+    # the TUI launches from home, not the session's folder; the
+    # picker shows each session's folder and resumes in it.
+    atlas = find_binary("atlas", which, home)
+    if not atlas:
+        script = Path(__file__).resolve().parents[1] / "atlas" / "bin" / "atlas"
+        atlas = str(script) if script.is_file() else None
+    if atlas:
+        return [atlas, "resume", harness, "--all"]
+    # No Atlas CLI reachable: native picker, with Codex's
+    # non-interactive sessions included at least.
     return {"claude": [binary, "--resume"],
-            "codex": [binary, "resume"],
+            "codex": [binary, "resume", "--include-non-interactive"],
             "hermes": [binary, "sessions", "browse"]}[harness]
 
 
