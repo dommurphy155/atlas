@@ -155,27 +155,28 @@ def _tokens(text: str) -> set[str]:
 
 
 # ---------------------------------------------------------------------------
-# Rust vault-search scoring (phase 5) — flag off by default, Python fallback
+# Rust vault-search scoring (phase 5) — on by default, Python fallback
 #
-# ATLAS_RUST_VAULT_SEARCH=1 swaps the token-overlap scoring in search()
+# The token-overlap scoring in search() is swapped
 # for one spawn of the atlas-cli-helper `vaultsearch` subcommand
 # (rust/crates/atlas-cli-helper), which reproduces _tokens + overlap +
 # title boost + the stable ranking exactly, or declines with
 # {"__fallback__": true} for text it cannot reproduce bit-for-bit (a
 # char whose lowercase contains an ASCII alphanumeric, e.g. İ/K).
-# Anything else — flag off (no spawn, no stat), a small chunk set (spawn
+# Anything else — a small chunk set (spawn
 # + payload would eat the win; the operator-memory search in store.py is
 # the same shape but capped at 1,000 small rows, so it stays Python),
 # binary missing, timeout, non-zero exit, malformed/shape-mismatched
-# hits — also falls back, so results are identical either way and
-# rollback is flag off. ATLAS_RUST_CLI_HELPER_BIN overrides the binary
-# (same helper as phases 3-4); default <repo>/rust/bin/atlas-cli-helper.
+# hits — also falls back, so results are identical either way. No
+# enable flag: Rust is attempted on every search at/above the size
+# gate. ATLAS_RUST_CLI_HELPER_BIN overrides the binary (same helper
+# as phases 3-4); default <repo>/rust/bin/atlas-cli-helper, then
+# rust/target/release/atlas-cli-helper.
 # Rows travel length-prefixed raw UTF-8 (payload build is memcpy-speed,
 # no JSON escaping of chunk text); snippet/citation building stays
 # here. Env is read on every call.
 # ---------------------------------------------------------------------------
 
-RUST_VAULT_FLAG_ENV = "ATLAS_RUST_VAULT_SEARCH"
 RUST_VAULT_BIN_ENV = "ATLAS_RUST_CLI_HELPER_BIN"
 _RUST_VAULT_TIMEOUT_S = 10.0
 _RUST_VAULT_MIN_CHARS = 65_536
@@ -188,15 +189,17 @@ def _rust_vault_binary() -> Path:
     # dashboard/api/services/atlas/vault.py -> repo root is parents[4].
     repo = Path(__file__).resolve().parents[4]
     name = "atlas-cli-helper.exe" if os.name == "nt" else "atlas-cli-helper"
-    return repo / "rust" / "bin" / name
+    installed = repo / "rust" / "bin" / name
+    if installed.is_file():
+        return installed
+    built = repo / "rust" / "target" / "release" / name
+    return built if built.is_file() else installed
 
 
 def _search_rows_rust(
     query: str, rows: list[dict[str, Any]], limit: int, q: set[str]
 ) -> list[dict[str, Any]] | None:
     """Ranked rows from the Rust helper, or None to score in Python."""
-    if os.environ.get(RUST_VAULT_FLAG_ENV, "0") != "1":
-        return None
     total_chars = sum(
         len(row["path"]) + len(row["heading"]) + len(row["chunk"])
         for row in rows

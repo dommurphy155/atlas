@@ -235,27 +235,28 @@ def parse_line(line: str) -> dict[str, Any] | None:
 
 
 # ---------------------------------------------------------------------------
-# Rust log-tail backfill (phase 5) — flag off by default, Python fallback
+# Rust log-tail backfill (phase 5) — on by default, Python fallback
 #
-# ATLAS_RUST_LOG_TAIL=1 swaps the backfill batch parse above for one
+# The backfill batch parse above is swapped for one
 # spawn of the atlas-cli-helper `logtail` subcommand
 # (rust/crates/atlas-cli-helper), which replicates backfill's byte-window
 # selection plus _ingest's raw entry and parse_line exactly, or declines
 # with {"__fallback__": true} for input it cannot reproduce bit-for-bit
 # (invalid UTF-8, a non-ASCII alphanumeric char, an over-long line/digit
-# run). Anything else — flag off (no spawn, no stat), a small backfill
+# run). Anything else — a small backfill
 # (spawn overhead would eat the win), binary missing, timeout, non-zero
 # exit, malformed/shape-mismatched output, or a raw/detail field that is
 # not already redacted — also falls back, so the dashboard is identical
-# either way and rollback is flag off. ATLAS_RUST_CLI_HELPER_BIN overrides
+# either way. No enable flag: Rust is attempted on every backfill
+# at/above the size gate. ATLAS_RUST_CLI_HELPER_BIN overrides
 # the binary (same helper as phases 3-4); default
-# <repo>/rust/bin/atlas-cli-helper. The helper returns raw HH:MM:SS
+# <repo>/rust/bin/atlas-cli-helper, then rust/target/release/.
+# The helper returns raw HH:MM:SS
 # seconds; _wallclock (one snapshot for the batch) and record assembly
 # stay here. Poll() is unchanged: incremental lines are few, a spawn per
 # poll cannot win. Env is read on every call.
 # ---------------------------------------------------------------------------
 
-RUST_LOG_TAIL_FLAG_ENV = "ATLAS_RUST_LOG_TAIL"
 RUST_LOG_TAIL_BIN_ENV = "ATLAS_RUST_CLI_HELPER_BIN"
 _RUST_LOG_TAIL_TIMEOUT_S = 10.0
 _RUST_LOG_TAIL_MIN_LINES = 256
@@ -285,7 +286,11 @@ def _rust_log_tail_binary() -> Path:
         return Path(override)
     repo = Path(__file__).resolve().parents[3]
     name = "atlas-cli-helper.exe" if os.name == "nt" else "atlas-cli-helper"
-    return repo / "rust" / "bin" / name
+    installed = repo / "rust" / "bin" / name
+    if installed.is_file():
+        return installed
+    built = repo / "rust" / "target" / "release" / name
+    return built if built.is_file() else installed
 
 
 def _valid_secs(value: Any) -> bool:
@@ -310,8 +315,6 @@ def _backfill_rust(
 
     Entries are (raw, parsed) dicts in exactly the shapes _ingest
     builds, timestamps already applied."""
-    if os.environ.get(RUST_LOG_TAIL_FLAG_ENV, "0") != "1":
-        return None
     if max_lines < _RUST_LOG_TAIL_MIN_LINES:
         return None
     payload = json.dumps({

@@ -1,4 +1,4 @@
-"""Feature-flagged client for the Rust CLI helper, Python fallback.
+"""Client for the Rust CLI helper (on by default), Python fallback.
 
 Phase 3 of the selective Rust plan (``rust/README.md``): session JSONL
 meta scanning (title/cwd/id/last-activity for Claude/Codex/Pi listings)
@@ -9,20 +9,19 @@ a whole batch in one spawn.
 
 Contract (same shape as the voice sidecar client):
 
-* ``ATLAS_RUST_CLI_HELPER=1`` enables the Rust path; anything else
-  (including unset) is pure Python, exactly as today, and no process is
-  spawned and no binary is even stat'ed.
+* Rust is always attempted; there is no enable flag.
 * ``ATLAS_RUST_CLI_HELPER_BIN`` overrides the binary location (default
   ``<repo>/rust/bin/atlas-cli-helper``, built by
-  ``scripts/build_rust_sidecars.sh`` when cargo is present).
-* Any failure — flag off, binary missing/not executable, timeout,
+  ``scripts/build_rust_sidecars.sh``; ``rust/target/release/`` is the
+  fallback location for a plain ``cargo build`` checkout).
+* Any failure — binary missing/not executable, timeout,
   non-zero exit, malformed or shape-mismatched output, or the helper's
   own ``{"__fallback__": true}`` marker for input it cannot reproduce
   bit-for-bit — returns ``None`` and the caller redoes the whole batch
   with the Python reference implementation. Output is therefore
-  identical either way; rollback is flag off.
-* The env is read on every call so tests/operators can flip the flag
-  without reimporting.
+  identical either way. Python is only the fallback for a missing/
+  failing/declining helper, never a mode the operator selects.
+* The binary override env is read on every call.
 """
 from __future__ import annotations
 
@@ -32,7 +31,6 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-FLAG_ENV = "ATLAS_RUST_CLI_HELPER"
 BIN_ENV = "ATLAS_RUST_CLI_HELPER_BIN"
 TIMEOUT_S = 15.0
 
@@ -45,17 +43,17 @@ _META_SHAPES = {
 }
 
 
-def enabled() -> bool:
-    return os.environ.get(FLAG_ENV, "0") == "1"
-
-
 def _binary() -> Path:
     override = os.environ.get(BIN_ENV, "")
     if override:
         return Path(override)
     repo = Path(__file__).resolve().parents[5]
     name = "atlas-cli-helper.exe" if os.name == "nt" else "atlas-cli-helper"
-    return repo / "rust" / "bin" / name
+    installed = repo / "rust" / "bin" / name
+    if installed.is_file():
+        return installed
+    built = repo / "rust" / "target" / "release" / name
+    return built if built.is_file() else installed
 
 
 def _run(args: list[str], payload: str) -> list[Any] | None:
@@ -102,10 +100,10 @@ def meta_batch(
     """Meta dicts (or None per dropped file) for ``items``, in order.
 
     ``items`` is ``[(path, slug)]`` (slug only used for claude). Returns
-    ``None`` for the whole batch when the Rust path is off or anything
-    about it is untrustworthy; the caller then runs the Python scan.
+    ``None`` for the whole batch when anything about the Rust path is
+    untrustworthy; the caller then runs the Python scan.
     """
-    if not enabled() or agent not in _META_SHAPES or not items:
+    if agent not in _META_SHAPES or not items:
         return None
     payload = "".join(
         json.dumps({"path": str(path), "slug": slug}) + "\n"
@@ -129,8 +127,6 @@ def meta_batch(
 
 def codex_index(path: Path) -> dict[str, str] | None:
     """``{session_id: title}`` from the Codex session index, or None."""
-    if not enabled():
-        return None
     rows = _run(["codex-index"], json.dumps({"path": str(path)}) + "\n")
     if rows is None or len(rows) != 1 or not isinstance(rows[0], dict):
         return None

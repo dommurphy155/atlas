@@ -106,10 +106,11 @@ fi
 "$REPO_ROOT/.venv/bin/python" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
 "$REPO_ROOT/.venv/bin/python" -m pip install --quiet -r "$REPO_ROOT/requirements.txt" || { echo "[!] pip install failed"; exit 1; }
 
-# ---- Optional Rust sidecars (best-effort; Python fallback is identical)
-# Builds only if cargo is present, never fails the install, and the
-# sidecar stays feature-flagged off (ATLAS_RUST_VOICE_SIDECAR) until
-# explicitly enabled. See rust/README.md.
+# ---- Rust sidecars (on by default; Python fallback is identical)
+# Self-healing: finds cargo (incl. ~/.cargo/bin), installs a minimal
+# rustup toolchain if there is none, builds + smoke-tests + installs
+# the binaries into rust/bin/. Never fails the install — without a
+# toolchain Atlas runs on the Python fallback. See rust/README.md.
 bash "$REPO_ROOT/scripts/build_rust_sidecars.sh" || true
 
 # ---- Run the wizard

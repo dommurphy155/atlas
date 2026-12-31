@@ -3,8 +3,9 @@
 Phase 2 of the Rust plan (``rust/README.md``). The contract is stricter
 than the voice sidecar's because this sits next to live client bytes:
 
-* ``ATLAS_RUST_PROXY_SSE_SHADOW=1`` enables shadow comparison; anything
-  else (including unset) is pure Python and no subprocess is spawned.
+* Shadow comparison always runs; there is no enable flag. The only
+  ways it does not run are a missing/failing binary (parity False,
+  Python stands) or the live tap's bounds below (overflow/busy).
 * Python is the reference implementation, built from the exact helpers
   the live streaming path already uses (``split_sse_frames``,
   ``_classify_sse_frame``, ``_is_content_sse_frame``,
@@ -12,14 +13,13 @@ than the voice sidecar's because this sits next to live client bytes:
 * The served/output bytes are ALWAYS the Python input bytes, in every
   mode. Rust returns its copy of the bytes only so parity can be
   proven; a Rust byte is never served from this module, even when
-  parity is proven and the flag is on. A future cutover needs its own
-  checkpoint, its own flag, and recorded-traffic parity first.
-* Flag on but binary missing/dead/slow/malformed/mismatched: the Rust
-  result is discarded (``parity`` False/None) and Python stands.
+  parity is proven. A future cutover to serving Rust bytes needs
+  its own checkpoint and recorded-traffic parity first.
+* Binary missing/dead/slow/malformed/mismatched: the Rust result is
+  discarded (``parity`` False) and Python stands.
 
 Live wiring: ``proxy/streaming.py`` taps the raw upstream chunks
-into :class:`LiveShadowTap` as they are read. The tap is inert when
-the flag is off (no buffering, no task, no subprocess); when on, it
+into :class:`LiveShadowTap` as they are read. The tap always
 buffers a bounded copy and, once the stream ends, compares Rust
 against Python in a bounded background task off the event loop.
 The comparison result is only ever logged as metadata (counts,
@@ -45,7 +45,6 @@ from .translation import split_sse_frames
 from .translation_pkg.trim import _estimate_tokens
 from .utils import is_openai_done_frame
 
-FLAG_ENV = "ATLAS_RUST_PROXY_SSE_SHADOW"
 BIN_ENV = "ATLAS_RUST_PROXY_SSE_BIN"
 TIMEOUT_S = 2.0
 MAX_TOTAL_BYTES = 16 * 1024 * 1024
@@ -118,12 +117,8 @@ class ShadowResult:
     output: bytes
     python: Analysis
     rust: Analysis | None
-    parity: bool | None  # None = shadow not run (flag off / no binary)
+    parity: bool | None  # None = shadow not run (tap bounds / no run)
     served_from: str = "python"
-
-
-def enabled() -> bool:
-    return os.environ.get(FLAG_ENV, "0") == "1"
 
 
 def _binary() -> Path | None:
@@ -394,15 +389,12 @@ def analyze_shadow(chunks) -> ShadowResult:
     """Analyze *chunks*, comparing Rust against Python in shadow mode.
 
     The returned ``output`` is always the Python bytes. ``parity`` is
-    True only when the flag is on and the Rust analysis is identical
-    to the Python reference, frame bytes and output bytes included.
+    True only when the Rust analysis is identical to the Python
+    reference, frame bytes and output bytes included; False when the
+    binary is missing/failing or the analyses differ.
     """
     materialized = [bytes(chunk) for chunk in chunks]
     reference = python_analysis(materialized)
-    if not enabled():
-        return ShadowResult(
-            output=reference.output, python=reference, rust=None, parity=None
-        )
     rust = _rust_analysis(materialized)
     if rust is None:
         return ShadowResult(
@@ -487,7 +479,7 @@ def _compare_and_log(
     reference = result.python
     if result.parity is None:
         log.debug(
-            "req=%s rust_sse_shadow parity=skipped reason=flag_off "
+            "req=%s rust_sse_shadow parity=skipped reason=not_run "
             "outcome=%s bytes=%d chunks=%d",
             request_id, outcome, total_bytes, chunk_count,
         )
@@ -520,10 +512,7 @@ def _compare_and_log(
 class LiveShadowTap:
     """Bounded tap on one live upstream stream, shadow-only.
 
-    Flag off (the default, snapshotted at construction): ``feed`` is
-    a no-op that retains nothing and ``finish`` schedules nothing, so
-    the streaming loop behaves exactly as it did before the tap
-    existed. Flag on: raw upstream chunks are copied into a buffer
+    Always on: raw upstream chunks are copied into a buffer
     capped at ``MAX_LIVE_BYTES`` (overflow frees the buffer and the
     stream is skipped); ``finish`` hands the buffer to a background
     task -- at most ``MAX_PENDING`` at a time, extras skipped -- that
@@ -539,7 +528,7 @@ class LiveShadowTap:
 
     def __init__(self, request_id: str) -> None:
         self._request_id = request_id
-        self._enabled = enabled()
+        self._enabled = True
         self._chunks: list[bytes] = []
         self._total_bytes = 0
         self._chunk_count = 0

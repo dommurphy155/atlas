@@ -1,11 +1,10 @@
 """Parity tests for the Rust proxy SSE shadow analyzer.
 
-Contract (rust/README.md, proxy/rust_sse_shadow.py): flag off = pure
-Python, no subprocess; flag on = Rust analysis compared field-for-field
+Contract (rust/README.md, proxy/rust_sse_shadow.py): shadow comparison
+always runs (no enable flag); Rust analysis is compared field-for-field
 and byte-for-byte against the Python reference, but the output bytes
 are ALWAYS the Python bytes; missing/dead/garbage/mismatched Rust =
-Python fallback. The live streaming path must not import the client
-yet.
+Python fallback (parity False).
 """
 from __future__ import annotations
 
@@ -144,21 +143,17 @@ def rust_binary():
 
 @pytest.fixture()
 def shadow_on(monkeypatch, rust_binary):
-    monkeypatch.setenv(shadow.FLAG_ENV, "1")
     monkeypatch.setenv(shadow.BIN_ENV, str(rust_binary))
     return rust_binary
 
 
-def test_flag_off_is_pure_python_and_spawns_nothing(monkeypatch):
-    monkeypatch.delenv(shadow.FLAG_ENV, raising=False)
-
-    def boom(*a, **k):
-        raise AssertionError("subprocess spawned while flag off")
-
-    monkeypatch.setattr(subprocess, "run", boom)
+def test_default_on_attempts_rust_and_falls_back(monkeypatch, tmp_path):
+    # No flag set anywhere: Rust must be attempted; a missing binary
+    # is parity False with the Python bytes served.
+    monkeypatch.setenv(shadow.BIN_ENV, str(tmp_path / "does-not-exist"))
     stream = OPENAI_TEXT + DONE
     result = shadow.analyze_shadow([stream])
-    assert result.parity is None
+    assert result.parity is False
     assert result.rust is None
     assert result.served_from == "python"
     assert result.output == stream
@@ -223,7 +218,6 @@ def _fake_binary(tmp_path, body: str) -> Path:
 
 
 def test_missing_binary_falls_back_to_python(monkeypatch, tmp_path):
-    monkeypatch.setenv(shadow.FLAG_ENV, "1")
     monkeypatch.setenv(shadow.BIN_ENV, str(tmp_path / "does-not-exist"))
     stream = OPENAI_TEXT + DONE
     result = shadow.analyze_shadow([stream])
@@ -244,7 +238,6 @@ def test_missing_binary_falls_back_to_python(monkeypatch, tmp_path):
     "echo END\n",
 ])
 def test_bad_binary_falls_back_to_python(monkeypatch, tmp_path, body):
-    monkeypatch.setenv(shadow.FLAG_ENV, "1")
     monkeypatch.setenv(shadow.BIN_ENV, str(_fake_binary(tmp_path, body)))
     stream = OPENAI_TEXT + DONE
     result = shadow.analyze_shadow([stream])
@@ -254,7 +247,6 @@ def test_bad_binary_falls_back_to_python(monkeypatch, tmp_path, body):
 
 
 def test_slow_binary_times_out_to_python(monkeypatch, tmp_path):
-    monkeypatch.setenv(shadow.FLAG_ENV, "1")
     monkeypatch.setenv(
         shadow.BIN_ENV, str(_fake_binary(tmp_path, "sleep 5\n")))
     monkeypatch.setattr(shadow, "TIMEOUT_S", 0.2)

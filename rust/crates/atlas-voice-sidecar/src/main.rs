@@ -3,11 +3,12 @@
 //!
 //! This is the voice phase of the selective Rust sidecar plan
 //! (rust/README.md). The Python client
-//! (`dashboard/api/services/atlas/rust_sidecar.py`) is feature-flagged
-//! off by default (`ATLAS_RUST_VOICE_SIDECAR=1` to enable) and falls
-//! back to the identical Python implementation on any failure here.
-//! `voice.py` delegates conditioning to that client, so flag-off and
-//! fallback behaviour are exactly the pre-Rust behaviour.
+//! (`dashboard/api/services/atlas/rust_sidecar.py`) always attempts
+//! this sidecar — auto-spawning it when nothing is listening — and
+//! falls back to the identical Python implementation only when the
+//! binary is missing/failing or declines the input. `voice.py`
+//! delegates conditioning to that client, so fallback behaviour is
+//! exactly the pre-Rust behaviour.
 //!
 //! Protocol (line-based TCP, one request per connection):
 //!   HEALTH\n                  -> "OK atlas-voice-sidecar 0.2\n"
