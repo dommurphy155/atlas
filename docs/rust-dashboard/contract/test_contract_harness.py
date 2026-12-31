@@ -108,6 +108,9 @@ def test_golden_matches_cases_and_has_no_obvious_secrets():
     text = (HERE / "golden.json").read_text()
     # Synthetic password appears only as the login request body; no live
     # paths, no unmasked session/csrf values (masked form is $MASKED).
+    # Captured request etag is mtime-derived volatile: masked, not pinned.
+    assert golden["cases"]["asset_js_if_none_match_304"]["request"]["headers"] == {
+        "if-none-match": "$MASKED"}
     assert "/root/atlas/data" not in text
     assert "atlas_session=" not in text.replace("atlas_session=$MASKED", "")
     for entry in golden["cases"].values():
