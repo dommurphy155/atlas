@@ -1,0 +1,5101 @@
+{
+  "cases": [
+    {
+      "name": "root",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "default_model": "mock-model",
+        "endpoints": [
+          "POST /v1/chat/completions",
+          "POST /v1/messages",
+          "GET  /v1/models",
+          "GET  /health",
+          "GET  /health/keys"
+        ],
+        "force_default_model": false,
+        "keyless": false,
+        "keys_loaded": "<volatile>",
+        "provider": "openrouter",
+        "service": "OpenRouter Translation Proxy",
+        "version": "0.6.0"
+      },
+      "upstream": []
+    },
+    {
+      "name": "health",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "keys": {
+          "cooling": "<volatile>",
+          "healthy": "<volatile>",
+          "in_flight": "<volatile>",
+          "suspended": "<volatile>",
+          "total": 32
+        },
+        "listen": "<volatile>",
+        "status": "ok"
+      },
+      "upstream": []
+    },
+    {
+      "name": "health_keys",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "keys": [
+          {
+            "consecutive_errors": 0,
+            "cooldown_remaining_s": "<volatile>",
+            "in_flight": "<volatile>",
+            "index": 0,
+            "last_latency_ms": "<volatile>",
+            "last_status": 0,
+            "state": "HEALTHY",
+            "total_errors": "<volatile>",
+            "total_requests": "<volatile>"
+          },
+          "<32 keys>"
+        ],
+        "status": "ok",
+        "summary": {
+          "cooling": "<volatile>",
+          "healthy": "<volatile>",
+          "in_flight": "<volatile>",
+          "suspended": "<volatile>",
+          "total": 32
+        }
+      },
+      "upstream": []
+    },
+    {
+      "name": "stats",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "cooling_keys": "<volatile>",
+        "healthy_keys": "<volatile>",
+        "keyless": false,
+        "suspended_keys": "<volatile>",
+        "total_keys": 32
+      },
+      "upstream": []
+    },
+    {
+      "name": "models",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-models"
+      },
+      "body": {
+        "data": [
+          {
+            "context_window": 200000,
+            "created": "<timestamp>",
+            "display_name": "Opus 5",
+            "id": "claude-opus-5",
+            "object": "model",
+            "owned_by": "anthropic",
+            "type": "model"
+          },
+          {
+            "context_window": 200000,
+            "created": "<timestamp>",
+            "display_name": "Opus 5 (1M context)",
+            "id": "claude-opus-5[1m]",
+            "object": "model",
+            "owned_by": "anthropic",
+            "type": "model"
+          },
+          {
+            "context_window": 200000,
+            "created": "<timestamp>",
+            "display_name": "Sonnet 5",
+            "id": "claude-sonnet-5",
+            "object": "model",
+            "owned_by": "anthropic",
+            "type": "model"
+          },
+          {
+            "context_window": 200000,
+            "created": "<timestamp>",
+            "display_name": "Sonnet 5 (1M context)",
+            "id": "claude-sonnet-5[1m]",
+            "object": "model",
+            "owned_by": "anthropic",
+            "type": "model"
+          },
+          {
+            "context_window": 200000,
+            "created": "<timestamp>",
+            "display_name": "Haiku 4.5",
+            "id": "claude-haiku-4-5",
+            "object": "model",
+            "owned_by": "anthropic",
+            "type": "model"
+          },
+          {
+            "context_window": 200000,
+            "created": "<timestamp>",
+            "display_name": "mock-model",
+            "id": "mock-model",
+            "object": "model",
+            "owned_by": "openrouter",
+            "type": "model"
+          }
+        ],
+        "object": "list"
+      },
+      "upstream": []
+    },
+    {
+      "name": "models_alias",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-models_alias"
+      },
+      "body": {
+        "data": [
+          {
+            "context_window": 200000,
+            "created": "<timestamp>",
+            "display_name": "Opus 5",
+            "id": "claude-opus-5",
+            "object": "model",
+            "owned_by": "anthropic",
+            "type": "model"
+          },
+          {
+            "context_window": 200000,
+            "created": "<timestamp>",
+            "display_name": "Opus 5 (1M context)",
+            "id": "claude-opus-5[1m]",
+            "object": "model",
+            "owned_by": "anthropic",
+            "type": "model"
+          },
+          {
+            "context_window": 200000,
+            "created": "<timestamp>",
+            "display_name": "Sonnet 5",
+            "id": "claude-sonnet-5",
+            "object": "model",
+            "owned_by": "anthropic",
+            "type": "model"
+          },
+          {
+            "context_window": 200000,
+            "created": "<timestamp>",
+            "display_name": "Sonnet 5 (1M context)",
+            "id": "claude-sonnet-5[1m]",
+            "object": "model",
+            "owned_by": "anthropic",
+            "type": "model"
+          },
+          {
+            "context_window": 200000,
+            "created": "<timestamp>",
+            "display_name": "Haiku 4.5",
+            "id": "claude-haiku-4-5",
+            "object": "model",
+            "owned_by": "anthropic",
+            "type": "model"
+          },
+          {
+            "context_window": 200000,
+            "created": "<timestamp>",
+            "display_name": "mock-model",
+            "id": "mock-model",
+            "object": "model",
+            "owned_by": "openrouter",
+            "type": "model"
+          }
+        ],
+        "object": "list"
+      },
+      "upstream": []
+    },
+    {
+      "name": "not_found",
+      "status": 404,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "detail": "Not Found"
+      },
+      "upstream": []
+    },
+    {
+      "name": "method_not_allowed",
+      "status": 405,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "detail": "Method Not Allowed"
+      },
+      "upstream": []
+    },
+    {
+      "name": "cors_preflight",
+      "status": 200,
+      "headers": {
+        "access-control-allow-methods": "GET, POST, OPTIONS",
+        "access-control-allow-origin": "http://127.0.0.1:8080",
+        "content-type": "text/plain"
+      },
+      "body": {
+        "_text": "OK"
+      },
+      "upstream": []
+    },
+    {
+      "name": "chat_ok",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_ok"
+      },
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello from mock",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<timestamp>",
+        "id": "chatcmpl-mock",
+        "model": "mock-model",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 7,
+          "prompt_tokens": 11,
+          "prompt_tokens_details": {
+            "cached_tokens": 3
+          },
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "chat_alias",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_alias"
+      },
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello from mock",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<timestamp>",
+        "id": "chatcmpl-mock",
+        "model": "mock-model",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 7,
+          "prompt_tokens": 11,
+          "prompt_tokens_details": {
+            "cached_tokens": 3
+          },
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "chat_stream",
+      "status": 200,
+      "headers": {
+        "cache-control": "no-cache, no-transform",
+        "content-type": "text/event-stream",
+        "x-accel-buffering": "no",
+        "x-request-id": "parity-chat_stream"
+      },
+      "body": {
+        "sse": [
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "content": "",
+                    "role": "assistant"
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "content": "hello "
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "content": "from mock"
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {},
+                  "finish_reason": "stop",
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {},
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk",
+              "usage": {
+                "completion_tokens": 7,
+                "prompt_tokens": 11,
+                "prompt_tokens_details": {
+                  "cached_tokens": 3
+                },
+                "total_tokens": 18
+              }
+            },
+            "event": "data"
+          },
+          {
+            "data": "[DONE]",
+            "event": "data"
+          }
+        ]
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "chat_tool",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_tool"
+      },
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "tool_calls",
+            "index": 0,
+            "message": {
+              "content": null,
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": "{\"city\": \"Wigan\"}",
+                    "name": "get_weather"
+                  },
+                  "id": "call_mock_1",
+                  "type": "function"
+                }
+              ]
+            }
+          }
+        ],
+        "created": "<timestamp>",
+        "id": "chatcmpl-mock",
+        "model": "mock-model",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 7,
+          "prompt_tokens": 11,
+          "prompt_tokens_details": {
+            "cached_tokens": 3
+          },
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:tool",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "tools": [
+              {
+                "function": {
+                  "description": "weather",
+                  "name": "get_weather",
+                  "parameters": {
+                    "properties": {
+                      "city": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "function"
+              }
+            ]
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "tool"
+        }
+      ]
+    },
+    {
+      "name": "chat_tool_stream",
+      "status": 200,
+      "headers": {
+        "cache-control": "no-cache, no-transform",
+        "content-type": "text/event-stream",
+        "x-accel-buffering": "no",
+        "x-request-id": "parity-chat_tool_stream"
+      },
+      "body": {
+        "sse": [
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "content": "",
+                    "role": "assistant"
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "tool_calls": [
+                      {
+                        "function": {
+                          "arguments": "",
+                          "name": "get_weather"
+                        },
+                        "id": "call_mock_1",
+                        "index": 0,
+                        "type": "function"
+                      }
+                    ]
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "tool_calls": [
+                      {
+                        "function": {
+                          "arguments": "{\"city\": "
+                        },
+                        "index": 0
+                      }
+                    ]
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "tool_calls": [
+                      {
+                        "function": {
+                          "arguments": "\"Wigan\"}"
+                        },
+                        "index": 0
+                      }
+                    ]
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {},
+                  "finish_reason": "tool_calls",
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {},
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk",
+              "usage": {
+                "completion_tokens": 7,
+                "prompt_tokens": 11,
+                "prompt_tokens_details": {
+                  "cached_tokens": 3
+                },
+                "total_tokens": 18
+              }
+            },
+            "event": "data"
+          },
+          {
+            "data": "[DONE]",
+            "event": "data"
+          }
+        ]
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:tool",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true,
+            "tools": [
+              {
+                "function": {
+                  "description": "weather",
+                  "name": "get_weather",
+                  "parameters": {
+                    "properties": {
+                      "city": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "function"
+              }
+            ]
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "tool"
+        }
+      ]
+    },
+    {
+      "name": "chat_reasoning",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_reasoning"
+      },
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello from mock",
+              "reasoning_content": "thinking quietly",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<timestamp>",
+        "id": "chatcmpl-mock",
+        "model": "mock-model",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 7,
+          "prompt_tokens": 11,
+          "prompt_tokens_details": {
+            "cached_tokens": 3
+          },
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:reasoning",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "reasoning": {
+              "effort": "low"
+            }
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "reasoning"
+        }
+      ]
+    },
+    {
+      "name": "chat_split_frames",
+      "status": 200,
+      "headers": {
+        "cache-control": "no-cache, no-transform",
+        "content-type": "text/event-stream",
+        "x-accel-buffering": "no",
+        "x-request-id": "parity-chat_split_frames"
+      },
+      "body": {
+        "sse": [
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "content": "",
+                    "role": "assistant"
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "content": "hello "
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "content": "from mock"
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {},
+                  "finish_reason": "stop",
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {},
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk",
+              "usage": {
+                "completion_tokens": 7,
+                "prompt_tokens": 11,
+                "prompt_tokens_details": {
+                  "cached_tokens": 3
+                },
+                "total_tokens": 18
+              }
+            },
+            "event": "data"
+          },
+          {
+            "data": "[DONE]",
+            "event": "data"
+          }
+        ]
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:split-frames",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "split-frames"
+        }
+      ]
+    },
+    {
+      "name": "chat_invalid_json",
+      "status": 400,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_invalid_json"
+      },
+      "body": {
+        "error": {
+          "message": "invalid json",
+          "type": "invalid_request_error"
+        }
+      },
+      "upstream": []
+    },
+    {
+      "name": "chat_nonobject",
+      "status": 400,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_nonobject"
+      },
+      "body": {
+        "error": {
+          "message": "body must be object",
+          "type": "invalid_request_error"
+        }
+      },
+      "upstream": []
+    },
+    {
+      "name": "chat_empty_then_ok",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_empty_then_ok"
+      },
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello from mock",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<timestamp>",
+        "id": "chatcmpl-mock",
+        "model": "mock-model",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 7,
+          "prompt_tokens": 11,
+          "prompt_tokens_details": {
+            "cached_tokens": 3
+          },
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:empty-then-ok",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "empty-then-ok"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:empty-then-ok",
+                "role": "user"
+              },
+              {
+                "content": "[System note: your previous response returned empty. Do not mention this note. Do not stop, do not summarise, do not report back, and do not ask anything. Resume the task exactly where you left off, make your next tool call if the task needs one, and keep working until the task is complete.]",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "empty-then-ok"
+        }
+      ]
+    },
+    {
+      "name": "chat_stream_empty_then_ok",
+      "status": 200,
+      "headers": {
+        "cache-control": "no-cache, no-transform",
+        "content-type": "text/event-stream",
+        "x-accel-buffering": "no",
+        "x-request-id": "parity-chat_stream_empty_then_ok"
+      },
+      "body": {
+        "sse": [
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "content": "",
+                    "role": "assistant"
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "content": "hello "
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "content": "from mock"
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {},
+                  "finish_reason": "stop",
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {},
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk",
+              "usage": {
+                "completion_tokens": 7,
+                "prompt_tokens": 11,
+                "prompt_tokens_details": {
+                  "cached_tokens": 3
+                },
+                "total_tokens": 18
+              }
+            },
+            "event": "data"
+          },
+          {
+            "data": "[DONE]",
+            "event": "data"
+          }
+        ]
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:empty-then-ok",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "empty-then-ok"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:empty-then-ok",
+                "role": "user"
+              },
+              {
+                "content": "[System note: your previous response returned empty. Do not mention this note. Do not stop, do not summarise, do not report back, and do not ask anything. Resume the task exactly where you left off, make your next tool call if the task needs one, and keep working until the task is complete.]",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "empty-then-ok"
+        }
+      ]
+    },
+    {
+      "name": "chat_429_then_ok",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_429_then_ok"
+      },
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello from mock",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<timestamp>",
+        "id": "chatcmpl-mock",
+        "model": "mock-model",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 7,
+          "prompt_tokens": 11,
+          "prompt_tokens_details": {
+            "cached_tokens": 3
+          },
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-429-then-ok",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-429-then-ok"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-429-then-ok",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-429-then-ok"
+        }
+      ]
+    },
+    {
+      "name": "chat_repair_400",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_repair_400"
+      },
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello from mock",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<timestamp>",
+        "id": "chatcmpl-mock",
+        "model": "mock-model",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 7,
+          "prompt_tokens": 11,
+          "prompt_tokens_details": {
+            "cached_tokens": 3
+          },
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:repair-400",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "reasoning": {
+              "effort": "low"
+            }
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "repair-400"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:repair-400",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "repair-400"
+        }
+      ]
+    },
+    {
+      "name": "chat_repair_400_parallel_gap",
+      "status": 400,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_repair_400_parallel_gap"
+      },
+      "body": {
+        "error": {
+          "code": 400,
+          "message": "mock bad request",
+          "type": "invalid_request_error"
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:repair-400",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "parallel_tool_calls": true,
+            "reasoning": {
+              "effort": "low"
+            }
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "repair-400"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:repair-400",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "parallel_tool_calls": true
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "repair-400"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:repair-400",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "parallel_tool_calls": true
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "repair-400"
+        }
+      ]
+    },
+    {
+      "name": "chat_duplicate_reasoning",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_duplicate_reasoning"
+      },
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello from mock",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<timestamp>",
+        "id": "chatcmpl-mock",
+        "model": "mock-model",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 7,
+          "prompt_tokens": 11,
+          "prompt_tokens_details": {
+            "cached_tokens": 3
+          },
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "x",
+                "reasoning": "r",
+                "role": "assistant"
+              },
+              {
+                "content": "MOCK:duplicate-reasoning",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "duplicate-reasoning"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "x",
+                "role": "assistant"
+              },
+              {
+                "content": "MOCK:duplicate-reasoning",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "duplicate-reasoning"
+        }
+      ]
+    },
+    {
+      "name": "chat_stream_mid_error",
+      "status": 200,
+      "headers": {
+        "cache-control": "no-cache, no-transform",
+        "content-type": "text/event-stream",
+        "x-accel-buffering": "no",
+        "x-request-id": "parity-chat_stream_mid_error"
+      },
+      "body": {
+        "sse": [
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "content": "",
+                    "role": "assistant"
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "content": "partial "
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "error": {
+                "code": 502,
+                "message": "Upstream provider stream failed; retry the turn",
+                "type": "upstream_error"
+              }
+            },
+            "event": "data"
+          }
+        ]
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:stream-error-mid",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "stream-error-mid"
+        }
+      ]
+    },
+    {
+      "name": "chat_stream_no_finish",
+      "status": 200,
+      "headers": {
+        "cache-control": "no-cache, no-transform",
+        "content-type": "text/event-stream",
+        "x-accel-buffering": "no",
+        "x-request-id": "parity-chat_stream_no_finish"
+      },
+      "body": {
+        "sse": [
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "content": "",
+                    "role": "assistant"
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "content": "hello "
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "created": "<timestamp>",
+              "id": "chatcmpl-mock",
+              "model": "mock-model",
+              "object": "chat.completion.chunk"
+            },
+            "event": "data"
+          },
+          {
+            "data": {
+              "error": {
+                "message": "Upstream stream ended before completion; retry the turn",
+                "type": "upstream_error"
+              }
+            },
+            "event": "data"
+          }
+        ]
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:stream-no-finish",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "stream-no-finish"
+        }
+      ]
+    },
+    {
+      "name": "chat_stream_prompt_fault",
+      "status": 400,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_stream_prompt_fault"
+      },
+      "body": {
+        "error": {
+          "code": 400,
+          "message": "Upstream filtered this prompt under its content policy",
+          "type": "invalid_request_error"
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:stream-prompt-fault",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "stream-prompt-fault"
+        }
+      ]
+    },
+    {
+      "name": "messages_native_ok",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-messages_native_ok"
+      },
+      "body": {
+        "content": [
+          {
+            "text": "hello from mock",
+            "type": "text"
+          }
+        ],
+        "id": "msg_mock",
+        "model": "mock-model",
+        "role": "assistant",
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_read_input_tokens": 3,
+          "input_tokens": 11,
+          "output_tokens": 7
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "max_tokens": 64,
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "system": null
+          },
+          "headers": {
+            "anthropic-version": "2023-06-01",
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/messages",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "messages_alias",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-messages_alias"
+      },
+      "body": {
+        "content": [
+          {
+            "text": "hello from mock",
+            "type": "text"
+          }
+        ],
+        "id": "msg_mock",
+        "model": "mock-model",
+        "role": "assistant",
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_read_input_tokens": 3,
+          "input_tokens": 11,
+          "output_tokens": 7
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "max_tokens": 64,
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "system": null
+          },
+          "headers": {
+            "anthropic-version": "2023-06-01",
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/messages",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "messages_native_stream",
+      "status": 200,
+      "headers": {
+        "cache-control": "no-cache, no-transform",
+        "content-type": "text/event-stream",
+        "x-accel-buffering": "no",
+        "x-request-id": "parity-messages_native_stream"
+      },
+      "body": {
+        "sse": [
+          {
+            "data": {
+              "message": {
+                "content": [],
+                "id": "msg_mock",
+                "model": "mock-model",
+                "role": "assistant",
+                "stop_reason": null,
+                "stop_sequence": null,
+                "type": "message",
+                "usage": {
+                  "input_tokens": 11,
+                  "output_tokens": 0
+                }
+              },
+              "type": "message_start"
+            },
+            "event": "message_start"
+          },
+          {
+            "data": {
+              "content_block": {
+                "text": "",
+                "type": "text"
+              },
+              "index": 0,
+              "type": "content_block_start"
+            },
+            "event": "content_block_start"
+          },
+          {
+            "data": {
+              "delta": {
+                "text": "hello from mock",
+                "type": "text_delta"
+              },
+              "index": 0,
+              "type": "content_block_delta"
+            },
+            "event": "content_block_delta"
+          },
+          {
+            "data": {
+              "index": 0,
+              "type": "content_block_stop"
+            },
+            "event": "content_block_stop"
+          },
+          {
+            "data": {
+              "delta": {
+                "stop_reason": "end_turn",
+                "stop_sequence": null
+              },
+              "type": "message_delta",
+              "usage": {
+                "output_tokens": 7
+              }
+            },
+            "event": "message_delta"
+          },
+          {
+            "data": {
+              "type": "message_stop"
+            },
+            "event": "message_stop"
+          }
+        ]
+      },
+      "upstream": [
+        {
+          "body": {
+            "max_tokens": 64,
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true,
+            "system": null
+          },
+          "headers": {
+            "anthropic-version": "2023-06-01",
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/messages",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "messages_native_tool",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-messages_native_tool"
+      },
+      "body": {
+        "content": [
+          {
+            "id": "toolu_mock_1",
+            "input": {
+              "city": "Wigan"
+            },
+            "name": "get_weather",
+            "type": "tool_use"
+          }
+        ],
+        "id": "msg_mock",
+        "model": "mock-model",
+        "role": "assistant",
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_read_input_tokens": 3,
+          "input_tokens": 11,
+          "output_tokens": 7
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "max_tokens": 64,
+            "messages": [
+              {
+                "content": "MOCK:tool",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "system": null,
+            "tools": [
+              {
+                "description": "weather",
+                "input_schema": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "name": "get_weather"
+              }
+            ]
+          },
+          "headers": {
+            "anthropic-version": "2023-06-01",
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/messages",
+          "scenario": "tool"
+        }
+      ]
+    },
+    {
+      "name": "messages_native_tool_stream",
+      "status": 200,
+      "headers": {
+        "cache-control": "no-cache, no-transform",
+        "content-type": "text/event-stream",
+        "x-accel-buffering": "no",
+        "x-request-id": "parity-messages_native_tool_stream"
+      },
+      "body": {
+        "sse": [
+          {
+            "data": {
+              "message": {
+                "content": [],
+                "id": "msg_mock",
+                "model": "mock-model",
+                "role": "assistant",
+                "stop_reason": null,
+                "stop_sequence": null,
+                "type": "message",
+                "usage": {
+                  "input_tokens": 11,
+                  "output_tokens": 0
+                }
+              },
+              "type": "message_start"
+            },
+            "event": "message_start"
+          },
+          {
+            "data": {
+              "content_block": {
+                "id": "toolu_mock_1",
+                "input": {},
+                "name": "get_weather",
+                "type": "tool_use"
+              },
+              "index": 0,
+              "type": "content_block_start"
+            },
+            "event": "content_block_start"
+          },
+          {
+            "data": {
+              "delta": {
+                "partial_json": "{\"city\": \"Wigan\"}",
+                "type": "input_json_delta"
+              },
+              "index": 0,
+              "type": "content_block_delta"
+            },
+            "event": "content_block_delta"
+          },
+          {
+            "data": {
+              "index": 0,
+              "type": "content_block_stop"
+            },
+            "event": "content_block_stop"
+          },
+          {
+            "data": {
+              "delta": {
+                "stop_reason": "tool_use",
+                "stop_sequence": null
+              },
+              "type": "message_delta",
+              "usage": {
+                "output_tokens": 7
+              }
+            },
+            "event": "message_delta"
+          },
+          {
+            "data": {
+              "type": "message_stop"
+            },
+            "event": "message_stop"
+          }
+        ]
+      },
+      "upstream": [
+        {
+          "body": {
+            "max_tokens": 64,
+            "messages": [
+              {
+                "content": "MOCK:tool",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true,
+            "system": null,
+            "tools": [
+              {
+                "description": "weather",
+                "input_schema": {
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "name": "get_weather"
+              }
+            ]
+          },
+          "headers": {
+            "anthropic-version": "2023-06-01",
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/messages",
+          "scenario": "tool"
+        }
+      ]
+    },
+    {
+      "name": "messages_native_reasoning",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-messages_native_reasoning"
+      },
+      "body": {
+        "content": [
+          {
+            "thinking": "thinking quietly",
+            "type": "thinking"
+          },
+          {
+            "text": "hello from mock",
+            "type": "text"
+          }
+        ],
+        "id": "msg_mock",
+        "model": "mock-model",
+        "role": "assistant",
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_read_input_tokens": 3,
+          "input_tokens": 11,
+          "output_tokens": 7
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "max_tokens": 64,
+            "messages": [
+              {
+                "content": "MOCK:reasoning",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "system": null
+          },
+          "headers": {
+            "anthropic-version": "2023-06-01",
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/messages",
+          "scenario": "reasoning"
+        }
+      ]
+    },
+    {
+      "name": "messages_invalid_json",
+      "status": 400,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-messages_invalid_json"
+      },
+      "body": {
+        "error": {
+          "message": "invalid json",
+          "type": "invalid_request_error"
+        }
+      },
+      "upstream": []
+    },
+    {
+      "name": "messages_beta_header",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-messages_beta_header"
+      },
+      "body": {
+        "content": [
+          {
+            "text": "hello from mock",
+            "type": "text"
+          }
+        ],
+        "id": "msg_mock",
+        "model": "mock-model",
+        "role": "assistant",
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_read_input_tokens": 3,
+          "input_tokens": 11,
+          "output_tokens": 7
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "max_tokens": 64,
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "system": null
+          },
+          "headers": {
+            "anthropic-beta": "mock-beta-1",
+            "anthropic-version": "2023-06-01",
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/messages",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "chat_routed_nvidia",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-atlas-model": "mock-model",
+        "x-atlas-provider": "nvidia",
+        "x-request-id": "parity-chat_routed_nvidia"
+      },
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello from mock",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<timestamp>",
+        "id": "chatcmpl-mock",
+        "model": "mock-model",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 7,
+          "prompt_tokens": 11,
+          "prompt_tokens_details": {
+            "cached_tokens": 3
+          },
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=34>",
+            "content-type": "application/json",
+            "http-referer": "https://localhost:8788",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/nv/v1/chat/completions",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "messages_routed_nvidia",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-atlas-model": "mock-model",
+        "x-atlas-provider": "nvidia",
+        "x-request-id": "parity-messages_routed_nvidia"
+      },
+      "body": {
+        "content": [
+          {
+            "text": "hello from mock",
+            "type": "text"
+          }
+        ],
+        "id": "chatcmpl-mock",
+        "model": "mock-model",
+        "role": "assistant",
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "input_tokens": 11,
+          "output_tokens": 7
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "max_tokens": 64,
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=34>",
+            "content-type": "application/json",
+            "http-referer": "https://localhost:8788",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/nv/v1/chat/completions",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "messages_routed_nvidia_stream",
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream",
+        "x-atlas-model": "mock-model",
+        "x-atlas-provider": "nvidia",
+        "x-request-id": "parity-messages_routed_nvidia_stream"
+      },
+      "body": {
+        "sse": [
+          {
+            "data": {
+              "message": {
+                "content": [],
+                "id": "<rid>",
+                "model": "mock-model",
+                "role": "assistant",
+                "stop_reason": null,
+                "stop_sequence": null,
+                "type": "message",
+                "usage": {
+                  "input_tokens": 0,
+                  "output_tokens": 0
+                }
+              },
+              "type": "message_start"
+            },
+            "event": "message_start"
+          },
+          {
+            "data": {
+              "content_block": {
+                "text": "",
+                "type": "text"
+              },
+              "index": 0,
+              "type": "content_block_start"
+            },
+            "event": "content_block_start"
+          },
+          {
+            "data": {
+              "delta": {
+                "text": "hello ",
+                "type": "text_delta"
+              },
+              "index": 0,
+              "type": "content_block_delta"
+            },
+            "event": "content_block_delta"
+          },
+          {
+            "data": {
+              "delta": {
+                "text": "from mock",
+                "type": "text_delta"
+              },
+              "index": 0,
+              "type": "content_block_delta"
+            },
+            "event": "content_block_delta"
+          },
+          {
+            "data": {
+              "index": 0,
+              "type": "content_block_stop"
+            },
+            "event": "content_block_stop"
+          },
+          {
+            "data": {
+              "delta": {
+                "stop_reason": "end_turn"
+              },
+              "type": "message_delta"
+            },
+            "event": "message_delta"
+          },
+          {
+            "data": {
+              "type": "message_stop"
+            },
+            "event": "message_stop"
+          }
+        ]
+      },
+      "upstream": [
+        {
+          "body": {
+            "max_tokens": 64,
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            }
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=34>",
+            "content-type": "application/json",
+            "http-referer": "https://localhost:8788",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/nv/v1/chat/completions",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "messages_routed_nvidia_tool_stream",
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream",
+        "x-atlas-model": "mock-model",
+        "x-atlas-provider": "nvidia",
+        "x-request-id": "parity-messages_routed_nvidia_tool_stream"
+      },
+      "body": {
+        "sse": [
+          {
+            "data": {
+              "message": {
+                "content": [],
+                "id": "<rid>",
+                "model": "mock-model",
+                "role": "assistant",
+                "stop_reason": null,
+                "stop_sequence": null,
+                "type": "message",
+                "usage": {
+                  "input_tokens": 0,
+                  "output_tokens": 0
+                }
+              },
+              "type": "message_start"
+            },
+            "event": "message_start"
+          },
+          {
+            "data": {
+              "content_block": {
+                "text": "",
+                "type": "text"
+              },
+              "index": 0,
+              "type": "content_block_start"
+            },
+            "event": "content_block_start"
+          },
+          {
+            "data": {
+              "content_block": {
+                "id": "call_mock_1",
+                "input": {},
+                "name": "get_weather",
+                "type": "tool_use"
+              },
+              "index": 1,
+              "type": "content_block_start"
+            },
+            "event": "content_block_start"
+          },
+          {
+            "data": {
+              "delta": {
+                "partial_json": "{\"city\": ",
+                "type": "input_json_delta"
+              },
+              "index": 1,
+              "type": "content_block_delta"
+            },
+            "event": "content_block_delta"
+          },
+          {
+            "data": {
+              "delta": {
+                "partial_json": "\"Wigan\"}",
+                "type": "input_json_delta"
+              },
+              "index": 1,
+              "type": "content_block_delta"
+            },
+            "event": "content_block_delta"
+          },
+          {
+            "data": {
+              "index": 1,
+              "type": "content_block_stop"
+            },
+            "event": "content_block_stop"
+          },
+          {
+            "data": {
+              "index": 0,
+              "type": "content_block_stop"
+            },
+            "event": "content_block_stop"
+          },
+          {
+            "data": {
+              "delta": {
+                "stop_reason": "tool_use"
+              },
+              "type": "message_delta"
+            },
+            "event": "message_delta"
+          },
+          {
+            "data": {
+              "type": "message_stop"
+            },
+            "event": "message_stop"
+          }
+        ]
+      },
+      "upstream": [
+        {
+          "body": {
+            "max_tokens": 64,
+            "messages": [
+              {
+                "content": "MOCK:tool",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "tools": [
+              {
+                "function": {
+                  "description": "weather",
+                  "name": "get_weather",
+                  "parameters": {
+                    "properties": {
+                      "city": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "function"
+              }
+            ]
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=34>",
+            "content-type": "application/json",
+            "http-referer": "https://localhost:8788",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/nv/v1/chat/completions",
+          "scenario": "tool"
+        }
+      ]
+    },
+    {
+      "name": "messages_routed_nvidia_tool",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-atlas-model": "mock-model",
+        "x-atlas-provider": "nvidia",
+        "x-request-id": "parity-messages_routed_nvidia_tool"
+      },
+      "body": {
+        "content": [
+          {
+            "id": "call_mock_1",
+            "input": {
+              "city": "Wigan"
+            },
+            "name": "get_weather",
+            "type": "tool_use"
+          }
+        ],
+        "id": "chatcmpl-mock",
+        "model": "mock-model",
+        "role": "assistant",
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "input_tokens": 11,
+          "output_tokens": 7
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "max_tokens": 64,
+            "messages": [
+              {
+                "content": "MOCK:tool",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "tools": [
+              {
+                "function": {
+                  "description": "weather",
+                  "name": "get_weather",
+                  "parameters": {
+                    "properties": {
+                      "city": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "function"
+              }
+            ]
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=34>",
+            "content-type": "application/json",
+            "http-referer": "https://localhost:8788",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/nv/v1/chat/completions",
+          "scenario": "tool"
+        }
+      ]
+    },
+    {
+      "name": "chat_routed_kilo_keyless",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-atlas-model": "mock-model",
+        "x-atlas-provider": "kilo",
+        "x-request-id": "parity-chat_routed_kilo_keyless"
+      },
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello from mock",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<timestamp>",
+        "id": "chatcmpl-mock",
+        "model": "mock-model",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 7,
+          "prompt_tokens": 11,
+          "prompt_tokens_details": {
+            "cached_tokens": 3
+          },
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "content-type": "application/json",
+            "http-referer": "https://localhost:8788",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/kilo/v1/chat/completions",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "chat_routed_local",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-atlas-model": "mock-model",
+        "x-atlas-provider": "local",
+        "x-request-id": "parity-chat_routed_local"
+      },
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello from mock",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<timestamp>",
+        "id": "chatcmpl-mock",
+        "model": "mock-model",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 7,
+          "prompt_tokens": 11,
+          "prompt_tokens_details": {
+            "cached_tokens": 3
+          },
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "content-type": "application/json",
+            "http-referer": "https://localhost:8788",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/local/v1/chat/completions",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "chat_routed_anthropic_paid",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-atlas-model": "mock-model",
+        "x-atlas-provider": "anthropic",
+        "x-request-id": "parity-chat_routed_anthropic_paid"
+      },
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello from mock",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<timestamp>",
+        "id": "chatcmpl-mock",
+        "model": "mock-model",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 7,
+          "prompt_tokens": 11,
+          "prompt_tokens_details": {
+            "cached_tokens": 3
+          },
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+            "http-referer": "https://localhost:8788",
+            "x-api-key": "<redacted len=31>",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/anthropic/v1/chat/completions",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "messages_routed_anthropic_paid",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-atlas-model": "mock-model",
+        "x-atlas-provider": "anthropic",
+        "x-request-id": "parity-messages_routed_anthropic_paid"
+      },
+      "body": {
+        "content": [
+          {
+            "text": "hello from mock",
+            "type": "text"
+          }
+        ],
+        "id": "msg_mock",
+        "model": "mock-model",
+        "role": "assistant",
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_read_input_tokens": 3,
+          "input_tokens": 11,
+          "output_tokens": 7
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "max_tokens": 64,
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "system": null
+          },
+          "headers": {
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+            "http-referer": "https://localhost:8788",
+            "x-api-key": "<redacted len=31>",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/anthropic/v1/messages",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "chat_routed_dahl_capacity",
+      "status": 429,
+      "headers": {
+        "content-type": "application/json",
+        "retry-after": "1",
+        "x-atlas-model": "mock-model",
+        "x-atlas-provider": "dahl",
+        "x-request-id": "parity-chat_routed_dahl_capacity"
+      },
+      "body": {
+        "error": {
+          "code": "model_concurrency",
+          "message": "model_concurrency: at concurrency capacity. Other models available now: zai-org/GLM-5.3-Flash, MiniMaxAI/MiniMax-M2.7",
+          "type": "rate_limit_error"
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:capacity-429",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=31>",
+            "content-type": "application/json",
+            "http-referer": "https://localhost:8788",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/dahl/v1/chat/completions",
+          "scenario": "capacity-429"
+        }
+      ]
+    },
+    {
+      "name": "route_null",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-route_null"
+      },
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello from mock",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<timestamp>",
+        "id": "chatcmpl-mock",
+        "model": "mock-model",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 7,
+          "prompt_tokens": 11,
+          "prompt_tokens_details": {
+            "cached_tokens": 3
+          },
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "route_unknown_provider",
+      "status": 400,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-route_unknown_provider"
+      },
+      "body": {
+        "error": {
+          "code": 400,
+          "message": "unknown _atlas_route provider: 'nope' (registered: alibaba, anthropic, cohere, dahl, deepseek, google, inferaft, kilo, local, minimax, mistral, moonshot, nvidia, openai, openrouter, xai, zai)",
+          "type": "invalid_request_error"
+        }
+      },
+      "upstream": []
+    },
+    {
+      "name": "route_empty_model",
+      "status": 400,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-route_empty_model"
+      },
+      "body": {
+        "error": {
+          "code": 400,
+          "message": "_atlas_route.model must be a non-empty string",
+          "type": "invalid_request_error"
+        }
+      },
+      "upstream": []
+    },
+    {
+      "name": "route_malformed",
+      "status": 400,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-route_malformed"
+      },
+      "body": {
+        "error": {
+          "code": 400,
+          "message": "_atlas_route must be an object {\"provider\": ..., \"model\": ...}",
+          "type": "invalid_request_error"
+        }
+      },
+      "upstream": []
+    },
+    {
+      "name": "route_model_whitespace",
+      "status": 400,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-route_model_whitespace"
+      },
+      "body": {
+        "error": {
+          "code": 400,
+          "message": "_atlas_route.model is not a valid model id",
+          "type": "invalid_request_error"
+        }
+      },
+      "upstream": []
+    },
+    {
+      "name": "route_alias_nv",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-atlas-model": "mock-model",
+        "x-atlas-provider": "nvidia",
+        "x-request-id": "parity-route_alias_nv"
+      },
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello from mock",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<timestamp>",
+        "id": "chatcmpl-mock",
+        "model": "mock-model",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 7,
+          "prompt_tokens": 11,
+          "prompt_tokens_details": {
+            "cached_tokens": 3
+          },
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=34>",
+            "content-type": "application/json",
+            "http-referer": "https://localhost:8788",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/nv/v1/chat/completions",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "responses_ok",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-responses_ok"
+      },
+      "body": {
+        "id": "resp_<rid>",
+        "model": "mock-model",
+        "object": "response",
+        "output": [
+          {
+            "content": [
+              {
+                "text": "hello from mock",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_<rid>",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          }
+        ],
+        "status": "completed",
+        "usage": {
+          "input_tokens": 11,
+          "output_tokens": 7,
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "responses_stream",
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": {
+        "sse": [
+          {
+            "data": {
+              "response": {
+                "id": "resp_<rid>",
+                "model": "mock-model",
+                "object": "response",
+                "status": "in_progress"
+              },
+              "type": "response.created"
+            },
+            "event": "response.created"
+          },
+          {
+            "data": {
+              "item": {
+                "content": [],
+                "id": "msg_<rid>",
+                "role": "assistant",
+                "status": "in_progress",
+                "type": "message"
+              },
+              "output_index": 0,
+              "type": "response.output_item.added"
+            },
+            "event": "response.output_item.added"
+          },
+          {
+            "data": {
+              "content_index": 0,
+              "item_id": "msg_<rid>",
+              "output_index": 0,
+              "part": {
+                "text": "",
+                "type": "output_text"
+              },
+              "type": "response.content_part.added"
+            },
+            "event": "response.content_part.added"
+          },
+          {
+            "data": {
+              "content_index": 0,
+              "delta": "hello ",
+              "item_id": "msg_<rid>",
+              "output_index": 0,
+              "type": "response.output_text.delta"
+            },
+            "event": "response.output_text.delta"
+          },
+          {
+            "data": {
+              "content_index": 0,
+              "delta": "from mock",
+              "item_id": "msg_<rid>",
+              "output_index": 0,
+              "type": "response.output_text.delta"
+            },
+            "event": "response.output_text.delta"
+          },
+          {
+            "data": {
+              "content_index": 0,
+              "item_id": "msg_<rid>",
+              "output_index": 0,
+              "text": "hello from mock",
+              "type": "response.output_text.done"
+            },
+            "event": "response.output_text.done"
+          },
+          {
+            "data": {
+              "content_index": 0,
+              "item_id": "msg_<rid>",
+              "output_index": 0,
+              "part": {
+                "text": "hello from mock",
+                "type": "output_text"
+              },
+              "type": "response.content_part.done"
+            },
+            "event": "response.content_part.done"
+          },
+          {
+            "data": {
+              "item": {
+                "content": [
+                  {
+                    "text": "hello from mock",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_<rid>",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              },
+              "output_index": 0,
+              "type": "response.output_item.done"
+            },
+            "event": "response.output_item.done"
+          },
+          {
+            "data": {
+              "response": {
+                "id": "resp_<rid>",
+                "model": "mock-model",
+                "object": "response",
+                "output": [
+                  {
+                    "content": [
+                      {
+                        "text": "hello from mock",
+                        "type": "output_text"
+                      }
+                    ],
+                    "id": "msg_<rid>",
+                    "role": "assistant",
+                    "status": "completed",
+                    "type": "message"
+                  }
+                ],
+                "status": "completed",
+                "usage": {
+                  "input_tokens": 11,
+                  "output_tokens": 7,
+                  "total_tokens": 18
+                }
+              },
+              "type": "response.completed"
+            },
+            "event": "response.completed"
+          }
+        ]
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "responses_instructions_history",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-responses_instructions_history"
+      },
+      "body": {
+        "id": "resp_<rid>",
+        "model": "mock-model",
+        "object": "response",
+        "output": [
+          {
+            "content": [
+              {
+                "text": "hello from mock",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_<rid>",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          }
+        ],
+        "status": "completed",
+        "usage": {
+          "input_tokens": 11,
+          "output_tokens": 7,
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "be brief",
+                "role": "system"
+              },
+              {
+                "content": "hi",
+                "role": "user"
+              },
+              {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"city\": \"Wigan\"}",
+                      "name": "get_weather"
+                    },
+                    "id": "call_1",
+                    "type": "function"
+                  }
+                ]
+              },
+              {
+                "content": "raining",
+                "role": "tool",
+                "tool_call_id": "call_1"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "responses_tool",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-responses_tool"
+      },
+      "body": {
+        "id": "resp_<rid>",
+        "model": "mock-model",
+        "object": "response",
+        "output": [
+          {
+            "arguments": "{\"city\": \"Wigan\"}",
+            "call_id": "call_mock_1",
+            "id": "fc_call_mock_1",
+            "name": "get_weather",
+            "status": "completed",
+            "type": "function_call"
+          }
+        ],
+        "status": "completed",
+        "usage": {
+          "input_tokens": 11,
+          "output_tokens": 7,
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:tool",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "tools": [
+              {
+                "function": {
+                  "description": "weather",
+                  "name": "get_weather",
+                  "parameters": {
+                    "properties": {
+                      "city": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "function"
+              }
+            ]
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "tool"
+        }
+      ]
+    },
+    {
+      "name": "responses_tool_stream",
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": {
+        "sse": [
+          {
+            "data": {
+              "response": {
+                "id": "resp_<rid>",
+                "model": "mock-model",
+                "object": "response",
+                "status": "in_progress"
+              },
+              "type": "response.created"
+            },
+            "event": "response.created"
+          },
+          {
+            "data": {
+              "item": {
+                "arguments": "",
+                "call_id": "call_mock_1",
+                "id": "fc_call_mock_1",
+                "name": "get_weather",
+                "status": "in_progress",
+                "type": "function_call"
+              },
+              "output_index": 0,
+              "type": "response.output_item.added"
+            },
+            "event": "response.output_item.added"
+          },
+          {
+            "data": {
+              "delta": "{\"city\": ",
+              "item_id": "call_mock_1",
+              "output_index": 0,
+              "type": "response.function_call_arguments.delta"
+            },
+            "event": "response.function_call_arguments.delta"
+          },
+          {
+            "data": {
+              "delta": "\"Wigan\"}",
+              "item_id": "call_mock_1",
+              "output_index": 0,
+              "type": "response.function_call_arguments.delta"
+            },
+            "event": "response.function_call_arguments.delta"
+          },
+          {
+            "data": {
+              "arguments": "{\"city\": \"Wigan\"}",
+              "item_id": "call_mock_1",
+              "output_index": 0,
+              "type": "response.function_call_arguments.done"
+            },
+            "event": "response.function_call_arguments.done"
+          },
+          {
+            "data": {
+              "item": {
+                "arguments": "{\"city\": \"Wigan\"}",
+                "call_id": "call_mock_1",
+                "id": "fc_call_mock_1",
+                "name": "get_weather",
+                "status": "completed",
+                "type": "function_call"
+              },
+              "output_index": 0,
+              "type": "response.output_item.done"
+            },
+            "event": "response.output_item.done"
+          },
+          {
+            "data": {
+              "response": {
+                "id": "resp_<rid>",
+                "model": "mock-model",
+                "object": "response",
+                "output": [
+                  {
+                    "arguments": "{\"city\": \"Wigan\"}",
+                    "call_id": "call_mock_1",
+                    "id": "fc_call_mock_1",
+                    "name": "get_weather",
+                    "status": "completed",
+                    "type": "function_call"
+                  }
+                ],
+                "status": "completed",
+                "usage": {
+                  "input_tokens": 11,
+                  "output_tokens": 7,
+                  "total_tokens": 18
+                }
+              },
+              "type": "response.completed"
+            },
+            "event": "response.completed"
+          }
+        ]
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:tool",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true,
+            "tools": [
+              {
+                "function": {
+                  "description": "weather",
+                  "name": "get_weather",
+                  "parameters": {
+                    "properties": {
+                      "city": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "function"
+              }
+            ]
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "tool"
+        }
+      ]
+    },
+    {
+      "name": "responses_custom_tool",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-responses_custom_tool"
+      },
+      "body": {
+        "id": "resp_<rid>",
+        "model": "mock-model",
+        "object": "response",
+        "output": [
+          {
+            "arguments": "{\"city\": \"Wigan\"}",
+            "call_id": "call_mock_1",
+            "id": "fc_call_mock_1",
+            "name": "get_weather",
+            "status": "completed",
+            "type": "function_call"
+          }
+        ],
+        "status": "completed",
+        "usage": {
+          "input_tokens": 11,
+          "output_tokens": 7,
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:tool",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "tools": [
+              {
+                "function": {
+                  "description": "patch\n\nThis is a custom/freeform tool. Arguments MUST be a JSON object with a single string field `input` containing the complete raw tool input.",
+                  "name": "apply_patch",
+                  "parameters": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "input": {
+                        "description": "Complete raw input for the custom/freeform tool.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  },
+                  "strict": false
+                },
+                "type": "function"
+              }
+            ]
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "tool"
+        }
+      ]
+    },
+    {
+      "name": "responses_invalid_json",
+      "status": 400,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-responses_invalid_json"
+      },
+      "body": {
+        "error": {
+          "message": "invalid json",
+          "type": "invalid_request_error"
+        }
+      },
+      "upstream": []
+    },
+    {
+      "name": "responses_error_passthrough",
+      "status": 404,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-responses_error_passthrough"
+      },
+      "body": {
+        "error": {
+          "code": 404,
+          "message": "mock model not found",
+          "type": "not_found_error"
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-404",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-404"
+        }
+      ]
+    },
+    {
+      "name": "responses_route_ignored_gap",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-responses_route_ignored_gap"
+      },
+      "body": {
+        "id": "resp_<rid>",
+        "model": "mock-model",
+        "object": "response",
+        "output": [
+          {
+            "content": [
+              {
+                "text": "hello from mock",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_<rid>",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          }
+        ],
+        "status": "completed",
+        "usage": {
+          "input_tokens": 11,
+          "output_tokens": 7,
+          "total_tokens": 18
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "ok"
+        }
+      ]
+    },
+    {
+      "name": "chat_400",
+      "status": 400,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_400"
+      },
+      "body": {
+        "error": {
+          "code": 400,
+          "message": "mock bad request",
+          "type": "invalid_request_error"
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-400",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-400"
+        }
+      ]
+    },
+    {
+      "name": "chat_404",
+      "status": 404,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_404"
+      },
+      "body": {
+        "error": {
+          "code": 404,
+          "message": "mock model not found",
+          "type": "not_found_error"
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-404",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-404"
+        }
+      ]
+    },
+    {
+      "name": "chat_422",
+      "status": 422,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_422"
+      },
+      "body": {
+        "error": {
+          "code": 422,
+          "message": "mock unprocessable",
+          "type": "invalid_request_error"
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-422",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-422"
+        }
+      ]
+    },
+    {
+      "name": "chat_403_permission",
+      "status": 403,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_403_permission"
+      },
+      "body": {
+        "error": {
+          "code": "permission_denied",
+          "message": "model not entitled",
+          "type": "permission_error"
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-403-permission",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-403-permission"
+        }
+      ]
+    },
+    {
+      "name": "chat_401",
+      "status": 401,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_401"
+      },
+      "body": {
+        "error": {
+          "code": 401,
+          "message": "mock invalid api key",
+          "type": "authentication_error"
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-401",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-401"
+        }
+      ]
+    },
+    {
+      "name": "chat_402_exhausted",
+      "status": 402,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_402_exhausted"
+      },
+      "body": {
+        "error": {
+          "code": 402,
+          "message": "mock payment required",
+          "type": "insufficient_credits"
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-402",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-402"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-402",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-402"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-402",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-402"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-402",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-402"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-402",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-402"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-402",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-402"
+        }
+      ]
+    },
+    {
+      "name": "chat_403_auth_exhausted",
+      "status": 403,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_403_auth_exhausted"
+      },
+      "body": {
+        "error": {
+          "code": "invalid_api_key",
+          "message": "invalid api key",
+          "type": "authentication_error"
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-403-auth",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-403-auth"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-403-auth",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-403-auth"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-403-auth",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-403-auth"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-403-auth",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-403-auth"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-403-auth",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-403-auth"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-403-auth",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-403-auth"
+        }
+      ]
+    },
+    {
+      "name": "chat_empty_exhausted",
+      "status": 502,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_empty_exhausted"
+      },
+      "body": {
+        "error": {
+          "code": 502,
+          "message": "Upstream returned an empty response; retry the turn",
+          "type": "proxy_error"
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:empty",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "empty"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:empty",
+                "role": "user"
+              },
+              {
+                "content": "[System note: your previous response returned empty. Do not mention this note. Do not stop, do not summarise, do not report back, and do not ask anything. Resume the task exactly where you left off, make your next tool call if the task needs one, and keep working until the task is complete.]",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "empty"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:empty",
+                "role": "user"
+              },
+              {
+                "content": "[System note: your previous response returned empty. Do not mention this note. Do not stop, do not summarise, do not report back, and do not ask anything. Resume the task exactly where you left off, make your next tool call if the task needs one, and keep working until the task is complete.]",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "temperature": 0.7
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "empty"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:empty",
+                "role": "user"
+              },
+              {
+                "content": "[System note: your previous response returned empty. Do not mention this note. Do not stop, do not summarise, do not report back, and do not ask anything. Resume the task exactly where you left off, make your next tool call if the task needs one, and keep working until the task is complete.]",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "temperature": 0.7
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "empty"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:empty",
+                "role": "user"
+              },
+              {
+                "content": "[System note: your previous response returned empty. Do not mention this note. Do not stop, do not summarise, do not report back, and do not ask anything. Resume the task exactly where you left off, make your next tool call if the task needs one, and keep working until the task is complete.]",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "temperature": 0.7
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "empty"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:empty",
+                "role": "user"
+              },
+              {
+                "content": "[System note: your previous response returned empty. Do not mention this note. Do not stop, do not summarise, do not report back, and do not ask anything. Resume the task exactly where you left off, make your next tool call if the task needs one, and keep working until the task is complete.]",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "temperature": 0.7
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "empty"
+        }
+      ]
+    },
+    {
+      "name": "chat_stream_empty_exhausted",
+      "status": 502,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_stream_empty_exhausted"
+      },
+      "body": {
+        "error": {
+          "code": 502,
+          "message": "Upstream returned an empty response; retry the turn",
+          "type": "proxy_error"
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:stream-empty",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "stream-empty"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:stream-empty",
+                "role": "user"
+              },
+              {
+                "content": "[System note: your previous response returned empty. Do not mention this note. Do not stop, do not summarise, do not report back, and do not ask anything. Resume the task exactly where you left off, make your next tool call if the task needs one, and keep working until the task is complete.]",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "stream-empty"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:stream-empty",
+                "role": "user"
+              },
+              {
+                "content": "[System note: your previous response returned empty. Do not mention this note. Do not stop, do not summarise, do not report back, and do not ask anything. Resume the task exactly where you left off, make your next tool call if the task needs one, and keep working until the task is complete.]",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true,
+            "temperature": 0.7
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "stream-empty"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:stream-empty",
+                "role": "user"
+              },
+              {
+                "content": "[System note: your previous response returned empty. Do not mention this note. Do not stop, do not summarise, do not report back, and do not ask anything. Resume the task exactly where you left off, make your next tool call if the task needs one, and keep working until the task is complete.]",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true,
+            "temperature": 0.7
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "stream-empty"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:stream-empty",
+                "role": "user"
+              },
+              {
+                "content": "[System note: your previous response returned empty. Do not mention this note. Do not stop, do not summarise, do not report back, and do not ask anything. Resume the task exactly where you left off, make your next tool call if the task needs one, and keep working until the task is complete.]",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true,
+            "temperature": 0.7
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "stream-empty"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:stream-empty",
+                "role": "user"
+              },
+              {
+                "content": "[System note: your previous response returned empty. Do not mention this note. Do not stop, do not summarise, do not report back, and do not ask anything. Resume the task exactly where you left off, make your next tool call if the task needs one, and keep working until the task is complete.]",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "stream": true,
+            "temperature": 0.7
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "stream-empty"
+        }
+      ]
+    },
+    {
+      "name": "messages_routed_nvidia_empty",
+      "status": 502,
+      "headers": {
+        "content-type": "application/json",
+        "x-atlas-model": "mock-model",
+        "x-atlas-provider": "nvidia",
+        "x-request-id": "parity-messages_routed_nvidia_empty"
+      },
+      "body": {
+        "error": {
+          "code": 502,
+          "message": "Upstream returned an empty response; retry the turn",
+          "type": "proxy_error"
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "max_tokens": 64,
+            "messages": [
+              {
+                "content": "MOCK:empty",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=34>",
+            "content-type": "application/json",
+            "http-referer": "https://localhost:8788",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/nv/v1/chat/completions",
+          "scenario": "empty"
+        },
+        {
+          "body": {
+            "max_tokens": 64,
+            "messages": [
+              {
+                "content": "MOCK:empty",
+                "role": "user"
+              },
+              {
+                "content": "[System note: your previous response returned empty. Do not mention this note. Do not stop, do not summarise, do not report back, and do not ask anything. Resume the task exactly where you left off, make your next tool call if the task needs one, and keep working until the task is complete.]",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=34>",
+            "content-type": "application/json",
+            "http-referer": "https://localhost:8788",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/nv/v1/chat/completions",
+          "scenario": "empty"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:empty",
+                "role": "user"
+              },
+              {
+                "content": "[System note: your previous response returned empty. Do not mention this note. Do not stop, do not summarise, do not report back, and do not ask anything. Resume the task exactly where you left off, make your next tool call if the task needs one, and keep working until the task is complete.]",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "temperature": 0.7
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=34>",
+            "content-type": "application/json",
+            "http-referer": "https://localhost:8788",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/nv/v1/chat/completions",
+          "scenario": "empty"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:empty",
+                "role": "user"
+              },
+              {
+                "content": "[System note: your previous response returned empty. Do not mention this note. Do not stop, do not summarise, do not report back, and do not ask anything. Resume the task exactly where you left off, make your next tool call if the task needs one, and keep working until the task is complete.]",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "temperature": 0.7
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=34>",
+            "content-type": "application/json",
+            "http-referer": "https://localhost:8788",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/nv/v1/chat/completions",
+          "scenario": "empty"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:empty",
+                "role": "user"
+              },
+              {
+                "content": "[System note: your previous response returned empty. Do not mention this note. Do not stop, do not summarise, do not report back, and do not ask anything. Resume the task exactly where you left off, make your next tool call if the task needs one, and keep working until the task is complete.]",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "temperature": 0.7
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=34>",
+            "content-type": "application/json",
+            "http-referer": "https://localhost:8788",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/nv/v1/chat/completions",
+          "scenario": "empty"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:empty",
+                "role": "user"
+              },
+              {
+                "content": "[System note: your previous response returned empty. Do not mention this note. Do not stop, do not summarise, do not report back, and do not ask anything. Resume the task exactly where you left off, make your next tool call if the task needs one, and keep working until the task is complete.]",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model",
+            "temperature": 0.7
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=34>",
+            "content-type": "application/json",
+            "http-referer": "https://localhost:8788",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/nv/v1/chat/completions",
+          "scenario": "empty"
+        }
+      ]
+    },
+    {
+      "name": "chat_429_exhausted",
+      "status": 429,
+      "headers": {
+        "content-type": "application/json",
+        "retry-after": "1",
+        "x-request-id": "parity-chat_429_exhausted"
+      },
+      "body": {
+        "error": {
+          "code": 429,
+          "message": "mock rate limited",
+          "type": "rate_limit_error"
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-429",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-429"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-429",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-429"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-429",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-429"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-429",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-429"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-429",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-429"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-429",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-429"
+        }
+      ]
+    },
+    {
+      "name": "chat_500_exhausted",
+      "status": 500,
+      "headers": {
+        "content-type": "application/json",
+        "x-request-id": "parity-chat_500_exhausted"
+      },
+      "body": {
+        "error": {
+          "code": 500,
+          "message": "mock internal error",
+          "type": "api_error"
+        }
+      },
+      "upstream": [
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-500",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-500"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-500",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-500"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-500",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-500"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-500",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-500"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-500",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-500"
+        },
+        {
+          "body": {
+            "messages": [
+              {
+                "content": "MOCK:error-500",
+                "role": "user"
+              }
+            ],
+            "model": "mock-model"
+          },
+          "headers": {
+            "authorization": "Bearer <redacted len=35>",
+            "content-type": "application/json",
+            "http-referer": "https://hermes-agent.nousresearch.com",
+            "x-title": "Atlas-Translation-Proxy"
+          },
+          "method": "POST",
+          "path": "/or/v1/chat/completions",
+          "scenario": "error-500"
+        }
+      ]
+    }
+  ]
+}
