@@ -86,9 +86,9 @@ _OPENCODE_SEED = [
     ("hy4.1-flash-free", "Hy4.1 flash Free", "Zero retention, no training."),
     ("mimo-v2.6-flash-free", "MiMo-V2.6-Flash Free", ""),
     ("nemotron-3.5-lightning-free", "Nemotron 3.5 Lightning Free",
-     "NVIDIA trial endpoint — logged; no personal/confidential data."),
+     "NVIDIA free-tier endpoint — rate limits may apply; prompts may be logged."),
     ("nemotron-3.5-super-vl-free", "Nemotron 3.5 Super VL Free",
-     "NVIDIA trial endpoint — logged; no personal/confidential data."),
+     "NVIDIA free-tier endpoint — rate limits may apply; prompts may be logged."),
 ]
 _OPENCODE_NOTES = {mid: note for mid, _n, note in _OPENCODE_SEED}
 

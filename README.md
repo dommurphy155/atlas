@@ -39,7 +39,7 @@ No key handy? Pick **Kilo** in the selector and start on free models immediately
 Provider  ↑↓ move · Enter select · Esc back
 FREE — API KEY REQUIRED
   OpenRouter       50 req/day per API key
-  NVIDIA           hosted trial/evaluation lane
+  NVIDIA           free tier · rate limits may apply
   Groq             free · ~10 RPM/100 RPD · small limits
 FREE — NO API KEY
 ❯ Kilo             200 req/hour per IP  ● current
@@ -54,7 +54,7 @@ LOCAL MODELS
 | Tier | Providers | Notes |
 | --- | --- | --- |
 | **Free — no key** | Kilo | 200 requests/hour per IP. Zero setup. |
-| **Free — API key** | OpenRouter · NVIDIA trial · Groq | Limits vary. Groq is free with small limits (approx 10 RPM / 100 RPD / 8K TPM / 200K TPD per model): not for huge contexts, and preview models/limits may change. Key: [console.groq.com/keys](https://console.groq.com/keys). Models: `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.8-27b`. |
+| **Free — API key** | OpenRouter · NVIDIA · Groq | Limits vary. Groq is free with small limits (approx 10 RPM / 100 RPD / 8K TPM / 200K TPD per model): not for huge contexts, and preview models/limits may change. Key: [console.groq.com/keys](https://console.groq.com/keys). Models: `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.8-27b`. |
 | **Paid credits — billed to you** | Dahl · Inferaft | Dahl is trial/prepaid credits, not permanent free: $0.02 per 1M tokens prepaid, a 100M one-time signup grant allocated to the key, and free signup/guest keys expire after 7 days without a request unless topped up; decentralised operators, paid traffic gets priority (expect 429s). Inferaft credits or a plan are required: free daily text tokens ended 2026-12-30, so use prepaid credits, a plan or a pass. Neither is an Auto-Free candidate. |
 | **Paid — billed to you** | OpenAI · Anthropic · Google · xAI · DeepSeek · Z.ai · Moonshot · MiniMax · Alibaba · Mistral · Cohere | Bring your own key. Atlas never marks up usage. |
 | **Local models** | Your own hardware | Connect an existing server, or let Atlas discover, download and run a GGUF model for you. |
@@ -171,7 +171,7 @@ MIT. See [LICENSE](LICENSE).
 
 ## Provider data warnings and legal
 
-Kilo is not local or private: prompts and code context go to Kilo/upstream providers and may be logged or used under their terms. NVIDIA hosted access is trial/evaluation. Groq's free tier has small per-model limits and preview models/limits may change. Dahl is trial/prepaid credits (not permanent free) and may involve decentralised operators, with paid traffic getting priority. Inferaft requires credits or a plan since its free daily text tokens ended 2026-12-30. Atlas does not pool other people's keys or silently switch a free/no-key selection to a paid provider. We recommend one legitimate key per provider. Atlas also supports multiple free/paid tier provider keys, with rotation and failover, for keys you are authorised to use. You are responsible for how you obtain, manage and use your keys, and for following each provider's terms and limits. Paid providers bill your own account; set spend limits.
+Kilo is not local or private: prompts and code context go to Kilo/upstream providers and may be logged or used under their terms. NVIDIA offers a real free tier; rate limits may apply and prompts may be logged. Groq's free tier has small per-model limits and preview models/limits may change. Dahl is trial/prepaid credits (not permanent free) and may involve decentralised operators, with paid traffic getting priority. Inferaft requires credits or a plan since its free daily text tokens ended 2026-12-30. Atlas does not pool other people's keys or silently switch a free/no-key selection to a paid provider. We recommend one legitimate key per provider. Atlas also supports multiple free/paid tier provider keys, with rotation and failover, for keys you are authorised to use. You are responsible for how you obtain, manage and use your keys, and for following each provider's terms and limits. Paid providers bill your own account; set spend limits.
 
 Privacy: https://atlasagentstack.com/privacy · Terms: https://atlasagentstack.com/terms · Cookies: https://atlasagentstack.com/cookies
 

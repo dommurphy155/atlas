@@ -7,6 +7,10 @@ import {
 } from "react";
 import { ArrowUp, Mic, MicOff, Phone, X } from "lucide-react";
 import atlasLogo from "../../../assets/atlas-logo.png";
+import atlasLogo360 from "../../../assets/atlas-logo-360.png";
+import atlasLogo512 from "../../../assets/atlas-logo-512.png";
+import atlasLogo720 from "../../../assets/atlas-logo-720.png";
+const atlasLogoSrcSet = `${atlasLogo360} 360w, ${atlasLogo512} 512w, ${atlasLogo720} 720w`;
 import BrainPill from "./BrainPill";
 import {
   FAB_MARGIN,
@@ -303,7 +307,7 @@ export default function FloatingOverlay({
             spinner/ring/dot (Dominic dogfood). */}
         <span className="atlas-fab-wave" aria-hidden="true" />
         <span className="atlas-fab-wave atlas-fab-wave-2" aria-hidden="true" />
-        <img src={atlasLogo} alt="" aria-hidden="true" draggable={false} />
+        <img src={atlasLogo} srcSet={atlasLogoSrcSet} sizes="96px" alt="" aria-hidden="true" draggable={false} />
       </button>
 
       {open && (
@@ -316,7 +320,7 @@ export default function FloatingOverlay({
             : { left: FAB_MARGIN, top: FAB_MARGIN, visibility: "hidden" }}
         >
           <header className="atlas-overlay-head">
-            <img src={atlasLogo} alt="" aria-hidden="true" draggable={false} />
+            <img src={atlasLogo} srcSet={atlasLogoSrcSet} sizes="96px" alt="" aria-hidden="true" draggable={false} />
             <div className="atlas-overlay-titles">
               <h3>Atlas Operator</h3>
               <p>Ask, delegate, or check what's blocked</p>

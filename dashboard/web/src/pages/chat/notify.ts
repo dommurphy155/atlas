@@ -98,7 +98,7 @@ function fire(title: string, body: string, tag: string): void {
           tag,
           renotify: true,
           timestamp: Date.now(),
-          icon: "icons/icon-192.png",
+          icon: "icons/icon-192.png?v=5",
           data: { url: "./#chat" },
         } as NotificationOptions))
       .catch(() => fireViaConstructor(title, body, tag));

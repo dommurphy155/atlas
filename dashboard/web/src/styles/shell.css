@@ -1067,7 +1067,7 @@ input[type="checkbox"] {
 .auth-main { position: relative; z-index: 1; width: 100%; max-width: 460px; }
 .auth-hero { text-align: center; margin-bottom: 44px; }
 .auth-hero-logo {
-  width: min(300px, 68vw); aspect-ratio: 1.55; object-fit: cover;
+  width: min(270px, 68vw); aspect-ratio: 1.35; object-fit: contain;
   -webkit-mask-image: radial-gradient(closest-side, #000 58%, transparent 99%);
   mask-image: radial-gradient(closest-side, #000 58%, transparent 99%);
   filter: drop-shadow(0 0 34px rgba(99, 102, 241, 0.45));

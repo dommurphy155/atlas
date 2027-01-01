@@ -4314,8 +4314,8 @@ async fn chat_native_models(State(app): State<App>, uri: Uri, h: HeaderMap, ci: 
         ("flint-1.1-free","Flint 1.1 Free","May be used to improve the model; kept 30 days."),
         ("hy4.1-flash-free","Hy4.1 flash Free","Zero retention, no training."),
         ("mimo-v2.6-flash-free","MiMo-V2.6-Flash Free",""),
-        ("nemotron-3.5-lightning-free","Nemotron 3.5 Lightning Free","NVIDIA trial endpoint — logged; no personal/confidential data."),
-        ("nemotron-3.5-super-vl-free","Nemotron 3.5 Super VL Free","NVIDIA trial endpoint — logged; no personal/confidential data."),
+        ("nemotron-3.5-lightning-free","Nemotron 3.5 Lightning Free","NVIDIA free-tier endpoint — rate limits may apply; prompts may be logged."),
+        ("nemotron-3.5-super-vl-free","Nemotron 3.5 Super VL Free","NVIDIA free-tier endpoint — rate limits may apply; prompts may be logged."),
     ];
     let entry = |mid: &str, name: &str, note: &str, context: String| json!({
         "id": mid, "lane": format!("native:opencode/{}", mid), "name": name,

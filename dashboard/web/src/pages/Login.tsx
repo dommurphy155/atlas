@@ -2,6 +2,10 @@ import { useEffect, useState } from "react";
 import { Eye, EyeOff, ShieldCheck } from "lucide-react";
 import { api, asApiError, errorMessage } from "../lib/api";
 import atlasLogo from "../assets/atlas-logo.jpg";
+import atlasLogo360 from "../assets/atlas-logo-360.jpg";
+import atlasLogo720 from "../assets/atlas-logo-720.jpg";
+import atlasLogo1024 from "../assets/atlas-logo-1024.jpg";
+const atlasLogoSrcSet = `${atlasLogo360} 360w, ${atlasLogo720} 720w, ${atlasLogo1024} 1024w`;
 
 function fmtCountdown(s: number): string {
   if (s >= 3600) return `${Math.floor(s / 3600)}h ${Math.ceil((s % 3600) / 60)}m`;
@@ -82,7 +86,7 @@ export default function Login({ onDone }: { onDone: () => void }) {
       <div className="auth-horizon" aria-hidden="true" />
       <div className="auth-main">
         <div className="auth-hero">
-          <img className="auth-hero-logo" src={atlasLogo} alt="" />
+          <img className="auth-hero-logo" src={atlasLogo} srcSet={atlasLogoSrcSet} sizes="(max-width: 640px) 68vw, 300px" alt="" />
           <div className="auth-wordmark">ATLAS</div>
           <div className="auth-tagline">
             One proxy. <span>Any</span> coding agent.

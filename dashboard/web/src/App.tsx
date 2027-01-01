@@ -2,6 +2,10 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./lib/api";
 import { safeLazy } from "./lib/chunkReload";
 import atlasLogo from "./assets/atlas-logo.png";
+import atlasLogo360 from "./assets/atlas-logo-360.png";
+import atlasLogo512 from "./assets/atlas-logo-512.png";
+import atlasLogo720 from "./assets/atlas-logo-720.png";
+const atlasLogoSrcSet = `${atlasLogo360} 360w, ${atlasLogo512} 512w, ${atlasLogo720} 720w`;
 import Sidebar, { sectionForPage } from "./components/Sidebar";
 import PhoneNav from "./components/PhoneNav";
 import TopBar from "./components/TopBar";
@@ -29,6 +33,7 @@ const loadGit = () => import("./pages/Git");
 const loadChat = () => import("./pages/chat/Chat");
 /* Docs is a big static text page: load it on first visit too. */
 const loadDocs = () => import("./pages/DocsPage");
+const loadFeatures = () => import("./pages/FeaturesPage");
 const loadPalette = () => import("./components/Palette");
 const Keypool = safeLazy(loadKeypool);
 const Models = safeLazy(loadModels);
@@ -45,6 +50,7 @@ const Harnesses = safeLazy(loadHarnesses);
 const Git = safeLazy(loadGit);
 const Chat = safeLazy(loadChat);
 const DocsPage = safeLazy(loadDocs);
+const FeaturesPage = safeLazy(loadFeatures);
 const Palette = safeLazy(loadPalette);
 
 const ROUTE_LOADERS: Record<string, () => Promise<unknown>> = {
@@ -52,7 +58,7 @@ const ROUTE_LOADERS: Record<string, () => Promise<unknown>> = {
   analytics: loadAnalytics, config: loadConfig,
   appearance: loadAppearance, system: loadSystem, logs: loadLogs,
   security: loadSecurity, harnesses: loadHarnesses, git: loadGit,
-  chat: loadChat, docs: loadDocs,
+  chat: loadChat, docs: loadDocs, features: loadFeatures,
 };
 /* Data each route asks for on mount, warmed into the SWR cache
    (lib/api.ts) alongside its chunk so first paint has both. Only
@@ -154,6 +160,10 @@ function Page({ page, go, user }: { page: string; go: (p: string) => void; user:
     case "docs":
       return (
         <Lazy><DocsPage go={go} /></Lazy>
+      );
+    case "features":
+      return (
+        <Lazy><FeaturesPage go={go} /></Lazy>
       );
     case "chat":
       return (
@@ -376,7 +386,7 @@ export default function App() {
   if (phase === "loading")
     return (
       <div className="auth-wrap">
-        <img className="boot-logo" src={atlasLogo} alt="Atlas" />
+        <img className="boot-logo" src={atlasLogo} srcSet={atlasLogoSrcSet} sizes="84px" alt="Atlas" />
       </div>
     );
   if (phase === "setup") return <Lazy><Setup onDone={boot} /></Lazy>;

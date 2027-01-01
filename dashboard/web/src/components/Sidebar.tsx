@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { rovingIndex } from "../lib/keyboard";
 import atlasLogo from "../assets/atlas-logo.png";
+import atlasLogo360 from "../assets/atlas-logo-360.png";
+import atlasLogo512 from "../assets/atlas-logo-512.png";
+import atlasLogo720 from "../assets/atlas-logo-720.png";
+const atlasLogoSrcSet = `${atlasLogo360} 360w, ${atlasLogo512} 512w, ${atlasLogo720} 720w`;
 import {
   LayoutDashboard,
   KeyRound,
@@ -17,6 +21,7 @@ import {
   Network,
   GitBranch,
   BookOpen,
+  Sparkles,
   Palette,
   Heart,
   ChevronDown,
@@ -101,10 +106,13 @@ export const DESTINATIONS: Destination[] = [
   },
   {
     id: "docs",
-    label: "Docs",
+    label: "Help",
     icon: BookOpen,
     group: "Help",
-    sections: [{ id: "docs", label: "Docs", icon: BookOpen }],
+    sections: [
+      { id: "docs", label: "Docs", icon: BookOpen },
+      { id: "features", label: "Features", icon: Sparkles },
+    ],
   },
 ];
 
@@ -275,7 +283,7 @@ export default function Sidebar({
   return (
     <aside className={`sidebar ${open ? "open" : ""}`}>
       <div className="brand">
-        <img className="brand-logo" src={atlasLogo} alt="" aria-hidden="true" />
+        <img className="brand-logo" src={atlasLogo} srcSet={atlasLogoSrcSet} sizes="42px" alt="" aria-hidden="true" />
         <div>
           <div className="brand-name">Atlas</div>
           <div className="brand-sub">Control centre</div>

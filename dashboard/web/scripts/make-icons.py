@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate Atlas PWA icons from the real ribbon-A logo.
 
-Source: src/assets/atlas-logo.png (360x267 RGBA cutout, glow fading to
+Source: src/assets/atlas-logo.png (720x533 RGBA cutout, glow fading to
 transparent at the edges). It is composited whole — never cropped — on
 the manifest background #04060f, so the glow is not clipped.
 
@@ -20,8 +20,7 @@ canvas. The logo is wide and short (~1.35:1), so width is the limit:
   - favicons 0.96: tab glyphs are tiny; near-full-bleed width keeps
     the ring tips just off the edge.
 
-The 512px outputs upscale the 360px source ~1.2x; a mild unsharp
-mask keeps the ribbon edges crisp. Everything else downscales.
+All outputs downscale from the 720px source, so no upscaling occurs.
 
 Run: python3 scripts/make-icons.py
   (writes public/icons/*.png and public/favicon.ico)

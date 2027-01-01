@@ -5,6 +5,10 @@ import {
   Volume2, VolumeX,
 } from "lucide-react";
 import atlasLogo from "../../../assets/atlas-logo.png";
+import atlasLogo360 from "../../../assets/atlas-logo-360.png";
+import atlasLogo512 from "../../../assets/atlas-logo-512.png";
+import atlasLogo720 from "../../../assets/atlas-logo-720.png";
+const atlasLogoSrcSet = `${atlasLogo360} 360w, ${atlasLogo512} 512w, ${atlasLogo720} 720w`;
 import BrainPill from "./BrainPill";
 import ApprovalCard, { type Approval } from "../ApprovalCard";
 import PushToTalk from "./PushToTalk";
@@ -323,7 +327,7 @@ export default function VoiceCall({
           }}
         >
           <span className="atlas-call-pip-pulse" aria-hidden="true" />
-          <img src={atlasLogo} alt="" aria-hidden="true" draggable={false} />
+          <img src={atlasLogo} srcSet={atlasLogoSrcSet} sizes="220px" alt="" aria-hidden="true" draggable={false} />
           {approvals.length > 0 && (
             <span className="atlas-call-pip-badge" aria-label={`${approvals.length} approvals waiting`}>
               {approvals.length}
@@ -468,7 +472,7 @@ export default function VoiceCall({
         <span className="atlas-orb-frame" aria-hidden="true">
           <img
             className="atlas-orb agent-logo"
-            src={atlasLogo}
+            src={atlasLogo} srcSet={atlasLogoSrcSet} sizes="220px"
             alt=""
             aria-hidden="true"
             draggable={false}

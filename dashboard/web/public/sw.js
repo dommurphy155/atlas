@@ -29,13 +29,13 @@ const PRECACHE = [
   "./",
   "./index.html",
   "./offline.html",
-  "./manifest.webmanifest?v=4",
-  "./icons/icon-192.png?v=4",
-  "./icons/icon-512.png?v=4",
-  "./icons/maskable-512.png?v=4",
-  "./icons/apple-touch-icon.png?v=4",
-  "./favicon.ico?v=4",
-  "./icons/favicon-32.png?v=4",
+  "./manifest.webmanifest?v=5",
+  "./icons/icon-192.png?v=5",
+  "./icons/icon-512.png?v=5",
+  "./icons/maskable-512.png?v=5",
+  "./icons/apple-touch-icon.png?v=5",
+  "./favicon.ico?v=5",
+  "./icons/favicon-32.png?v=5",
   // Every hashed JS/CSS chunk of this build (stamped by vite.config.ts).
   // Without this, a resident PWA running the previous shell lazy-loads
   // e.g. Chat-<oldhash>.js after a deploy, the server 404s it (the file
@@ -222,8 +222,8 @@ self.addEventListener("push", (event) => {
       tag,
       renotify: data.renotify !== false,
       timestamp: data.timestamp || Date.now(),
-      icon: "./icons/icon-192.png?v=4",
-      badge: "./icons/icon-192.png?v=4",
+      icon: "./icons/icon-192.png?v=5",
+      badge: "./icons/icon-192.png?v=5",
       data: { url: data.url || "./#chat" },
     });
   })());
