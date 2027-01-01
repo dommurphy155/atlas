@@ -2092,7 +2092,7 @@ fn forward<'a>(
             let cfg = state.config.read().unwrap();
             let dahl_models = cfg
                 .provider_config(Some("dahl"))
-                .map(|p| p.free_tier_models.clone())
+                .map(|p| p.force_default_exempt_models.clone())
                 .unwrap_or_default();
             streaming::enforce_default_model(
                 Some(&body),
@@ -2227,7 +2227,7 @@ fn forward<'a>(
                     continue;
                 }
                 Ok(Attempt::Done(result)) => {
-                    // Dahl free-lane capacity is per model: fall back
+                    // Dahl trial/prepaid capacity is per model: fall back
                     // to a sibling Dahl names as available, then wait
                     // and cycle. Routed models are exact, never swapped.
                     if core.provider == "dahl"

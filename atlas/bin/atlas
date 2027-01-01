@@ -1064,17 +1064,19 @@ HELP_TEXT = f"""
   [cyan]atlas[/cyan] restart              Restart (keeps current provider)
   [cyan]atlas[/cyan] restart --openrouter   Switch back to OpenRouter
   [cyan]atlas[/cyan] restart --nvidia --model MODEL
+  [cyan]atlas[/cyan] restart --groq [MODEL]   Groq free tier (small limits); MODEL optional
   [cyan]atlas[/cyan] restart --kilo [MODEL]   Kilo free tier (no key); MODEL optional
-  [cyan]atlas[/cyan] restart --dahl [MODEL]   Dahl (API key); MODEL optional
-  [cyan]atlas[/cyan] restart --inferaft [MODEL] Inferaft (API key); MODEL optional
+  [cyan]atlas[/cyan] restart --dahl [MODEL]   Dahl trial/prepaid credits (PAID); MODEL optional
+  [cyan]atlas[/cyan] restart --inferaft [MODEL] Inferaft credits/plan (PAID); MODEL optional
   [cyan]atlas[/cyan] restart --openai|--anthropic|--google|--xai|--deepseek|--zai|--moonshot|--minimax|--alibaba|--mistral|--cohere [MODEL]
                                   PAID TIER makers (billed to your account)
   [cyan]atlas[/cyan] restart --local [MODEL]    Local model server (custom URL); MODEL optional
   [cyan]atlas[/cyan] switch               Interactive provider + model picker
   [cyan]atlas[/cyan] switch --nvidia      Pick an NVIDIA model
+  [cyan]atlas[/cyan] switch --groq        Pick a Groq free model (small limits)
   [cyan]atlas[/cyan] switch --kilo        Pick a Kilo free model
-  [cyan]atlas[/cyan] switch --dahl        Pick a Dahl model
-  [cyan]atlas[/cyan] switch --inferaft    Pick an Inferaft model
+  [cyan]atlas[/cyan] switch --dahl        Pick a Dahl model (trial/prepaid credits)
+  [cyan]atlas[/cyan] switch --inferaft    Pick an Inferaft model (credits/plan)
   [cyan]atlas[/cyan] switch --<paid>      Pick a PAID model (openai/anthropic/google/xai/deepseek/zai/moonshot/minimax/alibaba/mistral/cohere)
   [cyan]atlas[/cyan] switch --openrouter  Pick an OpenRouter model
   [cyan]atlas[/cyan] switch --local       Set local model URL + pick its model
@@ -1167,7 +1169,8 @@ examples:
   atlas stop                           Stop the proxy
   atlas restart --openrouter minimax/mimax-m3:free  Restart + switch provider+model
   atlas restart --kilo kilo-auto/free  Restart on Kilo (no key; model optional)
-  atlas restart --dahl deepseek-ai/DeepSeek-V4-Flash-0731  Restart on Dahl
+  atlas restart --groq openai/gpt-oss-120b  Restart on Groq (free, small limits)
+  atlas restart --dahl deepseek-ai/DeepSeek-V4-Flash-0731  Restart on Dahl (credits)
   atlas switch --nvidia                Restart + NVIDIA provider
   atlas install --dry-run              Preview the install without changes
   atlas uninstall --dry-run            Preview the removal without changes
@@ -1186,12 +1189,14 @@ examples:
                          help="Switch to OpenRouter provider")
         sp.add_argument("--nvidia", action="store_const", const="nvidia", dest="provider",
                          help="Switch to NVIDIA provider")
+        sp.add_argument("--groq", action="store_const", const="groq", dest="provider",
+                         help="Switch to Groq provider (free tier, small limits; key from console.groq.com/keys)")
         sp.add_argument("--kilo", action="store_const", const="kilo", dest="provider",
                          help="Switch to Kilo provider (free models, no API key)")
         sp.add_argument("--dahl", action="store_const", const="dahl", dest="provider",
-                         help="Switch to Dahl provider (API key required)")
+                         help="Switch to Dahl provider (PAID trial/prepaid credits, API key required)")
         sp.add_argument("--inferaft", action="store_const", const="inferaft", dest="provider",
-                         help="Switch to Inferaft provider (API key required)")
+                         help="Switch to Inferaft provider (PAID credits/plan required, API key required)")
         for _slug, _label in (("openai", "OpenAI"), ("anthropic", "Anthropic"),
                               ("google", "Google"), ("xai", "xAI"),
                               ("deepseek", "DeepSeek"), ("zai", "Z.ai"),

@@ -12,7 +12,9 @@ Public surface:
     openrouter_models()  — async, returns list[Model] for OpenRouter
     nvidia_models()      — async, returns list[Model] for NVIDIA
     kilo_models()        — async, returns list[Model] for Kilo (free-only)
-    dahl_models()        — async, returns list[Model] for Dahl (free-only)
+    groq_models()        — async, returns list[Model] for Groq (free)
+    dahl_models()        — async, Dahl trial/prepaid credits (paid)
+    inferaft_models()    — async, Inferaft credits/plan (paid)
     PROVIDER_MENU  — list of ProviderMenu entries for the picker
 """
 from __future__ import annotations
@@ -728,8 +730,12 @@ async def _fetch_dahl_raw() -> list[dict]:
 
 
 async def dahl_models(repo_root: Path, ttl: int = CACHE_TTL_SECONDS,
-                      free_only: bool = True) -> list[Model]:
-    """Fetch Dahl's catalogue, OpenRouter-style free-only by default."""
+                      free_only: bool = False) -> list[Model]:
+    """Fetch Dahl's catalogue (trial/prepaid credits, paid tier).
+
+    ``free_only=True`` returns []: Dahl is not permanent free, so it
+    must never appear on a free-only surface or in Auto-Free.
+    """
     cached = load_cached(repo_root, "dahl", ttl,
                          require_full=not free_only)
     if cached is not None:
@@ -747,6 +753,10 @@ async def dahl_models(repo_root: Path, ttl: int = CACHE_TTL_SECONDS,
 
 
 def _finalize_dahl(models: list[Model], free_only: bool) -> list[Model]:
+    # Re-parse every row: caches written before the paid reclassify
+    # carry $0 pricing and would still label Dahl models free.
+    models = [_parse_dahl({"id": m.id, "context_length": m.context_length})
+              for m in models]
     if free_only:
         models = [m for m in models if m.is_free]
     return rank(models)
@@ -758,10 +768,11 @@ def _parse_dahl(item: dict) -> Model:
         id=mid,
         name=mid.split("/", 1)[-1],
         provider="dahl",
-        # Dahl spends the account token balance rather than publishing a
-        # per-model catalogue price; zero keeps switch/dashboard labelling
-        # aligned with the signup-grant route.
-        pricing={"prompt": "0", "completion": "0"},
+        # Trial/prepaid credits, not permanent free: $0.02 per 1M
+        # tokens prepaid (100M one-time signup grant allocated to
+        # the key; free signup/guest keys expire after 7 days
+        # without a request unless topped up).
+        pricing={"prompt": "0.00000002", "completion": "0.00000002"},
         context_length=int(item.get("context_length") or _DAHL_CONTEXT.get(mid, 0)),
         modalities=["text"],
         output_modalities=["text"],
@@ -770,8 +781,54 @@ def _parse_dahl(item: dict) -> Model:
         architecture="",
         benchmarks={},
         score_hint=0.0,
-        raw=item,
+        raw={**item, "paid": True, "billing": "trial/prepaid credits",
+             "prepaid_usd_per_1m_tokens": 0.02,
+             "signup_grant_tokens": 100_000_000,
+             "supported_parameters": ["tools", "tool_choice"]},
     )
+
+
+# ---------------------------------------------------------------------------
+# Groq (free, small limits)
+# ---------------------------------------------------------------------------
+
+GROQ_URL = "https://api.groq.com/openai/v1"
+# Free-plan limits are per model and small (approx): a fast lane for
+# short turns, not huge contexts. Preview models/limits may change.
+GROQ_FREE_LIMITS = {"rpm": 10, "rpd": 100, "tpm": 8_000, "tpd": 200_000}
+_GROQ_CATALOGUE = (
+    ("openai/gpt-oss-120b", "GPT-OSS 120B", 131_072, 0.3),
+    ("openai/gpt-oss-20b", "GPT-OSS 20B", 131_072, 0.2),
+    ("qwen/qwen3.8-27b", "Qwen3.8 27B", 0, 0.1),
+)
+
+
+async def groq_models(repo_root: Path, ttl: int = CACHE_TTL_SECONDS,
+                      free_only: bool = True) -> list[Model]:
+    """Groq free catalogue for Atlas switching.
+
+    Static verified list: the /models endpoint needs a key, and the
+    free lane is these models under approx 10 RPM / 100 RPD / 8K TPM
+    / 200K TPD per model. Small limits, not for huge contexts;
+    preview models and limits may change. No key or network needed
+    to list them (a key from console.groq.com/keys is needed to run).
+    """
+    return [Model(
+        id=mid,
+        name=name,
+        provider="groq",
+        pricing={"prompt": "0", "completion": "0"},
+        context_length=ctx,
+        modalities=["text"],
+        output_modalities=["text"],
+        tasks=["coding", "conversational", "reasoning"],
+        architecture="",
+        benchmarks={},
+        score_hint=hint,
+        raw={"id": mid, "free": True, "preview_may_change": True,
+             "rate_limits": dict(GROQ_FREE_LIMITS),
+             "supported_parameters": ["tools", "tool_choice"]},
+    ) for mid, name, ctx, hint in _GROQ_CATALOGUE]
 
 
 # ---------------------------------------------------------------------------
@@ -779,18 +836,22 @@ def _parse_dahl(item: dict) -> Model:
 # ---------------------------------------------------------------------------
 
 async def inferaft_models(repo_root: Path, ttl: int = CACHE_TTL_SECONDS,
-                          free_only: bool = True) -> list[Model]:
-    """Inferaft catalogue for Atlas switching.
+                          free_only: bool = False) -> list[Model]:
+    """Inferaft catalogue for Atlas switching (credits/plan, paid).
 
-    The catalogue endpoint requires a key and includes paid models.
-    Atlas's free-only switch surface exposes the one verified free-lane
-    model; paid catalogue models are not silently offered as free.
+    Credits or a plan are required: free daily text tokens ended
+    2026-12-30, so usage runs on prepaid credits, a plan or a pass.
+    ``free_only=True`` returns [] so Inferaft never appears on a
+    free-only surface or in Auto-Free. Pricing is not published as a
+    per-token catalogue price here, so it stays unknown, never $0.
     """
+    if free_only:
+        return []
     return [Model(
         id="deepseek-v4.1-flash",
         name="DeepSeek V4.1 Flash",
         provider="inferaft",
-        pricing={"prompt": "0", "completion": "0"},
+        pricing={},
         context_length=1_000_000,
         modalities=["text"],
         output_modalities=["text"],
@@ -798,7 +859,10 @@ async def inferaft_models(repo_root: Path, ttl: int = CACHE_TTL_SECONDS,
         architecture="",
         benchmarks={},
         score_hint=0.0,
-        raw={"id": "deepseek-v4.1-flash", "free_daily_tokens": 5_000_000},
+        raw={"id": "deepseek-v4.1-flash", "paid": True,
+             "billing": "prepaid credits/plan/pass",
+             "free_daily_text_tokens_ended": "2026-12-30",
+             "supported_parameters": ["tools", "tool_choice"]},
     )]
 
 
@@ -866,6 +930,10 @@ async def paid_models(repo_root: Path, slug: str,
     on any fetch failure, returns the registry default as a single PAID
     entry so switching still works and never looks free.
     """
+    if slug == "dahl":
+        return await dahl_models(repo_root, ttl=ttl, free_only=False)
+    if slug == "inferaft":
+        return await inferaft_models(repo_root, ttl=ttl, free_only=False)
     providers, paid_names, auth_headers = _paid_registry(repo_root)
     if slug not in paid_names:
         return []
@@ -1059,9 +1127,10 @@ class ProviderMenu:
     tier: str = "free"                 # free | no_api_key | paid | local
 
 
-# Grouped for the pickers: FREE TIER, NO API KEY REQUIRED, PAID TIER
-# (appended from registry specs), then LOCAL MODELS. Dahl follows the
-# OpenRouter behavior profile, not NVIDIA's strict compat path.
+# Grouped for the pickers: FREE, NO API KEY, PAID (Dahl/Inferaft
+# credits lanes first, then the model makers appended from registry
+# specs), then LOCAL MODELS. Dahl/Inferaft/Groq follow the OpenRouter
+# behavior profile, not NVIDIA's strict compat path.
 PROVIDER_MENU = [
     ProviderMenu("openrouter", "OpenRouter",
                  "50 requests per day, per API key.", requires_key=True,
@@ -1070,18 +1139,28 @@ PROVIDER_MENU = [
                  "Generous free usage and capable models, but slower "
                  "response times.", requires_key=True,
                  category="free", tier="free", behavior_profile="nvidia"),
-    ProviderMenu("dahl", "Dahl",
-                 "DeepSeek, GLM and MiniMax on a signup token grant.",
-                 requires_key=True, category="free", tier="free",
-                 behavior_profile="openrouter"),
-    ProviderMenu("inferaft", "Inferaft",
-                 "DeepSeek V4.1 Flash, 5M free tokens per day.",
+    ProviderMenu("groq", "Groq",
+                 "Free, small limits (approx 10 RPM / 100 RPD / 8K TPM "
+                 "/ 200K TPD per model): not for huge contexts, preview "
+                 "may change. Key: console.groq.com/keys.",
                  requires_key=True, category="free", tier="free",
                  behavior_profile="openrouter"),
     ProviderMenu("kilo", "Kilo",
                  "200 requests per hour, per IP.", requires_key=False,
                  category="no_api_key", tier="no_api_key",
                  behavior_profile="kilo"),
+    ProviderMenu("dahl", "Dahl",
+                 "Trial/prepaid credits, not permanent free: $0.02/1M "
+                 "prepaid, 100M one-time signup grant on the key, free "
+                 "signup/guest keys expire after 7 idle days unless "
+                 "topped up. Decentralised operators, paid priority.",
+                 requires_key=True, category="paid", tier="paid",
+                 behavior_profile="openrouter"),
+    ProviderMenu("inferaft", "Inferaft",
+                 "Credits or plan required: free daily text tokens "
+                 "ended 2026-12-30; prepaid credits/plan/pass.",
+                 requires_key=True, category="paid", tier="paid",
+                 behavior_profile="openrouter"),
 ]
 
 # Paid makers are generated from the registry specs so menu, wizard and
@@ -1098,7 +1177,13 @@ PROVIDER_MENU.extend(
                  requires_key=True, category="paid", tier="paid",
                  behavior_profile="paid")
     for spec in _PAID_SPECS)
-PAID_PROVIDER_KEYS = tuple(spec["name"] for spec in _PAID_SPECS)
+# Every paid-tier slug: the credits lanes plus the model makers.
+# Callers use this for PAID labelling and to never free-filter a
+# paid catalogue; paid_models() delegates Dahl/Inferaft to their own
+# catalogue functions.
+CREDIT_PROVIDER_KEYS = ("dahl", "inferaft")
+PAID_PROVIDER_KEYS = CREDIT_PROVIDER_KEYS + tuple(
+    spec["name"] for spec in _PAID_SPECS)
 PROVIDER_MENU.append(
     ProviderMenu("local", "Local model",
                  "Your own server (llama.cpp/Ollama/LM Studio/vLLM) — give Atlas its URL",

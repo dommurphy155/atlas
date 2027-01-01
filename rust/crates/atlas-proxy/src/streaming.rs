@@ -914,7 +914,8 @@ pub fn repair_attempts(
 
 /// Authoritative provider/model override on an outgoing payload.
 /// `_atlas_route` is always stripped. Routed model wins exactly;
-/// force-default replaces the model (Dahl free-tier whitelist kept).
+/// force-default replaces the model (Dahl catalogue whitelist kept:
+/// sibling trial/prepaid models stay selectable, not free-tier).
 /// Non-JSON bodies pass through unchanged.
 pub fn enforce_default_model(
     body: Option<&[u8]>,
@@ -922,7 +923,7 @@ pub fn enforce_default_model(
     routed_model: Option<&str>,
     force_default_model: bool,
     default_model: &str,
-    dahl_free_tier_models: &[String],
+    dahl_catalogue_models: &[String],
 ) -> Option<Vec<u8>> {
     let body = body?;
     let mut parsed: Value = match serde_json::from_slice::<Value>(body) {
@@ -944,7 +945,7 @@ pub fn enforce_default_model(
     }
     if provider == "dahl" {
         if let Some(model) = obj.get("model").and_then(|m| m.as_str()) {
-            if dahl_free_tier_models.iter().any(|m| m == model) {
+            if dahl_catalogue_models.iter().any(|m| m == model) {
                 return Some(if stripped {
                     parsed.to_string().into_bytes()
                 } else {
@@ -2528,7 +2529,7 @@ mod tests {
             enforce_default_model(Some(plain), "openrouter", None, false, "def", &[]).unwrap(),
             plain
         );
-        // Dahl whitelist preserved under force.
+        // Dahl catalogue whitelist preserved under force.
         let dahl = br#"{"model":"zai-org/GLM-5.3-Flash"}"#;
         assert_eq!(
             enforce_default_model(

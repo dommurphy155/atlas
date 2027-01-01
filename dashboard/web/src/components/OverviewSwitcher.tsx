@@ -18,7 +18,7 @@ import { useToast } from "./Toast";
    /models/providers, with each provider's catalogue fetched on
    demand from /models/catalogue. Switching uses exactly the Models
    page write path: api.switchModel(provider, model, password),
-   which writes the routing file and restarts the proxy. */
+   which writes the routing file and hot-applies it in the proxy. */
 
 type ProviderMeta = ProvidersResult["providers"][number];
 
@@ -62,7 +62,7 @@ export function CurrentModelPill() {
   useEffect(() => {
     void load();
     // Skip hidden tabs: every poll pays tunnel latency + counts
-    // against the ngrok request quota. 60s is plenty for a badge/pill.
+    // against tunnel request volume. 60s is plenty for a badge/pill.
     const t = setInterval(() => { if (!document.hidden) void load(); }, 60000);
     const onSwitched = () => void load();
     window.addEventListener("atlas:model-switched", onSwitched);
@@ -270,8 +270,8 @@ export default function OverviewSwitcher({
         provider && model && model !== pick.model.id
           ? { provider, model }
           : null;
-      await api.switchModel(pick.provider, pick.model.id, "");
-      toast(`Switched to ${pick.model.id} — proxy restarted`);
+      const res = await api.switchModel(pick.provider, pick.model.id, "");
+      toast(`Switched to ${pick.model.id} — ${res.hot_switched ? "hot-applied" : "proxy restarted"}`);
       setUndo(prev);
       setPick(null);
       setOpen(false);
@@ -560,7 +560,7 @@ export default function OverviewSwitcher({
                 disabled={busy}
                 onClick={() => void doSwitch()}
               >
-                {busy ? "Switching…" : "Switch & restart"}
+                {busy ? "Switching…" : "Switch model"}
               </button>
             </>
           }
@@ -578,8 +578,8 @@ export default function OverviewSwitcher({
           <p style={{ fontSize: 12, color: "var(--text-2)", marginBottom: 12 }}>
             Writes the routing file with provider{" "}
             <strong>{pick.provider}</strong> and model{" "}
-            <strong>{pick.model.id}</strong>, then restarts the proxy.
-            In-flight requests are dropped; every harness uses the new model
+            <strong>{pick.model.id}</strong>, then hot-applies it in the proxy.
+            In-flight requests keep running; every harness uses the new model
             from its next message. You can switch back (Undo) any time.
           </p>
         </Modal>

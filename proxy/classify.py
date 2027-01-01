@@ -458,7 +458,7 @@ def _enforce_default_model(body: bytes | None,
     # Dahl capacity fallback rewrites the model to another Dahl model
     # Dahl itself reported available. Preserve only that explicit
     # whitelist; client model names still never reach upstream.
-    if provider == "dahl" and parsed.get("model") in get_provider_config("dahl").free_tier_models:
+    if provider == "dahl" and parsed.get("model") in get_provider_config("dahl").fallback_models:
         return dumps(parsed) if stripped else body
     parsed["model"] = (get_default_model() if provider == active
                        else get_default_model(provider))

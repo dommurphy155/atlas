@@ -78,7 +78,7 @@ def active_provider(repo_root: Path) -> str:
 
         data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
         provider = str(data.get("provider") or "").strip().lower()
-        if provider in ("openrouter", "nvidia", "kilo", "dahl", "inferaft",
+        if provider in ("openrouter", "nvidia", "groq", "kilo", "dahl", "inferaft",
                         "openai", "anthropic", "google", "xai", "deepseek",
                         "zai", "moonshot", "minimax", "alibaba", "mistral",
                         "cohere", "local"):
@@ -407,6 +407,8 @@ def provider_for(model: str, active: str) -> str:
     m = (model or "").strip()
     if (active or "").lower() == "kilo":
         return "KILO"
+    if (active or "").lower() == "groq":
+        return "GROQ"
     if (active or "").lower() == "dahl":
         return "DAHL"
     if (active or "").lower() == "inferaft":
@@ -530,6 +532,7 @@ _BAR_STYLES = {
 _PROVIDER_STYLES = {
     "OPENROUTER": "cyan",
     "NVIDIA": "green",
+    "GROQ": "yellow",
     "OTHER": "yellow",
 }
 

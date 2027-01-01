@@ -93,6 +93,7 @@ PROVIDERS: dict[str, ProviderConfig] = _PROVIDERS_BUILT
 
 OPENROUTER_CONFIG: ProviderConfig = PROVIDERS["openrouter"]
 NVIDIA_CONFIG: ProviderConfig = PROVIDERS["nvidia"]
+GROQ_CONFIG: ProviderConfig = PROVIDERS["groq"]
 KILO_CONFIG: ProviderConfig = PROVIDERS["kilo"]
 DAHL_CONFIG: ProviderConfig = PROVIDERS["dahl"]
 INFERAFT_CONFIG: ProviderConfig = PROVIDERS["inferaft"]
@@ -110,6 +111,12 @@ NV_DEAD_KEYS_FILE: str = _env(
     "ATLAS_NV_DEAD_KEYS_FILE", str(Path(DATA_DIR) / "nvda_data" / "dead_keys.txt")
 )
 NV_DEFAULT_MODEL: str = NVIDIA_CONFIG.default_model
+GROQ_BASE_URL: str = GROQ_CONFIG.base_url
+GROQ_KEY_FILE: str = GROQ_CONFIG.key_file
+GROQ_DEAD_KEYS_FILE: str = _env(
+    "ATLAS_GROQ_DEAD_KEYS_FILE", str(Path(DATA_DIR) / "groq_data" / "dead_keys.txt")
+)
+GROQ_DEFAULT_MODEL: str = GROQ_CONFIG.default_model
 KILO_BASE_URL: str = KILO_CONFIG.base_url
 KILO_DEFAULT_MODEL: str = KILO_CONFIG.default_model
 DAHL_BASE_URL: str = DAHL_CONFIG.base_url
@@ -131,8 +138,8 @@ DEAD_KEYS_FILES: dict[str, str] = {
                str(Path(DATA_DIR) / f"{name}_data" / "dead_keys.txt"))
     for name in PROVIDERS}
 DEAD_KEYS_FILES.update({
-    "nvidia": NV_DEAD_KEYS_FILE, "dahl": DAHL_DEAD_KEYS_FILE,
-    "inferaft": INFERAFT_DEAD_KEYS_FILE})
+    "nvidia": NV_DEAD_KEYS_FILE, "groq": GROQ_DEAD_KEYS_FILE,
+    "dahl": DAHL_DEAD_KEYS_FILE, "inferaft": INFERAFT_DEAD_KEYS_FILE})
 LOCAL_BASE_URL: str = LOCAL_CONFIG.base_url
 LOCAL_DEFAULT_MODEL: str = LOCAL_CONFIG.default_model
 
@@ -235,6 +242,9 @@ NV_MODEL: str = _resolve_model("nvidia")
 KILO_MODEL: str = _resolve_model("kilo")
 """Resolved Kilo model: runtime config → env → kilo-auto/free alias."""
 
+GROQ_MODEL: str = _resolve_model("groq")
+"""Resolved Groq model: runtime config → env → openai/gpt-oss-120b."""
+
 DAHL_MODEL: str = _resolve_model("dahl")
 INFERAFT_MODEL: str = _resolve_model("inferaft")
 """Resolved Inferaft model: runtime config → env → DeepSeek V4.1 Flash."""
@@ -264,6 +274,9 @@ Takes precedence over the global flag when this env var is explicitly set."""
 FORCE_DEFAULT_MODEL_KILO: bool = _env_bool("FORCE_DEFAULT_MODEL_KILO", FORCE_DEFAULT_MODEL)
 """When True, override the client-sent model with the resolved Kilo model."""
 
+FORCE_DEFAULT_MODEL_GROQ: bool = _env_bool("FORCE_DEFAULT_MODEL_GROQ", FORCE_DEFAULT_MODEL)
+"""When True, override the client-sent model with the resolved Groq model."""
+
 FORCE_DEFAULT_MODEL_DAHL: bool = _env_bool("FORCE_DEFAULT_MODEL_DAHL", FORCE_DEFAULT_MODEL)
 FORCE_DEFAULT_MODEL_INFERAFT: bool = _env_bool("FORCE_DEFAULT_MODEL_INFERAFT", FORCE_DEFAULT_MODEL)
 """When True, override the client-sent model with the resolved Inferaft model."""
@@ -274,6 +287,7 @@ _FORCE_BY_PROVIDER: dict[str, bool] = {
     "openrouter": FORCE_DEFAULT_MODEL_OR,
     "nvidia": FORCE_DEFAULT_MODEL_NV,
     "kilo": FORCE_DEFAULT_MODEL_KILO,
+    "groq": FORCE_DEFAULT_MODEL_GROQ,
     "dahl": FORCE_DEFAULT_MODEL_DAHL,
     "inferaft": FORCE_DEFAULT_MODEL_INFERAFT,
     **{n: _env_bool(f"FORCE_DEFAULT_MODEL_{n.upper()}", FORCE_DEFAULT_MODEL)
@@ -366,6 +380,7 @@ _RESOLVED_MODELS: dict[str, str] = {
     "openrouter": OPENROUTER_MODEL,
     "nvidia": NV_MODEL,
     "kilo": KILO_MODEL,
+    "groq": GROQ_MODEL,
     "dahl": DAHL_MODEL,
     "inferaft": INFERAFT_MODEL,
     **PAID_MODELS,
@@ -397,8 +412,8 @@ def reload_runtime_provider() -> dict:
     key is never paired with the wrong upstream.
     """
     global PROVIDER, OPENROUTER_MODEL, NV_MODEL, KILO_MODEL, DAHL_MODEL
-    global INFERAFT_MODEL, PAID_MODELS, LOCAL_MODEL
-    global OPENROUTER_CONFIG, NVIDIA_CONFIG, KILO_CONFIG, DAHL_CONFIG
+    global GROQ_MODEL, INFERAFT_MODEL, PAID_MODELS, LOCAL_MODEL
+    global OPENROUTER_CONFIG, NVIDIA_CONFIG, GROQ_CONFIG, KILO_CONFIG, DAHL_CONFIG
     global INFERAFT_CONFIG, LOCAL_CONFIG, PAID_CONFIGS
     global LOCAL_BASE_URL, LOCAL_DEFAULT_MODEL
 
@@ -410,6 +425,7 @@ def reload_runtime_provider() -> dict:
     PROVIDERS.update(rebuilt)
     OPENROUTER_CONFIG = PROVIDERS["openrouter"]
     NVIDIA_CONFIG = PROVIDERS["nvidia"]
+    GROQ_CONFIG = PROVIDERS["groq"]
     KILO_CONFIG = PROVIDERS["kilo"]
     DAHL_CONFIG = PROVIDERS["dahl"]
     INFERAFT_CONFIG = PROVIDERS["inferaft"]
@@ -422,6 +438,7 @@ def reload_runtime_provider() -> dict:
     OPENROUTER_MODEL = _resolve_model("openrouter")
     NV_MODEL = _resolve_model("nvidia")
     KILO_MODEL = _resolve_model("kilo")
+    GROQ_MODEL = _resolve_model("groq")
     DAHL_MODEL = _resolve_model("dahl")
     INFERAFT_MODEL = _resolve_model("inferaft")
     PAID_MODELS = {n: _resolve_model(n) for n in PAID_PROVIDER_NAMES}
@@ -430,6 +447,7 @@ def reload_runtime_provider() -> dict:
         "openrouter": OPENROUTER_MODEL,
         "nvidia": NV_MODEL,
         "kilo": KILO_MODEL,
+        "groq": GROQ_MODEL,
         "dahl": DAHL_MODEL,
         "inferaft": INFERAFT_MODEL,
         **PAID_MODELS,

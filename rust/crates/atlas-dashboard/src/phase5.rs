@@ -1970,9 +1970,10 @@ async fn terminal_delete(State(app): State<App>, Path(tid): Path<String>, h: Hea
 const PROVIDERS: &[(&str, &str, &str, &str, &str, &str, bool)] = &[
     ("openrouter", "free", "sk-", "ATLAS_OPENROUTER_KEYS_FILE", "openrouter_data/openroute_keys.txt", "OpenRouter", true),
     ("nvidia", "free", "nvapi-", "ATLAS_NV_KEYS_FILE", "nvda_data/keys.txt", "NVIDIA", true),
+    ("groq", "free", "gsk_", "ATLAS_GROQ_KEYS_FILE", "groq_data/keys.txt", "Groq", true),
     ("kilo", "no_api_key", "", "", "kilo_data/keys.txt", "Kilo", false),
-    ("dahl", "free", "dahl_", "ATLAS_DAHL_KEYS_FILE", "dahl_data/keys.txt", "Dahl", true),
-    ("inferaft", "free", "rl_", "ATLAS_INFERAFT_KEYS_FILE", "inferaft_data/keys.txt", "Inferaft", true),
+    ("inferaft", "paid", "rl_", "ATLAS_INFERAFT_KEYS_FILE", "inferaft_data/keys.txt", "Inferaft", true),
+    ("dahl", "paid", "dahl_", "ATLAS_DAHL_KEYS_FILE", "dahl_data/keys.txt", "Dahl", true),
     ("openai", "paid", "sk-", "ATLAS_OPENAI_KEYS_FILE", "openai_data/keys.txt", "OpenAI", true),
     ("anthropic", "paid", "sk-ant-", "ATLAS_ANTHROPIC_KEYS_FILE", "anthropic_data/keys.txt", "Anthropic", true),
     ("google", "paid", "", "ATLAS_GOOGLE_KEYS_FILE", "google_data/keys.txt", "Google", true),
@@ -2064,7 +2065,7 @@ async fn config_provider(State(app): State<App>, h: HeaderMap, ci: ConnectInfo<S
 
 const MANAGED_KEYS: &[&str] = &[
     "LISTEN_HOST", "LISTEN_PORT", "ATLAS_OPENROUTER_MODEL", "ATLAS_NV_MODEL",
-    "ATLAS_KILO_MODEL", "ATLAS_DAHL_MODEL", "ATLAS_INFERAFT_MODEL",
+    "ATLAS_KILO_MODEL", "ATLAS_GROQ_MODEL", "ATLAS_DAHL_MODEL", "ATLAS_INFERAFT_MODEL",
     "ATLAS_OPENAI_MODEL", "ATLAS_ANTHROPIC_MODEL", "ATLAS_GOOGLE_MODEL",
     "ATLAS_XAI_MODEL", "ATLAS_DEEPSEEK_MODEL", "ATLAS_ZAI_MODEL",
     "ATLAS_MOONSHOT_MODEL", "ATLAS_MINIMAX_MODEL", "ATLAS_ALIBABA_MODEL",
@@ -4005,6 +4006,39 @@ fn local_delete_native(cfg: &Cfg, preset: &str) -> Result<Value, Response> {
         Err(e) => Err(err(502, &format!("Could not delete {preset}: {e}"))),
     }
 }
+async fn models_switch(State(app): State<App>, h: HeaderMap, ci: ConnectInfo<SocketAddr>, b: Bytes) -> Response {
+    // Python routers/models.py switch parity: session + CSRF, 5/min,
+    // write runtime_provider.json, hot-apply in proxy, restart fallback.
+    let (ip, _owner) = match auth(&app, &h, ci, true, 5, 60, "/api/models/switch") {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let body = match jbody(&b) { Ok(v) => v, Err(r) => return r };
+    let provider = normalize_provider(&s(&body, "provider"));
+    let model = s(&body, "model").trim().to_string();
+    if model.is_empty() {
+        return err(400, "Pick a model first");
+    }
+    if !provider_names().contains(&provider) {
+        return err(400, &format!("Unknown provider: {provider}"));
+    }
+    let cfg = app.cfg.clone();
+    blocking(move || {
+        let result = model_switch_native(&cfg, &provider, &model);
+        if result["ok"].as_bool() != Some(true) {
+            audit(&cfg, "model_switch_failed", "", &ip,
+                  &format!("{provider} -> {model}"));
+            let detail = result["restart"].as_str()
+                .filter(|v| !v.is_empty())
+                .or_else(|| result["error"].as_str().filter(|v| !v.is_empty()))
+                .unwrap_or("restart failed");
+            return err(502, detail);
+        }
+        audit(&cfg, "model_switched", "", &ip,
+              &format!("{provider} -> {model}"));
+        ok_json(result)
+    }).await
+}
 fn model_switch_native(cfg: &Cfg, provider: &str, model: &str) -> Value {
     // model_service.switch parity: merge-write runtime_provider.json,
     // poll proxy root for hot switch (12s), restart only as fallback.
@@ -4018,9 +4052,13 @@ fn model_switch_native(cfg: &Cfg, provider: &str, model: &str) -> Value {
     if let Some(parent) = file.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = atomic_write(&file,
+    if let Err(e) = atomic_write(&file,
         &format!("{}\n", serde_json::to_string_pretty(&existing)
-            .unwrap_or_default()), 0o600);
+            .unwrap_or_default()), 0o600) {
+        return json!({"ok": false, "provider": provider, "model": model,
+            "written": existing, "hot_switched": false, "restart": "",
+            "error": format!("Could not write runtime_provider.json: {e}")});
+    }
     let port = crate::native::env_file_port(&env_file(cfg), "LISTEN_PORT")
         .unwrap_or(8788);
     let deadline = Instant::now() + Duration::from_secs(12);
@@ -4042,17 +4080,27 @@ fn model_switch_native(cfg: &Cfg, provider: &str, model: &str) -> Value {
         if Instant::now() >= deadline { break; }
         std::thread::sleep(Duration::from_millis(400));
     }
+    let paid = PROVIDERS.iter()
+        .any(|p| p.0 == provider && p.1 == "paid");
     if hot {
         return json!({"ok": true, "provider": provider, "model": model,
             "written": existing, "hot_switched": true, "restart": "",
-            "note": "switched live, no proxy restart"});
+            "note": if paid {
+                "PAID TIER: usage billed to your provider account; switched live, no proxy restart"
+            } else {
+                "switched live, no proxy restart"
+            }});
     }
     let restart = runtime_action(cfg, "restart");
     json!({"ok": restart["ok"].as_bool().unwrap_or(false),
         "provider": provider, "model": model, "written": existing,
         "hot_switched": false,
         "restart": restart["message"].as_str().unwrap_or(""),
-        "note": "runtime_provider.json written; proxy restarted"})
+        "note": if paid {
+            "PAID TIER: usage billed to your provider account; runtime_provider.json written; proxy restarted"
+        } else {
+            "runtime_provider.json written; proxy restarted"
+        }})
 }
 fn local_select_native(cfg: &Cfg, preset: &str) -> Result<Value, Response> {
     let reg = local_registry(cfg);
@@ -4594,6 +4642,8 @@ pub(crate) fn routes() -> Router<App> {
         // Harness
         .route("/api/harness/{harness}/verify", post(harness_verify))
         .route("/api/harness/{harness}/apply", post(harness_apply))
+        // Model switch (hot-apply, restart fallback)
+        .route("/api/models/switch", post(models_switch))
         // Local models
         .route("/api/models/local/runtime/install", post(local_runtime_install))
         .route("/api/models/local/install", post(local_install))
@@ -4640,4 +4690,29 @@ pub(crate) fn terminal_output(tid: &str, drain: bool) -> Option<Vec<u8>> {
 pub(crate) fn terminal_alive(tid: &str) -> bool {
     terminals().lock().unwrap().get(tid)
         .map(|t| t.alive.load(Ordering::SeqCst)).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn models_switch_route_is_registered() {
+        // Regression: Rust cutover omitted POST /api/models/switch, so the
+        // dashboard picker 404'd before runtime_provider.json was written
+        // and hot model reload appeared dead.
+        let src = include_str!("phase5.rs");
+        assert!(src.contains(
+            ".route(\"/api/models/switch\", post(models_switch))"));
+        assert!(src.contains("async fn models_switch"));
+    }
+
+    #[test]
+    fn provider_tiers_regrouped_with_groq_free() {
+        let tier = |n: &str| PROVIDERS.iter().find(|p| p.0 == n).map(|p| p.1);
+        assert_eq!(tier("inferaft"), Some("paid"));
+        assert_eq!(tier("dahl"), Some("paid"));
+        assert_eq!(tier("groq"), Some("free"));
+        assert!(MANAGED_KEYS.contains(&"ATLAS_GROQ_MODEL"));
+    }
 }

@@ -118,7 +118,7 @@ def _ctx(n: int) -> str:
 # re-serialised every model (tens of ms each). A rewrite of either
 # cache file (refresh, CLI switch, another process) changes the stamp
 # and forces a recompute; refresh=True always recomputes. Providers
-# with no cache file (local, inferaft) are never memoised. Returned
+# with no cache file (local, inferaft, groq) are never memoised. Returned
 # dicts are copies with a fresh models list; the per-model dicts are
 # shared with the memo and must be treated as read-only.
 _CATALOGUE_MEMO: dict[tuple, tuple[tuple, float, dict[str, Any]]] = {}
@@ -184,15 +184,22 @@ def catalogue(provider: str, refresh: bool = False,
         elif slug == "kilo":
             models = asyncio.run(m.kilo_models(ATLAS_ROOT, ttl=ttl,
                                                free_only=free_only))
+        elif slug == "groq":
+            models = asyncio.run(m.groq_models(ATLAS_ROOT, ttl=ttl,
+                                               free_only=free_only))
         elif slug == "inferaft":
+            # Credits/plan required (paid): never free-filtered, and
+            # never labelled free. Auto-Free stops at the paid
+            # boundary in the brain router.
             models = asyncio.run(m.inferaft_models(ATLAS_ROOT, ttl=ttl,
-                                                   free_only=free_only))
+                                                   free_only=False))
+        elif slug == "dahl":
+            # Trial/prepaid credits (paid): never free-filtered.
+            models = asyncio.run(m.dahl_models(ATLAS_ROOT, ttl=ttl,
+                                               free_only=False))
         elif slug in m.PAID_PROVIDER_KEYS:
             # Paid catalogues are never free-filtered.
             models = asyncio.run(m.paid_models(ATLAS_ROOT, slug, ttl=ttl))
-        elif slug == "dahl":
-            models = asyncio.run(m.dahl_models(ATLAS_ROOT, ttl=ttl,
-                                               free_only=free_only))
         elif slug == "local":
             try:
                 models = asyncio.run(m.local_models(ATLAS_ROOT))

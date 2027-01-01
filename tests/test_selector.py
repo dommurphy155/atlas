@@ -4,7 +4,7 @@ The selector is pure stdlib (atlas/bin/selector.py) shared by the wizard
 provider step and `atlas switch`. These tests pin: category grouping and
 order, paid collapsed behind "More providers…", default = current
 provider (the old hardcoded-Kilo "(5)" bug), arrow/Esc key handling,
-the piped numbered fallback with stable 1-17 numbering, env driving,
+the piped numbered fallback with stable 1-18 numbering, env driving,
 80-column rendering, and the local-discovery handoff contract.
 """
 from __future__ import annotations
@@ -22,7 +22,7 @@ for _p in (REPO, REPO / "atlas", REPO / "atlas" / "bin"):
 import selector as sel  # noqa: E402
 from bin.models import PROVIDER_MENU  # noqa: E402
 
-EXPECTED_KEYS = ["openrouter", "nvidia", "dahl", "inferaft", "kilo",
+EXPECTED_KEYS = ["openrouter", "nvidia", "groq", "kilo", "dahl", "inferaft",
                  "openai", "anthropic", "google", "xai", "deepseek", "zai",
                  "moonshot", "minimax", "alibaba", "mistral", "cohere",
                  "local"]
@@ -58,11 +58,11 @@ def test_paid_collapsed_behind_more_by_default():
     st = state()
     assert not st.expanded
     identities = [r.identity for r in st.rows()]
-    assert identities == ["openrouter", "nvidia", "dahl", "inferaft",
+    assert identities == ["openrouter", "nvidia", "groq",
                           "kilo", sel.MORE_KEY, "local"]
     text = sel.render(st)
     assert "More providers…" in text
-    assert "OpenAI, Anthropic, Google +8" in text
+    assert "Dahl, Inferaft, OpenAI +10" in text
     # Paid labels beyond the preview are hidden until expanded.
     for hidden in ("xAI", "Moonshot", "Cohere"):
         assert hidden not in text
@@ -77,7 +77,7 @@ def test_more_expansion_and_collapse_via_keys():
     st.cursor = [r.identity for r in st.rows()].index(sel.MORE_KEY)
     assert st.handle_key("enter") is False
     assert st.expanded
-    assert st.cursor_row.identity == "openai"      # first paid row
+    assert st.cursor_row.identity == "dahl"        # first paid row
     identities = [r.identity for r in st.rows()]
     assert identities[-3:] == ["cohere", sel.LESS_KEY, "local"]
     # Esc from a paid row collapses one level, cursor back on More.
@@ -98,7 +98,7 @@ def test_m_toggles_more_from_anywhere():
 
 
 # ---------------------------------------------------------------------------
-# Default = current provider (the 17-shows-(5) bug)
+# Default = current provider (the 18-shows-(4) bug)
 # ---------------------------------------------------------------------------
 
 def test_default_is_current_provider_not_kilo():
@@ -144,7 +144,7 @@ def test_arrow_and_jk_navigation_wraps():
     st.handle_key("down")
     assert st.cursor_row.identity == "nvidia"
     st.handle_key("j")
-    assert st.cursor_row.identity == "dahl"
+    assert st.cursor_row.identity == "groq"
     st.handle_key("up")
     st.handle_key("k")
     assert st.cursor_row.identity == "openrouter"
@@ -206,12 +206,15 @@ def run_fallback(answers, current=None, environ=None):
 
 
 def test_fallback_numbered_stable_numbering():
-    key, out, _ = run_fallback(["17"])
+    key, out, _ = run_fallback(["18"])
     assert key == "local"
-    assert "6-16  More providers…" in out
-    assert "17  Local model" in out
+    assert "5-17  More providers…" in out
+    assert "18  Local model" in out
     # Paid numbers work even while collapsed (scripts/muscle memory).
-    assert run_fallback(["7"])[0] == "anthropic"
+    assert run_fallback(["8"])[0] == "anthropic"
+    assert run_fallback(["3"])[0] == "groq"
+    assert run_fallback(["5"])[0] == "dahl"
+    assert run_fallback(["6"])[0] == "inferaft"
     assert run_fallback(["1"])[0] == "openrouter"
 
 
@@ -223,7 +226,7 @@ def test_fallback_enter_is_current_and_prompt_has_no_choice_wall():
 
 
 def test_fallback_more_then_pick_and_names_and_aliases():
-    key, out, _ = run_fallback(["m", "16"])
+    key, out, _ = run_fallback(["m", "17"])
     assert key == "cohere"
     assert "Fewer providers…" in out
     assert run_fallback(["gemini"])[0] == "google"
@@ -233,7 +236,7 @@ def test_fallback_more_then_pick_and_names_and_aliases():
 
 
 def test_fallback_invalid_then_valid_and_eof():
-    key, out, _ = run_fallback(["99", "bogus", "5"])
+    key, out, _ = run_fallback(["99", "bogus", "4"])
     assert key == "kilo"
     assert "no provider 99" in out
     assert run_fallback([])[0] is None       # EOF -> back/None
@@ -260,7 +263,7 @@ def test_render_numbered_expanded_fits_80_cols():
     for numbered in (False, True):
         text = sel.render(st, width=80, numbered=numbered)
         assert all(len(line) <= 80 for line in text.split("\n"))
-    assert "7  Anthropic" in sel.render(st, numbered=True)
+    assert "8  Anthropic" in sel.render(st, numbered=True)
 
 
 # ---------------------------------------------------------------------------

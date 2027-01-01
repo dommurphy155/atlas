@@ -6,7 +6,7 @@
 
 [![Support Atlas on Ko-fi](https://img.shields.io/badge/%E2%98%95_Support_Atlas_on_Ko--fi-72a4f2?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/O5B82DCUO1)
 
-Atlas is free. If it helps you, a coffee keeps it going.
+Atlas core is free with no paywall. Optional Ko-fi support is voluntary and does not buy features, credits or priority support. Website: https://atlasagentstack.com
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-black.svg)](pyproject.toml)
@@ -39,13 +39,12 @@ No key handy? Pick **Kilo** in the selector and start on free models immediately
 Provider  ↑↓ move · Enter select · Esc back
 FREE — API KEY REQUIRED
   OpenRouter       50 req/day per API key
-  NVIDIA           generous free tier · slower
-  Dahl             signup token grant
-  Inferaft         DeepSeek V4.1 Flash · 5M tok/day
+  NVIDIA           hosted trial/evaluation lane
+  Groq             free · ~10 RPM/100 RPD · small limits
 FREE — NO API KEY
 ❯ Kilo             200 req/hour per IP  ● current
 PAID — BILLED TO YOUR ACCOUNT
-  More providers…  OpenAI, Anthropic, Google +8
+  More providers…  Dahl, Inferaft, OpenAI +10
 LOCAL MODELS
   Local model      run on your own hardware
 ```
@@ -55,7 +54,8 @@ LOCAL MODELS
 | Tier | Providers | Notes |
 | --- | --- | --- |
 | **Free — no key** | Kilo | 200 requests/hour per IP. Zero setup. |
-| **Free — API key** | OpenRouter · NVIDIA · Dahl · Inferaft | Free tiers/allowances; limits vary by provider. |
+| **Free — API key** | OpenRouter · NVIDIA trial · Groq | Limits vary. Groq is free with small limits (approx 10 RPM / 100 RPD / 8K TPM / 200K TPD per model): not for huge contexts, and preview models/limits may change. Key: [console.groq.com/keys](https://console.groq.com/keys). Models: `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.8-27b`. |
+| **Paid credits — billed to you** | Dahl · Inferaft | Dahl is trial/prepaid credits, not permanent free: $0.02 per 1M tokens prepaid, a 100M one-time signup grant allocated to the key, and free signup/guest keys expire after 7 days without a request unless topped up; decentralised operators, paid traffic gets priority (expect 429s). Inferaft credits or a plan are required: free daily text tokens ended 2026-12-30, so use prepaid credits, a plan or a pass. Neither is an Auto-Free candidate. |
 | **Paid — billed to you** | OpenAI · Anthropic · Google · xAI · DeepSeek · Z.ai · Moonshot · MiniMax · Alibaba · Mistral · Cohere | Bring your own key. Atlas never marks up usage. |
 | **Local models** | Your own hardware | Connect an existing server, or let Atlas discover, download and run a GGUF model for you. |
 
@@ -136,7 +136,7 @@ cd atlas
 ./install.sh        # Windows: install.ps1
 ```
 
-**Requirements:** Python 3.10+, Node.js 18+. Linux and macOS are the most tested; Windows is supported.
+**Requirements:** Python 3.10+, Node.js 18+. Linux and macOS are the most tested; Windows works, but expect more friction than Linux/macOS.
 
 Ports are chosen during install (proxy default `8788`, dashboard default `8080`) and persist across restarts and updates. Change them any time with `atlas ports`.
 
@@ -167,3 +167,12 @@ MIT. See [LICENSE](LICENSE).
 **Atlas** — 1 Proxy. All Harness.
 
 </div>
+
+
+## Provider data warnings and legal
+
+Kilo is not local or private: prompts and code context go to Kilo/upstream providers and may be logged or used under their terms. NVIDIA hosted access is trial/evaluation. Groq's free tier has small per-model limits and preview models/limits may change. Dahl is trial/prepaid credits (not permanent free) and may involve decentralised operators, with paid traffic getting priority. Inferaft requires credits or a plan since its free daily text tokens ended 2026-12-30. Atlas does not pool other people's keys or silently switch a free/no-key selection to a paid provider. We recommend one legitimate key per provider. Atlas also supports multiple free/paid tier provider keys, with rotation and failover, for keys you are authorised to use. You are responsible for how you obtain, manage and use your keys, and for following each provider's terms and limits. Paid providers bill your own account; set spend limits.
+
+Privacy: https://atlasagentstack.com/privacy · Terms: https://atlasagentstack.com/terms · Cookies: https://atlasagentstack.com/cookies
+
+Atlas is not affiliated with or endorsed by Anthropic, OpenAI, Nous Research, OpenCode, Pi, Google, Microsoft, GitHub, OpenRouter, NVIDIA, Groq, Kilo, Dahl, Inferaft or other named providers. Names and logos belong to their owners.

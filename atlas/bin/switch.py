@@ -308,8 +308,8 @@ def _pick_provider() -> str | None:
     """Provider selector; returns the display label, or None on back/EOF.
 
     Default = the current provider (fresh installs: Kilo). The old menu
-    hardcoded Kilo as the prompt default, so a Local user saw 17 in the
-    list but "(5)" in the prompt.
+    hardcoded Kilo as the prompt default, so a Local user saw 18 in the
+    list but "(4)" in the prompt.
     """
     from bin.models import PROVIDER_MENU
     sel = _selector()
@@ -347,10 +347,14 @@ async def _fetch_for_provider(provider_slug: str):
         return await models_mod.nvidia_models(REPO_ROOT)
     if provider_slug == "kilo":
         return await models_mod.kilo_models(REPO_ROOT, free_only=True)
+    if provider_slug == "groq":
+        return await models_mod.groq_models(REPO_ROOT, free_only=True)
     if provider_slug == "dahl":
-        return await models_mod.dahl_models(REPO_ROOT, free_only=True)
+        # Trial/prepaid credits (paid): never free-filtered.
+        return await models_mod.dahl_models(REPO_ROOT, free_only=False)
     if provider_slug == "inferaft":
-        return await models_mod.inferaft_models(REPO_ROOT, free_only=True)
+        # Credits/plan required (paid): never free-filtered.
+        return await models_mod.inferaft_models(REPO_ROOT, free_only=False)
     if provider_slug in models_mod.PAID_PROVIDER_KEYS:
         return await models_mod.paid_models(REPO_ROOT, provider_slug)
     if provider_slug == "local":

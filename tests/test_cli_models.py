@@ -167,13 +167,13 @@ def test_nvidia_models_failure_returns_empty(tmp_path, monkeypatch):
 def test_provider_menu_shape():
     # Clean separation: FREE TIER, NO API KEY REQUIRED, PAID TIER, LOCAL.
     assert [p.key for p in m.PROVIDER_MENU] == [
-        "openrouter", "nvidia", "dahl", "inferaft", "kilo",
+        "openrouter", "nvidia", "groq", "kilo", "dahl", "inferaft",
         "openai", "anthropic", "google", "xai", "deepseek", "zai",
         "moonshot", "minimax", "alibaba", "mistral", "cohere", "local"]
     assert [p.tier for p in m.PROVIDER_MENU] == (
-        ["free"] * 4 + ["no_api_key"] + ["paid"] * 11 + ["local"])
+        ["free"] * 3 + ["no_api_key"] + ["paid"] * 13 + ["local"])
     assert [p.requires_key for p in m.PROVIDER_MENU] == (
-        [True] * 4 + [False] + [True] * 11 + [False])
+        [True] * 3 + [False] + [True] * 13 + [False])
 
 
 # ---------------------------------------------------------------------------

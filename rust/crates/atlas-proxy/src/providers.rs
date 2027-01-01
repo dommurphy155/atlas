@@ -47,6 +47,9 @@ pub struct ProviderConfig {
     /// Rule family: "openrouter" | "nvidia" | "kilo" | "paid".
     pub behavior_profile: String,
     pub free_tier_models: Vec<String>,
+    /// Catalogue models force-default must not replace (Dahl sibling
+    /// fallback, Groq picker choices). Not a free-tier signal.
+    pub force_default_exempt_models: Vec<String>,
     pub tier: String,
     pub display_name: String,
     pub description: String,
@@ -82,6 +85,7 @@ impl ProviderConfig {
             category: "free".to_string(),
             behavior_profile: "openrouter".to_string(),
             free_tier_models: Vec::new(),
+            force_default_exempt_models: Vec::new(),
             tier: "free".to_string(),
             display_name: String::new(),
             description: String::new(),
@@ -144,6 +148,11 @@ impl ProviderConfig {
     /// `proxy._is_free_tier_model`: free_tier_always providers always;
     /// else explicit catalogue membership or the `:free` suffix.
     pub fn is_free_tier_model(&self, model: &str) -> bool {
+        if self.category == "paid" {
+            // Credits/prepaid lanes (Inferaft, Dahl) are never
+            // free-tier, whatever a stale model id suffix says.
+            return false;
+        }
         if self.free_tier_always {
             return true;
         }
@@ -174,6 +183,7 @@ impl ProviderConfig {
             "category": self.category,
             "behavior_profile": self.behavior_profile,
             "free_tier_models": self.free_tier_models,
+            "force_default_exempt_models": self.force_default_exempt_models,
             "tier": self.tier,
             "display_name": self.display_name,
             "description": self.description,
@@ -806,8 +816,9 @@ pub fn normalize_provider(name: &str) -> String {
     slug
 }
 
-/// Registry keyed by canonical name, insertion-ordered like Python's
-/// dict (openrouter, nvidia, dahl, inferaft, kilo, paid..., local).
+/// Registry keyed by canonical name, insertion-ordered by group
+/// (free: openrouter, nvidia, groq; keyless: kilo; paid/credits:
+/// inferaft, dahl, paid specs...; local).
 pub type ProviderRegistry = Vec<(String, ProviderConfig)>;
 
 pub fn registry_get<'a>(registry: &'a ProviderRegistry, name: &str) -> Option<&'a ProviderConfig> {
@@ -891,52 +902,32 @@ pub fn build_providers_with(
     nvidia.free_tier_always = true;
     providers.push(("nvidia".to_string(), nvidia));
 
-    // Dahl: OpenRouter-style tolerant gateway, no native /messages.
-    let mut dahl = ProviderConfig::new(
-        "dahl",
-        &env_or(
-            env,
-            "ATLAS_DAHL_BASE_URL",
-            "https://inference.dahl.global/v1",
-        ),
-        "dahl_",
-        &env_or(
-            env,
-            "ATLAS_DAHL_MODEL",
-            "deepseek-ai/DeepSeek-V4-Flash-0731",
-        ),
+    // Groq: free tier, OpenAI-compatible (no native /messages, so
+    // Anthropic bodies/tool calls translate to chat completions and
+    // stream back). Small free limits, roughly 10 RPM / 100 RPD /
+    // 8K TPM / 200K TPD per model; preview models may change.
+    let mut groq = ProviderConfig::new(
+        "groq",
+        &env_or(env, "ATLAS_GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
+        "gsk_",
+        &env_or(env, "ATLAS_GROQ_MODEL", "openai/gpt-oss-120b"),
         env_or(
             env,
-            "ATLAS_DAHL_KEYS_FILE",
-            &key_path(data_dir, "dahl_data", "keys.txt"),
+            "ATLAS_GROQ_KEYS_FILE",
+            &key_path(data_dir, "groq_data", "keys.txt"),
         ),
-        "Dahl",
+        "Groq",
     );
-    dahl.native_messages = false;
-    dahl.free_tier_models = vec![
-        "deepseek-ai/DeepSeek-V4-Flash-0731".to_string(),
-        "zai-org/GLM-5.3-Flash".to_string(),
-        "MiniMaxAI/MiniMax-M2.7".to_string(),
+    groq.display_name = "Groq".to_string();
+    groq.description = "Free tier, small limits: GPT-OSS 120B/20B and Qwen3.8 27B, roughly 10 RPM, 100 RPD, 8K TPM and 200K TPD per model. Not for huge contexts; preview models and limits may change. Free key from console.groq.com/keys.".to_string();
+    groq.native_messages = false;
+    groq.free_tier_models = vec![
+        "openai/gpt-oss-120b".to_string(),
+        "openai/gpt-oss-20b".to_string(),
+        "qwen/qwen3.8-27b".to_string(),
     ];
-    providers.push(("dahl".to_string(), dahl));
-
-    // Inferaft: native Anthropic /v1/messages verified live; free lane
-    // is DeepSeek V4.1 Flash only.
-    let mut inferaft = ProviderConfig::new(
-        "inferaft",
-        &env_or(env, "ATLAS_INFERAFT_BASE_URL", "https://inferaft.com/v1"),
-        "rl_",
-        &env_or(env, "ATLAS_INFERAFT_MODEL", "deepseek-v4.1-flash"),
-        env_or(
-            env,
-            "ATLAS_INFERAFT_KEYS_FILE",
-            &key_path(data_dir, "inferaft_data", "keys.txt"),
-        ),
-        "Inferaft",
-    );
-    inferaft.native_messages = true;
-    inferaft.free_tier_models = vec!["deepseek-v4.1-flash".to_string()];
-    providers.push(("inferaft".to_string(), inferaft));
+    groq.force_default_exempt_models = groq.free_tier_models.clone();
+    providers.push(("groq".to_string(), groq));
 
     // Kilo: anonymous free tier, no key, no Authorization header.
     let mut kilo = ProviderConfig::new(
@@ -959,6 +950,68 @@ pub fn build_providers_with(
     kilo.auth_mode = "none".to_string();
     kilo.free_tier_always = true;
     providers.push(("kilo".to_string(), kilo));
+
+    // Inferaft: native Anthropic /v1/messages verified live. Paid
+    // credits/plan lane since free daily text tokens ended
+    // 2026-12-30; id, rl_ keys and default model unchanged.
+    let mut inferaft = ProviderConfig::new(
+        "inferaft",
+        &env_or(env, "ATLAS_INFERAFT_BASE_URL", "https://inferaft.com/v1"),
+        "rl_",
+        &env_or(env, "ATLAS_INFERAFT_MODEL", "deepseek-v4.1-flash"),
+        env_or(
+            env,
+            "ATLAS_INFERAFT_KEYS_FILE",
+            &key_path(data_dir, "inferaft_data", "keys.txt"),
+        ),
+        "Inferaft",
+    );
+    inferaft.display_name = "Inferaft".to_string();
+    inferaft.description = "Credits / plan required: DeepSeek V4.1 Flash. Free daily text tokens ended 2026-12-30; prepaid credits, a plan or a pass is required.".to_string();
+    inferaft.category = "paid".to_string();
+    inferaft.tier = "paid".to_string();
+    inferaft.behavior_profile = "paid".to_string();
+    inferaft.native_messages = true;
+    providers.push(("inferaft".to_string(), inferaft));
+
+    // Dahl: OpenRouter-style tolerant gateway, no native /messages.
+    // Trial credits / prepaid lane, not permanent free: $0.02/1M
+    // prepaid, 100M one-time signup grant, guest keys expire after
+    // 7 idle days unless topped up, paid priority at capacity.
+    let mut dahl = ProviderConfig::new(
+        "dahl",
+        &env_or(
+            env,
+            "ATLAS_DAHL_BASE_URL",
+            "https://inference.dahl.global/v1",
+        ),
+        "dahl_",
+        &env_or(
+            env,
+            "ATLAS_DAHL_MODEL",
+            "deepseek-ai/DeepSeek-V4-Flash-0731",
+        ),
+        env_or(
+            env,
+            "ATLAS_DAHL_KEYS_FILE",
+            &key_path(data_dir, "dahl_data", "keys.txt"),
+        ),
+        "Dahl",
+    );
+    dahl.display_name = "Dahl".to_string();
+    dahl.description = "Trial credits / prepaid: DeepSeek, GLM and MiniMax. $0.02 per 1M tokens prepaid; 100M one-time signup grant allocated to your key. Free signup/guest keys expire after 7 days without a request unless topped up. Decentralised operators; paid traffic gets priority, so expect 429s at capacity.".to_string();
+    dahl.category = "paid".to_string();
+    dahl.tier = "paid".to_string();
+    dahl.behavior_profile = "paid".to_string();
+    dahl.native_messages = false;
+    // Sibling models stay selectable/fallback-eligible under
+    // force-default, without counting as free-tier.
+    dahl.force_default_exempt_models = vec![
+        "deepseek-ai/DeepSeek-V4-Flash-0731".to_string(),
+        "zai-org/GLM-5.3-Flash".to_string(),
+        "MiniMaxAI/MiniMax-M2.7".to_string(),
+    ];
+    providers.push(("dahl".to_string(), dahl));
 
     for spec in PAID_PROVIDER_SPECS {
         let env_name = spec.name.to_uppercase();
@@ -1051,9 +1104,10 @@ mod tests {
             vec![
                 "openrouter",
                 "nvidia",
-                "dahl",
-                "inferaft",
+                "groq",
                 "kilo",
+                "inferaft",
+                "dahl",
                 "openai",
                 "anthropic",
                 "google",
@@ -1097,16 +1151,47 @@ mod tests {
         assert!(kilo.auth_headers(Some("anything")).is_empty());
         assert!(kilo.is_free_tier_model("whatever"));
 
+        // Groq free lane: OpenAI-compatible, translated messages,
+        // bearer gsk_ keys, curated free models only.
+        let groq = registry_get(&reg, "groq").unwrap();
+        assert_eq!((groq.category.as_str(), groq.tier.as_str()), ("free", "free"));
+        assert_eq!(groq.chat_url(), "https://api.groq.com/openai/v1/chat/completions");
+        assert_eq!(groq.messages_client_url(), groq.chat_url());
+        assert!(!groq.native_messages && groq.is_openai_compatible());
+        assert_eq!(groq.key_prefix, "gsk_");
+        assert_eq!(groq.key_file, "/data/groq_data/keys.txt");
+        assert_eq!(groq.default_model, "openai/gpt-oss-120b");
+        assert!(groq.description.contains("console.groq.com/keys"));
+        assert!(groq.description.contains("8K TPM"));
+        for m in ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"] {
+            assert!(groq.is_free_tier_model(m), "{m}");
+            assert!(groq.force_default_exempt_models.iter().any(|x| x == m), "{m}");
+        }
+        assert!(!groq.is_free_tier_model("some/paid-model"));
+
+        // Dahl/Inferaft: paid credits lanes, never free-tier, ids,
+        // key files and defaults preserved.
         let dahl = registry_get(&reg, "dahl").unwrap();
+        assert_eq!((dahl.category.as_str(), dahl.tier.as_str()), ("paid", "paid"));
         assert!(!dahl.native_messages && !dahl.strict_param_compat);
-        assert!(dahl.is_free_tier_model("zai-org/GLM-5.3-Flash"));
-        assert!(!dahl.is_free_tier_model("some/paid-model"));
-        assert!(dahl.is_free_tier_model("some/model:free"));
+        assert!(!dahl.is_free_tier_model("zai-org/GLM-5.3-Flash"));
+        assert!(!dahl.is_free_tier_model("some/model:free"));
+        assert!(dahl.free_tier_models.is_empty());
+        assert_eq!(dahl.force_default_exempt_models.len(), 3);
+        assert_eq!(dahl.key_file, "/data/dahl_data/keys.txt");
+        assert!(dahl.description.contains("Trial credits / prepaid"));
 
         let inf = registry_get(&reg, "inferaft").unwrap();
+        assert_eq!((inf.category.as_str(), inf.tier.as_str()), ("paid", "paid"));
         assert!(inf.native_messages);
-        assert!(inf.is_free_tier_model("deepseek-v4.1-flash"));
-        assert!(!inf.is_free_tier_model("deepseek-v4.1-pro"));
+        assert!(!inf.is_free_tier_model("deepseek-v4.1-flash"));
+        assert!(!inf.is_free_tier_model("deepseek-v4.1-flash:free"));
+        assert!(inf.free_tier_models.is_empty());
+        assert_eq!(inf.key_prefix, "rl_");
+        assert_eq!(inf.key_file, "/data/inferaft_data/keys.txt");
+        assert_eq!(inf.base_url, "https://inferaft.com/v1");
+        assert_eq!(inf.default_model, "deepseek-v4.1-flash");
+        assert!(inf.description.contains("Credits / plan required"));
     }
 
     #[test]

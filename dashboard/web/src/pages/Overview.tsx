@@ -381,7 +381,7 @@ export default function Overview({ go }: { go: (p: string) => void }) {
               />
             </div>
             <div className="ov2-hero-note">
-              switching restarts the proxy · every harness uses the new
+              switching hot-applies, no proxy restart · every harness uses the new
               model from its next request
             </div>
           </div>

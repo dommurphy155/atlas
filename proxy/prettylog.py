@@ -369,6 +369,7 @@ _PROVIDER_SHORT = {
     "openrouter": "OPENAI",
     "nvidia": "OPENAI",
     "kilo": "KILO",
+    "groq": "GROQ",
     "dahl": "DAHL",
     "inferaft": "INFERAFT",
     "openai": "OPENAI", "anthropic": "ANTHROPIC", "google": "GOOGLE",

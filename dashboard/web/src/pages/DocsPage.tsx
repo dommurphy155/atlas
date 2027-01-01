@@ -60,7 +60,7 @@ const SECTIONS: Section[] = [
         kind: "list",
         items: [
           "Choose your agents — Claude Code, Codex, Hermes, OpenCode, Pi. Pick as many as you use (Providers · Agent setup).",
-          "Choose your providers — free, no-key, paid and local lanes are kept cleanly separated (Providers · Models).",
+          "Choose your providers — free, no-key, paid and local providers are kept separate (Providers · Models).",
           "Add any API keys under Providers · API Keys. You can change everything later — nothing here is a lock-in.",
         ],
       },
@@ -108,25 +108,26 @@ const SECTIONS: Section[] = [
     title: "Providers",
     icon: <Layers size={16} aria-hidden="true" />,
     intro:
-      "Providers are where the models actually run. Atlas groups them into lanes so it is always clear what is free, what needs a key, and what will bill you.",
+      "Providers run the models. Atlas groups them by cost and access so you can see which are free, which need a key and which charge you.",
     blocks: [
       {
         kind: "cards",
         items: [
-          { title: "OpenRouter", tag: "FREE TIER", text: "Hundreds of models behind one key, including free models. A good first lane to set up." },
+          { title: "OpenRouter", tag: "FREE TIER", text: "Many models with one API key, including free models." },
           { title: "NVIDIA", tag: "FREE TIER", text: "Nemotron models and hosted inference endpoints on a free tier." },
-          { title: "Kilo", tag: "NO KEY", text: "No API key required — try models instantly. Best for testing, not long tasks." },
+          { title: "Groq", tag: "FREE TIER · SMALL LIMITS", text: "GPT-OSS 120B, GPT-OSS 20B and Qwen 3.8 27B. Current published free limits are about 10 RPM, 100 RPD, 8K TPM and 200K TPD per main model, so Groq suits smaller tasks rather than huge contexts. Get a key from console.groq.com/keys." },
+          { title: "Kilo", tag: "NO KEY", text: "No API key required. Best for testing, not long tasks." },
           { title: "Local Models", tag: "LOCAL", text: "Run models on your own hardware. Private by default, and no provider account needed." },
         ],
       },
       {
         kind: "p",
-        text: "More free lanes (such as Dahl and Inferaft) can be added in the dashboard. Free tiers are set by each provider — limits, queues and model availability can change, and a free lane can be rate-limited (HTTP 429) when it is busy.",
+        text: "Dahl is trial credits/prepaid, not permanent free access: $0.02 per 1M tokens prepaid, a 100M-token one-time signup grant allocated to a key, and guest keys can expire after 7 days without a request unless topped up. Inferaft requires prepaid credits, a plan or a pass. Free tiers are set by each provider, and limits, queues and model availability can change.",
       },
       {
         kind: "callout",
-        title: "Paid tier — billed",
-        text: "OpenAI, Anthropic, Google, xAI, DeepSeek, Z.ai, Moonshot, MiniMax, Alibaba, Mistral and Cohere are paid lanes. They charge your own account per use, Atlas never marks them up, and they stay separate from free lanes so you never spend by accident.",
+        title: "Paid and credits-based providers",
+        text: "Dahl and Inferaft use credits, a plan or a pass. OpenAI, Anthropic, Google, xAI, DeepSeek, Z.ai, Moonshot, MiniMax, Alibaba, Mistral and Cohere charge your account for use. Atlas does not add a charge, and paid use is clear before selection.",
       },
       {
         kind: "list",
@@ -179,7 +180,7 @@ const SECTIONS: Section[] = [
         kind: "cards",
         items: [
           { title: "Overview", text: "Current provider and model, proxy health, recent requests and errors at a glance." },
-          { title: "Models", text: "Browse providers by lane — free, no-key, paid (billed) and local — and switch with one action." },
+          { title: "Models", text: "Browse free, no-key, paid and local providers and change provider." },
           { title: "API Keys", text: "Add and manage provider keys. Keys are shown masked, never in plain text." },
           { title: "Logs & Analytics", text: "Live requests, status codes, latency and error rates, so a failing lane is obvious." },
         ],
@@ -201,11 +202,11 @@ const SECTIONS: Section[] = [
       {
         kind: "qa",
         items: [
-          { q: "Is Atlas free?", a: "Atlas itself is yours to run. Free provider lanes cost nothing within their limits, local models run on your hardware, and paid lanes bill your own provider account per use — clearly labelled, never mixed into free lanes." },
+          { q: "Is Atlas free?", a: "Atlas itself is yours to run. Free providers cost nothing within their limits, local models run on your hardware, and paid providers bill your own provider account per use — clearly labelled, never mixed into free providers." },
           { q: "Do I need an API key?", a: "Not to start. Kilo needs no key and local models need no account. Free tiers such as OpenRouter and NVIDIA use a free key you add under Providers · API Keys." },
           { q: "Does Atlas replace my coding agent?", a: "No. Claude Code, Codex, Hermes, OpenCode and Pi keep their own interfaces. Atlas is the proxy behind them that chooses the provider and model." },
           { q: "Can I change agents or providers later?", a: "Yes — setup is a starting point, not a lock-in. Change selections, keys and defaults in the dashboard at any time." },
-          { q: "What happens when a free lane is rate-limited?", a: "You will see errors such as HTTP 429. That usually means the provider lane is busy or out of free capacity, not that your key is broken. Wait, switch model, or switch lane under Providers · Models." },
+          { q: "What happens when a free lane is rate-limited?", a: "You will see errors such as HTTP 429. That usually means the provider is busy or out of free capacity, not that your key is broken. Wait, switch model, or switch provider under Providers · Models." },
           { q: "Are my prompts private?", a: "The proxy and dashboard are loopback-only by default, but requests are processed by the provider you selected under its terms. Choose a local model if you need inference to stay on your machine." },
         ],
       },
@@ -223,7 +224,7 @@ const SECTIONS: Section[] = [
         items: [
           { q: "My agent cannot connect to Atlas", a: "Check the proxy is running and the agent points at 127.0.0.1:8788. The Overview page shows proxy health — if the dashboard loads but the agent fails, the address in the agent is the first thing to check." },
           { q: "The dashboard will not load", a: "Confirm you are using http://127.0.0.1:8080 on the same machine Atlas runs on. If the page looks stale or half-updated, hard-refresh — an old cached bundle can outlive an update." },
-          { q: "Requests fail with 429", a: "That is rate limiting or free-lane capacity at the provider, not a broken key. Wait and retry, pick a different model, or switch lanes. Repeated instant retries make it worse." },
+          { q: "Requests fail with 429", a: "That is rate limiting or free capacity at the provider, not a broken key. Wait and retry, pick a different model, or switch providers. Repeated instant retries make it worse." },
           { q: "Model not found / 404", a: "The selected model may have been removed from that provider, or the catalogue is stale. Refresh the model list under Providers · Models and re-select a model the provider currently offers." },
           { q: "A local model will not load", a: "It probably does not fit your available RAM at the chosen quantisation and context size. Try a smaller model, a heavier quantisation, or a shorter context." },
           { q: "Empty or cut-off replies on huge contexts", a: "Very large contexts can make some free lanes return empty or truncated responses. Retry, shorten the context, or switch to a lane with a larger context window." },

@@ -161,11 +161,11 @@ class TestBrainRouter:
     def test_voice_vs_planner_lane(self, atlas_db):
         from dashboard.api.services.atlas import brain, store
         fast = _cand("kilo", "fast", catalogue_rank=5)
-        strong = _cand("inferaft", "strong", tier="free", cost="free",
+        strong = _cand("groq", "strong", tier="free", cost="free",
                        catalogue_rank=0, context_length=1000000)
         store.route_record("kilo", "fast", outcome="success",
                            latency_ms=200)
-        store.route_record("inferaft", "strong", outcome="success",
+        store.route_record("groq", "strong", outcome="success",
                            latency_ms=9000)
         voice = brain.choose("voice", candidates=[strong, fast],
                              excluded=[])
@@ -177,7 +177,7 @@ class TestBrainRouter:
     def test_pin_beats_scoring_but_not_paid_boundary(self, atlas_db):
         from dashboard.api.services.atlas import brain
         free = _cand()
-        other = _cand("dahl", "other", tier="free", cost="free",
+        other = _cand("openrouter", "other", tier="free", cost="free",
                       catalogue_rank=0)
         choice = brain.choose("planner", pin="kilo/free/model",
                               candidates=[other, free], excluded=[])
@@ -413,7 +413,7 @@ class TestLoop:
         loop.set_transport(transport)
         choice = brain.BrainChoice(
             lane="planner", policy="auto_free",
-            chain=[_cand(), _cand("dahl", "other", tier="free",
+            chain=[_cand(), _cand("openrouter", "other", tier="free",
                                   cost="free")])
         monkeypatch.setattr(brain, "choose",
                             lambda lane, pin="": choice)

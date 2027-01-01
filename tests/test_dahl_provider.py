@@ -1,4 +1,4 @@
-"""Dahl Inference provider wiring."""
+"""Dahl Inference provider wiring (trial/prepaid credits, paid)."""
 from __future__ import annotations
 
 import asyncio
@@ -27,9 +27,13 @@ def test_dahl_registry_entry(tmp_path):
     assert cfg.native_messages is False
     assert cfg.strict_param_compat is False
     assert cfg.free_tier_always is False
-    assert cfg.category == "free"
+    assert cfg.category == cfg.tier == "paid"
     assert cfg.behavior_profile == "openrouter"
-    assert cfg.default_model in cfg.free_tier_models
+    assert cfg.free_tier_models == ()
+    assert cfg.default_model in cfg.fallback_models
+    assert "$0.02 per 1M" in cfg.description
+    assert "100M one-time signup grant" in cfg.description
+    assert "expire after 7 days" in cfg.description
     assert "dahl" in PROVIDERS
     assert provider_requires_key("dahl") is True
 
@@ -43,13 +47,17 @@ def test_dahl_models_parse_and_cache(tmp_path, monkeypatch):
         ]
 
     monkeypatch.setattr(m, "_fetch_dahl_raw", fake_fetch)
-    models = asyncio.run(m.dahl_models(tmp_path, ttl=3600, free_only=True))
+    # Trial/prepaid credits: free-only surface is empty.
+    assert asyncio.run(m.dahl_models(tmp_path, ttl=3600, free_only=True)) == []
+    models = asyncio.run(m.dahl_models(tmp_path, ttl=3600, free_only=False))
     assert {x.id for x in models} == {
         "MiniMaxAI/MiniMax-M2.7",
         "deepseek-ai/DeepSeek-V4-Flash-0731",
         "zai-org/GLM-5.3-Flash",
     }
-    assert all(x.provider == "dahl" and x.is_free for x in models)
+    assert all(x.provider == "dahl" and not x.is_free for x in models)
+    assert all(x.raw["paid"] is True for x in models)
+    assert all(x.prompt_price == 0.00000002 for x in models)
     by_id = {x.id: x for x in models}
     assert by_id["deepseek-ai/DeepSeek-V4-Flash-0731"].context_length == 380_000
     assert (tmp_path / ".cache" / "dahl_models.json").exists()
@@ -57,29 +65,31 @@ def test_dahl_models_parse_and_cache(tmp_path, monkeypatch):
 
 def test_dahl_in_provider_menu():
     menu = {p.key: p for p in m.PROVIDER_MENU}
-    assert menu["dahl"].category == menu["openrouter"].category == "free"
-    assert menu["dahl"].category == menu["nvidia"].category
+    assert menu["dahl"].category == menu["dahl"].tier == "paid"
+    assert menu["openrouter"].category == "free"
+    assert "not permanent free" in menu["dahl"].description
     assert menu["dahl"].behavior_profile == "openrouter"
     assert menu["nvidia"].behavior_profile == "nvidia"
     assert menu["kilo"].category == "no_api_key"
 
 
-def test_dahl_free_tier_is_per_model_like_openrouter():
+def test_dahl_is_not_free_tier():
     from proxy.proxy import _is_free_tier_model
 
     assert _is_free_tier_model(
-        b'{"model":"deepseek-ai/DeepSeek-V4-Flash-0731"}', "dahl") is True
+        b'{"model":"deepseek-ai/DeepSeek-V4-Flash-0731"}', "dahl") is False
     assert _is_free_tier_model(
         b'{"model":"some/paid-model"}', "dahl") is False
     assert _is_free_tier_model(
         b'{"model":"some/model:free"}', "openrouter") is True
 
 
-def test_dahl_wizard_category_matches_openrouter_and_nvidia():
+def test_dahl_wizard_category_is_paid():
     from setup.wizard import _PROVIDER_CHOICES
 
     choices = {slug: category for _n, _label, slug, category in _PROVIDER_CHOICES}
-    assert choices["dahl"] == choices["openrouter"] == choices["nvidia"] == "free"
+    assert choices["dahl"] == "paid"
+    assert choices["openrouter"] == choices["nvidia"] == choices["groq"] == "free"
     assert choices["kilo"] == "no_api_key"
 
 

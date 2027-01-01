@@ -6,14 +6,14 @@ raw-terminal menu (arrows / j / k, Enter, Esc back) redrawn in place and
 collapsed to a one-line summary on exit, so the choice stays visible in
 the scrollback without leaving a wall of text. On a
 pipe / non-TTY it falls back to a compact numbered list with the SAME
-stable numbering (1-17) the old menus used, so piped input and scripts
+stable numbering (1-18) the old menus used, so piped input and scripts
 keep working; an env var (wizard: ``ATLAS_PROVIDER``) can drive it
 non-interactively. Paid providers collapse behind "More providers…"
 unless the current/default provider is paid, in which case the list
 starts expanded with the cursor on it.
 
 The default is always the CURRENT provider when one is configured (the
-old menus hardcoded Kilo, so a Local user saw "17" in the list but "(5)"
+old menus hardcoded Kilo, so a Local user saw "18" in the list but "(4)"
 in the prompt). Callers pass ``current_key``; fresh installs pass a
 ``default_key`` (Kilo) used only when nothing is configured yet.
 
@@ -76,8 +76,9 @@ _CATEGORY_ORDER = {key: i for i, (key, _h) in enumerate(CATEGORIES)}
 SHORT_DESCRIPTIONS = {
     "openrouter": "50 req/day per API key",
     "nvidia": "generous free tier · slower",
-    "dahl": "signup token grant",
-    "inferaft": "DeepSeek V4.1 Flash · 5M tok/day",
+    "groq": "free · ~10 RPM/100 RPD · small limits",
+    "dahl": "trial/prepaid credits · $0.02/1M",
+    "inferaft": "credits/plan required",
     "kilo": "200 req/hour per IP",
     "openai": "GPT models",
     "anthropic": "Claude models",
@@ -146,7 +147,7 @@ class SelectorState:
             self._numbers[opt.key] = opt.number if opt.number else i
         # Default = current provider; the fresh-install default only
         # applies when nothing is configured. (Root cause of the old
-        # "selecting 17 shows (5)" bug: the prompt default was hardcoded
+        # "selecting 18 shows (4)" bug: the prompt default was hardcoded
         # to Kilo regardless of the configured provider.)
         if self.by_key(self.current_key) is None:
             self.current_key = None

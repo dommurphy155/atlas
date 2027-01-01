@@ -25,15 +25,18 @@ Behaviour flags (data, not code paths):
                       Kilo is OpenAI-compatible but tolerant, so it must
                       NOT inherit NVIDIA's param stripping.
   free_tier_always    True → every model is free-tier for concurrency
-                      purposes (NVIDIA worker cap; Kilo per-IP quota).
-                      OpenRouter-style providers decide per-model:
-                      OpenRouter via the ``:free`` suffix, Dahl via its
-                      explicit ``free_tier_models`` catalogue.
-  category/tier       ``free`` (OpenRouter/NVIDIA/Dahl/Inferaft),
-                      ``no_api_key`` (Kilo), ``paid`` (model makers), or
-                      ``local`` (user-supplied local endpoint).
-  behavior_profile    Rule family: Dahl deliberately follows
-                      ``openrouter``, not NVIDIA's strict compat path.
+                      purposes (NVIDIA worker cap; Kilo per-IP quota;
+                      Groq free-plan rate limits). OpenRouter decides
+                      per-model via the ``:free`` suffix.
+  category/tier       ``free`` (OpenRouter/NVIDIA/Groq),
+                      ``no_api_key`` (Kilo), ``paid`` (Dahl and
+                      Inferaft credits/plan lanes, plus the model
+                      makers), or ``local`` (user-supplied endpoint).
+  behavior_profile    Rule family: Dahl, Inferaft and Groq deliberately
+                      follow ``openrouter``, not NVIDIA's strict path.
+  fallback_models     Provider-reported capacity-fallback whitelist
+                      (Dahl sibling models). Not a free-tier claim:
+                      Dahl spends prepaid/trial credits.
 """
 from __future__ import annotations
 
@@ -67,6 +70,7 @@ class ProviderConfig:
     category: str = "free"
     behavior_profile: str = "openrouter"
     free_tier_models: tuple[str, ...] = ()
+    fallback_models: tuple[str, ...] = ()
     tier: str = "free"
     display_name: str = ""
     description: str = ""
@@ -445,6 +449,39 @@ def build_providers(data_dir: str) -> dict[str, ProviderConfig]:
         free_tier_always=True,
     )
 
+    # Groq: OpenAI-compatible hosted inference with a genuine free
+    # plan, but small per-model limits (approx 10 RPM / 100 RPD /
+    # 8K TPM / 200K TPD). That makes it a fast small-context lane,
+    # never a huge-context lane; preview models and limits may
+    # change. Keys come from console.groq.com/keys. No native
+    # Anthropic /messages endpoint, so Atlas translates Anthropic
+    # bodies to chat/completions (tool calls and streaming included).
+    groq = ProviderConfig(
+        name="groq",
+        base_url=_env("ATLAS_GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
+        key_prefix="gsk_",
+        default_model=_env("ATLAS_GROQ_MODEL", "openai/gpt-oss-120b"),
+        key_file=_env(
+            "ATLAS_GROQ_KEYS_FILE", str(base / "groq_data" / "keys.txt")),
+        key_label="Groq",
+        display_name="Groq",
+        description=(
+            "Free tier with small limits (approx 10 RPM / 100 RPD / "
+            "8K TPM / 200K TPD per model): not for huge contexts, and "
+            "preview models/limits may change. "
+            "Key: console.groq.com/keys."),
+        category="free", tier="free",
+        behavior_profile="openrouter",
+        native_messages=False,
+        strict_param_compat=False,
+        free_tier_always=True,
+        free_tier_models=(
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
+            "qwen/qwen3.8-27b",
+        ),
+    )
+
     # Kilo: official documented gateway. Anonymous access is supported for
     # free models (ids ending in ":free" plus the kilo-auto/* routers);
     # no API key exists to configure, and no Authorization header is sent.
@@ -467,10 +504,15 @@ def build_providers(data_dir: str) -> dict[str, ProviderConfig]:
     )
 
     # Dahl Inference: OpenRouter-style API-key gateway to the Gonka
-    # network. It follows OpenRouter's rules/switching and tolerant body
-    # handling, never NVIDIA's strict param-stripping. Dahl has no native
-    # Anthropic /messages endpoint (verified 404), so Atlas translates
-    # Anthropic bodies to chat/completions as the transport fallback.
+    # network. Trial credits/prepaid, NOT permanent free: $0.02 per
+    # 1M tokens prepaid, a 100M one-time signup grant allocated to
+    # the key, and free signup/guest keys expire after 7 days
+    # without a request unless topped up. Requests may be served by
+    # decentralised operators and paid traffic gets priority, so
+    # capacity 429s are expected. It follows OpenRouter's tolerant
+    # body handling, never NVIDIA's strict param-stripping. Dahl has
+    # no native Anthropic /messages endpoint (verified 404), so
+    # Atlas translates Anthropic bodies to chat/completions.
     dahl = ProviderConfig(
         name="dahl",
         base_url=_env("ATLAS_DAHL_BASE_URL", "https://inference.dahl.global/v1"),
@@ -480,12 +522,20 @@ def build_providers(data_dir: str) -> dict[str, ProviderConfig]:
         key_file=_env(
             "ATLAS_DAHL_KEYS_FILE", str(base / "dahl_data" / "keys.txt")),
         key_label="Dahl",
-        category="free", tier="free",
+        display_name="Dahl",
+        description=(
+            "Trial credits/prepaid, not permanent free: $0.02 per 1M "
+            "tokens prepaid; 100M one-time signup grant allocated to "
+            "the key; free signup/guest keys expire after 7 days "
+            "without a request unless topped up. Decentralised "
+            "operators; paid traffic gets priority (expect 429s)."),
+        category="paid", tier="paid",
         behavior_profile="openrouter",
         native_messages=False,
         strict_param_compat=False,
         free_tier_always=False,
-        free_tier_models=(
+        free_tier_models=(),
+        fallback_models=(
             "deepseek-ai/DeepSeek-V4-Flash-0731",
             "zai-org/GLM-5.3-Flash",
             "MiniMaxAI/MiniMax-M2.7",
@@ -493,8 +543,10 @@ def build_providers(data_dir: str) -> dict[str, ProviderConfig]:
     )
 
     # Inferaft: OpenRouter-style API-key gateway built for coding
-    # harnesses. Native Anthropic /v1/messages verified live; free lane
-    # is DeepSeek V4.1 Flash only, other catalogue models need credits.
+    # harnesses. Native Anthropic /v1/messages verified live.
+    # Credits or a plan are required: the free daily text tokens
+    # ended 2026-12-30, so usage runs on prepaid credits, a plan or
+    # a pass. Never an Auto-Free/free-only candidate.
     inferaft = ProviderConfig(
         name="inferaft",
         base_url=_env("ATLAS_INFERAFT_BASE_URL", "https://inferaft.com/v1"),
@@ -503,16 +555,20 @@ def build_providers(data_dir: str) -> dict[str, ProviderConfig]:
         key_file=_env(
             "ATLAS_INFERAFT_KEYS_FILE", str(base / "inferaft_data" / "keys.txt")),
         key_label="Inferaft",
-        category="free", tier="free",
+        display_name="Inferaft",
+        description=(
+            "Credits or plan required: free daily text tokens ended "
+            "2026-12-30; use prepaid credits, a plan or a pass."),
+        category="paid", tier="paid",
         behavior_profile="openrouter",
         native_messages=True,
         strict_param_compat=False,
         free_tier_always=False,
-        free_tier_models=("deepseek-v4.1-flash",),
+        free_tier_models=(),
     )
 
-    providers = {"openrouter": openrouter, "nvidia": nvidia, "dahl": dahl,
-                 "inferaft": inferaft, "kilo": kilo}
+    providers = {"openrouter": openrouter, "nvidia": nvidia, "groq": groq,
+                 "kilo": kilo, "dahl": dahl, "inferaft": inferaft}
     for spec in PAID_PROVIDER_SPECS:
         slug = spec["name"]
         env = slug.upper()

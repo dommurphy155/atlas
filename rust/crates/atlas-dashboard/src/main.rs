@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS chat_setting(key TEXT PRIMARY KEY,value TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS chat_recent_folder(owner TEXT NOT NULL,path TEXT NOT NULL,ts INTEGER NOT NULL,PRIMARY KEY(owner,path));
 CREATE TABLE IF NOT EXISTS chat_approval_rule(id TEXT PRIMARY KEY,agent TEXT NOT NULL DEFAULT '',tool TEXT NOT NULL DEFAULT '',action TEXT NOT NULL DEFAULT '',folder TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL DEFAULT 0,expires_at INTEGER NOT NULL DEFAULT 0);
 
-"#).unwrap();}
+"#).unwrap();phase3::ensure_schema(c);}
 pub(crate) fn err(code:u16,detail:&str)->Response{let title=match code{400=>"Bad Request",401=>"Unauthorized",403=>"Forbidden",404=>"Not Found",405=>"Method Not Allowed",409=>"Conflict",410=>"Gone",413=>"Payload Too Large",415=>"Unsupported Media Type",429=>"Too Many Requests",500=>"Internal Server Error",_=>"Error"};let d=if detail.is_empty(){match code{400=>"The request could not be understood.",401=>"Authentication is required to access this resource.",403=>"You do not have permission to access this resource.",404=>"The requested resource could not be found.",405=>"This method is not allowed for the requested resource.",409=>"The request conflicts with the current state.",410=>"This resource is no longer available.",413=>"The request body exceeds the allowed limit.",415=>"Mutating API requests must use application/json.",429=>"Rate limit exceeded. Please try again later.",500=>"An unexpected error occurred. Please try again.",502=>"The upstream service is unavailable.",_=>"An error occurred."}}else{detail};(StatusCode::from_u16(code).unwrap(),Json(json!({"error":{"code":code,"title":title,"detail":d}}))).into_response()}
 pub(crate) fn canonical(v:&Value)->Vec<u8>{serde_json::to_vec(v).unwrap()}
 pub(crate) fn cached(h:&HeaderMap,v:Value,max_age:i64,extra:Vec<(String,String)>)->Response{let body=canonical(&v);let etag=format!("\"{}\"",&hex(&Sha256::digest(&body))[..32]);let cc=if max_age>0{format!("private, max-age={}",max_age)}else{"private, max-age=0, must-revalidate".into()};let inm=h.get("if-none-match").and_then(|x|x.to_str().ok()).unwrap_or("");let matched=inm.split(',').any(|c|c.trim()=="*"||c.trim().trim_start_matches("W/").trim()==etag);let mut r=if matched{let mut x=Response::new(Body::empty());*x.status_mut()=StatusCode::NOT_MODIFIED;x}else{Response::new(Body::from(body))};let hh=r.headers_mut();hh.insert(header::ETAG,etag.parse().unwrap());hh.insert(header::CACHE_CONTROL,cc.parse().unwrap());hh.insert(header::VARY,"Cookie".parse().unwrap());hh.insert(header::CONTENT_TYPE,"application/json".parse().unwrap());for(k,v)in extra{hh.insert(k.parse::<header::HeaderName>().unwrap(),v.parse().unwrap());}r}
@@ -227,7 +227,73 @@ async fn asset(State(app):State<App>,Path(p):Path<String>,h:HeaderMap)->Response
 async fn spa(State(app):State<App>,uri:Uri,h:HeaderMap)->Response{let p=uri.path().trim_start_matches('/');if p=="api"||p=="atlas/api"||p.starts_with("api/")||p.starts_with("atlas/api/"){return err(404,"");}let target=app.cfg.dist.join(p);if !p.is_empty()&&target.is_file(){if let Ok(tb)=target.canonicalize(){if tb.starts_with(app.cfg.dist.canonicalize().unwrap_or(app.cfg.dist.clone())){let cache=if matches!(p,"sw.js"|"manifest.webmanifest"|"index.html"|"offline.html"){Some("no-cache, must-revalidate")}else{None};let mut r=static_file(&h,&tb,cache,p!="sw.js");if p=="sw.js"{r.headers_mut().insert("service-worker-allowed","/".parse().unwrap());}return r;}}}static_file(&h,&app.cfg.dist.join("index.html"),Some("no-cache, must-revalidate"),true)}
 
 pub(crate) fn rows_json(c:&Cfg,sql:&str)->Vec<Value>{let x=conn(c);let Ok(mut st)=x.prepare(sql)else{return vec![]};let cols:Vec<String>=st.column_names().iter().map(|s|s.to_string()).collect();let Ok(rs)=st.query_map([],|r|{let mut m=Map::new();for(i,k)in cols.iter().enumerate(){let v:Value=match r.get_ref(i).unwrap(){rusqlite::types::ValueRef::Null=>Value::Null,rusqlite::types::ValueRef::Integer(n)=>json!(n),rusqlite::types::ValueRef::Real(n)=>json!(n),rusqlite::types::ValueRef::Text(t)=>json!(String::from_utf8_lossy(t)),rusqlite::types::ValueRef::Blob(b)=>json!(b.len())};m.insert(k.clone(),v);}Ok(Value::Object(m))})else{return vec![]};rs.filter_map(|r|r.ok()).collect()}
-async fn sessions_list(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>,uri:Uri)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}let q=uri.query().unwrap_or("");let agent=q.split('&').find_map(|kv|kv.strip_prefix("agent=")).unwrap_or("").to_string();let limit:i64=q.split('&').find_map(|kv|kv.strip_prefix("limit=")).and_then(|v|v.parse().ok()).unwrap_or(20);let mut sessions=rows_json(&app.cfg,"SELECT id,agent,title,model,cwd,status,agent_ref,turn_id,permission_mode,effort,created_at,updated_at,owner,folder,archived FROM chat_session ORDER BY updated_at DESC LIMIT 200");if !agent.is_empty(){sessions.retain(|s|s["agent"].as_str()==Some(agent.as_str()));}let busy=phase3::busy_ids();for s in sessions.iter_mut(){if let Some(o)=s.as_object_mut(){let id=o["id"].as_str().unwrap_or("").to_string();o.insert("queued".into(),json!(phase3::queued_count(&id)));if busy.contains(&id){o.insert("status".into(),json!("active"));}}}let mut discovered=if agent.is_empty(){phase3::discover_all(limit)}else{phase3::discover(&agent,limit)};let known:Vec<String>=sessions.iter().filter_map(|s|s["agent_ref"].as_str().map(|x|x.to_string())).collect();discovered.retain(|d|!known.contains(&d["id"].as_str().unwrap_or("").to_string()));sessions.extend(discovered);let busy_list=phase3::busy_ids();let total=sessions.len();let mut r=cached(&h,json!({"sessions":sessions,"busy":busy_list,"discovered":0,"discovery_error":"","has_more":false,"limit":limit,"offset":0,"owned":total,"stale":false,"total":total}),2,vec![]);r.headers_mut().insert(header::CACHE_CONTROL,"private, max-age=2, stale-while-revalidate=30".parse().unwrap());r}
+fn query_param(uri: &Uri, name: &str) -> String {
+    uri.query().unwrap_or("").split('&').find_map(|kv| {
+        let (k, v) = kv.split_once('=')?;
+        if k == name { Some(v.replace('+', " ")) } else { None }
+    }).unwrap_or_default()
+}
+async fn sessions_list(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>,uri:Uri)->Response{
+    let ip=client_ip(&h,&peer(ci));
+    if let Err(r)=require(&app,&h,&ip){return r;}
+    phase3::ensure_schema(&app.cfg);
+    let agent=query_param(&uri,"agent");
+    if !agent.is_empty() && !phase3::RUNNABLE.contains(&agent.as_str()){
+        return err(400,&format!("unknown agent {agent:?}"));
+    }
+    let limit=query_param(&uri,"limit").parse::<i64>().unwrap_or(20).clamp(1,100);
+    let offset=query_param(&uri,"offset").parse::<i64>().unwrap_or(0).max(0);
+    let owner=phase3::owner_of(&app,&h);
+    let busy=phase3::busy_ids();
+    let mut owned:Vec<Value>=rows_json(&app.cfg,
+        "SELECT s.id,s.agent,s.title,s.model,s.cwd,s.status,s.agent_ref,s.turn_id,s.permission_mode,s.effort,s.created_at,s.updated_at,s.owner,s.folder,COALESCE((SELECT MAX(ts) FROM chat_message m WHERE m.session_id=s.id),s.updated_at) AS activity_at,EXISTS(SELECT 1 FROM chat_message m WHERE m.session_id=s.id) AS has_messages FROM chat_session s ORDER BY activity_at DESC LIMIT 1000")
+        .into_iter()
+        .filter(|s| phase3::is_owner(&app.cfg,s["owner"].as_str().unwrap_or(""),&owner))
+        .filter(|s| agent.is_empty() || s["agent"].as_str()==Some(agent.as_str()))
+        .filter(|s| !s["agent_ref"].as_str().unwrap_or("").is_empty() || s["has_messages"].as_i64().unwrap_or(0)!=0)
+        .collect();
+    for s in owned.iter_mut(){
+        if let Some(o)=s.as_object_mut(){
+            let id=o["id"].as_str().unwrap_or("").to_string();
+            o.remove("owner");
+            o.remove("has_messages");
+            o.insert("source".into(),json!("owned"));
+            o.insert("queued".into(),json!(phase3::queued_count(&id)));
+            if busy.contains(&id){o.insert("status".into(),json!("active"));}
+        }
+    }
+    let owned_total=owned.len();
+    let known:Vec<(String,String)>=owned.iter().filter_map(|s|{
+        let r=s["agent_ref"].as_str().unwrap_or("");
+        if r.is_empty(){None}else{Some((s["agent"].as_str().unwrap_or("").to_string(),r.to_string()))}
+    }).collect();
+    let scan_depth=(offset+limit+10).min(1000);
+    let mut discovered=if agent=="atlas"{Vec::new()}
+        else if agent.is_empty(){phase3::discover_all(scan_depth)}
+        else{phase3::discover(&agent,scan_depth)};
+    discovered.retain(|d|!known.contains(&(
+        d["agent"].as_str().unwrap_or("").to_string(),
+        d["id"].as_str().unwrap_or("").to_string())));
+    for d in discovered.iter_mut(){
+        if let Some(o)=d.as_object_mut(){
+            let updated=o["updated_at"].as_i64().unwrap_or(0);
+            o.insert("activity_at".into(),json!(updated));
+            o.insert("history".into(),json!(true));
+        }
+    }
+    let discovered_total=discovered.len();
+    let mut merged=owned;
+    merged.extend(discovered);
+    merged.sort_by(|a,b|{
+        b["activity_at"].as_i64().unwrap_or(0).cmp(&a["activity_at"].as_i64().unwrap_or(0))
+            .then_with(||b["id"].as_str().unwrap_or("").cmp(a["id"].as_str().unwrap_or("")))
+    });
+    let total=owned_total+discovered_total;
+    let page:Vec<Value>=merged.into_iter().skip(offset as usize).take(limit as usize).collect();
+    let mut r=cached(&h,json!({"sessions":page,"busy":phase3::busy_ids(),"discovered":discovered_total,"discovery_error":"","has_more":offset+limit<(total as i64),"limit":limit,"offset":offset,"owned":owned_total,"stale":false,"total":total}),2,vec![]);
+    r.headers_mut().insert(header::CACHE_CONTROL,"private, max-age=2, stale-while-revalidate=30".parse().unwrap());
+    r
+}
 async fn settings_get(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}Json(json!({"settings":phase3::merged_settings(&app.cfg)})).into_response()}
 async fn notifications_get(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}let notes=rows_json(&app.cfg,"SELECT * FROM chat_notification ORDER BY ts DESC LIMIT 200");let unread=notes.iter().filter(|n|n["read"].as_i64().unwrap_or(0)==0).count();Json(json!({"notifications":notes,"unread":unread})).into_response()}
 async fn folders_get(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}let home=envs("HOME","/root");let owner=phase3::owner_of(&app,&h);let mut recents:Vec<Value>=rows_json(&app.cfg,&format!("SELECT path FROM chat_recent_folder WHERE owner='{}' ORDER BY used_at DESC LIMIT 20",owner.replace('\'',""))).iter().map(|r|json!({"path":r["path"],"name":r["path"].as_str().unwrap_or("").rsplit('/').next().unwrap_or(""),"display":r["path"].as_str().unwrap_or("").replacen(&home,"~",1)})).collect();if recents.is_empty(){recents=rows_json(&app.cfg,"SELECT path FROM chat_recent_folder ORDER BY ts DESC LIMIT 20").iter().map(|r|json!({"path":r["path"],"name":r["path"].as_str().unwrap_or("").rsplit('/').next().unwrap_or(""),"display":r["path"].as_str().unwrap_or("").replacen(&home,"~",1)})).collect();}let project=format!("{}/project",home);let default=recents.first().and_then(|r|r["path"].as_str().map(|x|x.to_string())).unwrap_or_else(||if FsPath::new(&project).is_dir(){project}else{home.clone()});Json(json!({"username":envs("USER","root"),"home":home,"default":default,"recents":recents})).into_response()}
@@ -236,7 +302,62 @@ async fn agents_get(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>
 
 pub(crate) fn uid()->String{let mut b=[0u8;8];OsRng.fill_bytes(&mut b);hex(&b)}
 async fn session_create(State(app):State<App>,h:HeaderMap,ci:ConnectInfo<SocketAddr>,Json(b):Json<Value>)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}if let Err(r)=require_csrf(&app,&h){return r;}let agent=b["agent"].as_str().unwrap_or("");if !["atlas","claude","codex","hermes","opencode","pi"].contains(&agent){return err(400,&format!("unknown agent {:?} (expected one of: atlas, claude, codex, hermes, opencode, pi)",agent));}let id=uid();let ts=now();let owner=phase3::owner_of(&app,&h);let home=envs("HOME","/root");let cwd_in=b["cwd"].as_str().unwrap_or("");let cwd=if cwd_in.trim().is_empty(){let project=format!("{}/project",home);if FsPath::new(&project).is_dir(){project}else{home}}else{cwd_in.to_string()};let title_in=b["title"].as_str().unwrap_or("");let title=if title_in.is_empty(){format!("{} session",agent)}else{title_in.to_string()};let mode_in=b["permission_mode"].as_str().unwrap_or("");let mode=if mode_in.is_empty(){"approve_for_me"}else{mode_in};let model=b["model"].as_str().unwrap_or("");let effort=b["effort"].as_str().unwrap_or("");let x=conn(&app.cfg);phase3::ensure_schema(&app.cfg);let _=x.execute("INSERT INTO chat_session(id,agent,title,model,cwd,status,created_at,updated_at,permission_mode,effort,owner) VALUES(?,?,?,?,?,'idle',?,?,?,?,?)",params![id,agent,title,model,cwd,ts,ts,mode,effort,owner]);let _=x.execute("INSERT INTO chat_recent_folder(owner,path,ts,used_at) VALUES(?,?,?,?) ON CONFLICT(owner,path) DO UPDATE SET ts=excluded.ts,used_at=excluded.used_at",params![owner,cwd,ts,ts]);Json(json!({"session":{"id":id,"agent":agent,"title":title,"model":model,"cwd":cwd,"status":"idle","agent_ref":"","turn_id":"","permission_mode":mode,"effort":effort,"created_at":ts,"updated_at":ts}})).into_response()}
-async fn session_detail(State(app):State<App>,Path(sid):Path<String>,h:HeaderMap,ci:ConnectInfo<SocketAddr>)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}let safe=sid.replace('\'',"");let rows=rows_json(&app.cfg,&format!("SELECT * FROM chat_session WHERE id='{}'",safe));let Some(mut sess)=rows.into_iter().next()else{return err(404,"unknown session")};let msgs=rows_json(&app.cfg,&format!("SELECT * FROM chat_message WHERE session_id='{}' ORDER BY ts LIMIT 400",safe));let events=rows_json(&app.cfg,&format!("SELECT * FROM chat_event WHERE session_id='{}' ORDER BY seq LIMIT 1000",safe));if let Some(o)=sess.as_object_mut(){o.remove("owner");o.remove("archived");}if phase3::is_busy(&sid){if let Some(o)=sess.as_object_mut(){o.insert("status".into(),json!("active"));}}cached(&h,json!({"session":sess,"messages":msgs,"events":events,"queued":phase3::queued_count(&sid)}),0,vec![])}
+async fn session_detail(State(app):State<App>,Path(sid):Path<String>,h:HeaderMap,ci:ConnectInfo<SocketAddr>,uri:Uri)->Response{
+    let ip=client_ip(&h,&peer(ci));
+    if let Err(r)=require(&app,&h,&ip){return r;}
+    phase3::ensure_schema(&app.cfg);
+    let agent=query_param(&uri,"agent");
+    if !agent.is_empty() && !phase3::RUNNABLE.contains(&agent.as_str()){
+        return err(400,&format!("unknown agent {agent:?}"));
+    }
+    if sid.len()>256{return err(404,"unknown session");}
+    let owner=phase3::owner_of(&app,&h);
+    // Owned row by id, or by native agent_ref: tabs persisted while the
+    // list was showing discovered ids must still open the adopted chat.
+    let owned_id=phase3::session_row(&app.cfg,&sid)
+        .map(|_|sid.clone())
+        .or_else(||{
+            let x=conn(&app.cfg);
+            x.query_row(
+                "SELECT id FROM chat_session WHERE agent_ref=? AND (?='' OR agent=?) ORDER BY updated_at DESC LIMIT 1",
+                params![sid,agent,agent],|r|r.get::<_,String>(0)).ok()
+        });
+    if let Some(owned_id)=owned_id{
+        if let Some(mut sess)=phase3::session_row(&app.cfg,&owned_id){
+            if phase3::is_owner(&app.cfg,sess["owner"].as_str().unwrap_or(""),&owner){
+                let msgs=rows_json(&app.cfg,&format!("SELECT * FROM chat_message WHERE session_id='{}' ORDER BY ts LIMIT 400",owned_id.replace('\'',"")));
+                let events=rows_json(&app.cfg,&format!("SELECT * FROM chat_event WHERE session_id='{}' ORDER BY seq LIMIT 1000",owned_id.replace('\'',"")));
+                if let Some(o)=sess.as_object_mut(){
+                    o.remove("owner");
+                    o.remove("archived");
+                    o.insert("source".into(),json!("owned"));
+                }
+                if phase3::is_busy(&owned_id){
+                    if let Some(o)=sess.as_object_mut(){o.insert("status".into(),json!("active"));}
+                }
+                return cached(&h,json!({"session":sess,"messages":msgs,"events":events,"queued":phase3::queued_count(&owned_id)}),0,vec![]);
+            }
+        }
+    }
+    // Not one of ours: read it as a discovered harness transcript, the
+    // Python contract the frontend relies on (agent always passed).
+    if phase3::HARNESS.contains(&agent.as_str()){
+        let hist=phase3::read_history(&agent,&sid);
+        if !hist.is_empty(){
+            let meta=phase3::discover(&agent,1000).into_iter()
+                .find(|d|d["id"].as_str()==Some(sid.as_str()));
+            let title=meta.as_ref().and_then(|d|d["title"].as_str()).unwrap_or("").to_string();
+            let cwd=meta.as_ref().and_then(|d|d["cwd"].as_str()).unwrap_or("").to_string();
+            let updated=meta.as_ref().and_then(|d|d["updated_at"].as_i64()).unwrap_or(0);
+            return cached(&h,json!({
+                "session":{"id":sid,"agent":agent,"title":title,"model":"","cwd":cwd,
+                           "status":"done","source":"history","history":true,
+                           "resumable":true,"updated_at":updated,"activity_at":updated},
+                "messages":hist,"events":[],"queued":0}),0,vec![]);
+        }
+    }
+    err(404,"unknown session")
+}
 async fn session_message(State(app):State<App>,Path(sid):Path<String>,h:HeaderMap,ci:ConnectInfo<SocketAddr>,Json(b):Json<Value>)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}if let Err(r)=require_csrf(&app,&h){return r;}let owner=phase3::owner_of(&app,&h);match phase3::dispatch_message(&app.cfg,&sid,&b,&owner){Ok(v)=>Json(v).into_response(),Err((code,msg))=>err(code,&msg)}}
 async fn session_cancel(State(app):State<App>,Path(sid):Path<String>,h:HeaderMap,ci:ConnectInfo<SocketAddr>)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}if let Err(r)=require_csrf(&app,&h){return r;}let _=phase3::cancel_turn(&app.cfg,&sid).await;let _=conn(&app.cfg).execute("UPDATE chat_session SET status='done',updated_at=? WHERE id=?",params![now(),sid]);Json(json!({"ok":true})).into_response()}
 async fn session_delete(State(app):State<App>,Path(sid):Path<String>,h:HeaderMap,ci:ConnectInfo<SocketAddr>)->Response{let ip=client_ip(&h,&peer(ci));if let Err(r)=require(&app,&h,&ip){return r;}if let Err(r)=require_csrf(&app,&h){return r;}let _=phase3::cancel_and_wait(&app.cfg,&sid,5).await;phase3::forget_session(&app.cfg,&sid).await;let x=conn(&app.cfg);let _=x.execute("DELETE FROM chat_message WHERE session_id=?",params![sid]);let _=x.execute("DELETE FROM chat_event WHERE session_id=?",params![sid]);let _=x.execute("DELETE FROM chat_session WHERE id=?",params![sid]);Json(json!({"ok":true})).into_response()}

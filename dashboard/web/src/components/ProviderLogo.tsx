@@ -2,7 +2,7 @@
    (same set Overview.tsx carries; sources recorded in the onboarding
    front door's src/assets/logos/SOURCES.md). Never recoloured, never
    tinted to the theme — they sit on a plain dark tile as published.
-   Dahl and Inferaft publish no mark we hold, so they get a neutral
+   Dahl, Groq and Inferaft publish no mark we hold, so they get a neutral
    initial tile instead of a fake logo. */
 type Logo = { viewBox: string; paths: { d: string; fill: string }[] };
 const PROVIDER_LOGOS: Record<string, Logo> = {

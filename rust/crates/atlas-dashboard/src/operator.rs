@@ -771,7 +771,7 @@ fn dynamic_tier(c: &Cfg, sp: &Spec, args: &Value) -> i64 {
 }
 const MANAGED_KEYS: &[&str] = &[
     "LISTEN_HOST", "LISTEN_PORT", "ATLAS_OPENROUTER_MODEL", "ATLAS_NV_MODEL",
-    "ATLAS_KILO_MODEL", "ATLAS_DAHL_MODEL", "ATLAS_INFERAFT_MODEL",
+    "ATLAS_KILO_MODEL", "ATLAS_GROQ_MODEL", "ATLAS_DAHL_MODEL", "ATLAS_INFERAFT_MODEL",
     "ATLAS_OPENAI_MODEL", "ATLAS_ANTHROPIC_MODEL", "ATLAS_GOOGLE_MODEL",
     "ATLAS_XAI_MODEL", "ATLAS_DEEPSEEK_MODEL", "ATLAS_ZAI_MODEL",
     "ATLAS_MOONSHOT_MODEL", "ATLAS_MINIMAX_MODEL", "ATLAS_ALIBABA_MODEL",
@@ -1350,7 +1350,9 @@ async fn handler(ctx: &ToolCtx, sp: &Spec, args: &Value) -> Result<Value, String
                 .map(|m| json!({
                     "id": m["id"], "name": m["name"],
                     "context": m["context_length"],
-                    "is_free": phase4::price_of(&m["pricing"]["prompt"]) == Some(0.0),
+                    "is_free": m["raw"]["paid"].as_bool() != Some(true)
+                        && phase4::price_of(&m["pricing"]["prompt"]) == Some(0.0)
+                        && phase4::price_of(&m["pricing"]["completion"]) == Some(0.0),
                     "pricing_known": phase4::price_of(&m["pricing"]["prompt"]).is_some(),
                     "tool_calling": m["raw"]["supported_parameters"].as_array()
                         .map(|a| a.iter().any(|v| v.as_str() == Some("tools"))),

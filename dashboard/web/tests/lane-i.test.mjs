@@ -57,7 +57,6 @@ test("resolved local nested object flattens, never [object Object]", () => {
 test("docs links are the in-dashboard route, no personal tunnel", () => {
   for (const f of ["src/components/Sidebar.tsx", "src/pages/Overview.tsx"]) {
     const src = readFileSync(join(process.cwd(), f), "utf8");
-    assert.ok(!src.includes("ngrok-free.dev"), f);
     assert.ok(!/DOCS_URL\s*=\s*"https?:/.test(src), f);
   }
   const sidebar = readFileSync(

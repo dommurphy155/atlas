@@ -176,7 +176,8 @@ def _final_summary(repo: Path, *, provider: str, model: str,
         f"Dashboard   http://127.0.0.1:{dash_p}",
     ]
     prov_label = {"kilo": "Kilo", "openrouter": "OpenRouter",
-                  "nvidia": "NVIDIA", "dahl": "Dahl", "inferaft": "Inferaft",
+                  "nvidia": "NVIDIA", "groq": "Groq", "dahl": "Dahl",
+                  "inferaft": "Inferaft",
                   "local": "Local model", **_PAID_LABELS}.get(
                       provider, provider.title())
     lines.append(f"Provider    {prov_label}")
@@ -278,6 +279,15 @@ def _cli_picker_section(repo: Path, venv_py: Path) -> list[str]:
     return configured
 
 
+def _key_responsibility_note() -> None:
+    CONSOLE.print("  [dim]We recommend one legitimate key per provider. Atlas also "
+                  "supports multiple free/paid tier provider keys, with "
+                  "rotation and failover, for keys you "
+                  "are authorised to use. You are responsible for how you obtain, "
+                  "manage and use your keys, and for following each provider's "
+                  "terms and limits.[/dim]")
+
+
 def _collect_keys(repo: Path) -> list[str]:
     """Prompt the user for OpenRouter API keys. Returns the full key list.
 
@@ -288,6 +298,7 @@ def _collect_keys(repo: Path) -> list[str]:
     existing = core.read_keys(target)
 
     _section("API KEYS")
+    _key_responsibility_note()
     if existing:
         CONSOLE.print(
             f"  [dim]{len(existing)} key(s) already saved in {target}[/dim]"
@@ -435,33 +446,36 @@ def _verify(repo: Path, expected_keys: int) -> tuple[bool, str]:
 
 
 # Clean separation: FREE — API KEY REQUIRED / FREE — NO API KEY / PAID /
-# LOCAL MODELS. Numbering is stable (1-17) for piped input; the selector
-# collapses the paid group behind "More providers…" on screen.
+# LOCAL MODELS. Numbering is stable (1-18) for piped input; the selector
+# collapses the paid group behind "More providers…" on screen. Dahl and
+# Inferaft sit in PAID: trial/prepaid credits and credits/plan, never
+# permanent free. Groq is free with small limits.
 _PROVIDER_GROUPS = [
     ("FREE — API KEY REQUIRED", "free allowances", [
         ("1", "OpenRouter — 50 req/day per API key", "openrouter"),
         ("2", "NVIDIA — generous free tier · slower", "nvidia"),
-        ("3", "Dahl — signup token grant", "dahl"),
-        ("4", "Inferaft — DeepSeek V4.1 Flash · 5M tok/day", "inferaft"),
+        ("3", "Groq — free · ~10 RPM/100 RPD · small limits", "groq"),
     ]),
     ("FREE — NO API KEY", "free anonymous access", [
-        ("5", "Kilo — 200 req/hour per IP", "kilo"),
+        ("4", "Kilo — 200 req/hour per IP", "kilo"),
     ]),
     ("PAID — BILLED TO YOUR ACCOUNT", "billed to your provider account", [
-        ("6", "OpenAI — GPT models", "openai"),
-        ("7", "Anthropic — Claude models", "anthropic"),
-        ("8", "Google — Gemini models", "google"),
-        ("9", "xAI — Grok models", "xai"),
-        ("10", "DeepSeek — DeepSeek models", "deepseek"),
-        ("11", "Z.ai — GLM models", "zai"),
-        ("12", "Moonshot — Kimi models", "moonshot"),
-        ("13", "MiniMax — MiniMax models", "minimax"),
-        ("14", "Alibaba — Qwen models", "alibaba"),
-        ("15", "Mistral — Mistral models", "mistral"),
-        ("16", "Cohere — Command models", "cohere"),
+        ("5", "Dahl — trial/prepaid credits · $0.02/1M", "dahl"),
+        ("6", "Inferaft — credits/plan required", "inferaft"),
+        ("7", "OpenAI — GPT models", "openai"),
+        ("8", "Anthropic — Claude models", "anthropic"),
+        ("9", "Google — Gemini models", "google"),
+        ("10", "xAI — Grok models", "xai"),
+        ("11", "DeepSeek — DeepSeek models", "deepseek"),
+        ("12", "Z.ai — GLM models", "zai"),
+        ("13", "Moonshot — Kimi models", "moonshot"),
+        ("14", "MiniMax — MiniMax models", "minimax"),
+        ("15", "Alibaba — Qwen models", "alibaba"),
+        ("16", "Mistral — Mistral models", "mistral"),
+        ("17", "Cohere — Command models", "cohere"),
     ]),
     ("LOCAL MODELS", "run on your own hardware", [
-        ("17", "Local model — run on your own hardware", "local"),
+        ("18", "Local model — run on your own hardware", "local"),
     ]),
 ]
 _PROVIDER_CHOICES = [
@@ -500,12 +514,12 @@ def _current_provider(repo: Path) -> str | None:
 def _pick_provider(repo: Path | None = None) -> str:
     """Provider selector (first credential step).
 
-    Arrow keys on a TTY, compact numbered list (same 1-17 numbering)
+    Arrow keys on a TTY, compact numbered list (same 1-18 numbering)
     when piped; ``ATLAS_PROVIDER=<slug>`` drives it non-interactively.
     The default is the CURRENT provider — fresh installs default to
     Kilo so a keyless install completes. EOF/Esc keeps that default.
     (The old menu hardcoded Kilo as the prompt default, so a Local
-    user saw 17 in the list but "(5)" in the prompt.)
+    user saw 18 in the list but "(4)" in the prompt.)
     """
     repo = repo or core.repo_root()
     current = _current_provider(repo)
@@ -608,6 +622,7 @@ def _collect_nv_keys(repo: Path) -> list[str]:
     target = core.nv_key_file(repo)
     existing = core.read_keys(target)
     _section("NVIDIA KEYS")
+    _key_responsibility_note()
     if existing:
         CONSOLE.print(f"  [dim]{len(existing)} key(s) already saved in {target}[/dim]")
         try:
@@ -648,11 +663,66 @@ def _save_nv_keys(repo: Path, keys: list[str]) -> tuple[int, int]:
     return added, total
 
 
+def _collect_groq_keys(repo: Path) -> list[str]:
+    """Prompt for Groq API key(s); saved to groq_data/keys.txt."""
+    target = core.groq_key_file(repo)
+    existing = core.read_keys(target)
+    _section("GROQ KEYS")
+    _key_responsibility_note()
+    CONSOLE.print("  Free tier, small limits (approx 10 RPM / 100 RPD / "
+                  "8K TPM / 200K TPD per model): not for huge contexts, "
+                  "preview may change.")
+    CONSOLE.print("  [dim]Create a key at console.groq.com/keys[/dim]")
+    if existing:
+        CONSOLE.print(f"  [dim]{len(existing)} key(s) already saved in {target}[/dim]")
+        try:
+            if not Confirm.ask("Add more keys?", default=False):
+                return existing
+        except (EOFError, KeyboardInterrupt):
+            return existing
+    keys = list(existing)
+    while True:
+        try:
+            key = Prompt.ask("Groq API key", default="", password=True).strip()
+        except (EOFError, KeyboardInterrupt):
+            key = ""
+        if not key:
+            break
+        if key in keys:
+            CONSOLE.print("  [yellow]already saved[/yellow]")
+            continue
+        if not key.startswith("gsk_"):
+            CONSOLE.print(
+                "  [yellow]⚠ warning: does not look like a Groq key "
+                "(expected 'gsk_' prefix) — saving anyway[/yellow]"
+            )
+        keys.append(key)
+        CONSOLE.print("  [green]✓ Key saved[/green]")
+        try:
+            if not Confirm.ask("Add another API key?", default=False):
+                break
+        except (EOFError, KeyboardInterrupt):
+            break
+    return keys
+
+
+def _save_groq_keys(repo: Path, keys: list[str]) -> tuple[int, int]:
+    target = core.groq_key_file(repo)
+    added = core.append_keys(target, keys)
+    total = len(core.read_keys(target))
+    return added, total
+
+
 def _collect_dahl_keys(repo: Path) -> list[str]:
     """Prompt for Dahl API key(s); saved to dahl_data/keys.txt."""
     target = core.dahl_key_file(repo)
     existing = core.read_keys(target)
-    _section("DAHL KEYS")
+    _section("DAHL KEYS — PAID CREDITS")
+    _key_responsibility_note()
+    CONSOLE.print("  [red]PAID[/red] trial/prepaid credits, not permanent "
+                  "free: $0.02/1M prepaid, 100M one-time signup grant on "
+                  "the key; free signup/guest keys expire after 7 days "
+                  "without a request unless topped up.")
     if existing:
         CONSOLE.print(f"  [dim]{len(existing)} key(s) already saved in {target}[/dim]")
         try:
@@ -697,7 +767,11 @@ def _collect_inferaft_keys(repo: Path) -> list[str]:
     """Prompt for Inferaft API key(s); saved to inferaft_data/keys.txt."""
     target = core.inferaft_key_file(repo)
     existing = core.read_keys(target)
-    _section("INFERAFT KEYS")
+    _section("INFERAFT KEYS — PAID CREDITS/PLAN")
+    _key_responsibility_note()
+    CONSOLE.print("  [red]PAID[/red] credits or plan required: free daily "
+                  "text tokens ended 2026-12-30; use prepaid credits, "
+                  "a plan or a pass.")
     if existing:
         CONSOLE.print(f"  [dim]{len(existing)} key(s) already saved in {target}[/dim]")
         try:
@@ -740,6 +814,7 @@ def _collect_paid_keys(repo: Path, provider: str) -> list[str]:
     target = core.provider_key_file(repo, provider)
     existing = core.read_keys(target)
     _section(f"{label.upper()} KEYS — PAID TIER")
+    _key_responsibility_note()
     CONSOLE.print("  [red]PAID TIER[/red] — usage is billed to your "
                   f"{label} account.")
     if existing:
@@ -1218,6 +1293,18 @@ def run_wizard(repo: Path, venv_py: Path) -> int:
         selected_model = _pick_kilo_model(repo)
         CONSOLE.print(f"  [green]✓ Kilo selected[/green] — model "
                       f"[bold]{selected_model}[/bold], no API key needed.")
+    elif provider == "groq":
+        groq_keys = _collect_groq_keys(repo)
+        if not groq_keys:
+            CONSOLE.print("\n[red]✘ No keys provided — cannot start the proxy "
+                          "without Groq keys.[/red]")
+            CONSOLE.print("  Re-run the installer and enter at least one key "
+                          "(console.groq.com/keys).")
+            return 1
+        _added, _total = _save_groq_keys(repo, groq_keys)
+        CONSOLE.print(f"  [dim]Add more keys anytime: {core.groq_key_file(repo)}[/dim]")
+        expected_keys = len(groq_keys)
+        key_path = core.groq_key_file(repo)
     elif provider == "dahl":
         # OpenRouter-style: collect keys, use registry default model,
         # change model later with `atlas switch --dahl`. No Kilo fallback
@@ -1349,7 +1436,7 @@ def main() -> int:
         print()
         print("Usage:  python -m setup.wizard")
         print()
-        print("Flow: bootstrap -> choose provider (OpenRouter/NVIDIA/Dahl/Kilo) -> "
+        print("Flow: bootstrap -> choose provider (OpenRouter/NVIDIA/Groq/Kilo/Dahl/Inferaft/paid/local) -> "
               "start proxy -> verify -> exit.")
         print("Run interactively; no arguments required.")
         return 0

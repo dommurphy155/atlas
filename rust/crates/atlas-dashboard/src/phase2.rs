@@ -76,7 +76,7 @@ macro_rules! guard {
 }
 fn jresp(v: Value) -> Response { Json(v).into_response() }
 fn s(v: &Value) -> String { v.as_str().unwrap_or("").to_string() }
-fn fnum(v: &Value) -> f64 { v.as_f64().unwrap_or(0.0) }
+fn fnum(v: &Value) -> f64 { v.as_f64().or_else(|| v.as_str().and_then(|x| x.parse().ok())).unwrap_or(0.0) }
 fn inum(v: &Value) -> i64 { v.as_i64().unwrap_or_else(|| v.as_f64().unwrap_or(0.0) as i64) }
 fn round1(x: f64) -> f64 { (x * 10.0).round() / 10.0 }
 fn round2(x: f64) -> f64 { (x * 100.0).round() / 100.0 }
@@ -280,9 +280,10 @@ struct Prov {
 const PROVIDERS: &[Prov] = &[
     Prov{name:"openrouter",label:"OpenRouter",menu_desc:"50 requests per day, per API key.",desc:"",cat:"free",tier:"free",behavior:"openrouter",requires:true,prefix:"sk-",def_model:"nvidia/nemotron-3-ultra-550b-a55b:free",model_env:"ATLAS_OPENROUTER_MODEL",key_rel:"openrouter_data/openroute_keys.txt",key_env:"ATLAS_OPENROUTER_KEYS_FILE",base_url:"https://openrouter.ai/api/v1",base_env:"ATLAS_OPENROUTER_BASE_URL"},
     Prov{name:"nvidia",label:"NVIDIA",menu_desc:"Generous free usage and capable models, but slower response times.",desc:"",cat:"free",tier:"free",behavior:"nvidia",requires:true,prefix:"nvapi-",def_model:"nvidia/llama-3.3-70b-instruct",model_env:"ATLAS_NV_MODEL",key_rel:"nvda_data/keys.txt",key_env:"ATLAS_NV_KEYS_FILE",base_url:"https://integrate.api.nvidia.com/v1",base_env:"ATLAS_NV_BASE_URL"},
-    Prov{name:"dahl",label:"Dahl",menu_desc:"DeepSeek, GLM and MiniMax on a signup token grant.",desc:"",cat:"free",tier:"free",behavior:"openrouter",requires:true,prefix:"dahl_",def_model:"deepseek-ai/DeepSeek-V4-Flash-0731",model_env:"ATLAS_DAHL_MODEL",key_rel:"dahl_data/keys.txt",key_env:"ATLAS_DAHL_KEYS_FILE",base_url:"https://inference.dahl.global/v1",base_env:"ATLAS_DAHL_BASE_URL"},
-    Prov{name:"inferaft",label:"Inferaft",menu_desc:"DeepSeek V4.1 Flash, 5M free tokens per day.",desc:"",cat:"free",tier:"free",behavior:"openrouter",requires:true,prefix:"rl_",def_model:"deepseek-v4.1-flash",model_env:"ATLAS_INFERAFT_MODEL",key_rel:"inferaft_data/keys.txt",key_env:"ATLAS_INFERAFT_KEYS_FILE",base_url:"https://inferaft.com/v1",base_env:"ATLAS_INFERAFT_BASE_URL"},
+    Prov{name:"groq",label:"Groq",menu_desc:"Free tier, small limits: GPT-OSS 120B/20B and Qwen3.8 27B, roughly 10 RPM, 100 RPD, 8K TPM and 200K TPD per model. Not for huge contexts; preview models and limits may change. Free key from console.groq.com/keys.",desc:"Free tier, small limits: GPT-OSS 120B/20B and Qwen3.8 27B, roughly 10 RPM, 100 RPD, 8K TPM and 200K TPD per model. Not for huge contexts; preview models and limits may change. Free key from console.groq.com/keys.",cat:"free",tier:"free",behavior:"openrouter",requires:true,prefix:"gsk_",def_model:"openai/gpt-oss-120b",model_env:"ATLAS_GROQ_MODEL",key_rel:"groq_data/keys.txt",key_env:"ATLAS_GROQ_KEYS_FILE",base_url:"https://api.groq.com/openai/v1",base_env:"ATLAS_GROQ_BASE_URL"},
     Prov{name:"kilo",label:"Kilo",menu_desc:"200 requests per hour, per IP.",desc:"",cat:"no_api_key",tier:"no_api_key",behavior:"kilo",requires:false,prefix:"",def_model:"kilo-auto/free",model_env:"ATLAS_KILO_MODEL",key_rel:"kilo_data/keys.txt",key_env:"",base_url:"https://ai-gateway.kilo.ai/api/v1",base_env:"ATLAS_KILO_BASE_URL"},
+    Prov{name:"inferaft",label:"Inferaft",menu_desc:"Credits / plan required: DeepSeek V4.1 Flash. Free daily text tokens ended 2026-12-30; prepaid credits, a plan or a pass is required.",desc:"Credits / plan required: DeepSeek V4.1 Flash. Free daily text tokens ended 2026-12-30; prepaid credits, a plan or a pass is required.",cat:"paid",tier:"paid",behavior:"paid",requires:true,prefix:"rl_",def_model:"deepseek-v4.1-flash",model_env:"ATLAS_INFERAFT_MODEL",key_rel:"inferaft_data/keys.txt",key_env:"ATLAS_INFERAFT_KEYS_FILE",base_url:"https://inferaft.com/v1",base_env:"ATLAS_INFERAFT_BASE_URL"},
+    Prov{name:"dahl",label:"Dahl",menu_desc:"Trial credits / prepaid: DeepSeek, GLM and MiniMax. $0.02 per 1M tokens prepaid; 100M one-time signup grant allocated to your key. Free signup/guest keys expire after 7 days without a request unless topped up. Decentralised operators; paid traffic gets priority, so expect 429s at capacity.",desc:"Trial credits / prepaid: DeepSeek, GLM and MiniMax. $0.02 per 1M tokens prepaid; 100M one-time signup grant allocated to your key. Free signup/guest keys expire after 7 days without a request unless topped up. Decentralised operators; paid traffic gets priority, so expect 429s at capacity.",cat:"paid",tier:"paid",behavior:"paid",requires:true,prefix:"dahl_",def_model:"deepseek-ai/DeepSeek-V4-Flash-0731",model_env:"ATLAS_DAHL_MODEL",key_rel:"dahl_data/keys.txt",key_env:"ATLAS_DAHL_KEYS_FILE",base_url:"https://inference.dahl.global/v1",base_env:"ATLAS_DAHL_BASE_URL"},
     Prov{name:"openai",label:"OpenAI",menu_desc:"GPT models — PAID, billed to your OpenAI account.",desc:"GPT models — PAID, billed to your OpenAI account.",cat:"paid",tier:"paid",behavior:"paid",requires:true,prefix:"sk-",def_model:"gpt-6.2-sol",model_env:"ATLAS_OPENAI_MODEL",key_rel:"openai_data/keys.txt",key_env:"ATLAS_OPENAI_KEYS_FILE",base_url:"https://api.openai.com/v1",base_env:"ATLAS_OPENAI_BASE_URL"},
     Prov{name:"anthropic",label:"Anthropic",menu_desc:"Claude models — PAID, billed to your Anthropic account.",desc:"Claude models — PAID, billed to your Anthropic account.",cat:"paid",tier:"paid",behavior:"paid",requires:true,prefix:"sk-ant-",def_model:"claude-sonnet-5-6",model_env:"ATLAS_ANTHROPIC_MODEL",key_rel:"anthropic_data/keys.txt",key_env:"ATLAS_ANTHROPIC_KEYS_FILE",base_url:"https://api.anthropic.com/v1",base_env:"ATLAS_ANTHROPIC_BASE_URL"},
     Prov{name:"google",label:"Google",menu_desc:"Gemini models — PAID beyond any Google free quota.",desc:"Gemini models — PAID beyond any Google free quota.",cat:"paid",tier:"paid",behavior:"paid",requires:true,prefix:"",def_model:"gemini-3.8-flash",model_env:"ATLAS_GOOGLE_MODEL",key_rel:"google_data/keys.txt",key_env:"ATLAS_GOOGLE_KEYS_FILE",base_url:"https://generativelanguage.googleapis.com/v1beta/openai",base_env:"ATLAS_GOOGLE_BASE_URL"},
@@ -1470,7 +1471,7 @@ async fn config_get(State(app): State<App>, h: HeaderMap, ci: ConnectInfo<Socket
 }
 const MANAGED_KEYS: &[&str] = &[
     "LISTEN_HOST","LISTEN_PORT","ATLAS_OPENROUTER_MODEL","ATLAS_NV_MODEL","ATLAS_KILO_MODEL",
-    "ATLAS_DAHL_MODEL","ATLAS_INFERAFT_MODEL","ATLAS_OPENAI_MODEL","ATLAS_ANTHROPIC_MODEL",
+    "ATLAS_GROQ_MODEL","ATLAS_DAHL_MODEL","ATLAS_INFERAFT_MODEL","ATLAS_OPENAI_MODEL","ATLAS_ANTHROPIC_MODEL",
     "ATLAS_GOOGLE_MODEL","ATLAS_XAI_MODEL","ATLAS_DEEPSEEK_MODEL","ATLAS_ZAI_MODEL",
     "ATLAS_MOONSHOT_MODEL","ATLAS_MINIMAX_MODEL","ATLAS_ALIBABA_MODEL","ATLAS_MISTRAL_MODEL",
     "ATLAS_COHERE_MODEL","FORCE_DEFAULT_MODEL","MAX_RETRIES","MAX_CONCURRENT_PER_KEY",
@@ -1553,7 +1554,10 @@ fn serialise_model(m: &Value) -> Value {
         .map(|a| a.iter().map(|x| s(x).to_lowercase()).collect()).unwrap_or_default();
     let prompt_price = fnum(&pricing["prompt"]);
     let completion_price = fnum(&pricing["completion"]);
-    let paid = raw["paid"].as_bool().unwrap_or(false);
+    // Inferaft/Dahl are credits/prepaid lanes now: never free, even
+    // if a pre-regrouping catalogue cache still says zero pricing.
+    let paid = raw["paid"].as_bool().unwrap_or(false)
+        || matches!(s(&m["provider"]).as_str(), "inferaft" | "dahl");
     let tasks: Vec<String> = m["tasks"].as_array()
         .map(|a| a.iter().map(|x| s(x)).filter(|t| t != "conversational").collect())
         .unwrap_or_default();
@@ -1697,14 +1701,19 @@ fn parse_dahl(item: &Value) -> Value {
         if !tasks.iter().any(|x| x == extra) { tasks.push(extra.into()); }
     }
     tasks.sort();
+    let mut raw = item.clone();
+    raw["paid"] = json!(true);
+    raw["billing"] = json!("trial_credits_prepaid");
     json!({"id": mid,
         "name": mid.split('/').nth(1).unwrap_or(&mid).to_string(),
         "provider": "dahl",
-        "pricing": {"prompt": "0", "completion": "0"},
+        // Official prepaid rate $0.02/1M tokens, per-token pricing.
+        // Trial signup grant does not make this a free lane.
+        "pricing": {"prompt": "0.00000002", "completion": "0.00000002"},
         "context_length": ctx,
         "modalities": ["text"], "output_modalities": ["text"],
         "tasks": tasks, "architecture": "", "benchmarks": {},
-        "score_hint": 0.0, "raw": item})
+        "score_hint": 0.0, "raw": raw})
 }
 fn parse_nvidia(item: &Value) -> Value {
     let mid = s(&item["id"]);
@@ -1778,14 +1787,41 @@ fn parse_paid(item: &Value, slug: &str) -> Option<Value> {
         "architecture": "", "benchmarks": {}, "score_hint": 0.0, "raw": raw}))
 }
 fn inferaft_catalogue() -> Vec<Value> {
+    // Credits/plan lane since free daily text tokens ended
+    // 2026-12-30: no zero pricing, raw.paid set, so free-only
+    // filters and Auto-Free never pick it up.
     vec![json!({"id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash",
         "provider": "inferaft",
-        "pricing": {"prompt": "0", "completion": "0"},
+        "pricing": {},
         "context_length": 1_000_000,
         "modalities": ["text"], "output_modalities": ["text"],
         "tasks": ["coding", "conversational", "reasoning"],
         "architecture": "", "benchmarks": {}, "score_hint": 0.0,
-        "raw": {"id": "deepseek-v4.1-flash", "free_daily_tokens": 5_000_000}})]
+        "raw": {"id": "deepseek-v4.1-flash", "paid": true,
+                "billing": "credits_or_plan_required",
+                "supported_parameters": ["tools", "temperature", "max_tokens"]}})]
+}
+fn groq_catalogue() -> Vec<Value> {
+    // Curated Groq free lane (static like Inferaft, so the picker
+    // works before a key exists and never lists paid/preview rows
+    // from the live /models feed). Free limits are small, roughly
+    // 10 RPM / 100 RPD / 8K TPM / 200K TPD per model: not for huge
+    // contexts, and preview models/limits may change.
+    let limits = json!({"rpm": 10, "rpd": 100, "tpm": 8000, "tpd": 200000});
+    [("openai/gpt-oss-120b", "GPT-OSS 120B"),
+     ("openai/gpt-oss-20b", "GPT-OSS 20B"),
+     ("qwen/qwen3.8-27b", "Qwen3.8 27B")].iter().map(|(id, name)| {
+        json!({"id": id, "name": name, "provider": "groq",
+            "pricing": {"prompt": "0", "completion": "0"},
+            "context_length": 0,
+            "modalities": ["text"], "output_modalities": ["text"],
+            "tasks": ["coding", "conversational", "reasoning"],
+            "architecture": "", "benchmarks": {}, "score_hint": 0.0,
+            "raw": {"id": id, "free_tier": true, "preview": true,
+                    "free_limits": limits,
+                    "key_url": "https://console.groq.com/keys",
+                    "supported_parameters": ["tools", "temperature", "max_tokens"]}})
+    }).collect()
 }
 /// Brain-lane catalogue refresh: fetch + filter + rank + save cache
 /// when the on-disk cache is stale/missing (or forced). Returns the
@@ -1794,15 +1830,17 @@ fn inferaft_catalogue() -> Vec<Value> {
 /// as a single PAID entry, exactly like models.paid_models.
 pub(crate) fn refresh_catalogue(app: &App, slug: &str, force: bool) -> Option<Vec<Value>> {
     let p = prov(slug)?;
+    // Static catalogues first: a pre-regrouping cache must not keep
+    // serving Inferaft as zero-priced/free.
+    if p.name == "inferaft" || p.name == "groq" {
+        let models = if p.name == "groq" { groq_catalogue() } else { inferaft_catalogue() };
+        save_catalogue_cache(app, p.name, &models);
+        return Some(models);
+    }
     if !force {
         if let Some(cached) = catalogue_cache(app, p.name) {
             return Some(cached);
         }
-    }
-    if p.name == "inferaft" {
-        let models = inferaft_catalogue();
-        save_catalogue_cache(app, p.name, &models);
-        return Some(models);
     }
     match fetch_catalogue(app, p) {
         Ok(mut fetched) => {
@@ -1836,10 +1874,13 @@ pub(crate) fn refresh_catalogue(app: &App, slug: &str, force: bool) -> Option<Ve
 fn fetch_catalogue(app: &App, p: &Prov) -> Result<Vec<Value>, String> {
     // Live fetch with per-provider parsers (models.py parity): kilo
     // free inference, dahl context/task union, nvidia slug inference,
-    // paid non-chat filtering + paid flag, inferaft verified lane.
+    // paid non-chat filtering + paid flag, inferaft/groq static lanes.
     let mut models: Vec<Value> = Vec::new();
     if p.name == "inferaft" {
         return Ok(inferaft_catalogue());
+    }
+    if p.name == "groq" {
+        return Ok(groq_catalogue());
     }
     if p.name == "openrouter" {
         let mut by_id: BTreeMap<String, Value> = BTreeMap::new();
@@ -4360,4 +4401,93 @@ pub(crate) fn routes() -> Router<App> {
         .route("/api/chat/search", get(chat_search))
         .route("/api/chat/native-models", get(chat_native_models))
         .route("/api/chat/sessions/{sid}/usage", get(chat_session_usage))
+}
+
+#[cfg(test)]
+mod provider_regroup_tests {
+    use super::*;
+
+    #[test]
+    fn inferaft_and_dahl_are_paid_credits_lanes() {
+        for name in ["inferaft", "dahl"] {
+            let p = prov(name).unwrap();
+            assert_eq!((p.cat, p.tier, p.behavior), ("paid", "paid", "paid"), "{name}");
+            assert!(p.requires);
+        }
+        let inf = prov("inferaft").unwrap();
+        assert_eq!(inf.prefix, "rl_");
+        assert_eq!(inf.key_rel, "inferaft_data/keys.txt");
+        assert_eq!(inf.base_url, "https://inferaft.com/v1");
+        assert_eq!(inf.def_model, "deepseek-v4.1-flash");
+        assert!(inf.menu_desc.contains("Credits / plan required"));
+        assert!(inf.menu_desc.contains("2026-12-30"));
+        let dahl = prov("dahl").unwrap();
+        assert_eq!(dahl.prefix, "dahl_");
+        assert_eq!(dahl.key_rel, "dahl_data/keys.txt");
+        assert_eq!(dahl.base_url, "https://inference.dahl.global/v1");
+        assert_eq!(dahl.def_model, "deepseek-ai/DeepSeek-V4-Flash-0731");
+        assert!(dahl.menu_desc.contains("Trial credits / prepaid"));
+        assert!(dahl.menu_desc.contains("$0.02 per 1M"));
+        assert!(dahl.menu_desc.contains("100M one-time signup grant"));
+        assert!(dahl.menu_desc.contains("expire after 7 days"));
+        // Paid block sits after the free/keyless lanes in picker order.
+        let names: Vec<&str> = PROVIDERS.iter().map(|p| p.name).collect();
+        let pos = |n: &str| names.iter().position(|x| *x == n).unwrap();
+        assert!(pos("groq") < pos("kilo") && pos("kilo") < pos("inferaft"));
+        assert!(pos("dahl") < pos("openai") && pos("cohere") < pos("local"));
+    }
+
+    #[test]
+    fn groq_free_lane_registry_and_catalogue() {
+        let p = prov("groq").unwrap();
+        assert_eq!((p.cat, p.tier), ("free", "free"));
+        assert_eq!(p.prefix, "gsk_");
+        assert_eq!(p.key_rel, "groq_data/keys.txt");
+        assert_eq!(p.key_env, "ATLAS_GROQ_KEYS_FILE");
+        assert_eq!(p.model_env, "ATLAS_GROQ_MODEL");
+        assert_eq!(p.base_url, "https://api.groq.com/openai/v1");
+        assert_eq!(p.def_model, "openai/gpt-oss-120b");
+        assert!(p.menu_desc.contains("console.groq.com/keys"));
+        assert!(p.menu_desc.contains("8K TPM"));
+        let models = groq_catalogue();
+        let ids: Vec<&str> = models.iter().map(|m| m["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]);
+        for m in &models {
+            assert!(chat_usable(m));
+            let ser = serialise_model(m);
+            assert_eq!(ser["is_free"], json!(true));
+            assert_eq!(ser["paid"], json!(false));
+            assert_eq!(ser["tool_calling"], json!(true));
+            assert_eq!(m["raw"]["free_limits"]["tpm"], json!(8000));
+        }
+    }
+
+    #[test]
+    fn inferaft_catalogue_is_never_free() {
+        let models = inferaft_catalogue();
+        assert_eq!(models.len(), 1);
+        assert!(models[0]["raw"].get("free_daily_tokens").is_none());
+        let ser = serialise_model(&models[0]);
+        assert_eq!(ser["is_free"], json!(false));
+        assert_eq!(ser["paid"], json!(true));
+        assert_eq!(ser["pricing_known"], json!(false));
+        // Even a stale zero-priced cache row serialises as paid.
+        let stale = json!({"id": "deepseek-v4.1-flash", "provider": "inferaft",
+            "pricing": {"prompt": "0", "completion": "0"}, "raw": {}});
+        assert_eq!(serialise_model(&stale)["is_free"], json!(false));
+        let stale_dahl = json!({"id": "x", "provider": "dahl",
+            "pricing": {"prompt": "0", "completion": "0"}, "raw": {}});
+        assert_eq!(serialise_model(&stale_dahl)["paid"], json!(true));
+    }
+
+    #[test]
+    fn dahl_catalogue_rows_are_prepaid_not_free() {
+        let row = parse_dahl(&json!({"id": "zai-org/GLM-5.3-Flash"}));
+        assert_eq!(row["raw"]["paid"], json!(true));
+        assert_eq!(row["pricing"]["prompt"], json!("0.00000002"));
+        let ser = serialise_model(&row);
+        assert_eq!(ser["is_free"], json!(false));
+        assert_eq!(ser["paid"], json!(true));
+        assert!(ser["prompt_price"].as_f64().unwrap() > 0.0);
+    }
 }

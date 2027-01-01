@@ -187,6 +187,13 @@ pub(crate) fn ensure_schema(c: &Cfg) {
     // both shapes keep working on one database.
     add_col(&x, "chat_session", "owner", "TEXT NOT NULL DEFAULT ''");
     add_col(&x, "chat_session", "effort", "TEXT NOT NULL DEFAULT ''");
+    // Databases created by the Python dashboard predate these Rust-era
+    // columns. CREATE TABLE IF NOT EXISTS does not migrate them, and a
+    // SELECT naming either column then fails wholesale: the session list
+    // silently lost every owned row and showed only discovered native
+    // ids, which the detail route could not load ("unknown session").
+    add_col(&x, "chat_session", "folder", "TEXT NOT NULL DEFAULT ''");
+    add_col(&x, "chat_session", "archived", "INTEGER NOT NULL DEFAULT 0");
     add_col(&x, "chat_message", "turn_id", "TEXT NOT NULL DEFAULT ''");
     add_col(&x, "chat_recent_folder", "used_at", "INTEGER NOT NULL DEFAULT 0");
     add_col(&x, "chat_recent_folder", "ts", "INTEGER NOT NULL DEFAULT 0");
@@ -5971,6 +5978,37 @@ mod tests {
             )
         );
         assert_eq!(parse_vapid_pem(&vapid_pem(&scalar, &public)), Some(scalar));
+    }
+
+    #[test]
+    fn ensure_schema_migrates_python_chat_session() {
+        // Regression: Python-era DBs lack folder/archived. Without the
+        // migration the Rust session-list SELECT fails and owned chats
+        // vanish behind discovered native ids ("unknown session").
+        let dir = std::env::temp_dir().join(format!("atlas-schema-test-{}", uuid_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = Cfg {
+            port: 0,
+            data: dir.clone(),
+            db: dir.join("atlas.db"),
+            dist: dir.clone(),
+            hosts: vec![],
+            tls: false,
+            root: dir.clone(),
+        };
+        conn(&cfg).execute_batch(
+            "CREATE TABLE chat_session(id TEXT PRIMARY KEY,agent TEXT NOT NULL,title TEXT NOT NULL DEFAULT '',model TEXT NOT NULL DEFAULT '',cwd TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'idle',agent_ref TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,turn_id TEXT NOT NULL DEFAULT '',owner TEXT NOT NULL DEFAULT '',permission_mode TEXT NOT NULL DEFAULT '',effort TEXT NOT NULL DEFAULT '');",
+        ).unwrap();
+        ensure_schema(&cfg);
+        let cols = table_cols(&conn(&cfg), "chat_session");
+        assert!(cols.contains("folder"));
+        assert!(cols.contains("archived"));
+        conn(&cfg).execute(
+            "INSERT INTO chat_session(id,agent,created_at,updated_at,folder,archived) VALUES('s1','claude',1,2,'',0)",
+            [],
+        ).unwrap();
+        assert_eq!(session_row(&cfg, "s1").unwrap()["id"], "s1");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

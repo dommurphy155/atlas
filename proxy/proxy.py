@@ -74,11 +74,11 @@ log = get_logger(__name__)
 def _is_free_tier_model(body: bytes | None, provider: str) -> bool:
     """True when the effective upstream model belongs to the free tier.
 
-    ``free_tier_always`` providers (NVIDIA's worker-capped catalogue, Kilo's
-    per-IP anonymous quota) are always capped. OpenRouter-style providers
-    decide per model: OpenRouter via the ``:free`` suffix, Dahl via its
-    explicit free-tier catalogue. Everything else is paid and must not be
-    capped by FREE_MODEL_MAX_CONCURRENT.
+    ``free_tier_always`` providers (NVIDIA's worker-capped catalogue,
+    Kilo's per-IP anonymous quota, Groq's small free-plan limits) are
+    always capped. OpenRouter decides per model via the ``:free``
+    suffix. Everything else, including Dahl/Inferaft credits lanes,
+    is paid and must not be capped by FREE_MODEL_MAX_CONCURRENT.
     """
     try:
         cfg = get_provider_config(provider)
@@ -142,7 +142,8 @@ def _retry_after_of(resp: Any) -> float | None:
 def _is_capacity_429(status: int, data: bytes | None) -> bool:
     """True for model/shared-pool capacity 429s, not credential faults.
 
-    Dahl returns ``model_concurrency`` when its free lane is full and
+    Dahl returns ``model_concurrency`` when its capacity lane is full
+    (paid traffic gets priority over trial/prepaid credits) and
     OpenRouter reports ``upstream_provider_shared_pool`` for saturated
     free models. Cooling the only key for minutes and instantly retrying
     the same saturated model makes both worse; callers return the 429
@@ -1451,7 +1452,7 @@ class ProxyCore(_StreamForwardMixin):
                         if _delay > 0:
                             await asyncio.sleep(_delay)
                     continue
-                # Dahl free-lane capacity is per model. If Dahl names
+                # Dahl capacity is per model. If Dahl names
                 # other models available now, retry this same request
                 # on the next untried one instead of crashing the
                 # harness turn with a 429 after potentially minutes of

@@ -68,7 +68,7 @@ def test_selector_render_ansi_visible_width():
 
 def test_selector_fallback_summary_and_error_remain():
     out = []
-    answers = iter(["99", "5"])
+    answers = iter(["99", "4"])  # 4 = Kilo
     key = sel.select_provider(
         options(), default_key="kilo", title="PROVIDER",
         input_fn=lambda prompt="": next(answers), output=out.append,
@@ -255,9 +255,9 @@ def test_pty_selector_resize_never_clears_info_above():
 @pytest.mark.skipif(os.name == "nt", reason="PTY test is POSIX-only")
 def test_pty_selector_expanded_menu_windows_on_short_screen():
     # 12-row screen: expand paid list (menu > screen), move, select
-    # Kilo by going home then down x4. Summary + info must survive.
+    # Kilo by going home then down x3 (OpenRouter, NVIDIA, Groq, Kilo). Summary + info must survive.
     screen = _run_pty([b"m", b"\x1b[H", b"\x1b[B", b"\x1b[B",
-                       b"\x1b[B", b"\x1b[B", b"\r"],
+                       b"\x1b[B", b"\r"],
                       cols=80, rows=12)
     text = screen.all_text
     assert "INFO-ABOVE-MENU" in text

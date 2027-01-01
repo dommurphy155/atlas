@@ -180,7 +180,7 @@ async function reqOnce<T>(path: string, opts: RequestInit = {},
     }
 
     if (!res.ok) {
-      // res.statusText is "" under HTTP/2 (ngrok/tunnel), so it can never
+      // res.statusText is "" under HTTP/2 through a tunnel, so it can never
       // be the only fallback — that produced blank error toasts.
       let detail = res.statusText || `Request failed (${res.status})`;
       try {

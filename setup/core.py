@@ -136,6 +136,7 @@ def ensure_data_dirs(repo: Path) -> None:
     base = data_dir(repo)
     (base / "openrouter_data").mkdir(parents=True, exist_ok=True)
     (base / "nvda_data").mkdir(parents=True, exist_ok=True)
+    (base / "groq_data").mkdir(parents=True, exist_ok=True)
     (base / "dahl_data").mkdir(parents=True, exist_ok=True)
     (base / "inferaft_data").mkdir(parents=True, exist_ok=True)
     for _slug in PAID_PROVIDERS:
@@ -147,6 +148,11 @@ def ensure_data_dirs(repo: Path) -> None:
 def nv_key_file(repo: Path) -> Path:
     """NVIDIA key file (nvda_data/keys.txt) under the canonical data dir."""
     return data_dir(repo) / "nvda_data" / "keys.txt"
+
+
+def groq_key_file(repo: Path) -> Path:
+    """Groq key file (groq_data/keys.txt) under the canonical data dir."""
+    return data_dir(repo) / "groq_data" / "keys.txt"
 
 
 def dahl_key_file(repo: Path) -> Path:
@@ -281,7 +287,7 @@ def append_keys(path: Path, new_keys: list[str]) -> int:
     return len(to_add)
 
 
-KEY_PREFIXES = ("sk-", "sk-ant-", "sk-proj-", "sk-openai-", "nvapi-", "dahl_", "rl_", "xai-")
+KEY_PREFIXES = ("sk-", "sk-ant-", "sk-proj-", "sk-openai-", "nvapi-", "gsk_", "dahl_", "rl_", "xai-")
 """Accepted key prefixes, mirroring ``proxy.keypool._KEY_PREFIXES``.
 
 Duplicated rather than imported: ``setup.core`` is stdlib-only and must run
@@ -296,7 +302,7 @@ def key_prefix_ok(key: str) -> bool:
     Mirrors ``proxy.keypool._KEY_PREFIXES`` — the loader that actually decides
     whether a key is usable.  It accepts any ``sk-`` key (OpenRouter's
     ``sk-or-``, plus ``sk-ant-``/``sk-proj-``/``sk-openai-``) and NVIDIA's
-    ``nvapi-`` and Dahl's ``dahl_``.  Requiring ``sk-or-`` here warned on keys the proxy would
+    ``nvapi-``, Groq's ``gsk_`` and Dahl's ``dahl_``.  Requiring ``sk-or-`` here warned on keys the proxy would
     happily load, so the check was a false negative rather than a safeguard.
     """
     return key.startswith(KEY_PREFIXES)

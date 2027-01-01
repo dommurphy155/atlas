@@ -17,7 +17,7 @@ import {
      never touches Atlas routing or restarts the proxy.
    - Atlas routing: one provider+model for every harness through the
      proxy, the same file `atlas switch` and the Models page write.
-     Switching restarts the proxy; undo is offered in-place. */
+     Switching hot-applies in the proxy; undo is offered in-place. */
 type NativeModel = {
   id: string; lane: string; name: string; note: string;
   badges: string[]; context: string;
@@ -125,9 +125,9 @@ export default function ModelPicker({
     setBusy(true);
     try {
       const prev = { provider: activeProvider, model: activeId };
-      await api.switchModel(target.provider, target.model, "");
+      const res = await api.switchModel(target.provider, target.model, "");
       if (nativeActive) onModelChange("");
-      toast(`Switched to ${target.model} — proxy restarted`);
+      toast(`Switched to ${target.model} — ${res.hot_switched ? "hot-applied" : "proxy restarted"}`);
       setUndo(prev.model && prev.model !== target.model ? prev : null);
       setPick(null);
       await load();
@@ -175,7 +175,7 @@ export default function ModelPicker({
                     void doSwitch({ provider: activeProvider, model: pick.id })
                   }
                 >
-                  {busy ? "Switching…" : "Switch & restart proxy"}
+                  {busy ? "Switching…" : "Switch model"}
                 </button>
               </>
             ) : (
@@ -284,7 +284,7 @@ export default function ModelPicker({
               <p className="model-picker-note">
                 Switch {activeProvider} to{" "}
                 <strong className="mono">{pick.id}</strong>? The proxy
-                restarts (in-flight requests drop) and every harness uses
+                hot-applies (in-flight requests keep running) and every harness uses
                 the new model from the next message. You can switch back
                 any time.
               </p>

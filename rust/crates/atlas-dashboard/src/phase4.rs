@@ -723,9 +723,12 @@ impl Cand {
 pub(crate) const PROVIDERS: &[(&str, &str, bool, &str, &str, &str)] = &[
     ("openrouter", "free", true, "sk-", "openrouter_data/openroute_keys.txt", "ATLAS_OPENROUTER_KEYS_FILE"),
     ("nvidia", "free", true, "nvapi-", "nvda_data/keys.txt", "ATLAS_NV_KEYS_FILE"),
-    ("dahl", "free", true, "dahl_", "dahl_data/keys.txt", "ATLAS_DAHL_KEYS_FILE"),
-    ("inferaft", "free", true, "rl_", "inferaft_data/keys.txt", "ATLAS_INFERAFT_KEYS_FILE"),
+    ("groq", "free", true, "gsk_", "groq_data/keys.txt", "ATLAS_GROQ_KEYS_FILE"),
     ("kilo", "no_api_key", false, "", "kilo_data/keys.txt", ""),
+    // Credits/prepaid lanes: paid tier, so Auto-Free stops at the
+    // paid boundary and only consent/Auto-Best allowlist can use them.
+    ("inferaft", "paid", true, "rl_", "inferaft_data/keys.txt", "ATLAS_INFERAFT_KEYS_FILE"),
+    ("dahl", "paid", true, "dahl_", "dahl_data/keys.txt", "ATLAS_DAHL_KEYS_FILE"),
     ("openai", "paid", true, "sk-", "openai_data/keys.txt", "ATLAS_OPENAI_KEYS_FILE"),
     ("anthropic", "paid", true, "sk-ant-", "anthropic_data/keys.txt", "ATLAS_ANTHROPIC_KEYS_FILE"),
     ("google", "paid", true, "", "google_data/keys.txt", "ATLAS_GOOGLE_KEYS_FILE"),
@@ -775,8 +778,13 @@ pub(crate) fn catalogue_items(c: &Cfg, provider: &str) -> Vec<Value> {
     }
     let Ok(text) = std::fs::read_to_string(dir.join(format!("{}_models.json", provider))) else { return vec![] };
     let Ok(Value::Array(mut items)) = serde_json::from_str::<Value>(&text) else { return vec![] };
-    // catalogue(free_only=True) for the free/keyless lanes.
-    if matches!(provider, "openrouter" | "kilo" | "dahl" | "inferaft") {
+    // catalogue(free_only=True) for the free/keyless lanes only.
+    // Inferaft/Dahl are credits/prepaid: mark rows paid so stale
+    // zero-priced caches cannot leak into free-only consumers.
+    if matches!(provider, "inferaft" | "dahl") {
+        for m in items.iter_mut() { m["raw"]["paid"] = json!(true); }
+    }
+    if matches!(provider, "openrouter" | "kilo" | "groq") {
         items.retain(|m| {
             m["raw"]["paid"].as_bool() != Some(true)
                 && price_of(&m["pricing"]["prompt"]).unwrap_or(0.0) == 0.0
@@ -815,15 +823,15 @@ pub(crate) fn local_model(c: &Cfg) -> (String, String) {
     }
     (base, model)
 }
-fn cand_from_item(c: &Cfg, provider: &str, tier: &str, item: &Value, rank: usize) -> Cand {
-    let model = item["id"].as_str().unwrap_or("").to_string();
+fn cost_class_for(tier: &str, item: &Value) -> &'static str {
     let pricing_known = price_of(&item["pricing"]["prompt"]).is_some()
         && price_of(&item["pricing"]["completion"]).is_some();
-    let prompt = if pricing_known { price_of(&item["pricing"]["prompt"]) } else { None };
-    let completion = if pricing_known { price_of(&item["pricing"]["completion"]) } else { None };
-    let cost_class = if tier == "local" {
+    let prompt = price_of(&item["pricing"]["prompt"]);
+    let completion = price_of(&item["pricing"]["completion"]);
+    if tier == "local" {
         "local"
     } else if item["raw"]["paid"].as_bool() == Some(true) || tier == "paid" {
+        // Paid tier wins even over stale zero pricing (Inferaft/Dahl).
         "paid"
     } else if pricing_known && prompt == Some(0.0) && completion == Some(0.0) {
         if tier == "no_api_key" { "keyless" } else { "free" }
@@ -831,7 +839,15 @@ fn cand_from_item(c: &Cfg, provider: &str, tier: &str, item: &Value, rank: usize
         "paid"
     } else {
         "unknown"
-    }.to_string();
+    }
+}
+fn cand_from_item(c: &Cfg, provider: &str, tier: &str, item: &Value, rank: usize) -> Cand {
+    let model = item["id"].as_str().unwrap_or("").to_string();
+    let pricing_known = price_of(&item["pricing"]["prompt"]).is_some()
+        && price_of(&item["pricing"]["completion"]).is_some();
+    let prompt = if pricing_known { price_of(&item["pricing"]["prompt"]) } else { None };
+    let completion = if pricing_known { price_of(&item["pricing"]["completion"]) } else { None };
+    let cost_class = cost_class_for(tier, item).to_string();
     let route = route_state(c, provider, &model);
     let probe_ok = route["probe_ok"].as_i64().unwrap_or(-1);
     let probe_at = route["probe_at"].as_i64().unwrap_or(0);
@@ -1032,10 +1048,12 @@ fn score_key(c: &Cfg, cand: &Cand, lane: &str) -> (i64, i64, i64, i64, i64, i64,
         / (successes + failures).max(1) as f64 * 1000.0) as i64;
     let latency = route["ewma_latency_ms"].as_f64().unwrap_or(0.0);
     let latency_rank = if latency > 0.0 { latency as i64 } else { 4000 };
+    // Free-lane preference only: Inferaft/Dahl are paid boundary
+    // candidates now and rank by policy_class, not this list.
     let order: &[&str] = if lane == "voice" {
-        &["kilo", "inferaft", "dahl", "openrouter", "nvidia", "local"]
+        &["kilo", "groq", "openrouter", "nvidia", "local"]
     } else {
-        &["inferaft", "openrouter", "dahl", "nvidia", "kilo", "local"]
+        &["openrouter", "nvidia", "groq", "kilo", "local"]
     };
     let provider_rank = order.iter().position(|p| *p == cand.provider)
         .unwrap_or(order.len()) as i64;
@@ -1198,6 +1216,8 @@ pub(crate) fn brain_choose_full(c: &Cfg, lane: &str, pin: &str) -> BrainChoiceFu
                     ("local", "local")
                 } else if provider == "kilo" {
                     ("no_api_key", "keyless")
+                } else if matches!(provider.as_str(), "inferaft" | "dahl") {
+                    ("paid", "paid")
                 } else {
                     ("free", "unknown")
                 };
@@ -2820,5 +2840,29 @@ mod tests {
         assert!(validate_settings(&m).is_ok());
         m.insert("atlas_max_steps".into(), json!("101"));
         assert!(validate_settings(&m).is_err());
+    }
+
+    #[test]
+    fn provider_tiers_regrouped_with_groq_free() {
+        let tier = |n: &str| PROVIDERS.iter().find(|p| p.0 == n).map(|p| p.1);
+        assert_eq!(tier("inferaft"), Some("paid"));
+        assert_eq!(tier("dahl"), Some("paid"));
+        assert_eq!(tier("groq"), Some("free"));
+        let groq = PROVIDERS.iter().find(|p| p.0 == "groq").unwrap();
+        assert_eq!((groq.2, groq.3, groq.4, groq.5),
+                   (true, "gsk_", "groq_data/keys.txt", "ATLAS_GROQ_KEYS_FILE"));
+    }
+
+    #[test]
+    fn cost_class_paid_tier_beats_stale_zero_pricing() {
+        let stale_free = json!({"pricing": {"prompt": "0", "completion": "0"}, "raw": {}});
+        // Inferaft/Dahl rows from a pre-regrouping cache: still paid.
+        assert_eq!(cost_class_for("paid", &stale_free), "paid");
+        assert_eq!(cost_class_for("free", &stale_free), "free");
+        let dahl = json!({"pricing": {"prompt": "0.00000002", "completion": "0.00000002"},
+                          "raw": {"paid": true}});
+        assert_eq!(cost_class_for("paid", &dahl), "paid");
+        let unknown = json!({"pricing": {}, "raw": {"paid": true}});
+        assert_eq!(cost_class_for("paid", &unknown), "paid");
     }
 }

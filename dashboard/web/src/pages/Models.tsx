@@ -206,8 +206,8 @@ export default function Models() {
     try {
       const prevProvider = base?.active?.provider || base?.resolved?.provider;
       const prevModel = base?.active?.model || base?.resolved?.default_model;
-      await api.switchModel(pick.provider || provider, pick.id, "");
-      toast(`Switched to ${pick.id} — proxy restarted`);
+      const res = await api.switchModel(pick.provider || provider, pick.id, "");
+      toast(`Switched to ${pick.id} — ${res.hot_switched ? "hot-applied" : "proxy restarted"}`);
       setUndo(
         prevProvider && prevModel && prevModel !== pick.id
           ? { provider: prevProvider, model: prevModel }
@@ -583,14 +583,14 @@ export default function Models() {
                 disabled={busy}
                 onClick={doSwitch}
               >
-                {busy ? "Switching…" : "Switch & restart"}
+                {busy ? "Switching…" : "Switch model"}
               </button>
             </>
           }
         >
           <p className="mdl-modal-note">
             <strong>{pick.provider || provider}</strong> · <strong>{pick.id}</strong> —
-            writes the routing file and restarts the proxy; in-flight requests drop.
+            writes the routing file and hot-applies it; in-flight requests keep running.
           </p>
         </Modal>
       )}

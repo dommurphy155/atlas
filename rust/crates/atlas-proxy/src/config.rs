@@ -223,6 +223,7 @@ impl Config {
             ("openrouter", "FORCE_DEFAULT_MODEL_OR"),
             ("nvidia", "FORCE_DEFAULT_MODEL_NV"),
             ("kilo", "FORCE_DEFAULT_MODEL_KILO"),
+            ("groq", "FORCE_DEFAULT_MODEL_GROQ"),
             ("dahl", "FORCE_DEFAULT_MODEL_DAHL"),
             ("inferaft", "FORCE_DEFAULT_MODEL_INFERAFT"),
             ("local", "FORCE_DEFAULT_MODEL_LOCAL"),
@@ -543,13 +544,17 @@ mod tests {
     fn registry_has_all_python_providers() {
         let dir = std::env::temp_dir().join("atlas-proxy-cfg-test");
         let cfg = Config::load(dir);
-        for name in ["openrouter", "nvidia", "kilo", "dahl", "inferaft", "local"] {
+        for name in ["openrouter", "nvidia", "groq", "kilo", "dahl", "inferaft", "local"] {
             assert!(cfg.providers.contains_key(name), "missing {name}");
         }
         for name in PAID_PROVIDER_NAMES {
             assert!(cfg.providers.contains_key(*name), "missing paid {name}");
         }
-        assert_eq!(cfg.providers.len(), 17);
+        assert_eq!(cfg.providers.len(), 18);
+        assert_eq!(cfg.providers["groq"].category, "free");
+        assert_eq!(cfg.providers["inferaft"].category, "paid");
+        assert_eq!(cfg.providers["dahl"].category, "paid");
+        assert!(cfg.force_by_provider.contains_key("groq"));
         assert!(!cfg.providers["kilo"].requires_key);
         assert_eq!(cfg.providers["kilo"].auth_mode, "none");
         assert!(cfg.providers["openrouter"].native_messages);

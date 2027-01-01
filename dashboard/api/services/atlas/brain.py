@@ -72,10 +72,20 @@ LANE_MIN_CONTEXT = {"voice": 8_000, "planner": 32_000}
 # Provider preference inside a policy class when everything else ties:
 # keyless first for voice (no quota burn), proven free lanes for
 # planner, local always available offline. This is a tie-breaker only.
+# Dahl/Inferaft are credits/plan (paid) lanes: they are deliberately
+# absent here so Auto-Free never prefers them as free candidates.
+# They still reach the paid boundary via their paid catalogue rows.
 _PROVIDER_ORDER = {
-    "voice": ("kilo", "inferaft", "dahl", "openrouter", "nvidia", "local"),
-    "planner": ("inferaft", "openrouter", "dahl", "nvidia", "kilo", "local"),
+    "voice": ("kilo", "groq", "openrouter", "nvidia", "local"),
+    "planner": ("openrouter", "nvidia", "groq", "kilo", "local"),
 }
+# Paid-tier slugs for a pinned model absent from every catalogue:
+# the credits lanes plus the model makers.
+_PAID_TIER_PROVIDERS = frozenset({
+    "dahl", "inferaft", "openai", "anthropic", "google", "xai",
+    "deepseek", "zai", "moonshot", "minimax", "alibaba", "mistral",
+    "cohere",
+})
 
 
 @dataclass
@@ -507,7 +517,9 @@ def choose(
                     # the boundary ask still applies, unless the
                     # provider is local/keyless.
                     tier = "local" if provider == "local" else \
-                        "no_api_key" if provider == "kilo" else "free"
+                        "no_api_key" if provider == "kilo" else \
+                        "paid" if provider in _PAID_TIER_PROVIDERS \
+                        else "free"
                     synth = Candidate(
                         provider=provider, model=model, tier=tier,
                         cost_class=("local" if provider == "local" else

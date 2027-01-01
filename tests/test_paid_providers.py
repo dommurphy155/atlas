@@ -34,15 +34,17 @@ def test_all_eleven_paid_providers_registered(tmp_path):
 def test_tier_separation_and_order(tmp_path):
     providers = build_providers(str(tmp_path))
     assert [providers[s].tier for s in
-            ("openrouter", "nvidia", "dahl", "inferaft")] == ["free"] * 4
+            ("openrouter", "nvidia", "groq")] == ["free"] * 3
+    assert [providers[s].tier for s in ("dahl", "inferaft")] == ["paid"] * 2
     assert providers["kilo"].tier == "no_api_key"
     menu = m.PROVIDER_MENU
     assert [p.key for p in menu] == (
-        ["openrouter", "nvidia", "dahl", "inferaft", "kilo"] + PAID + ["local"])
+        ["openrouter", "nvidia", "groq", "kilo", "dahl", "inferaft"]
+        + PAID + ["local"])
     assert [p.tier for p in menu] == (
-        ["free"] * 4 + ["no_api_key"] + ["paid"] * 11 + ["local"])
+        ["free"] * 3 + ["no_api_key"] + ["paid"] * 13 + ["local"])
     assert [p.requires_key for p in menu] == (
-        [True] * 4 + [False] + [True] * 11 + [False])
+        [True] * 3 + [False] + [True] * 13 + [False])
 
 
 def test_paid_endpoints_and_native_messages(tmp_path):
@@ -101,11 +103,13 @@ def test_wizard_grouping_and_numbering():
         "FREE — API KEY REQUIRED", "FREE — NO API KEY",
         "PAID — BILLED TO YOUR ACCOUNT", "LOCAL MODELS"]
     choices = {slug: (num, cat) for num, _l, slug, cat in _PROVIDER_CHOICES}
-    assert choices["local"] == ("17", "local")
-    assert choices["kilo"] == ("5", "no_api_key")
-    assert choices["openai"] == ("6", "paid")
-    assert choices["cohere"] == ("16", "paid")
-    assert choices["inferaft"] == ("4", "free")
+    assert choices["local"] == ("18", "local")
+    assert choices["kilo"] == ("4", "no_api_key")
+    assert choices["groq"] == ("3", "free")
+    assert choices["dahl"] == ("5", "paid")
+    assert choices["inferaft"] == ("6", "paid")
+    assert choices["openai"] == ("7", "paid")
+    assert choices["cohere"] == ("17", "paid")
 
 
 def test_setup_key_files_and_dirs(tmp_path):
@@ -122,13 +126,17 @@ def test_dashboard_services_paid_metadata():
     from dashboard.api.services import config_service as cs
     from dashboard.api.services import model_service as ms
     assert cs.providers() == (
-        ["openrouter", "nvidia", "dahl", "inferaft", "kilo"] + PAID + ["local"])
+        ["openrouter", "nvidia", "groq", "kilo", "dahl", "inferaft"]
+        + PAID + ["local"])
     provs = {p["key"]: p for p in ms.providers()}
     assert provs["anthropic"]["tier"] == "paid"
     assert provs["anthropic"]["requires_key"] is True
     assert provs["kilo"]["tier"] == "no_api_key"
     assert provs["kilo"]["requires_key"] is False
-    assert provs["dahl"]["tier"] == "free"
+    assert provs["dahl"]["tier"] == "paid"
+    assert provs["inferaft"]["tier"] == "paid"
+    assert provs["groq"]["tier"] == "free"
+    assert provs["groq"]["requires_key"] is True
     cat = ms.catalogue("anthropic", free_only=True)
     assert cat["ok"] is True and cat["tier"] == "paid"
     assert cat["models"] and cat["models"][0]["is_free"] is False
@@ -159,6 +167,7 @@ def test_switch_menu_sections(capsys, monkeypatch, tmp_path):
             < out.index("LOCAL MODELS"))
     assert "More providers…" in out
     # After expanding, every paid maker is listed.
-    for label in ("OpenAI", "Anthropic", "Google", "xAI", "DeepSeek", "Z.ai",
-                  "Moonshot", "MiniMax", "Alibaba", "Mistral", "Cohere"):
+    for label in ("Dahl", "Inferaft", "OpenAI", "Anthropic", "Google", "xAI",
+                  "DeepSeek", "Z.ai", "Moonshot", "MiniMax", "Alibaba",
+                  "Mistral", "Cohere"):
         assert label in out
